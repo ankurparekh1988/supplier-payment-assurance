@@ -15,3 +15,8 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # The web build stays on Node 22 LTS (matches web/.nvmrc); a new Node major is a
+      # deliberate toolchain change, not a routine bump. Digest and patch updates still come.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
