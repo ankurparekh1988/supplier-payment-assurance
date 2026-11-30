@@ -1,0 +1,207 @@
+"""The expected security shape of every relation and function, written out by hand.
+
+Every relation in the owned schemas must be listed here, and everything listed must
+exist. A PR that adds a table adds its entry in the same PR, so the conformance checks
+can never pass vacuously over an unregistered table. Policy expressions are compared
+as PostgreSQL deparses them.
+"""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+SCHEMAS = ["spa", "auth"]
+TENANT_TABLE = "spa.tenant"
+TENANT_ROLES = ("spa_app", "spa_migrator", "spa_worker")
+TENANT_EXPR = "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+
+Policy = tuple[str, str, tuple[str, ...], str, str | None, str | None]
+ForeignKey = tuple[tuple[str, ...], str, tuple[str, ...], str]
+
+TENANT_POLICY: Policy = (
+    "tenant_isolation",
+    "PERMISSIVE",
+    TENANT_ROLES,
+    "ALL",
+    TENANT_EXPR,
+    TENANT_EXPR,
+)
+TENANT_FK: ForeignKey = (("tenant_id",), TENANT_TABLE, ("id",), "a")
+
+
+@dataclass(frozen=True)
+class Table:
+    """Expected shape of one relation.
+
+    ``kind``: ``tenant`` (tenant_id, forced RLS), ``shared`` (configuration read through
+    column grants) or ``system`` (no runtime access at all).
+    """
+
+    kind: Literal["tenant", "shared", "system"]
+    policies: frozenset[Policy] = frozenset()
+    grants: frozenset[tuple[str, str]] = frozenset()
+    column_grants: frozenset[tuple[str, str, str]] = frozenset()
+    foreign_keys: frozenset[ForeignKey] = frozenset()
+    classified: bool = False
+
+
+@dataclass(frozen=True)
+class Function:
+    """Expected shape of one function."""
+
+    owner: str
+    security_definer: bool
+    search_path: str = "pg_catalog, pg_temp"
+    execute: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _columns(columns: str, grantees: tuple[str, ...], privilege: str) -> set[tuple[str, str, str]]:
+    return {(c.strip(), g, privilege) for c in columns.split(",") for g in grantees}
+
+
+_DISPATCHER_OUTBOX = (
+    "id, tenant_id, event_type, dedup_key, status, lease_owner, lease_gen, lease_until, "
+    "failure_count, publish_count, last_published_at, replay_count, created_at"
+)
+_ENVELOPE_INSERT = (
+    "id, tenant_id, event_type, dedup_key, subject_id, actor_kind, actor_oid, actor_service"
+)
+_AUDIT_INSERT = (
+    "tenant_id, actor_kind, actor_pseudonym, action, object_type, object_id, outcome, reason, "
+    "correlation_id, before_state, after_state"
+)
+_AUTH_QUAL = (
+    "((revoked_at IS NULL) AND "
+    "(subject_oid = (NULLIF(current_setting('app.auth_oid'::text, true), ''::text))::uuid) AND "
+    "(directory_tid = (NULLIF(current_setting('app.auth_tid'::text, true), ''::text))::uuid))"
+)
+_RUNTIME = ("spa_app", "spa_worker")
+
+
+def _read(name: str = "dispatcher_read") -> Policy:
+    return (name, "PERMISSIVE", ("spa_dispatcher",), "SELECT", "true", None)
+
+
+def _update(name: str) -> Policy:
+    return (name, "PERMISSIVE", ("spa_dispatcher",), "UPDATE", "true", "true")
+
+
+TABLES: dict[str, Table] = {
+    "spa.alembic_version": Table("system"),
+    "spa.tenant": Table(
+        "shared",
+        column_grants=frozenset(_columns("id, status", (*_RUNTIME, "spa_dispatcher"), "SELECT")),
+    ),
+    "spa.engagement": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({(g, "SELECT") for g in _RUNTIME}),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+    "spa.membership_subject": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({(g, "SELECT") for g in _RUNTIME}),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+    "spa.membership": Table(
+        "tenant",
+        policies=frozenset(
+            {
+                TENANT_POLICY,
+                ("auth_bootstrap", "PERMISSIVE", ("spa_auth_owner",), "SELECT", _AUTH_QUAL, None),
+            }
+        ),
+        grants=frozenset({(g, "SELECT") for g in _RUNTIME}),
+        column_grants=frozenset(
+            _columns(
+                "tenant_id, subject_oid, directory_tid, role, engagement_id, revoked_at",
+                ("spa_auth_owner",),
+                "SELECT",
+            )
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "subject_oid", "kind"),
+                    "spa.membership_subject",
+                    ("tenant_id", "subject_oid", "kind"),
+                    "a",
+                ),
+                (("tenant_id", "engagement_id"), "spa.engagement", ("tenant_id", "id"), "a"),
+            }
+        ),
+    ),
+    "spa.outbox": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, _read(), _update("dispatcher_publish")}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_ENVELOPE_INSERT, _RUNTIME, "INSERT")
+            | _columns(_DISPATCHER_OUTBOX, ("spa_dispatcher",), "SELECT")
+            | _columns("status, last_published_at, publish_count", ("spa_dispatcher",), "UPDATE")
+        ),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+    "spa.processed_event": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, _read()}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns("tenant_id, dedup_key, outbox_id", ("spa_worker",), "INSERT")
+            | _columns("dedup_key", ("spa_dispatcher",), "SELECT")
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "outbox_id", "dedup_key"),
+                    "spa.outbox",
+                    ("tenant_id", "id", "dedup_key"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    "spa.poison_obligation": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, _read(), _update("dispatcher_mark")}),
+        column_grants=frozenset(
+            _columns(
+                "outbox_id, replay_count, tenant_id, created_at, published_at",
+                ("spa_dispatcher",),
+                "SELECT",
+            )
+            | _columns("published_at", ("spa_dispatcher",), "UPDATE")
+        ),
+        foreign_keys=frozenset(
+            {TENANT_FK, (("tenant_id", "outbox_id"), "spa.outbox", ("tenant_id", "id"), "a")}
+        ),
+    ),
+    "spa.audit_event": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({(g, "SELECT") for g in _RUNTIME}),
+        column_grants=frozenset(_columns(_AUDIT_INSERT, _RUNTIME, "INSERT")),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+}
+
+FUNCTIONS: dict[str, Function] = {
+    "auth.my_memberships()": Function(
+        owner="spa_auth_owner", security_definer=True, execute=_RUNTIME
+    ),
+    # Trigger function: runs only from its triggers; nobody needs EXECUTE.
+    "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
+}
+
+FUTURE = {
+    # Tables later PRs add, with their own registry entries and template checks.
+    "spa.user_session": "SPA-04",
+    "spa.payment": "SPA-06 (engagement policy)",
+    "spa.fanout_root": "SPA-17 (first UKSL activation)",
+    "spa.screening_result": "screening PR (classified)",
+    "spa.case": "detection PR (classified)",
+    "spa.document_asset": "SPA-28 (scanner functions)",
+}
+"""Planned tables. Each is absent today; adding one without a registry entry fails."""

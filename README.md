@@ -28,7 +28,8 @@ exists **today**; everything else on this page is labelled as planned.
 | Service shell: FastAPI `/health` and bounded `/ready`, React status page, one container image | **Implemented, tested** |
 | Domain contracts: exact GBP money (no floats), UTC and London-date rules, typed IDs, invoice / case / investigation state machines, validated boundary records ([contracts](docs/domain-contracts.md)) | **Implemented, tested** (property tests; every state transition checked) |
 | CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
-| Tenant isolation (PostgreSQL row-level security), Entra ID sign-in, outbox and queue | Planned (next increments) |
+| Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
+| Entra ID sign-in, outbox dispatch and queue | Planned (next increments) |
 | Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -54,7 +55,10 @@ never decides anything: the agent can only read through fixed query templates, a
 number it cites is recomputed from registered evidence. Details:
 [docs/architecture.md](docs/architecture.md) and the [ADRs](docs/adr/).
 
-## Security model (planned)
+## Security model
+
+The database layer is implemented today; token validation, use-case authorization, the
+citation validator and the spend ledger are planned.
 
 ```mermaid
 flowchart TB
@@ -66,7 +70,7 @@ flowchart TB
   subgraph Trusted enforcement
     T[Entra token validation<br/>+ server-side membership]
     A[Use-case authorization<br/>+ separation of duties]
-    R[(PostgreSQL forced RLS)]
+    R[(PostgreSQL forced RLS<br/>implemented)]
     V[Citation validator]
     L[Spend ledger]
   end
@@ -84,6 +88,10 @@ flowchart TB
   probe. Tests drive real PostgreSQL through outage, black-hole and recovery.
 - **Architecture rules are tested.** Import contracts and an AST check keep I/O out of the
   domain layer and cloud SDKs inside adapters; each rule has a test that proves it fails.
+- **Tenant isolation is tested as each real login.** Every role connects with its own
+  credentials and is checked for unset-tenant, cross-tenant, pooled-connection and
+  column-level access. A registry of every table, policy, grant and function is compared
+  with the live catalog, and each check is proven against a deliberately broken schema.
 - **The secret scanner is tested too.** CI plants a random credential in a throwaway git
   history at run time and checks the scan rejects it, including after it's deleted.
 
@@ -93,13 +101,16 @@ Prerequisites: Docker, [uv](https://docs.astral.sh/uv/), and Node 22.12 or later
 development (see `web/.nvmrc`).
 
 ```bash
-cp .env.example .env              # then choose a value for SPA_LOCAL_DB_PASSWORD
-docker compose up --build         # PostgreSQL, Azurite and the API on 127.0.0.1:8000
+cp .env.example .env              # then choose the three passwords it lists
+docker compose up --build         # PostgreSQL, role setup, migrations, then the API
 uv sync --locked                  # Python environment from the lockfile
 uv run --locked pytest            # unit and architecture tests
 ```
 
-Integration tests run when `SPA_TEST_DATABASE_URL` points at a PostgreSQL database.
+The stack provisions the database roles and runs migrations as one-shot services before
+the API starts, on new and existing volumes alike; the API connects as the unprivileged
+`spa_app`. Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of
+a **disposable** PostgreSQL 16 cluster: the suite creates its own databases and roles.
 Optional local hooks: `uv run --locked pre-commit install`.
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
@@ -121,6 +132,7 @@ Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
 - [Architecture overview](docs/architecture.md)
 - [Architecture decision records](docs/adr/)
 - [Domain contracts](docs/domain-contracts.md)
+- [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
 
 ## License

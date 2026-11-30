@@ -1,0 +1,147 @@
+"""Migrations through the real CLI, as the restricted migrator, on a fresh database."""
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from tests.integration.db import catalog
+from tests.integration.db.registry import SCHEMAS
+from tests.integration.db.support import (
+    Cluster,
+    connect,
+    migrate,
+    provision_database,
+    recreate_database,
+    require_database,
+    rows,
+    run,
+)
+
+require_database()
+pytestmark = pytest.mark.integration
+
+DATABASE = "spa_migrate_it"
+
+
+@pytest.fixture(scope="module")
+def fresh(cluster: Cluster) -> Iterator[str]:
+    run(recreate_database(DATABASE))
+    run(provision_database(cluster, DATABASE))
+    yield DATABASE
+
+
+async def _snapshot(connection: AsyncConnection) -> dict[str, Any]:
+    """Everything security- or shape-relevant, normalized for comparison."""
+    extra = {
+        "constraints": await rows(
+            connection,
+            "SELECT c.relname, k.conname, pg_get_constraintdef(k.oid) FROM pg_constraint AS k "
+            "JOIN pg_class AS c ON c.oid = k.conrelid JOIN pg_namespace AS n "
+            "ON n.oid = c.relnamespace WHERE n.nspname = ANY(:s) ORDER BY 1, 2",
+            s=SCHEMAS,
+        ),
+        "indexes": await rows(
+            connection,
+            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = ANY(:s) ORDER BY 1",
+            s=SCHEMAS,
+        ),
+        "triggers": await rows(
+            connection,
+            "SELECT tgname, pg_get_triggerdef(t.oid), tgenabled FROM pg_trigger AS t "
+            "JOIN pg_class AS c ON c.oid = t.tgrelid JOIN pg_namespace AS n "
+            "ON n.oid = c.relnamespace WHERE n.nspname = ANY(:s) AND NOT t.tgisinternal "
+            "ORDER BY 1",
+            s=SCHEMAS,
+        ),
+        "function_bodies": await rows(
+            connection,
+            "SELECT p.oid::regprocedure::text, pg_get_functiondef(p.oid) FROM pg_proc AS p "
+            "JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = ANY(:s) "
+            "ORDER BY 1",
+            s=SCHEMAS,
+        ),
+        "schema_acl": await rows(
+            connection,
+            "SELECT nspname, coalesce(nspacl, acldefault('n', nspowner))::text "
+            "FROM pg_namespace WHERE nspname = ANY(:s) ORDER BY 1",
+            s=SCHEMAS,
+        ),
+        "owners": await rows(
+            connection,
+            "SELECT c.relname, pg_get_userbyid(c.relowner) FROM pg_class AS c "
+            "JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname = ANY(:s) "
+            "ORDER BY 1",
+            s=SCHEMAS,
+        ),
+    }
+    return {
+        "relations": await catalog.relations(connection, SCHEMAS),
+        "policies": dict(await catalog.policies(connection, SCHEMAS)),
+        "grants": dict(await catalog.table_grants(connection, SCHEMAS)),
+        "column_grants": dict(await catalog.column_grants(connection, SCHEMAS)),
+        "foreign_keys": dict(await catalog.foreign_keys(connection, SCHEMAS)),
+        "columns": dict(await catalog.columns(connection, SCHEMAS)),
+        "functions": await catalog.functions(connection, SCHEMAS),
+        **extra,
+    }
+
+
+async def _take(cluster: Cluster) -> dict[str, Any]:
+    async with connect(cluster, "admin", database=DATABASE) as connection:
+        return await _snapshot(connection)
+
+
+def _ok(cluster: Cluster, *args: str) -> None:
+    result = migrate(cluster, *args, database=DATABASE)
+    assert result.returncode == 0, result.stderr
+
+
+async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: str) -> None:
+    before = await _take(cluster)
+    _ok(cluster, "upgrade", "head")
+    first = await _take(cluster)
+    assert "spa.outbox" in first["relations"]
+
+    _ok(cluster, "downgrade", "base")
+    emptied = await _take(cluster)
+    # Only Alembic's (now empty) version table is left; schema ACLs are as provisioned.
+    assert emptied["relations"] == {"spa.alembic_version": "r"}
+    assert emptied["functions"] == {} and emptied["policies"] == {}
+    assert emptied["schema_acl"] == before["schema_acl"]
+
+    _ok(cluster, "upgrade", "head")
+    assert await _take(cluster) == first
+
+
+async def test_the_migration_ran_as_the_migrator(cluster: Cluster, fresh: str) -> None:
+    _ok(cluster, "upgrade", "head")
+    snapshot = await _take(cluster)
+    owners = {owner for _, owner in snapshot["owners"]}
+    assert owners == {"spa_migrator"}
+    assert snapshot["functions"]["auth.my_memberships()"]["owner"] == "spa_auth_owner"
+
+
+def test_preflight_refuses_any_other_login(cluster: Cluster, fresh: str) -> None:
+    result = migrate(cluster, "upgrade", "head", database=DATABASE, role="spa_app")
+    assert result.returncode == 1
+    assert "must log in as spa_migrator, not spa_app" in result.stderr
+
+
+async def test_preflight_refuses_a_drifted_role(cluster: Cluster, fresh: str) -> None:
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_view_owner CREATEDB")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql("ALTER ROLE spa_view_owner NOCREATEDB")
+            await admin.commit()
+    assert result.returncode == 1
+    assert "role spa_view_owner has unsafe attributes" in result.stderr
+
+
+def test_migrate_output_never_contains_the_password(cluster: Cluster, fresh: str) -> None:
+    result = migrate(cluster, "upgrade", "head", database=DATABASE, role="spa_app")
+    assert cluster.passwords["spa_app"] not in result.stdout + result.stderr

@@ -1,0 +1,187 @@
+"""Create the cluster roles and application schemas, as the database administrator.
+
+Run with ``python -m spa.db.provision``, before migrations, with
+``SPA_PROVISION_DATABASE_URL`` (an administrator) and the login-role passwords in
+``SPA_PROVISION_<ROLE>_PASSWORD``. It is safe to rerun: missing roles, memberships and
+schemas are created, and an existing role with unsafe attributes or an unexpected
+membership is reported and left alone, never repaired or dropped.
+"""
+
+import asyncio
+import sys
+from collections.abc import Mapping
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from spa.db.readiness import database_url_with_password
+from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
+from spa.settings import ProvisionSettings
+
+_UNSAFE_ATTRIBUTES = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication", "rolbypassrls")
+
+
+class ProvisionError(RuntimeError):
+    """The cluster holds a role, membership or schema this project won't accept."""
+
+
+async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -> None:
+    """Create or verify every role, membership and schema, in the current database.
+
+    Runs in the caller's transaction, so a failure leaves nothing half-applied.
+
+    Args:
+        connection (AsyncConnection): An administrator connection to the target database,
+            inside a transaction.
+        passwords (Mapping[str, str]): Passwords to set, by login-role name. Roles not
+            listed keep their current password.
+
+    Raises:
+        ProvisionError: If an existing role is unsafe, a membership is unexpected, or a
+            schema is owned by another role.
+        ValueError: If a password is given for an unknown or NOLOGIN role.
+    """
+    logins = {role.name for role in ROLES if role.login}
+    if unknown := set(passwords) - logins:
+        raise ValueError(f"passwords given for non-login roles: {sorted(unknown)}")
+
+    await _create_or_verify_roles(connection)
+    await _verify_or_grant_memberships(connection)
+    for role, password in passwords.items():
+        await _set_password(connection, role, password)
+    await _lock_down_database(connection, logins)
+    await _create_or_verify_schemas(connection)
+    # Functions the migrator creates are never executable by PUBLIC by default.
+    await connection.exec_driver_sql(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
+    )
+
+
+async def _create_or_verify_roles(connection: AsyncConnection) -> None:
+    rows = (
+        await connection.execute(
+            text(
+                "SELECT rolname, rolcanlogin, " + ", ".join(_UNSAFE_ATTRIBUTES) + " "
+                "FROM pg_catalog.pg_roles WHERE rolname = ANY(:names)"
+            ),
+            {"names": sorted(ROLE_NAMES)},
+        )
+    ).mappings()
+    existing = {row["rolname"]: row for row in rows}
+    for role in ROLES:
+        row = existing.get(role.name)
+        if row is None:
+            login = "LOGIN" if role.login else "NOLOGIN"
+            await connection.exec_driver_sql(
+                f"CREATE ROLE {role.name} {login} NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                "NOREPLICATION NOBYPASSRLS INHERIT"
+            )
+            continue
+        unsafe = [attribute for attribute in _UNSAFE_ATTRIBUTES if row[attribute]]
+        if row["rolcanlogin"] != role.login:
+            unsafe.append("rolcanlogin")
+        if unsafe:
+            raise ProvisionError(f"role {role.name} has unsafe attributes: {unsafe}")
+
+
+async def _set_password(connection: AsyncConnection, role: str, password: str) -> None:
+    # format(%I, %L) quotes on the server. A failure's message would include the
+    # statement, so it is replaced by one that names only the role.
+    try:
+        statement = await connection.scalar(
+            text("SELECT format('ALTER ROLE %I PASSWORD %L', CAST(:r AS text), CAST(:p AS text))"),
+            {"r": role, "p": password},
+        )
+        await connection.exec_driver_sql(str(statement))
+    except Exception:
+        raise ProvisionError(f"could not set the password for {role}") from None
+
+
+async def _verify_or_grant_memberships(connection: AsyncConnection) -> None:
+    expected = {(m.role, m.member) for m in MEMBERSHIPS}
+    rows = await connection.execute(
+        text(
+            "SELECT r.rolname AS role, m.rolname AS member, am.admin_option, "
+            "am.inherit_option, am.set_option "
+            "FROM pg_catalog.pg_auth_members AS am "
+            "JOIN pg_catalog.pg_roles AS r ON r.oid = am.roleid "
+            "JOIN pg_catalog.pg_roles AS m ON m.oid = am.member "
+            "WHERE (r.rolname = ANY(:names) OR m.rolname = ANY(:names)) "
+            # A non-superuser administrator is automatically made an ADMIN member of the
+            # roles it creates (PostgreSQL 16); that grant belongs to the administrator.
+            "AND m.rolname <> current_user"
+        ),
+        {"names": sorted(ROLE_NAMES)},
+    )
+    present = set()
+    for role, member, admin, inherit, set_option in rows:
+        if (role, member) not in expected:
+            raise ProvisionError(f"unexpected membership: {member} in {role}")
+        if admin or inherit or not set_option:
+            raise ProvisionError(f"membership {member} in {role} has unsafe options")
+        present.add((role, member))
+    for role, member in sorted(expected - present):
+        await connection.exec_driver_sql(
+            f"GRANT {role} TO {member} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
+        )
+
+
+async def _lock_down_database(connection: AsyncConnection, logins: set[str]) -> None:
+    database = await connection.scalar(text("SELECT format('%I', current_database())"))
+    # No CONNECT or TEMP for PUBLIC; only the project's login roles may connect.
+    await connection.exec_driver_sql(f"REVOKE ALL ON DATABASE {database} FROM PUBLIC")
+    await connection.exec_driver_sql(
+        f"GRANT CONNECT ON DATABASE {database} TO {', '.join(sorted(logins))}"
+    )
+    await connection.exec_driver_sql("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+
+
+async def _create_or_verify_schemas(connection: AsyncConnection) -> None:
+    rows = await connection.execute(
+        text(
+            "SELECT n.nspname, pg_catalog.pg_get_userbyid(n.nspowner) "
+            "FROM pg_catalog.pg_namespace AS n WHERE n.nspname = ANY(:names)"
+        ),
+        {"names": list(SCHEMAS)},
+    )
+    owners = {name: owner for name, owner in rows}
+    for schema in SCHEMAS:
+        owner = owners.get(schema)
+        if owner is None:
+            await connection.exec_driver_sql(f"CREATE SCHEMA {schema} AUTHORIZATION spa_migrator")
+        elif owner != "spa_migrator":
+            raise ProvisionError(f"schema {schema} is owned by {owner}, not spa_migrator")
+
+
+async def _run(settings: ProvisionSettings) -> None:
+    engine = create_async_engine(
+        database_url_with_password(settings.database_url.get_secret_value(), settings.password()),
+        poolclass=NullPool,
+        # Errors would otherwise print the bound values, passwords included.
+        hide_parameters=True,
+    )
+    try:
+        async with engine.begin() as connection:
+            await provision(connection, settings.role_passwords())
+    finally:
+        await engine.dispose()
+
+
+def main() -> int:
+    """Provision from environment settings.
+
+    Returns:
+        int: 0 on success, 1 when the cluster holds something this project won't accept.
+    """
+    try:
+        asyncio.run(_run(ProvisionSettings()))
+    except ProvisionError as exc:
+        print(f"provisioning refused: {exc}", file=sys.stderr)
+        return 1
+    print("roles, memberships and schemas are ready")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

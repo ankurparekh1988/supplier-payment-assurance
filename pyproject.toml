@@ -6,6 +6,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
     "pydantic-settings>=2.16.3",
@@ -46,8 +47,9 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "D", "N", "RUF"]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-# Tests document intent where it is non-obvious; assert is the test idiom.
-"tests/**" = ["D", "S101", "S105", "S106"]
+# Tests document intent where it is non-obvious; assert is the test idiom. Database tests
+# build SQL from fixed fixture names (S608), never from input.
+"tests/**" = ["D", "S101", "S105", "S106", "S608"]
 "scripts/**" = ["D"]
 
 [tool.mypy]
