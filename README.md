@@ -26,6 +26,7 @@ exists **today**; everything else on this page is labelled as planned.
 | Capability | Status |
 | --- | --- |
 | Service shell: FastAPI `/health` and bounded `/ready`, React status page, one container image | **Implemented, tested** |
+| Domain contracts: exact GBP money (no floats), UTC and London-date rules, typed IDs, invoice / case / investigation state machines, validated boundary records ([contracts](docs/domain-contracts.md)) | **Implemented, tested** (property tests; every state transition checked) |
 | CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
 | Tenant isolation (PostgreSQL row-level security), Entra ID sign-in, outbox and queue | Planned (next increments) |
 | Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
@@ -119,6 +120,7 @@ Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
 
 - [Architecture overview](docs/architecture.md)
 - [Architecture decision records](docs/adr/)
+- [Domain contracts](docs/domain-contracts.md)
 - [Data sources and licences](docs/data-sources.md)
 
 ## License
