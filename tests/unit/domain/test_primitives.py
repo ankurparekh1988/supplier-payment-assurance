@@ -1,0 +1,103 @@
+from datetime import UTC, date, datetime, timedelta, timezone
+
+import pytest
+from pydantic import ValidationError
+
+from spa.domain.dates import days_between, london_date, require_utc, utc_from_iso
+from spa.domain.ids import fixture_id, tenant_namespace
+from spa.domain.money import Money
+from spa.domain.schemas import FlagRecord, InvoiceRegistration, NormalizedPayment
+from spa.testing.factory import TEST_TENANT, SyntheticFactory
+
+
+def test_london_date_crosses_midnight_in_summer_not_winter() -> None:
+    # 23:30 UTC is 00:30 the next day in London during BST, but the same day in GMT.
+    assert london_date(datetime(2026, 7, 1, 23, 30, tzinfo=UTC)) == date(2026, 7, 2)
+    assert london_date(datetime(2026, 1, 1, 23, 30, tzinfo=UTC)) == date(2026, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [datetime(2026, 1, 1, 12), datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=1)))],
+)
+def test_system_timestamps_must_be_utc(timestamp: datetime) -> None:
+    with pytest.raises(ValueError):
+        require_utc(timestamp)
+
+
+def test_iso_parsing_requires_utc() -> None:
+    assert utc_from_iso("2026-11-30T12:00:00Z") == datetime(2026, 11, 30, 12, tzinfo=UTC)
+    with pytest.raises(ValueError):
+        utc_from_iso("2026-11-30T12:00:00")
+
+
+def test_days_between_is_symmetric() -> None:
+    assert days_between(date(2026, 1, 1), date(2026, 1, 31)) == 30
+    assert days_between(date(2026, 1, 31), date(2026, 1, 1)) == 30
+
+
+def test_fixture_ids_are_deterministic_and_tenant_scoped() -> None:
+    assert fixture_id("a", "supplier", "s1") == fixture_id("a", "supplier", "s1")
+    assert fixture_id("a", "supplier", "s1") != fixture_id("b", "supplier", "s1")
+    assert fixture_id("a", "supplier", "s1") != fixture_id("a", "invoice", "s1")
+    assert tenant_namespace("a").version == 5
+
+
+def test_factory_is_reproducible() -> None:
+    first = SyntheticFactory(seed=7).payments(20, date(2026, 1, 1))
+    second = SyntheticFactory(seed=7).payments(20, date(2026, 1, 1))
+    assert first == second
+    assert SyntheticFactory(seed=8).payments(20, date(2026, 1, 1)) != first
+    assert all(p.tenant_id == fixture_id(TEST_TENANT, "tenant", TEST_TENANT) for p in first)
+
+
+def test_supplier_names_do_not_depend_on_call_order() -> None:
+    a, b = SyntheticFactory(seed=1), SyntheticFactory(seed=2)
+    b.payments(5, date(2026, 1, 1))
+    assert a.supplier("s3") == b.supplier("s3")
+
+
+def test_redacted_payment_and_credit() -> None:
+    factory = SyntheticFactory()
+    credit = factory.payment("c1", None, "-120.00", date(2026, 2, 1))
+    assert credit.is_redacted
+    assert credit.amount == Money("-120")
+
+
+def test_schemas_reject_unknown_fields_and_are_frozen() -> None:
+    payment = SyntheticFactory().payment("p", None, "1", date(2026, 1, 1))
+    data = payment.model_dump() | {"unexpected": "x"}
+    with pytest.raises(ValidationError):
+        NormalizedPayment.model_validate(data)
+    with pytest.raises(ValidationError):
+        payment.amount = Money("2")
+
+
+def test_invoice_registration_must_be_labelled_simulated() -> None:
+    factory = SyntheticFactory()
+    invoice = factory.invoice(factory.supplier("s1"), "INV-1", "99.99", date(2026, 3, 1))
+    assert invoice.simulated is True
+    body = invoice.model_dump(mode="json") | {"simulated": False}
+    with pytest.raises(ValidationError):
+        InvoiceRegistration.model_validate(body)
+
+
+def test_flag_needs_evidence_a_bounded_score_and_utc_time() -> None:
+    evidence = (fixture_id(TEST_TENANT, "payment", "p1"),)
+    tenant = fixture_id(TEST_TENANT, "tenant", TEST_TENANT)
+    good = {
+        "tenant_id": tenant,
+        "rule_version": "dup-exact@1",
+        "evidence_ids": evidence,
+        "score": "0.9",
+        "raised_at": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    FlagRecord.model_validate(good)
+    for bad in (
+        {"evidence_ids": ()},
+        {"score": "1.5"},
+        {"rule_version": "Dup Exact"},
+        {"raised_at": datetime(2026, 1, 1)},
+    ):
+        with pytest.raises(ValidationError):
+            FlagRecord.model_validate(good | bad)

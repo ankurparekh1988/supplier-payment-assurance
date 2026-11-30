@@ -26,7 +26,7 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.app` | Use cases, authorization, ports | Implemented: readiness use case and port |
 | `spa.db` | Engines, sessions, migrations, query modules | Implemented: readiness probe |
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
-| `spa.domain` | Pure rules: money, dates, state machines | Planned |
+| `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs | Planned |
 | `spa.worker`, `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Workers, investigation agent, MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
