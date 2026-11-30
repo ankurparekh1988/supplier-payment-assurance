@@ -1,18 +1,18 @@
 # CI evidence: database roles, row-level security, outbox metadata and audit
 
 Results copied from the job logs of
-[CI run 46537790595](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46537790595)
-on tested revision `f9e55e3` (GitHub Actions, `ubuntu-24.04`, 2026-11-30). Nothing here
+[CI run 46540936712](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46540936712)
+on tested revision `04d4dea` (GitHub Actions, `ubuntu-24.04`, 2026-11-30). Nothing here
 is estimated. Later documentation-only commits are covered by their own CI runs.
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 495 passed, none skipped (a skipped test fails the run when integration is required) |
-| Database integration (PostgreSQL 16) | 144 tests, each run as a real login role with a random per-run password: isolation 36, conformance 22, constraints 19, bootstrap 17, audit 17, template behaviour 12, context 8, provisioning 8, migrations 5 |
+| Python tests | 522 passed, none skipped (a skipped test fails the run when integration is required) |
+| Database integration (PostgreSQL 16) | 166 tests, each run as a real login role with a random per-run password, on a cluster the suite first confirms is disposable: isolation 37, conformance 31, constraints 21, bootstrap 17, audit 17, template behaviour 17, migrations 10, context 8, provisioning 8 |
 | Static checks | Ruff, strict mypy, 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV over every locked package: no known vulnerabilities |
 | Web | Lint, type check and build pass; `npm audit --audit-level=high`: 0 vulnerabilities |
-| Secret scan | Self-test passes; full history (8 commits), no leaks |
+| Secret scan | Self-test passes; full history (11 commits), no leaks |
 | Image vulnerability gate | Trivy 0.76.2: no fixable HIGH or CRITICAL findings |
 | Image, informational | 53 HIGH findings in Debian base packages with no fix available; reported, not suppressed |
 | Image smoke | Role setup and migrations run as one-shot services, then rerun on the existing volume; the API's environment holds only its own settings; it connects as `spa_app` (not superuser, no RLS bypass); outage and recovery; browser checks pass with the database up and down |
@@ -37,7 +37,9 @@ is estimated. Later documentation-only commits are covered by their own CI runs.
   one commits.
 - **Audit:** runtime roles can't supply id or time, or update, delete or truncate; the
   owner's update, delete and truncate are refused by triggers on a row it can see.
-- **Conformance:** the catalog matches the registry exactly, and each check is shown to
-  fire on a deliberately broken schema.
+- **Conformance:** the catalog matches the registry exactly (policies, grants, foreign
+  keys, owners, grant options, role memberships, classification roots and dependents),
+  and each check is shown to fire on a deliberately broken schema.
 - **Migrations:** upgrade, downgrade and upgrade leave an identical catalog; any login
-  other than `spa_migrator`, and a drifted role, are refused.
+  other than `spa_migrator`, a drifted role, an unexpected membership, a wrongly owned
+  object and a grant option are refused.
