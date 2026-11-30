@@ -49,7 +49,7 @@ class SyntheticFactory:
         """
         self.tenant = tenant
         self.tenant_id = fixture_id(tenant, "tenant", tenant)
-        self._rng = random.Random(seed)  # noqa: S311 - test data, not security
+        self._seed = seed
 
     def supplier(self, key: str) -> SyntheticSupplier:
         """Return the fictional supplier for ``key``.
@@ -60,9 +60,10 @@ class SyntheticFactory:
         Returns:
             SyntheticSupplier: The same supplier for the same tenant and key.
         """
-        # Names derive from the key, not the shared RNG, so they don't depend on call order.
+        # Names derive from the key, not shared state, so they don't depend on call order.
+        # The key is part of the name so two suppliers can never share one.
         pick = random.Random(f"{self.tenant}:{key}")  # noqa: S311 - test data
-        name = f"{pick.choice(_PREFIXES)} {pick.choice(_SUFFIXES)} Ltd"
+        name = f"{pick.choice(_PREFIXES)} {pick.choice(_SUFFIXES)} {key.upper()} Ltd"
         return SyntheticSupplier(fixture_id(self.tenant, "supplier", key), name)
 
     def payment(
@@ -110,13 +111,16 @@ class SyntheticFactory:
         suppliers = [self.supplier(f"s{i}") for i in range(supplier_count)]
         result = []
         for i in range(count):
-            pence = self._rng.randint(500_00, 50_000_00)
+            # Each payment draws from its own key's generator, so p3 is the same record
+            # however many times or in whatever order payments are requested.
+            rng = random.Random(f"{self._seed}:{self.tenant}:p{i}")  # noqa: S311 - test data
+            pence = rng.randint(500_00, 50_000_00)
             result.append(
                 self.payment(
                     key=f"p{i}",
-                    supplier=self._rng.choice(suppliers),
+                    supplier=rng.choice(suppliers),
                     amount=f"{pence // 100}.{pence % 100:02d}",
-                    paid_on=start + timedelta(days=self._rng.randint(0, 89)),
+                    paid_on=start + timedelta(days=rng.randint(0, 89)),
                     reference=f"TX-{i:05d}",
                 )
             )

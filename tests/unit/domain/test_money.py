@@ -93,3 +93,36 @@ def test_boundary_accepts_strings_and_integers(raw: str) -> None:
 def test_boundary_rejects_inexact_or_invalid_amounts(raw: str) -> None:
     with pytest.raises(ValidationError):
         _Body.model_validate_json(raw)
+
+
+@pytest.mark.parametrize(
+    "value", ["1e30", Decimal("1e30"), 10**30, "1000000000000", "-1000000000000"]
+)
+def test_out_of_range_amounts_raise_money_error_not_invalid_operation(value: object) -> None:
+    with pytest.raises(MoneyError):
+        Money(value)  # type: ignore[arg-type]
+
+
+def test_largest_supported_amount() -> None:
+    assert str(Money("999999999999.99")) == "999999999999.99"
+
+
+@pytest.mark.parametrize(
+    "raw", ['{"amount": "1e30"}', '{"amount": 1000000000000000000000000000000}']
+)
+def test_boundary_out_of_range_is_a_validation_error(raw: str) -> None:
+    with pytest.raises(ValidationError):
+        _Body.model_validate_json(raw)
+
+
+@pytest.mark.parametrize("raw", ["1e3", "1_000", "+5", " 5", "5 ", "١٢", "5.", ".5"])
+def test_boundary_strings_must_match_the_published_pattern(raw: str) -> None:
+    with pytest.raises(ValidationError):
+        _Body.model_validate({"amount": raw})
+
+
+@pytest.mark.parametrize("value", ["-0", "-0.004", Decimal("-0.00"), "-0.00"])
+def test_negative_zero_is_normalized(value: str | Decimal) -> None:
+    money = Money(value)
+    assert str(money) == "0.00"
+    assert _Body.model_validate({"amount": money}).model_dump(mode="json") == {"amount": "0.00"}

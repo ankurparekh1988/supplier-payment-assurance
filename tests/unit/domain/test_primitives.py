@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
@@ -101,3 +102,48 @@ def test_flag_needs_evidence_a_bounded_score_and_utc_time() -> None:
     ):
         with pytest.raises(ValidationError):
             FlagRecord.model_validate(good | bad)
+
+
+def test_zero_offset_zones_are_converted_to_utc() -> None:
+    from zoneinfo import ZoneInfo
+
+    london_winter = datetime(2026, 1, 1, 12, tzinfo=ZoneInfo("Europe/London"))
+    converted = require_utc(london_winter)
+    assert converted.tzinfo is UTC
+    assert (converted + timedelta(days=180)).utcoffset() == timedelta(0)
+
+
+def test_supplier_names_are_unique() -> None:
+    factory = SyntheticFactory()
+    names = [factory.supplier(f"s{i}").name for i in range(200)]
+    assert len(set(names)) == len(names)
+
+
+def test_payment_keys_are_stable_across_calls() -> None:
+    factory = SyntheticFactory(seed=1)
+    first = factory.payments(3, date(2026, 1, 1))
+    assert factory.payments(3, date(2026, 1, 1)) == first
+    assert factory.payments(5, date(2026, 1, 1))[:3] == first
+
+
+def test_flag_score_refuses_floats() -> None:
+    tenant = fixture_id(TEST_TENANT, "tenant", TEST_TENANT)
+    body = {
+        "tenant_id": str(tenant),
+        "rule_version": "dup-exact@1",
+        "evidence_ids": [str(tenant)],
+        "raised_at": "2026-01-01T00:00:00Z",
+    }
+    FlagRecord.model_validate_json(json.dumps(body | {"score": "0.9"}))
+    with pytest.raises(ValidationError):
+        FlagRecord.model_validate_json(json.dumps(body | {"score": 0.9}))
+
+
+@pytest.mark.parametrize(("slug", "kind"), [("a:b", "supplier"), ("a", "supplier:x")])
+def test_fixture_id_parts_cannot_be_ambiguous(slug: str, kind: str) -> None:
+    with pytest.raises(ValueError):
+        fixture_id(slug, kind, "k")
+
+
+def test_fixture_key_may_contain_a_colon() -> None:
+    assert fixture_id("a", "supplier", "x:y") != fixture_id("a", "supplier", "x")

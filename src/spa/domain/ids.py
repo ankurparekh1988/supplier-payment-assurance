@@ -27,7 +27,12 @@ def tenant_namespace(tenant_slug: str) -> UUID:
 
     Returns:
         UUID: A UUIDv5 namespace unique to that tenant.
+
+    Raises:
+        ValueError: If the slug contains ":", which would make IDs ambiguous.
     """
+    if ":" in tenant_slug:
+        raise ValueError("tenant slug must not contain ':'")
     return uuid5(FIXTURE_ROOT, f"tenant:{tenant_slug}")
 
 
@@ -44,5 +49,10 @@ def fixture_id(tenant_slug: str, kind: str, key: str) -> UUID:
 
     Returns:
         UUID: A UUIDv5 identifier.
+
+    Raises:
+        ValueError: If ``kind`` contains ":". (``key`` may, since it comes last.)
     """
+    if ":" in kind:
+        raise ValueError("fixture kind must not contain ':'")
     return uuid5(tenant_namespace(tenant_slug), f"{kind}:{key}")

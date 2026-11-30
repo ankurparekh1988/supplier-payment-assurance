@@ -9,7 +9,14 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
 from spa.domain.dates import require_utc
 from spa.domain.money import GbpAmount
@@ -18,6 +25,16 @@ _FROZEN = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
 ShortText = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 UtcTimestamp = Annotated[datetime, AfterValidator(require_utc)]
+
+
+def _no_float(value: object) -> object:
+    """Reject floats so scores, like money, stay exact (JSON fractions arrive as floats)."""
+    if isinstance(value, float):
+        raise ValueError("score must be a string or integer, not a float")
+    return value
+
+
+Score = Annotated[Decimal, BeforeValidator(_no_float), Field(ge=0, le=1)]
 
 
 class NormalizedPayment(BaseModel):
@@ -72,7 +89,7 @@ class FlagRecord(BaseModel):
     tenant_id: UUID
     rule_version: Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]+@\d+$")]
     evidence_ids: tuple[UUID, ...] = Field(min_length=1)
-    score: Annotated[Decimal, Field(ge=0, le=1)]
+    score: Score
     raised_at: UtcTimestamp
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
@@ -10,6 +11,10 @@ from typing import Annotated, Any
 from pydantic import PlainSerializer, PlainValidator, WithJsonSchema
 
 _PENNY = Decimal("0.01")
+# Matches the numeric(14,2) columns: amounts must stay below one trillion pounds.
+_LIMIT = Decimal("1000000000000")
+# The boundary string format, identical to the published JSON schema pattern.
+_BOUNDARY_PATTERN = re.compile(r"-?[0-9]+(\.[0-9]{1,2})?")
 
 
 class MoneyError(ValueError):
@@ -56,9 +61,17 @@ class Money:
             value (Decimal | int | str): The amount in pounds.
 
         Raises:
-            MoneyError: If value is a float, bool, non-finite or not a decimal.
+            MoneyError: If value is a float, bool, non-finite, not a decimal, or not
+                below one trillion pounds in magnitude.
         """
-        quantized = _to_decimal(value).quantize(_PENNY, rounding=ROUND_HALF_EVEN)
+        number = _to_decimal(value)
+        if abs(number) >= _LIMIT:
+            # Also keeps quantize below the decimal context's precision limit.
+            raise MoneyError("amount out of range")
+        quantized = number.quantize(_PENNY, rounding=ROUND_HALF_EVEN)
+        if quantized.is_zero():
+            # Rounding -0.004 gives -0.00; store and print a plain 0.00.
+            quantized = quantized.copy_abs()
         object.__setattr__(self, "amount", quantized)
 
     currency = "GBP"
@@ -122,9 +135,16 @@ def _money_from_boundary(value: Any) -> Money:
     """
     if isinstance(value, Money):
         return value
+    # Strings must match the published schema pattern exactly: no exponents,
+    # underscores, signs other than "-", whitespace or non-ASCII digits.
+    if isinstance(value, str) and not _BOUNDARY_PATTERN.fullmatch(value):
+        raise MoneyError("amount must look like 1250 or 1250.50")
     # A request must be exact: more than 2 decimal places is rejected, not rounded.
     # (Normalizing published council data rounds instead, via Money(...).)
     number = _to_decimal(value)
+    # Range first: quantize itself fails on very large values.
+    if abs(number) >= _LIMIT:
+        raise MoneyError("amount out of range")
     if number != number.quantize(_PENNY):
         raise MoneyError("amount has more than 2 decimal places")
     return Money(number)
@@ -134,6 +154,8 @@ GbpAmount = Annotated[
     Money,
     PlainValidator(_money_from_boundary),
     PlainSerializer(lambda money: str(money.amount), return_type=str),
-    WithJsonSchema({"type": "string", "pattern": r"^-?\d+(\.\d{1,2})?$", "examples": ["1250.00"]}),
+    WithJsonSchema(
+        {"type": "string", "pattern": r"^-?[0-9]+(\.[0-9]{1,2})?$", "examples": ["1250.00"]}
+    ),
 ]
 """Pydantic field type for money at a boundary: string or integer in, string out."""

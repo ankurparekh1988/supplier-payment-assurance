@@ -12,13 +12,16 @@ LONDON = ZoneInfo("Europe/London")
 
 
 def require_utc(timestamp: datetime) -> datetime:
-    """Return the timestamp unchanged if it is timezone-aware UTC.
+    """Return the timestamp in UTC, provided it is timezone-aware with a zero offset.
+
+    A zone that merely has a zero offset right now (Europe/London in winter) is
+    converted to UTC, so the value can't drift to +01:00 after date arithmetic.
 
     Args:
         timestamp (datetime): A system timestamp.
 
     Returns:
-        datetime: The same timestamp.
+        datetime: The same instant with ``tzinfo=UTC``.
 
     Raises:
         ValueError: If the timestamp is naive or not in UTC.
@@ -28,7 +31,7 @@ def require_utc(timestamp: datetime) -> datetime:
         raise ValueError("timestamp must be timezone-aware")
     if offset.total_seconds() != 0:
         raise ValueError("timestamp must be in UTC")
-    return timestamp
+    return timestamp.astimezone(UTC)
 
 
 def london_date(timestamp: datetime) -> date:
@@ -74,4 +77,4 @@ def utc_from_iso(text: str) -> datetime:
     Raises:
         ValueError: If the text is not ISO 8601 or not UTC.
     """
-    return require_utc(datetime.fromisoformat(text)).astimezone(UTC)
+    return require_utc(datetime.fromisoformat(text))
