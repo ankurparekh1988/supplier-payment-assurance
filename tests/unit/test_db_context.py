@@ -18,7 +18,7 @@ ENGAGEMENT = Engagement(
 
 
 def test_every_key_is_written_for_every_context() -> None:
-    contexts = [
+    contexts: list[IdentityContext | TenantContext] = [
         IdentityContext(uuid4(), uuid4()),
         TenantContext(uuid4(), AuthMode.MEMBER),
         TenantContext(uuid4(), AuthMode.AUDITOR, engagement=ENGAGEMENT),
