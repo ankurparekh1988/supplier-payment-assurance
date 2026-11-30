@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.import_linter_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Node / web
+node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Source data and archives are never committed
+data/
+*.zip
+*.cvd
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

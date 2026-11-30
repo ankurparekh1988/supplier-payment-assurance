@@ -1,0 +1,15 @@
+# Normalize text to LF in the repository; scripts and config must stay LF on Windows checkouts too.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+Dockerfile text eol=lf
+
+*.png binary
+*.gif binary
+*.jpg binary
+*.ico binary
