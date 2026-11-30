@@ -1,0 +1,74 @@
+[importlinter]
+root_package = spa
+include_external_packages = True
+
+[importlinter:contract:domain-pure]
+name = Domain is pure (architecture section 4, rule 1)
+type = forbidden
+source_modules =
+    spa.domain
+forbidden_modules =
+    spa.app
+    spa.db
+    spa.adapters
+    spa.api
+    spa.worker
+    spa.agent
+    spa.mcp
+    spa.ml
+    spa.eval
+    spa.main
+    spa.settings
+    sqlalchemy
+    asyncpg
+    fastapi
+    starlette
+    uvicorn
+    httpx
+
+[importlinter:contract:app-no-infrastructure]
+name = Application layer never imports infrastructure, transport or workers (rule 2)
+type = forbidden
+source_modules =
+    spa.app
+forbidden_modules =
+    spa.adapters
+    spa.db
+    spa.api
+    spa.worker
+    spa.mcp
+    spa.main
+    fastapi
+    starlette
+    sqlalchemy
+    asyncpg
+
+[importlinter:contract:sdk-only-in-adapters]
+name = Only adapters import external I/O clients (rule 3)
+type = forbidden
+source_modules =
+    spa.domain
+    spa.app
+    spa.api
+    spa.worker
+    spa.agent
+    spa.mcp
+    spa.ml
+    spa.eval
+forbidden_modules =
+    httpx
+    asyncpg
+
+[importlinter:contract:entrypoints-use-app]
+name = Entry points call application use cases only (rule 5)
+type = forbidden
+source_modules =
+    spa.api
+    spa.worker
+    spa.mcp
+forbidden_modules =
+    spa.db
+    spa.adapters
+    spa.main
+    sqlalchemy
+    asyncpg

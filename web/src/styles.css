@@ -1,0 +1,107 @@
+/* Brackenford palette: deep navy, muted teal, restrained gold. Contrast checked by axe in CI. */
+:root {
+  --navy: #1b2a41;
+  --teal: #1f6f6b;
+  --gold: #8a6a1f;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --text: #1b2a41;
+  --muted: #47566b;
+  --ok: #1f6f6b;
+  --bad: #9b2c2c;
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1724;
+    --surface: #18243a;
+    --text: #e8edf4;
+    --muted: #b6c2d3;
+    --gold: #d9b45a;
+    --ok: #5cc5bd;
+    --bad: #f08c8c;
+  }
+}
+
+body {
+  margin: 0;
+}
+
+.shell {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.brand-company {
+  margin: 0;
+  color: var(--gold);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.85rem;
+}
+
+h1 {
+  margin: 0.25rem 0;
+  font-size: 2rem;
+}
+
+.tagline {
+  margin: 0 0 2rem;
+  color: var(--muted);
+}
+
+.status-card {
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--muted) 30%, transparent);
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+}
+
+.status-card h2 {
+  margin-top: 0;
+  font-size: 1.1rem;
+}
+
+.status {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.status-ready {
+  color: var(--ok);
+}
+
+.status-unavailable {
+  color: var(--bad);
+}
+
+.status-checking {
+  color: var(--muted);
+}
+
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--teal);
+  background: var(--teal);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.disclaimer {
+  margin-top: 2rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}

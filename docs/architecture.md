@@ -1,0 +1,79 @@
+# Architecture overview
+
+This is the public summary of the approved architecture. Sections are labelled
+**implemented** or **planned**; the [README status table](../README.md#status) is the
+current source of truth for what exists.
+
+## Purpose and scope
+
+Supplier Payment Assurance checks UK public-sector supplier payments at two points:
+
+- **Recovery (after payment, planned):** ingest published council spending files, resolve
+  suppliers, and flag likely duplicates, unmatched credits and anomalies as review cases
+  with a code-computed *potential* exposure.
+- **Prevention (before payment, planned):** register a simulated invoice, check it against
+  history, open invoices and screening, and hold it fail-closed until a different,
+  authorized person releases or rejects it.
+
+Out of scope: moving money, making legal or sanctions determinations, multi-agent
+systems, agent memory across runs, and any claim of production certification.
+
+## Components
+
+| Component | Responsibility | Status |
+| --- | --- | --- |
+| `spa.api` | FastAPI routes, request schemas, error mapping | Implemented: `/health`, `/ready` |
+| `spa.app` | Use cases, authorization, ports | Implemented: readiness use case and port |
+| `spa.db` | Engines, sessions, migrations, query modules | Implemented: readiness probe |
+| `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
+| `spa.domain` | Pure rules: money, dates, state machines | Planned |
+| `spa.adapters` | The only modules that import cloud SDKs | Planned |
+| `spa.worker`, `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Workers, investigation agent, MCP server, anomaly model, evaluation | Planned |
+| `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
+
+Package boundaries are enforced in CI by import-linter contracts and an AST check.
+
+## Request paths (planned)
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant API as API (use case)
+  participant DB as PostgreSQL
+  participant Q as Queue
+  participant W as Worker
+  C->>API: POST /api/invoices
+  API->>DB: one transaction: lock evidence, insert invoice,<br/>run local checks, write outbox row
+  API-->>C: HELD / READY_FOR_REVIEW / CHECKS_PENDING
+  API->>Q: publish after commit
+  Q->>W: deliver (at least once)
+  W->>DB: fenced lease, effect + dedup marker, commit
+```
+
+- **No external call inside a request transaction.** Companies House, the sanctions list
+  and AI services are reached only by workers.
+- **The outbox row is the work's single authority.** Its lease, generation and terminal
+  state are updated in one row, so a stale worker can't commit after a takeover.
+
+## Tenancy and security (planned)
+
+- A tenant comes only from the signed-in user's server-side membership, never from a
+  header or a request body. PostgreSQL forced row-level security enforces the same
+  boundary again, with restrictive policies for compliance-only and auditor scopes.
+- Releasing an invoice requires every mandatory check to be current, passing and fresh
+  at the moment of the final update; anything stale returns the invoice to
+  checks-pending, and anything adverse holds it.
+- The agent is read-only and bounded (calls, tokens, time). Every metered AI call is
+  reserved against a spend ledger first. Every cited figure is recomputed from evidence.
+
+## Operations
+
+| Item | Status |
+| --- | --- |
+| Local stack: PostgreSQL 16 + pgvector, Azurite, API (`docker compose`) | Implemented |
+| CI gates: lint, strict typing, import contracts, integration tests, secret scan with self-test, dependency and image vulnerability gates, browser smoke | Implemented |
+| Azure Container Apps (Consumption) deployment windows, managed identity, cost monitoring | Planned |
+
+## Decisions
+
+See the [ADR index](adr/README.md).

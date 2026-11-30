@@ -1,0 +1,168 @@
+name: ci
+
+# Routine, free CI only: no cloud credentials, no deployment, no metered calls.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per PR; a newer push supersedes that PR's older run. Pushes to main are never
+  # cancelled, so every merged commit gets a complete result.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GITLEAKS_URL: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  TRIVY_URL: https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+  UV_VERSION: 0.13.10
+  # Every uv command runs against the committed lockfile and fails if it is stale.
+  UV_LOCKED: "1"
+
+jobs:
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history: every commit is scanned
+          persist-credentials: false
+      - name: Install gitleaks (checksum-verified)
+        run: bash scripts/ci/install_tool.sh gitleaks "$GITLEAKS_URL" "$GITLEAKS_SHA256"
+      - name: Scanner self-test
+        run: bash scripts/ci/gitleaks_selftest.sh
+      - name: Scan full history
+        run: bash scripts/ci/gitleaks_scan.sh
+
+  python:
+    name: python checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install (locked)
+        run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+      - name: Mypy (strict)
+        run: uv run mypy src tests scripts
+      - name: Import contracts
+        run: uv run lint-imports
+      - name: Start PostgreSQL 16 (random per-run password)
+        run: |
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --detach --name ci-postgres --publish 127.0.0.1:5432:5432             --env POSTGRES_USER=spa --env POSTGRES_PASSWORD="$password" --env POSTGRES_DB=spa             pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+          for _ in $(seq 1 30); do
+            docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1 && break
+            sleep 2
+          done
+          docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1
+          echo "SPA_TEST_DATABASE_URL=postgresql+asyncpg://spa:$password@127.0.0.1:5432/spa" >> "$GITHUB_ENV"
+      - name: Tests (unit, architecture, integration on PostgreSQL 16)
+        env:
+          SPA_REQUIRE_INTEGRATION: "1"
+        run: uv run pytest -v
+
+  python-audit:
+    name: python dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Audit every locked dependency (runtime and dev)
+        # OSV advisories. --strict: any dependency that can't be audited fails the job.
+        # --disable-pip with hashed requirements audits exactly the lock, no resolution.
+        run: |
+          uv export --locked --all-groups --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/requirements.txt"
+          uv run pip-audit --version
+          uv run pip-audit --strict --disable-pip --vulnerability-service osv \
+            -r "$RUNNER_TEMP/requirements.txt"
+
+  web:
+    name: web checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - name: npm audit (fails on high or critical, all dependencies)
+        run: npm audit --audit-level=high
+
+  image:
+    name: image scan and smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build --tag spa-api:local .
+      - name: Install Trivy (checksum-verified)
+        run: bash scripts/ci/install_tool.sh trivy "$TRIVY_URL" "$TRIVY_SHA256"
+      - name: Trivy gate (fixable HIGH/CRITICAL fail)
+        # Exit 3 for findings; any other non-zero (DB download or scan error) also fails.
+        run: trivy image --exit-code 3 --severity HIGH,CRITICAL --ignore-unfixed --no-progress spa-api:local
+      - name: Trivy report (all HIGH/CRITICAL, including unfixed; informational)
+        run: |
+          trivy version
+          trivy image --exit-code 0 --severity HIGH,CRITICAL --no-progress spa-api:local
+      - name: Smoke test (compose, outage, recovery, Playwright + axe)
+        run: |
+          # A random, per-run password for the throwaway compose database.
+          SPA_LOCAL_DB_PASSWORD="$(openssl rand -hex 24)"
+          export SPA_LOCAL_DB_PASSWORD
+          bash scripts/ci/smoke.sh
+      - name: Stop stack
+        if: always()
+        env:
+          SPA_LOCAL_DB_PASSWORD: unused-for-teardown
+        run: docker compose down --volumes
+
+  ci-gate:
+    # The single required status check. Fails unless every job above succeeded:
+    # skipped, cancelled or failed all fail the gate.
+    name: ci-gate
+    if: always()
+    needs: [secrets, python, python-audit, web, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          echo "$RESULTS" | jq -e 'length == 5 and all(. == "success")' > /dev/null

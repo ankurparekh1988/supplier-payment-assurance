@@ -1,0 +1,22 @@
+# Default-deny: only what the Dockerfile copies explicitly is sent to the build.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!README.md
+!src/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/vite.config.ts
+!web/tsconfig.json
+!web/tsconfig.app.json
+!web/tsconfig.node.json
+!web/src/
+
+# Never, even inside allowed folders.
+**/__pycache__
+**/*.pyc
+**/node_modules
+**/.env
+**/.env.*

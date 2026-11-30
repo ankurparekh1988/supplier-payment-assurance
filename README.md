@@ -1,0 +1,127 @@
+# Supplier Payment Assurance
+
+**Detect risk. Verify evidence. Protect payments.**
+
+[![ci](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-1b2a41)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-1f6f6b)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-1b2a41)
+[![License: MIT](https://img.shields.io/badge/license-MIT-8a6a1f)](LICENSE)
+
+An assurance service for UK public-sector supplier payments, built in small reviewed
+increments. **Planned:** find likely duplicate and anomalous payments in published
+council spending data, screen suppliers and their owners against the UK Sanctions List,
+and hold new invoices fail-closed until every mandatory check is current. A bounded,
+read-only agent will draft evidence-cited case files; a person makes every decision.
+The [status table](#status) shows what exists today.
+
+> **Brackenford Assurance** is a fictional demonstration company. Leeds, Kent and Camden
+> are planned data sources, not customers or endorsers.
+
+## Status
+
+The project is built in small, independently reviewed increments. This table shows what
+exists **today**; everything else on this page is labelled as planned.
+
+| Capability | Status |
+| --- | --- |
+| Service shell: FastAPI `/health` and bounded `/ready`, React status page, one container image | **Implemented, tested** |
+| CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
+| Tenant isolation (PostgreSQL row-level security), Entra ID sign-in, outbox and queue | Planned (next increments) |
+| Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
+| Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
+| Azure deployment | Planned; nothing is deployed yet |
+
+## Architecture (planned)
+
+```mermaid
+flowchart LR
+  UI[React UI] --> API[FastAPI API]
+  MCP[Read-only MCP clients] --> API
+  API --> UC[Use cases and authorization]
+  UC --> PG[(PostgreSQL 16 + pgvector<br/>row-level security)]
+  UC -- outbox --> Q[[Storage Queue]]
+  Q --> W[Background workers]
+  W --> AI[Azure OpenAI and AI services<br/>via a spend ledger]
+  W --> CH[Companies House]
+  W --> UKSL[UK Sanctions List]
+```
+
+Every request resolves a tenant from the signed-in user's server-side membership; the
+database enforces the same boundary again with forced row-level security. Model output
+never decides anything: the agent can only read through fixed query templates, and every
+number it cites is recomputed from registered evidence. Details:
+[docs/architecture.md](docs/architecture.md) and the [ADRs](docs/adr/).
+
+## Security model (planned)
+
+```mermaid
+flowchart TB
+  subgraph Untrusted
+    B[Browser and MCP clients]
+    D[Council files, PDFs,<br/>third-party text]
+    M[Model output]
+  end
+  subgraph Trusted enforcement
+    T[Entra token validation<br/>+ server-side membership]
+    A[Use-case authorization<br/>+ separation of duties]
+    R[(PostgreSQL forced RLS)]
+    V[Citation validator]
+    L[Spend ledger]
+  end
+  B --> T --> A --> R
+  D -->|screened, delimited| M
+  M -->|tool calls via fixed templates| A
+  M -->|draft| V
+  A -->|every metered call| L
+```
+
+## Engineering notes
+
+- **Bounded readiness.** `/ready` runs one real `SELECT 1` inside a 2-second budget that
+  covers connection setup too, so a hung database yields a fast 503 instead of a hung
+  probe. Tests drive real PostgreSQL through outage, black-hole and recovery.
+- **Architecture rules are tested.** Import contracts and an AST check keep I/O out of the
+  domain layer and cloud SDKs inside adapters; each rule has a test that proves it fails.
+- **The secret scanner is tested too.** CI plants a random credential in a throwaway git
+  history at run time and checks the scan rejects it, including after it's deleted.
+
+## Running it locally
+
+Prerequisites: Docker, [uv](https://docs.astral.sh/uv/), and Node 22.12 or later for UI
+development (see `web/.nvmrc`).
+
+```bash
+cp .env.example .env              # then choose a value for SPA_LOCAL_DB_PASSWORD
+docker compose up --build         # PostgreSQL, Azurite and the API on 127.0.0.1:8000
+uv sync --locked                  # Python environment from the lockfile
+uv run --locked pytest            # unit and architecture tests
+```
+
+Integration tests run when `SPA_TEST_DATABASE_URL` points at a PostgreSQL database.
+Optional local hooks: `uv run --locked pre-commit install`.
+
+Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
+
+## Limitations
+
+- Nothing is deployed, and no production readiness is claimed.
+- Council data will cover only what each publisher states it publishes
+  ([details and sources](docs/data-sources.md)):
+
+  | Council | Publisher's statement |
+  | --- | --- |
+  | Leeds | All transactions; some details redacted for commercial or data-protection reasons |
+  | Camden | Transactions over £500 |
+  | Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
+
+## Documentation
+
+- [Architecture overview](docs/architecture.md)
+- [Architecture decision records](docs/adr/)
+- [Data sources and licences](docs/data-sources.md)
+
+## License
+
+[MIT](LICENSE) for this repository's code and documentation. Third-party data keeps its
+own licence; see [docs/data-sources.md](docs/data-sources.md).
