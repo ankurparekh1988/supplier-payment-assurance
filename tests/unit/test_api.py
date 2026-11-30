@@ -1,0 +1,112 @@
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from spa.api.app import create_app
+from spa.app.readiness import ReadinessProbe
+
+
+class FakeProbe:
+    """Probe whose behaviour each test controls."""
+
+    def __init__(self, behaviour: str) -> None:
+        self.behaviour = behaviour
+
+    async def check(self) -> None:
+        if self.behaviour == "fail":
+            raise ConnectionRefusedError("postgresql://user:secret@db:5432/spa refused")
+        if self.behaviour == "hang":
+            await asyncio.Event().wait()
+
+
+def _provider(probe: FakeProbe, closed: list[bool]) -> AbstractAsyncContextManager[ReadinessProbe]:
+    @asynccontextmanager
+    async def provide() -> AsyncIterator[ReadinessProbe]:
+        try:
+            yield probe
+        finally:
+            closed.append(True)
+
+    return provide()
+
+
+@asynccontextmanager
+async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+
+
+def _app(behaviour: str, closed: list[bool] | None = None, **kwargs: object) -> FastAPI:
+    probe = FakeProbe(behaviour)
+    sink = closed if closed is not None else []
+    return create_app(lambda: _provider(probe, sink), readiness_timeout_seconds=0.5, **kwargs)  # type: ignore[arg-type]
+
+
+async def test_health_is_ok_even_when_dependency_fails() -> None:
+    async with _client(_app("fail")) as client:
+        response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+async def test_ready_when_probe_succeeds() -> None:
+    async with _client(_app("ok")) as client:
+        response = await client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready"}
+
+
+async def test_unavailable_body_is_generic() -> None:
+    async with _client(_app("fail")) as client:
+        response = await client.get("/ready")
+    assert response.status_code == 503
+    # The probe's error text (with a fake credential) must never reach the client.
+    assert response.json() == {"status": "unavailable"}
+    assert "secret" not in response.text
+
+
+async def test_hanging_probe_is_bounded_by_the_budget() -> None:
+    async with _client(_app("hang")) as client:
+        started = time.monotonic()
+        response = await client.get("/ready")
+        elapsed = time.monotonic() - started
+    assert response.status_code == 503
+    assert elapsed < 1.5  # budget 0.5 s plus scheduling slack
+
+
+async def test_probe_resources_are_released_at_shutdown() -> None:
+    closed: list[bool] = []
+    async with _client(_app("ok", closed)) as client:
+        await client.get("/ready")
+        assert closed == []
+    assert closed == [True]
+
+
+async def test_static_ui_has_no_fallback_over_api_errors(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<!doctype html><title>ui</title>", encoding="utf-8")
+    async with _client(_app("fail", web_dist_dir=tmp_path)) as client:
+        index = await client.get("/")
+        missing = await client.get("/api/does-not-exist")
+        ready = await client.get("/ready")
+    assert index.status_code == 200
+    assert "<title>ui</title>" in index.text
+    assert missing.status_code == 404
+    assert "<title>" not in missing.text
+    assert ready.status_code == 503
+    assert ready.json() == {"status": "unavailable"}
+
+
+@pytest.mark.parametrize("dist", [None, "missing-dir"])
+async def test_ui_is_not_mounted_without_a_build(tmp_path: Path, dist: str | None) -> None:
+    web = tmp_path / dist if dist else None
+    async with _client(_app("ok", web_dist_dir=web)) as client:
+        response = await client.get("/")
+    assert response.status_code == 404

@@ -1,0 +1,3 @@
+# Ownership marker only. Merges are gated by the repository ruleset (pull request plus the
+# required `ci-gate` check) and the owner's decision after independent review.
+* @ankurparekh1988

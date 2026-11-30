@@ -1,0 +1,46 @@
+# Local development stack. Ports bind to 127.0.0.1 only. There is no default password:
+# set SPA_LOCAL_DB_PASSWORD in a local .env (see .env.example), never in this file.
+name: spa
+
+services:
+  db:
+    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    environment:
+      POSTGRES_USER: spa
+      POSTGRES_PASSWORD: ${SPA_LOCAL_DB_PASSWORD:?}
+      POSTGRES_DB: spa
+    ports:
+      - "127.0.0.1:${SPA_LOCAL_DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spa -d spa"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
+    command: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--tableHost", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:10000:10000"
+      - "127.0.0.1:10001:10001"
+      - "127.0.0.1:10002:10002"
+
+  api:
+    build: .
+    image: spa-api:local
+    environment:
+      # The password is passed separately, never embedded in the URL.
+      SPA_DATABASE_URL: postgresql+asyncpg://spa@db:5432/spa
+      SPA_DATABASE_PASSWORD: ${SPA_LOCAL_DB_PASSWORD:?}
+    ports:
+      - "127.0.0.1:8000:8000"
+    # service_started, not service_healthy: the API must start while the database is
+    # down and recover when it returns; /ready reports the difference.
+    depends_on:
+      db:
+        condition: service_started
+
+volumes:
+  pgdata:
