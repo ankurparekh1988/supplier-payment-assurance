@@ -134,6 +134,7 @@ Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
 - [Domain contracts](docs/domain-contracts.md)
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
+- [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
 
 ## License
 
