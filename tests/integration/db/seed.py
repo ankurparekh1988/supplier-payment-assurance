@@ -49,10 +49,10 @@ INSERT INTO spa.membership
     (gen_random_uuid(), '{TENANT_A}', '{AUDITOR}', '{DIRECTORY_1}', 'AUDITOR',
      'auditor', '{ENGAGEMENT_A}', NULL);
 INSERT INTO spa.outbox (id, tenant_id, event_type, dedup_key, subject_id, actor_kind,
-                        actor_oid, actor_service) VALUES
+                        actor_oid, actor_directory_tid, actor_service) VALUES
     ('{OUTBOX_A}', '{TENANT_A}', 'screen_supplier', 'a-1', '{ENGAGEMENT_A}', 'HUMAN',
-     '{SUBJECT}', NULL),
-    ('{OUTBOX_B}', '{TENANT_B}', 'refresh_list', 'b-1', NULL, 'SERVICE', NULL, 'daily');
+     '{SUBJECT}', '{DIRECTORY_1}', NULL),
+    ('{OUTBOX_B}', '{TENANT_B}', 'refresh_list', 'b-1', NULL, 'SERVICE', NULL, NULL, 'daily');
 INSERT INTO spa.processed_event (tenant_id, dedup_key, outbox_id) VALUES
     ('{TENANT_A}', 'a-1', '{OUTBOX_A}');
 INSERT INTO spa.poison_obligation (outbox_id, replay_count, tenant_id) VALUES

@@ -1,10 +1,16 @@
 """Catalog conformance: the schema matches the registry, and each guard really fires."""
 
 from collections.abc import AsyncIterator
+from typing import Literal
 
 import pytest
 
-from spa.db.rls import classification_column, forced_rls, tenant_policy
+from spa.db.rls import (
+    classification_column,
+    classification_policy,
+    forced_rls,
+    tenant_policy,
+)
 from spa.db.roles import MEMBERSHIPS, ROLES
 from tests.integration.db import catalog
 from tests.integration.db.registry import (
@@ -55,6 +61,45 @@ async def test_roles_are_unprivileged_with_exact_memberships(cluster: Cluster) -
     # No predefined roles (pg_read_all_data and so on), and every membership is
     # SET-only: not inherited, not grantable.
     assert set(memberships) == {(m.role, m.member, False, False, True) for m in MEMBERSHIPS}
+
+
+async def test_role_check_reports_nothing_today(cluster: Cluster) -> None:
+    async with connect(cluster, "spa_migrator") as connection:
+        assert await catalog.role_problems(connection) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "revert", "expected"),
+    [
+        (
+            "GRANT spa_dispatcher TO spa_app",
+            "REVOKE spa_dispatcher FROM spa_app",
+            "membership spa_app in spa_dispatcher: unexpected or unsafe",
+        ),
+        (
+            "GRANT spa_agent_ro TO spa_worker WITH INHERIT TRUE",
+            "GRANT spa_agent_ro TO spa_worker WITH INHERIT FALSE",
+            "membership spa_worker in spa_agent_ro: unexpected or unsafe",
+        ),
+        (
+            "ALTER ROLE spa_view_owner CREATEDB",
+            "ALTER ROLE spa_view_owner NOCREATEDB",
+            "role spa_view_owner: unsafe attributes",
+        ),
+    ],
+)
+async def test_role_check_fires_on_drift(
+    cluster: Cluster, change: str, revert: str, expected: str
+) -> None:
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql(change)
+        await admin.commit()
+        try:
+            async with connect(cluster, "spa_migrator") as connection:
+                assert expected in await catalog.role_problems(connection)
+        finally:
+            await admin.exec_driver_sql(revert)
+            await admin.commit()
 
 
 async def test_database_schema_and_default_privileges(cluster: Cluster) -> None:
@@ -119,6 +164,40 @@ _GOOD_TENANT = Table(
 )
 
 
+_SCREENING_POLICY = (
+    "screening_restricted",
+    "RESTRICTIVE",
+    ("public",),
+    "ALL",
+    "((restricted_class = 'STANDARD'::text) OR ((restricted_class = 'SCREENING'::text) AND "
+    "(current_setting('app.perm_screening'::text, true) = 'on'::text)))",
+    "((restricted_class = 'STANDARD'::text) OR ((restricted_class = 'SCREENING'::text) AND "
+    "(current_setting('app.perm_screening'::text, true) = 'on'::text)))",
+)
+
+
+def _classified(table: str, columns: str) -> list[str]:
+    return [
+        f"CREATE TABLE {table} (id uuid PRIMARY KEY, {columns}, {classification_column()}, "
+        "UNIQUE (tenant_id, id))",
+        *forced_rls(table),
+        tenant_policy(table, ["spa_app"]),
+        classification_policy(table),
+    ]
+
+
+def _classified_spec(
+    classification: Literal["root", "dependent"], parent: str | None = None
+) -> Table:
+    return Table(
+        "tenant",
+        policies=_GOOD_TENANT.policies | {_SCREENING_POLICY},
+        foreign_keys=_GOOD_TENANT.foreign_keys,
+        classification=classification,
+        class_parent=parent,
+    )
+
+
 @pytest.fixture
 async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
     async with connect(cluster, "admin") as admin:
@@ -148,6 +227,19 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         *forced_rls(f"{BAD}.weak_class"),
         tenant_policy(f"{BAD}.weak_class", ["spa_app"]),
         f"CREATE TABLE {BAD}.stray (id uuid PRIMARY KEY)",
+        f"GRANT SELECT ON {BAD}.public_grant TO spa_worker WITH GRANT OPTION",
+        f"CREATE TABLE {BAD}.owned_elsewhere (id uuid PRIMARY KEY, {tenant_ref})",
+        *forced_rls(f"{BAD}.owned_elsewhere"),
+        tenant_policy(f"{BAD}.owned_elsewhere", ["spa_app"]),
+        # Classification: an approved root, a root nobody approved, and a dependent whose
+        # key to its parent leaves the class out.
+        *_classified(f"{BAD}.approved_root", tenant_ref),
+        *_classified(f"{BAD}.self_classed", tenant_ref),
+        *_classified(
+            f"{BAD}.loose_child",
+            f"{tenant_ref}, root_id uuid NOT NULL, FOREIGN KEY (tenant_id, root_id) "
+            f"REFERENCES {BAD}.approved_root (tenant_id, id)",
+        ),
         f"CREATE FUNCTION {BAD}.leaky() RETURNS integer LANGUAGE sql SECURITY DEFINER "
         "AS 'SELECT 1'",
         f"GRANT EXECUTE ON FUNCTION {BAD}.leaky() TO PUBLIC",
@@ -155,6 +247,9 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
     async with connect(cluster, "spa_migrator") as migrator, migrator.begin():
         for statement in statements:
             await migrator.exec_driver_sql(statement)
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql(f"ALTER TABLE {BAD}.owned_elsewhere OWNER TO spa_app")
+        await admin.commit()
     async with connect(cluster, "spa_migrator") as migrator:
         problems = await catalog.check(
             migrator,
@@ -173,14 +268,19 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
                     "tenant",
                     policies=_GOOD_TENANT.policies,
                     foreign_keys=_GOOD_TENANT.foreign_keys,
-                    classified=True,
+                    classification="dependent",
                 ),
+                f"{BAD}.owned_elsewhere": _GOOD_TENANT,
+                f"{BAD}.approved_root": _classified_spec("root"),
+                f"{BAD}.self_classed": _classified_spec("root"),
+                f"{BAD}.loose_child": _classified_spec("dependent", f"{BAD}.approved_root"),
                 f"{BAD}.missing": _GOOD_TENANT,
             },
             function_registry={
                 f"{BAD}.leaky()": Function(owner="spa_auth_owner", security_definer=True),
                 f"{BAD}.absent()": Function(owner="spa_migrator", security_definer=False),
             },
+            roots=frozenset({f"{BAD}.approved_root"}),
         )
     try:
         yield problems
@@ -202,6 +302,11 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"{BAD}.child: foreign key ('parent_id',) to {BAD}.public_grant omits tenant_id",
         f"{BAD}.weak_class: restricted_class must be text NOT NULL with no default",
         f"{BAD}.weak_class: classified table needs the restrictive screening policy",
+        f"{BAD}.weak_class: dependent needs a classified parent in the registry",
+        f"{BAD}.self_classed: not an approved classification root",
+        f"{BAD}.loose_child: no key carrying tenant_id and restricted_class to {BAD}.approved_root",
+        f"{BAD}.owned_elsewhere: owned by spa_app, not spa_migrator",
+        f"{BAD}.public_grant: privilege granted WITH GRANT OPTION",
         f"{BAD}.stray: unregistered relation",
         f"{BAD}.missing: registered but missing",
         f"{BAD}.leaky(): PUBLIC may execute it",

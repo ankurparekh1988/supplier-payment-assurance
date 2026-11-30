@@ -79,6 +79,8 @@ jobs:
         # and migrates as spa_migrator. A skipped test fails the run.
         env:
           SPA_REQUIRE_INTEGRATION: "1"
+          # The per-run container above holds nothing else.
+          SPA_TEST_CLUSTER_DISPOSABLE: "1"
         run: uv run pytest -v
 
   python-audit:

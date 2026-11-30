@@ -21,6 +21,8 @@ from spa.db.rls import (
     forced_rls,
     tenant_policy,
 )
+from tests.integration.db import catalog
+from tests.integration.db.registry import Table
 from tests.integration.db.seed import TENANT_A, TENANT_B
 from tests.integration.db.support import (
     Cluster,
@@ -207,3 +209,55 @@ async def test_missing_unknown_or_incomplete_modes_see_nothing(
     cluster: Cluster, fx: None, settings: dict[str, str]
 ) -> None:
     assert await _payments(cluster, {"app.tenant_id": str(TENANT_A), **settings}) == []
+
+
+_ROOTS = frozenset({f"{FX}.fx_case", f"{FX}.fx_screening"})
+
+
+async def test_fixture_provenance_passes_the_classification_check(
+    cluster: Cluster, fx: None
+) -> None:
+    tables = {
+        f"{FX}.fx_case": Table("tenant", classification="root"),
+        f"{FX}.fx_screening": Table("tenant", classification="root"),
+        f"{FX}.fx_flag": Table("tenant", classification="dependent", class_parent=f"{FX}.fx_case"),
+    }
+    async with connect(cluster, "spa_migrator") as connection:
+        assert await catalog.classification_report(connection, [FX], tables, _ROOTS) == []
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        # Declared under a parent it has no class-carrying key to.
+        (
+            Table("tenant", classification="dependent", class_parent=f"{FX}.fx_screening"),
+            f"{FX}.fx_flag: no key carrying tenant_id and restricted_class to {FX}.fx_screening",
+        ),
+        # Declared a dependent without naming its parent.
+        (
+            Table("tenant", classification="dependent"),
+            f"{FX}.fx_flag: dependent needs a classified parent in the registry",
+        ),
+        # Promoted to a root without approval.
+        (
+            Table("tenant", classification="root"),
+            f"{FX}.fx_flag: not an approved classification root",
+        ),
+        # Left out of the registry's classification entirely.
+        (
+            Table("tenant"),
+            f"{FX}.fx_flag: restricted_class on a table not registered as classified",
+        ),
+    ],
+)
+async def test_a_registry_entry_cannot_drop_the_trusted_parent(
+    cluster: Cluster, fx: None, flag: Table, expected: str
+) -> None:
+    tables = {
+        f"{FX}.fx_case": Table("tenant", classification="root"),
+        f"{FX}.fx_screening": Table("tenant", classification="root"),
+        f"{FX}.fx_flag": flag,
+    }
+    async with connect(cluster, "spa_migrator") as connection:
+        assert expected in await catalog.classification_report(connection, [FX], tables, _ROOTS)

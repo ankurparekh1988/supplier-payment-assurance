@@ -110,7 +110,9 @@ uv run --locked pytest            # unit and architecture tests
 The stack provisions the database roles and runs migrations as one-shot services before
 the API starts, on new and existing volumes alike; the API connects as the unprivileged
 `spa_app`. Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of
-a **disposable** PostgreSQL 16 cluster: the suite creates its own databases and roles.
+a **disposable**, local PostgreSQL 16 cluster and `SPA_TEST_CLUSTER_DISPOSABLE=1` confirms
+it: the suite creates its own databases and resets role passwords, and refuses a cluster
+that holds anything else.
 Optional local hooks: `uv run --locked pre-commit install`.
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.

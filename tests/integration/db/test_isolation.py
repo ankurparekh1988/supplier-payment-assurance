@@ -161,6 +161,7 @@ async def test_dispatcher_reads_metadata_across_tenants(cluster: Cluster) -> Non
     [
         "SELECT * FROM spa.outbox",
         "SELECT actor_oid FROM spa.outbox",
+        "SELECT actor_directory_tid FROM spa.outbox",
         "SELECT subject_id FROM spa.outbox",
         "SELECT actor_service FROM spa.outbox",
         "SELECT replayed_by FROM spa.outbox",

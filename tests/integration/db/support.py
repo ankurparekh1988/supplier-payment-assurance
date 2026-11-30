@@ -27,6 +27,41 @@ from spa.db.provision import provision
 
 ADMIN_URL = os.environ.get("SPA_TEST_DATABASE_URL", "")
 LOGINS = ("spa_migrator", "spa_app", "spa_worker", "spa_scanner", "spa_dispatcher")
+TEST_DATABASES = frozenset({"spa_rls_it", "spa_migrate_it", "spa_provision_it"})
+_SYSTEM_DATABASES = frozenset({"postgres", "template0", "template1"})
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def disposable_problem(url: str, opted_in: str | None, databases: set[str]) -> str | None:
+    """Why this cluster must not be used for destructive tests, or None if it may.
+
+    The suite drops and recreates databases and resets cluster-wide role passwords, so it
+    runs only on an explicitly disposable, local cluster that holds nothing else.
+    """
+    if opted_in != "1":
+        return "set SPA_TEST_CLUSTER_DISPOSABLE=1 to confirm the cluster is disposable"
+    parsed = make_url(url)
+    if parsed.host not in _LOOPBACK:
+        return f"refusing a non-loopback host ({parsed.host})"
+    expected = _SYSTEM_DATABASES | TEST_DATABASES | {parsed.database or ""}
+    if others := sorted(databases - expected):
+        return f"cluster holds other databases {others}; use a disposable cluster"
+    return None
+
+
+async def require_disposable_cluster() -> None:
+    """Fail before any destructive setup unless the cluster is clearly disposable."""
+    engine = create_async_engine(make_url(ADMIN_URL), poolclass=NullPool)
+    try:
+        async with engine.connect() as connection:
+            names = {
+                n for (n,) in await connection.execute(text("SELECT datname FROM pg_database"))
+            }
+    finally:
+        await engine.dispose()
+    problem = disposable_problem(ADMIN_URL, os.environ.get("SPA_TEST_CLUSTER_DISPOSABLE"), names)
+    if problem:
+        pytest.fail(f"database integration tests refused: {problem}", pytrace=False)
 
 
 def require_database() -> None:

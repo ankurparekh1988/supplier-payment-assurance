@@ -145,3 +145,50 @@ async def test_preflight_refuses_a_drifted_role(cluster: Cluster, fresh: str) ->
 def test_migrate_output_never_contains_the_password(cluster: Cluster, fresh: str) -> None:
     result = migrate(cluster, "upgrade", "head", database=DATABASE, role="spa_app")
     assert cluster.passwords["spa_app"] not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("change", "revert", "message"),
+    [
+        (
+            "GRANT spa_dispatcher TO spa_app",
+            "REVOKE spa_dispatcher FROM spa_app",
+            "unexpected or unsafe membership: spa_app in spa_dispatcher",
+        ),
+        (
+            "GRANT spa_agent_ro TO spa_worker WITH INHERIT TRUE",
+            "GRANT spa_agent_ro TO spa_worker WITH INHERIT FALSE",
+            "unexpected or unsafe membership: spa_worker in spa_agent_ro",
+        ),
+        (
+            "CREATE TABLE spa.intruder (x int)",
+            "DROP TABLE spa.intruder",
+            "spa.intruder has an unexpected owner",
+        ),
+        (
+            "GRANT USAGE ON SCHEMA spa TO spa_dispatcher WITH GRANT OPTION",
+            "REVOKE GRANT OPTION FOR USAGE ON SCHEMA spa FROM spa_dispatcher",
+            "spa has a privilege granted WITH GRANT OPTION",
+        ),
+        (
+            "GRANT SELECT (dedup_key) ON spa.processed_event TO spa_dispatcher WITH GRANT OPTION",
+            "REVOKE GRANT OPTION FOR SELECT (dedup_key) ON spa.processed_event FROM spa_dispatcher",
+            "spa.processed_event.dedup_key has a privilege granted WITH GRANT OPTION",
+        ),
+    ],
+)
+async def test_preflight_refuses_memberships_owners_and_grant_options(
+    cluster: Cluster, fresh: str, change: str, revert: str, message: str
+) -> None:
+    _ok(cluster, "upgrade", "head")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql(change)
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql(revert)
+            await admin.commit()
+    assert result.returncode == 1
+    assert message in result.stderr
+    _ok(cluster, "upgrade", "head")

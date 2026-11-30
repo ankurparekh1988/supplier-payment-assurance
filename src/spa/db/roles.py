@@ -52,6 +52,8 @@ ROLES = (
     Role("spa_agent_ro", login=False),  # agent tool reads, entered by the worker
 )
 ROLE_NAMES = frozenset(role.name for role in ROLES)
+FUNCTION_OWNERS = ("spa_auth_owner", "spa_view_owner")
+"""NOLOGIN roles that may own functions handed over by the migrator."""
 
 MEMBERSHIPS = (
     # The migrator transfers objects to the NOLOGIN owners, which needs SET ROLE.

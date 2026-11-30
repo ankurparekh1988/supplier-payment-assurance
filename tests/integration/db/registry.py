@@ -33,7 +33,9 @@ class Table:
     """Expected shape of one relation.
 
     ``kind``: ``tenant`` (tenant_id, forced RLS), ``shared`` (configuration read through
-    column grants) or ``system`` (no runtime access at all).
+    column grants) or ``system`` (no runtime access at all). A classified table is either
+    an approved ``root``, which sets its own class, or a ``dependent`` that must inherit
+    its class from ``class_parent`` through a composite key.
     """
 
     kind: Literal["tenant", "shared", "system"]
@@ -41,7 +43,9 @@ class Table:
     grants: frozenset[tuple[str, str]] = frozenset()
     column_grants: frozenset[tuple[str, str, str]] = frozenset()
     foreign_keys: frozenset[ForeignKey] = frozenset()
-    classified: bool = False
+    classification: Literal["root", "dependent"] | None = None
+    class_parent: str | None = None
+    owner: str = "spa_migrator"
 
 
 @dataclass(frozen=True)
@@ -63,7 +67,8 @@ _DISPATCHER_OUTBOX = (
     "failure_count, publish_count, last_published_at, replay_count, created_at"
 )
 _ENVELOPE_INSERT = (
-    "id, tenant_id, event_type, dedup_key, subject_id, actor_kind, actor_oid, actor_service"
+    "id, tenant_id, event_type, dedup_key, subject_id, actor_kind, actor_oid, "
+    "actor_directory_tid, actor_service"
 )
 _AUDIT_INSERT = (
     "tenant_id, actor_kind, actor_pseudonym, action, object_type, object_id, outcome, reason, "
@@ -194,6 +199,10 @@ FUNCTIONS: dict[str, Function] = {
     # Trigger function: runs only from its triggers; nobody needs EXECUTE.
     "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
 }
+
+CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})
+"""The only tables allowed to set their own class (a screening result may precede any
+case). Every other classified table is a dependent of one of these, directly or not."""
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.

@@ -93,7 +93,8 @@ TABLES = [
     """CREATE UNIQUE INDEX membership_one_active_role
         ON spa.membership (tenant_id, subject_oid, role) WHERE revoked_at IS NULL""",
     # Envelope metadata only (architecture 8.2-8.6). The business payload stays in
-    # tenant tables; subject_id and the actor are the task's trusted references.
+    # tenant tables; subject_id and the actor are the task's trusted references. A human
+    # actor is identified as a membership is: oid within its directory (tid).
     """CREATE TABLE spa.outbox (
         id uuid PRIMARY KEY,
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
@@ -102,6 +103,7 @@ TABLES = [
         subject_id uuid,
         actor_kind text NOT NULL CHECK (actor_kind IN ('HUMAN', 'SERVICE')),
         actor_oid uuid,
+        actor_directory_tid uuid,
         actor_service text CHECK (actor_service ~ '^[a-z][a-z0-9_]{0,62}$'),
         status text NOT NULL DEFAULT 'PENDING'
             CHECK (status IN ('PENDING', 'PUBLISHED', 'DONE', 'DEAD', 'POISONED')),
@@ -119,6 +121,7 @@ TABLES = [
         UNIQUE (tenant_id, dedup_key),
         UNIQUE (tenant_id, id, dedup_key),
         CHECK ((actor_kind = 'HUMAN') = (actor_oid IS NOT NULL)),
+        CHECK ((actor_oid IS NULL) = (actor_directory_tid IS NULL)),
         CHECK ((actor_kind = 'SERVICE') = (actor_service IS NOT NULL)),
         CHECK (outcome IS NULL OR status = 'DONE'),
         CHECK ((lease_owner IS NULL) = (lease_until IS NULL)),
@@ -201,7 +204,7 @@ GRANTS = [
     # Inserts state the envelope and its trusted references; status, lease, counters
     # and created_at take their defaults.
     "GRANT INSERT (id, tenant_id, event_type, dedup_key, subject_id, actor_kind, actor_oid, "
-    "actor_service) ON spa.outbox TO spa_app, spa_worker",
+    "actor_directory_tid, actor_service) ON spa.outbox TO spa_app, spa_worker",
     "GRANT SELECT ON spa.outbox TO spa_worker",
     "GRANT SELECT (id, tenant_id, event_type, dedup_key, status, lease_owner, lease_gen, "
     "lease_until, failure_count, publish_count, last_published_at, replay_count, created_at) "

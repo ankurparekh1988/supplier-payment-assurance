@@ -31,7 +31,8 @@ is estimated. Later documentation-only commits are covered by their own CI runs.
   directory; nothing for missing, empty or foreign settings; an error, not data, for a
   malformed one; refused to the dispatcher, scanner, agent role and `PUBLIC`.
 - **Pooled connections:** on the same physical connection, no setting survives a commit,
-  rollback, cancelled statement or cancelled task; an invalidated connection is replaced.
+  rollback or cancelled statement; after a task cancelled mid-query, and after an
+  invalidated connection is replaced, the next checkout is clean.
 - **Membership:** two concurrent `MEMBER` and `AUDITOR` grants for one subject: exactly
   one commits.
 - **Audit:** runtime roles can't supply id or time, or update, delete or truncate; the

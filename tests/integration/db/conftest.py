@@ -10,6 +10,7 @@ from tests.integration.db.support import (
     new_passwords,
     provision_database,
     recreate_database,
+    require_disposable_cluster,
     run,
 )
 
@@ -24,6 +25,7 @@ async def _seed(cluster: Cluster) -> None:
 @pytest.fixture(scope="session")
 def cluster() -> Iterator[Cluster]:
     """A fresh database: provisioned, migrated through the CLI, then seeded."""
+    run(require_disposable_cluster())
     created = Cluster(database=DATABASE, passwords=new_passwords())
     run(recreate_database(DATABASE))
     run(provision_database(created, DATABASE))

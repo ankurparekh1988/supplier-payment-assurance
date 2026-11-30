@@ -16,7 +16,7 @@ create roles.
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
 | `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; the bootstrap function |
-| `spa_worker` | yes | Background job use cases | As `spa_app`, plus outbox reads and `processed_event` inserts |
+| `spa_worker` | yes | Background job use cases | As `spa_app`, plus reading the outbox and reading and inserting `processed_event` |
 | `spa_dispatcher` | yes | Outbox sweeper | Outbox **metadata columns** in every tenant; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` | The token subject's own active membership rows |
@@ -79,8 +79,11 @@ The template lives in `spa.db.rls` so every migration writes the same SQL.
 
 **Classified tables (template ready, tables planned):** a `restricted_class` column that
 is `NOT NULL`, has no default and allows only `STANDARD` or `SCREENING`; a restrictive
-policy hiding `SCREENING` rows without the screening permission; and a composite foreign
-key carrying the class from a trusted parent, so a child can't be weaker than its parent.
+policy hiding `SCREENING` rows without the screening permission. Only approved
+**roots** set their own class (a case, and a screening result, which may exist before
+any case). Every other classified table is a **dependent**: a composite foreign key
+carries `(tenant_id, parent, restricted_class)` from its parent, so it can't be weaker
+than the parent. The conformance checks refuse a dependent registered without that key.
 
 **Auditor scope (template ready):** a restrictive policy lets members and service work
 through, and an auditor only with a complete engagement whose period covers the row and
@@ -95,12 +98,13 @@ Policies read transaction-local settings (`app.tenant_id`, `app.auth_mode`,
 - it runs only inside a transaction, with bound parameters and a fixed list of keys;
 - every call writes **every** key, blanking the ones it doesn't use;
 - settings are `is_local`, so they end with the transaction whatever its outcome;
-- the pooled engine rolls back every returned connection and discards one whose reset
-  fails.
+- the pooled engine is configured to roll back every returned connection; SQLAlchemy
+  discards a connection whose reset fails rather than reusing it.
 
-Tests check, on the same physical connection, that nothing survives a commit, a
-rollback, a cancelled statement or a cancelled task, and that an invalidated connection
-is replaced.
+Tests check, on the same physical connection, that nothing survives a commit, a rollback
+or a cancelled statement. After a task is cancelled mid-query and after a connection is
+invalidated, the next checkout (a replacement connection, for the invalidated one) has
+no settings and sees no tenant rows.
 
 ## Membership bootstrap
 
@@ -120,15 +124,16 @@ itself tenant-scoped. `auth.my_memberships()` bridges that:
 ## Outbox metadata
 
 `outbox` holds the task envelope only: id, tenant, event type, dedup key, the trusted
-subject and actor references, status, lease, counters and replay generation. Business
+subject and actor references (a human actor as oid plus directory, the same identity a
+membership uses), status, lease, counters and replay generation. Business
 payloads stay in tenant tables under normal RLS. `processed_event` must match its outbox
 row's own dedup key; `poison_obligation` is keyed by `(outbox_id, replay_count)` and
 deliberately not tied to the outbox's current replay count.
 
 The dispatcher reads only the metadata columns, in every tenant, and may update only
 `status`, `publish_count` and `last_published_at` (and a poison marker). It can't read
-the actor or subject columns, change a lease, counter or key, insert, delete or truncate,
-or touch any other table. Lease, publish and failure statements arrive with the queue
+the subject, actor, outcome or replay-lineage columns, change a lease, counter or key,
+insert, delete or truncate, or touch any other table. Lease, publish and failure statements arrive with the queue
 work.
 
 ## Audit
@@ -149,13 +154,14 @@ and lawful erasure will go through a reviewed, restricted path, not row edits.
 ## Setup and migrations
 
 1. `python -m spa.db.provision`, as the database administrator: creates the roles,
-   memberships and the `spa` and `auth` schemas; removes `PUBLIC`'s database and
-   `public`-schema privileges; makes new functions non-executable by `PUBLIC`. Safe to
-   rerun. An existing role with unsafe attributes or an unexpected membership is
+   memberships and the `spa` and `auth` schemas; removes `PUBLIC`'s `CONNECT` and
+   `TEMP` on the database and its privileges on the `public` schema; makes functions
+   the migrator creates non-executable by `PUBLIC` by default. Safe to rerun. An existing role with unsafe attributes or an unexpected membership is
    reported, never repaired or dropped.
 2. `python -m spa.db.migrate upgrade head`, as `spa_migrator`: a preflight check
-   refuses any other login, a drifted role or a missing schema, then applies the
-   migrations.
+   refuses any other login, a drifted role, an unexpected or unsafe role membership, a
+   missing schema, an object with an unexpected owner, or any privilege granted
+   `WITH GRANT OPTION`, then applies the migrations.
 
 In the local compose stack these are one-shot services that run before the API on every
 `docker compose up`, so an existing volume is handled the same way as a new one. Each
@@ -170,6 +176,11 @@ with it exactly:
 - an unregistered table, or a registered one that's missing, fails;
 - tenant tables need `tenant_id`, forced RLS, the tenant foreign key and composite keys;
 - a permissive policy for `PUBLIC`, or any `PUBLIC` grant, fails;
+- every relation has its registered owner, and no one but an owner holds a grant
+  option;
+- project roles have safe attributes and exactly the planned `SET`-only memberships;
+- a classified table is an approved root, or a dependent with the class-carrying key to
+  its registered parent;
 - `SECURITY DEFINER` functions need a `NOLOGIN`, unprivileged owner, a pinned
   `search_path`, and exactly the registered `EXECUTE` grants.
 

@@ -11,7 +11,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES
 from tests.integration.db.registry import (
+    CLASSIFICATION_ROOTS,
     FUNCTIONS,
     TABLES,
     TENANT_TABLE,
@@ -194,11 +196,157 @@ async def functions(connection: AsyncConnection, schemas: list[str]) -> dict[str
     }
 
 
+async def relation_owners(connection: AsyncConnection, schemas: list[str]) -> dict[str, str]:
+    """The owner of every relation in the schemas."""
+    found = await _fetch(
+        connection,
+        "SELECT n.nspname || '.' || c.relname, pg_get_userbyid(c.relowner) FROM pg_class AS c "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY(:s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')",
+        s=schemas,
+    )
+    return {name: owner for name, owner in found}
+
+
+async def grant_options(connection: AsyncConnection, schemas: list[str]) -> list[str]:
+    """Every object where someone other than its owner holds WITH GRANT OPTION."""
+    found = await _fetch(
+        connection,
+        "SELECT n.nspname || '.' || c.relname FROM pg_class AS c "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "CROSS JOIN LATERAL aclexplode(c.relacl) AS a "
+        "WHERE n.nspname = ANY(:s) AND a.is_grantable AND a.grantee <> c.relowner "
+        "UNION SELECT n.nspname || '.' || c.relname FROM pg_attribute AS att "
+        "JOIN pg_class AS c ON c.oid = att.attrelid "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "CROSS JOIN LATERAL aclexplode(att.attacl) AS a "
+        "WHERE n.nspname = ANY(:s) AND a.is_grantable AND a.grantee <> c.relowner "
+        "UNION SELECT p.oid::regprocedure::text FROM pg_proc AS p "
+        "JOIN pg_namespace AS n ON n.oid = p.pronamespace "
+        "CROSS JOIN LATERAL aclexplode(p.proacl) AS a "
+        "WHERE n.nspname = ANY(:s) AND a.is_grantable AND a.grantee <> p.proowner "
+        "UNION SELECT n.nspname FROM pg_namespace AS n "
+        "CROSS JOIN LATERAL aclexplode(n.nspacl) AS a "
+        "WHERE n.nspname = ANY(:s) AND a.is_grantable AND a.grantee <> n.nspowner "
+        "ORDER BY 1",
+        s=schemas,
+    )
+    return [name for (name,) in found]
+
+
+async def role_problems(connection: AsyncConnection) -> list[str]:
+    """Project roles must have safe attributes and exactly the planned memberships."""
+    problems: list[str] = []
+    attributes = await _fetch(
+        connection,
+        "SELECT rolname, rolcanlogin, rolsuper OR rolcreaterole OR rolcreatedb "
+        "OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = ANY(:names)",
+        names=sorted(ROLE_NAMES),
+    )
+    found = {name: (login, unsafe) for name, login, unsafe in attributes}
+    for role in ROLES:
+        if role.name not in found:
+            problems.append(f"role {role.name}: missing")
+        elif found[role.name] != (role.login, False):
+            problems.append(f"role {role.name}: unsafe attributes")
+    memberships = await _fetch(
+        connection,
+        "SELECT r.rolname, m.rolname, am.admin_option, am.inherit_option, am.set_option, "
+        "m.rolsuper OR m.rolcreaterole FROM pg_auth_members AS am "
+        "JOIN pg_roles AS r ON r.oid = am.roleid JOIN pg_roles AS m ON m.oid = am.member "
+        "WHERE r.rolname = ANY(:names) OR m.rolname = ANY(:names)",
+        names=sorted(ROLE_NAMES),
+    )
+    expected = {(m.role, m.member, False, False, True) for m in MEMBERSHIPS}
+    # An administrator's own grants on roles it created (PostgreSQL 16) are its own.
+    actual = {
+        (granted, member, admin, inherit, set_option)
+        for granted, member, admin, inherit, set_option, member_is_admin in memberships
+        if member in ROLE_NAMES or not member_is_admin
+    }
+    for granted, member, *_ in sorted(actual - expected):
+        problems.append(f"membership {member} in {granted}: unexpected or unsafe")
+    for granted, member, *_ in sorted(expected - actual):
+        problems.append(f"membership {member} in {granted}: missing")
+    return problems
+
+
+def _classification_problems(
+    name: str,
+    spec: Table,
+    cols: dict[str, tuple[str, bool, bool]],
+    checks: set[str],
+    table_policies: set[tuple[Any, ...]],
+    fks: set[tuple[tuple[str, ...], str, tuple[str, ...], str]],
+    tables: dict[str, Table],
+    roots: frozenset[str],
+) -> list[str]:
+    """A classified table is an approved root, or a dependent tied to its parent's class."""
+    if spec.classification is None:
+        return [f"{name}: restricted_class on a table not registered as classified"]
+    problems: list[str] = []
+    if cols.get("restricted_class") != ("text", True, False):
+        problems.append(f"{name}: restricted_class must be text NOT NULL with no default")
+    closed = "CHECK ((restricted_class = ANY (ARRAY['STANDARD'::text, 'SCREENING'::text])))"
+    if closed not in checks:
+        problems.append(f"{name}: restricted_class needs the closed CHECK")
+    if not any(p[0] == "screening_restricted" and p[1] == "RESTRICTIVE" for p in table_policies):
+        problems.append(f"{name}: classified table needs the restrictive screening policy")
+    if spec.classification == "root":
+        if name not in roots:
+            problems.append(f"{name}: not an approved classification root")
+        return problems
+    parent = spec.class_parent
+    if parent is None or parent not in tables or tables[parent].classification is None:
+        return [*problems, f"{name}: dependent needs a classified parent in the registry"]
+    inherits = False
+    for columns, target, target_columns, _ in fks:
+        pairs = dict(zip(columns, target_columns, strict=True))
+        if (
+            target == parent
+            and pairs.get("tenant_id") == "tenant_id"
+            and pairs.get("restricted_class") == "restricted_class"
+        ):
+            inherits = True
+    if not inherits:
+        problems.append(f"{name}: no key carrying tenant_id and restricted_class to {parent}")
+    return problems
+
+
+async def classification_report(
+    connection: AsyncConnection,
+    schemas: list[str],
+    tables: dict[str, Table],
+    roots: frozenset[str],
+) -> list[str]:
+    """Only the classification rules, for schemas without a full registry entry."""
+    cols = await columns(connection, schemas)
+    checks = await check_constraints(connection, schemas)
+    table_policies = await policies(connection, schemas)
+    fks = await foreign_keys(connection, schemas)
+    problems: list[str] = []
+    for name in sorted(cols):
+        spec = tables.get(name, Table("system"))
+        if "restricted_class" in cols[name] or spec.classification is not None:
+            problems += _classification_problems(
+                name,
+                spec,
+                cols[name],
+                checks.get(name, set()),
+                table_policies.get(name, set()),
+                fks.get(name, set()),
+                tables,
+                roots,
+            )
+    return problems
+
+
 async def check(
     connection: AsyncConnection,
     schemas: list[str],
     tables: dict[str, Table] = TABLES,
     function_registry: dict[str, Function] = FUNCTIONS,
+    roots: frozenset[str] = CLASSIFICATION_ROOTS,
 ) -> list[str]:
     """Compare the catalog for ``schemas`` with the registry; return every violation."""
     problems: list[str] = []
@@ -215,11 +363,16 @@ async def check(
     actual_fks = await foreign_keys(connection, schemas)
     actual_columns = await columns(connection, schemas)
     checks = await check_constraints(connection, schemas)
+    owners = await relation_owners(connection, schemas)
+    for name in await grant_options(connection, schemas):
+        problems.append(f"{name}: privilege granted WITH GRANT OPTION")
     tenant_tables = {name for name, spec in tables.items() if spec.kind == "tenant"}
 
     for name in sorted(set(found) & set(tables)):
         spec = tables[name]
         cols = actual_columns.get(name, {})
+        if owners.get(name) != spec.owner:
+            problems.append(f"{name}: owned by {owners.get(name)}, not {spec.owner}")
         if spec.kind == "tenant":
             if cols.get("tenant_id") != ("uuid", True, False):
                 problems.append(f"{name}: tenant_id must be uuid NOT NULL with no default")
@@ -250,19 +403,17 @@ async def check(
             problems.append(f"{name}: table grants differ from the registry")
         if column_level != spec.column_grants:
             problems.append(f"{name}: column grants differ from the registry")
-        if "restricted_class" in cols or spec.classified:
-            if not spec.classified:
-                problems.append(f"{name}: restricted_class on a table not registered as classified")
-            if cols.get("restricted_class") != ("text", True, False):
-                problems.append(f"{name}: restricted_class must be text NOT NULL with no default")
-            closed = "CHECK ((restricted_class = ANY (ARRAY['STANDARD'::text, 'SCREENING'::text])))"
-            if closed not in checks.get(name, set()):
-                problems.append(f"{name}: restricted_class needs the closed CHECK")
-            if not any(
-                p[0] == "screening_restricted" and p[1] == "RESTRICTIVE"
-                for p in actual_policies.get(name, set())
-            ):
-                problems.append(f"{name}: classified table needs the restrictive screening policy")
+        if "restricted_class" in cols or spec.classification is not None:
+            problems += _classification_problems(
+                name,
+                spec,
+                cols,
+                checks.get(name, set()),
+                actual_policies.get(name, set()),
+                actual_fks.get(name, set()),
+                tables,
+                roots,
+            )
 
     actual_functions = await functions(connection, schemas)
     for signature in sorted(set(actual_functions) - set(function_registry)):

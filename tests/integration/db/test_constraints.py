@@ -123,6 +123,8 @@ async def test_membership_references_stay_in_tenant(cluster: Cluster) -> None:
         "failure_count = -1",
         "replay_count = 1",  # replay without replayed_by
         "status = 'REJECTED'",  # removed state (architecture 8.1)
+        "actor_directory_tid = NULL",  # a human actor without its directory
+        "actor_kind = 'SERVICE', actor_service = 'svc', actor_oid = NULL",  # orphaned tid
     ],
 )
 async def test_outbox_row_invariants(cluster: Cluster, assignment: str) -> None:
