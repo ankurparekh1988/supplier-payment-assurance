@@ -1,10 +1,13 @@
 """State machines for invoices, review cases and investigations.
 
 Each machine is an immutable transition table. Use cases call ``transition`` before
-persisting a state change; the database repeats the check with a CAS update.
+persisting a state change; the database repeats the check with a CAS update. The table
+says which moves exist and which need a person; who may act, and whether the evidence
+supports the move, is enforced by the use case and the database, not here.
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 
@@ -54,14 +57,25 @@ class IllegalTransitionError(ValueError):
     """Raised when a state change isn't allowed by its machine."""
 
 
+@dataclass(frozen=True, slots=True, init=False)
 class StateMachine[S: StrEnum]:
     """An immutable transition table with targets only a person may reach.
 
+    States are checked by exact enum type, not by value: ``StrEnum`` members compare
+    equal to their strings and to same-valued members of other enums, so
+    ``CaseState.INCOMPLETE`` must never pass as ``InvestigationState.INCOMPLETE``.
+
     Attributes:
         name (str): Machine name, used in error messages.
+        state_type (type[S]): The only enum this machine accepts.
         transitions (Mapping[S, frozenset[S]]): Allowed targets for each state.
         human_only (frozenset[S]): Targets a system actor may never set.
     """
+
+    name: str
+    state_type: type[S]
+    transitions: Mapping[S, frozenset[S]]
+    human_only: frozenset[S]
 
     def __init__(
         self,
@@ -73,16 +87,37 @@ class StateMachine[S: StrEnum]:
 
         Args:
             name (str): Machine name.
-            transitions (Mapping[S, frozenset[S]]): Allowed targets for every state.
-                Terminal states map to an empty set.
+            transitions (Mapping[S, frozenset[S]]): Allowed targets for every state of
+                one enum. Terminal states map to an empty set.
             human_only (frozenset[S]): Targets that require a human actor.
+
+        Raises:
+            ValueError: If the table mixes enums, misses a state of its enum, or names
+                a target or human-only state from another enum.
         """
-        self.name = name
-        self.transitions: Mapping[S, frozenset[S]] = MappingProxyType(dict(transitions))
-        self.human_only = human_only
+        kinds = {type(state) for state in transitions}
+        if len(kinds) != 1:
+            raise ValueError(f"{name}: states must come from exactly one enum")
+        state_type = kinds.pop()
+        if set(transitions) != set(state_type):
+            raise ValueError(f"{name}: every {state_type.__name__} needs a table entry")
+        table = {state: frozenset(targets) for state, targets in transitions.items()}
+        named = {t for targets in table.values() for t in targets} | set(human_only)
+        if any(type(state) is not state_type for state in named):
+            raise ValueError(f"{name}: targets must be {state_type.__name__} members")
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "state_type", state_type)
+        object.__setattr__(self, "transitions", MappingProxyType(table))
+        object.__setattr__(self, "human_only", frozenset(human_only))
+
+    def _owns(self, state: object) -> bool:
+        return type(state) is self.state_type
 
     def allows(self, current: S, target: S, actor: Actor) -> bool:
         """Return whether ``actor`` may move from ``current`` to ``target``.
+
+        Fails closed: a state from another enum, a raw string or an unknown actor is
+        never allowed.
 
         Args:
             current (S): The present state.
@@ -92,7 +127,9 @@ class StateMachine[S: StrEnum]:
         Returns:
             bool: True only if the table allows it and any human-only rule is met.
         """
-        if target not in self.transitions.get(current, frozenset()):
+        if not (self._owns(current) and self._owns(target) and type(actor) is Actor):
+            return False
+        if target not in self.transitions[current]:
             return False
         return not (target in self.human_only and actor is not Actor.HUMAN)
 
@@ -108,18 +145,30 @@ class StateMachine[S: StrEnum]:
             S: The new state.
 
         Raises:
-            IllegalTransitionError: If the table doesn't allow it, or a system actor asks
-                for a human-only target.
+            IllegalTransitionError: If the table doesn't allow it, a system actor asks
+                for a human-only target, or a state or actor has the wrong type.
         """
         if not self.allows(current, target, actor):
             raise IllegalTransitionError(
-                f"{self.name}: {current} -> {target} not allowed for {actor}"
+                f"{self.name}: {current!r} -> {target!r} not allowed for {actor!r}"
             )
         return target
 
     def is_terminal(self, state: S) -> bool:
-        """Return whether no transition leaves ``state``."""
-        return not self.transitions.get(state, frozenset())
+        """Return whether no transition leaves ``state``.
+
+        Args:
+            state (S): A state of this machine.
+
+        Returns:
+            bool: True for a terminal state.
+
+        Raises:
+            ValueError: If ``state`` isn't a member of this machine's enum.
+        """
+        if not self._owns(state):
+            raise ValueError(f"{self.name}: {state!r} is not a {self.state_type.__name__}")
+        return not self.transitions[state]
 
 
 _I = InvoiceState

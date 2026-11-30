@@ -5,16 +5,23 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Context, Decimal, Inexact, InvalidOperation
 from typing import Annotated, Any
 
 from pydantic import PlainSerializer, PlainValidator, WithJsonSchema
 
 _PENNY = Decimal("0.01")
-# Matches the numeric(14,2) columns: amounts must stay below one trillion pounds.
+# Matches the numeric(14,2) columns: every amount, after rounding, is below £1 trillion.
 _LIMIT = Decimal("1000000000000")
-# The boundary string format, identical to the published JSON schema pattern.
-_BOUNDARY_PATTERN = re.compile(r"-?[0-9]+(\.[0-9]{1,2})?")
+_MAX_WHOLE_POUNDS = 999_999_999_999
+# The boundary string format, published unchanged in the API schema.
+_BOUNDARY_REGEX = r"^-?[0-9]{1,12}(\.[0-9]{1,2})?$"
+_BOUNDARY_PATTERN = re.compile(_BOUNDARY_REGEX)
+# Explicit contexts, so results never depend on the caller's decimal context. 34 digits
+# cover every bounded amount and any realistic running total exactly; anything inexact
+# raises rather than rounding silently.
+_ROUNDING = Context(prec=34, rounding=ROUND_HALF_EVEN, traps=[InvalidOperation])
+_EXACT = Context(prec=34, traps=[InvalidOperation, Inexact])
 
 
 class MoneyError(ValueError):
@@ -62,13 +69,19 @@ class Money:
 
         Raises:
             MoneyError: If value is a float, bool, non-finite, not a decimal, or not
-                below one trillion pounds in magnitude.
+                below one trillion pounds in magnitude once rounded to the penny.
         """
         number = _to_decimal(value)
-        if abs(number) >= _LIMIT:
-            # Also keeps quantize below the decimal context's precision limit.
+        # Checked before rounding too, so quantize never sees an oversized value.
+        if number.copy_abs() >= _LIMIT:
             raise MoneyError("amount out of range")
-        quantized = number.quantize(_PENNY, rounding=ROUND_HALF_EVEN)
+        try:
+            quantized = _ROUNDING.quantize(number, _PENNY)
+        except InvalidOperation as exc:
+            raise MoneyError("amount can't be rounded to the penny") from exc
+        # 999999999999.995 rounds up to exactly £1 trillion: check the rounded value.
+        if quantized.copy_abs() >= _LIMIT:
+            raise MoneyError("amount out of range")
         if quantized.is_zero():
             # Rounding -0.004 gives -0.00; store and print a plain 0.00.
             quantized = quantized.copy_abs()
@@ -85,17 +98,17 @@ class Money:
         """Return the exact sum of two amounts."""
         if not isinstance(other, Money):
             return NotImplemented
-        return Money(self.amount + other.amount)
+        return Money(_EXACT.add(self.amount, other.amount))
 
     def __sub__(self, other: Money) -> Money:
         """Return the exact difference of two amounts."""
         if not isinstance(other, Money):
             return NotImplemented
-        return Money(self.amount - other.amount)
+        return Money(_EXACT.subtract(self.amount, other.amount))
 
     def __neg__(self) -> Money:
         """Return the amount with its sign reversed (a credit for a payment)."""
-        return Money(-self.amount)
+        return Money(self.amount.copy_negate())
 
     def __str__(self) -> str:
         """Return the amount as a plain decimal string, e.g. ``-12.50``."""
@@ -114,20 +127,28 @@ class Money:
 def total(amounts: Iterable[Money]) -> Money:
     """Return the exact total of the amounts, or £0.00 for none.
 
+    Only the final total must be in range, so the result never depends on the order of
+    the amounts: credits that cancel a large running total are fine.
+
     Args:
         amounts (Iterable[Money]): Amounts to add.
 
     Returns:
         Money: Their sum.
+
+    Raises:
+        MoneyError: If the final total is not below £1 trillion in magnitude.
     """
-    result = Money.zero()
+    exact = Decimal(0)
     for amount in amounts:
-        result = result + amount
-    return result
+        exact = _EXACT.add(exact, amount.amount)
+    return Money(exact)
 
 
 def _money_from_boundary(value: Any) -> Money:
-    """Parse a boundary value (JSON string or integer, or an existing Money).
+    """Parse a boundary value: a JSON string or integer.
+
+    Python callers may also pass an existing Money or an exact Decimal.
 
     Raises:
         MoneyError: If the value is a float (a JSON number with a fraction arrives as
@@ -143,9 +164,9 @@ def _money_from_boundary(value: Any) -> Money:
     # (Normalizing published council data rounds instead, via Money(...).)
     number = _to_decimal(value)
     # Range first: quantize itself fails on very large values.
-    if abs(number) >= _LIMIT:
+    if number.copy_abs() >= _LIMIT:
         raise MoneyError("amount out of range")
-    if number != number.quantize(_PENNY):
+    if number != _ROUNDING.quantize(number, _PENNY):
         raise MoneyError("amount has more than 2 decimal places")
     return Money(number)
 
@@ -154,8 +175,25 @@ GbpAmount = Annotated[
     Money,
     PlainValidator(_money_from_boundary),
     PlainSerializer(lambda money: str(money.amount), return_type=str),
+    # What a client may send: a bounded integer or an exact decimal string.
     WithJsonSchema(
-        {"type": "string", "pattern": r"^-?[0-9]+(\.[0-9]{1,2})?$", "examples": ["1250.00"]}
+        {
+            "anyOf": [
+                {
+                    "type": "integer",
+                    "minimum": -_MAX_WHOLE_POUNDS,
+                    "maximum": _MAX_WHOLE_POUNDS,
+                },
+                {"type": "string", "pattern": _BOUNDARY_REGEX},
+            ],
+            "examples": ["1250.00", 1250],
+        },
+        mode="validation",
+    ),
+    # What the service returns: always a string with exactly 2 decimal places.
+    WithJsonSchema(
+        {"type": "string", "pattern": r"^-?[0-9]{1,12}\.[0-9]{2}$", "examples": ["1250.00"]},
+        mode="serialization",
     ),
 ]
-"""Pydantic field type for money at a boundary: string or integer in, string out."""
+"""Pydantic field type for money at a boundary: integer or exact string in, string out."""

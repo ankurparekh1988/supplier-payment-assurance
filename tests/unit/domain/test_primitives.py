@@ -147,3 +147,88 @@ def test_fixture_id_parts_cannot_be_ambiguous(slug: str, kind: str) -> None:
 
 def test_fixture_key_may_contain_a_colon() -> None:
     assert fixture_id("a", "supplier", "x:y") != fixture_id("a", "supplier", "x")
+
+
+def _invoice_json() -> dict[str, object]:
+    factory = SyntheticFactory()
+    invoice = factory.invoice(factory.supplier("s1"), "INV-1", "99.99", date(2026, 3, 1))
+    return invoice.model_dump(mode="json")
+
+
+def _flag_json() -> dict[str, object]:
+    tenant = str(fixture_id(TEST_TENANT, "tenant", TEST_TENANT))
+    return {
+        "tenant_id": tenant,
+        "rule_version": "dup-exact@1",
+        "evidence_ids": [tenant],
+        "score": "0.9",
+        "raised_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def test_legal_boundary_records_round_trip_through_json() -> None:
+    invoice = InvoiceRegistration.model_validate_json(json.dumps(_invoice_json()))
+    assert invoice.invoice_date == date(2026, 3, 1)
+    assert InvoiceRegistration.model_validate_json(invoice.model_dump_json()) == invoice
+    flag = FlagRecord.model_validate_json(json.dumps(_flag_json()))
+    assert flag.raised_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert FlagRecord.model_validate_json(flag.model_dump_json()) == flag
+    payment = SyntheticFactory().payment("p", None, "1", date(2026, 1, 1))
+    assert NormalizedPayment.model_validate_json(payment.model_dump_json()) == payment
+
+
+@pytest.mark.parametrize(
+    "value", [0, 1_700_000_000, "0", "1700000000", "2026-01-01T00:00:00", "20260101", True]
+)
+def test_business_dates_accept_dates_only(value: object) -> None:
+    with pytest.raises(ValidationError):
+        InvoiceRegistration.model_validate_json(
+            json.dumps(_invoice_json() | {"invoice_date": value})
+        )
+
+
+def test_business_dates_refuse_a_datetime_from_python() -> None:
+    body = InvoiceRegistration.model_validate_json(json.dumps(_invoice_json())).model_dump()
+    with pytest.raises(ValidationError):
+        InvoiceRegistration.model_validate(
+            body | {"invoice_date": datetime(2026, 3, 1, tzinfo=UTC)}
+        )
+
+
+@pytest.mark.parametrize(
+    "value", [0, 1_700_000_000, "0", "1700000000", "2026-01-01", "2026-01-01T00:00:00", True]
+)
+def test_timestamps_must_be_iso_with_a_utc_offset(value: object) -> None:
+    with pytest.raises(ValidationError):
+        FlagRecord.model_validate_json(json.dumps(_flag_json() | {"raised_at": value}))
+
+
+def test_zero_offset_timestamp_strings_are_normalized_to_utc() -> None:
+    flag = FlagRecord.model_validate_json(
+        json.dumps(_flag_json() | {"raised_at": "2026-01-01T00:00:00+00:00"})
+    )
+    assert flag.raised_at.tzinfo is UTC
+
+
+@pytest.mark.parametrize("value", [1, "true", "1", 1.0, False])
+def test_simulated_marker_must_be_boolean_true(value: object) -> None:
+    with pytest.raises(ValidationError):
+        InvoiceRegistration.model_validate_json(json.dumps(_invoice_json() | {"simulated": value}))
+    with pytest.raises(ValidationError):
+        InvoiceRegistration.model_validate(_invoice_json() | {"simulated": value})
+
+
+@pytest.mark.parametrize("value", [0.5, True, False, "NaN", "Infinity", "1e-1", " 0.5", "1.5", 2])
+def test_score_rejects_floats_bools_and_non_plain_values(value: object) -> None:
+    with pytest.raises(ValidationError):
+        FlagRecord.model_validate(_flag_json() | {"score": value})
+
+
+@pytest.mark.parametrize("value", [0, 1, "0", "0.75", "1.000"])
+def test_score_accepts_exact_values(value: object) -> None:
+    FlagRecord.model_validate_json(json.dumps(_flag_json() | {"score": value}))
+
+
+def test_score_schema_advertises_only_accepted_forms() -> None:
+    schema = FlagRecord.model_json_schema(mode="validation")["properties"]["score"]
+    assert [option["type"] for option in schema["anyOf"]] == ["integer", "string"]

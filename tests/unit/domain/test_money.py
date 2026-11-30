@@ -1,4 +1,7 @@
-from decimal import ROUND_HALF_EVEN, Decimal
+import itertools
+import json
+import re
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, localcontext
 
 import pytest
 from hypothesis import given
@@ -126,3 +129,83 @@ def test_negative_zero_is_normalized(value: str | Decimal) -> None:
     money = Money(value)
     assert str(money) == "0.00"
     assert _Body.model_validate({"amount": money}).model_dump(mode="json") == {"amount": "0.00"}
+
+
+@pytest.mark.parametrize(
+    "value", ["999999999999.995", "-999999999999.995", "999999999999.999", "999999999999.9951"]
+)
+def test_values_that_round_to_one_trillion_are_rejected(value: str) -> None:
+    with pytest.raises(MoneyError):
+        Money(value)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("999999999999.994", "999999999999.99"),
+        ("-999999999999.994", "-999999999999.99"),
+        ("999999999999.985", "999999999999.98"),  # tie rounds to even
+        ("999999999999.99", "999999999999.99"),
+        ("0.0050000000000000000000000000000000000001", "0.01"),
+    ],
+)
+def test_largest_amounts_round_within_range(value: str, expected: str) -> None:
+    assert str(Money(value)) == expected
+
+
+def test_addition_and_subtraction_overflow_raise_money_error() -> None:
+    top = Money("999999999999.99")
+    with pytest.raises(MoneyError):
+        top + Money("0.01")
+    with pytest.raises(MoneyError):
+        -top - Money("0.01")
+
+
+def test_results_do_not_depend_on_the_callers_decimal_context() -> None:
+    with localcontext() as ctx:
+        ctx.prec = 3
+        ctx.rounding = ROUND_DOWN
+        assert str(Money("123456.785")) == "123456.78"
+        assert str(Money("123456.78") + Money("0.01")) == "123456.79"
+        assert str(total([Money("999999999999.99"), Money("-0.01")])) == "999999999999.98"
+        assert str(-Money("123456.78")) == "-123456.78"
+
+
+_CANCELLING = [Money("900000000000.00"), Money("200000000000.00"), Money("-200000000000.00")]
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(_CANCELLING)))
+def test_total_does_not_depend_on_order(order: tuple[Money, ...]) -> None:
+    assert str(total(order)) == "900000000000.00"
+
+
+def test_total_out_of_range_raises_money_error() -> None:
+    with pytest.raises(MoneyError):
+        total([Money("600000000000.00"), Money("400000000000.00")])
+
+
+def test_boundary_schemas_match_what_is_accepted_and_returned() -> None:
+    validation = _Body.model_json_schema(mode="validation")["properties"]["amount"]
+    integer, text = validation["anyOf"]
+    assert integer == {"type": "integer", "minimum": -999999999999, "maximum": 999999999999}
+    assert text["type"] == "string"
+    serialization = _Body.model_json_schema(mode="serialization")["properties"]["amount"]
+    assert serialization["type"] == "string"
+    for accepted in (integer["maximum"], integer["minimum"], 0):
+        _Body.model_validate_json(json.dumps({"amount": accepted}))
+    for rejected in (integer["maximum"] + 1, integer["minimum"] - 1):
+        with pytest.raises(ValidationError):
+            _Body.model_validate_json(json.dumps({"amount": rejected}))
+    for value in ("999999999999.99", "-12.5", "7"):
+        assert re.fullmatch(text["pattern"], value)
+        dumped = _Body.model_validate_json(json.dumps({"amount": value})).model_dump_json()
+        assert re.fullmatch(serialization["pattern"], json.loads(dumped)["amount"])
+    assert not re.fullmatch(text["pattern"], "1000000000000")
+    with pytest.raises(ValidationError):
+        _Body.model_validate_json('{"amount": "1000000000000"}')
+
+
+def test_python_callers_may_pass_exact_decimals_at_the_boundary() -> None:
+    assert str(_Body.model_validate({"amount": Decimal("12.5")}).amount) == "12.50"
+    with pytest.raises(ValidationError):
+        _Body.model_validate({"amount": Decimal("12.505")})

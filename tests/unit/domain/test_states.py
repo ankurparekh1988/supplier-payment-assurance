@@ -88,12 +88,14 @@ def test_every_pair_matches_the_approved_table(
 ) -> None:
     machine, _ = MACHINES[name]
     legal = target in EXPECTED[name][current]
-    if legal:
-        assert machine.transition(current, target, Actor.HUMAN) == target
-        if target not in HUMAN_ONLY:
-            assert machine.transition(current, target, Actor.SYSTEM) == target
-    else:
-        for actor in Actor:
+    # Both actors on every pair: a human may make any legal move, the system any legal
+    # move except a human-only one.
+    for actor in Actor:
+        allowed = legal and (actor is Actor.HUMAN or target not in HUMAN_ONLY)
+        assert machine.allows(current, target, actor) is allowed
+        if allowed:
+            assert machine.transition(current, target, actor) is target
+        else:
             with pytest.raises(IllegalTransitionError):
                 machine.transition(current, target, actor)
 
@@ -127,3 +129,62 @@ def test_terminal_states() -> None:
 def test_tables_are_immutable() -> None:
     with pytest.raises(TypeError):
         INVOICE.transitions[INV.RELEASED] = frozenset({INV.HELD})  # type: ignore[index]
+
+
+# Same-valued members of different enums, in both directions.
+_CROSS = [
+    (INVESTIGATION, INVG.RUNNING, CAS.INCOMPLETE),
+    (INVESTIGATION, CAS.INCOMPLETE, INVG.QUEUED),
+    (CASE, INVG.INCOMPLETE, CAS.REVIEW_REQUIRED),
+    (CASE, CAS.CANDIDATE, INVG.INCOMPLETE),
+]
+
+
+@pytest.mark.parametrize(("machine", "current", "target"), _CROSS)
+def test_states_from_another_enum_are_rejected(
+    machine: StateMachine[Any], current: StrEnum, target: StrEnum
+) -> None:
+    for actor in Actor:
+        assert not machine.allows(current, target, actor)
+        with pytest.raises(IllegalTransitionError):
+            machine.transition(current, target, actor)
+
+
+@pytest.mark.parametrize(
+    ("current", "target"),
+    [("CANDIDATE", CAS.INCOMPLETE), (CAS.CANDIDATE, "INCOMPLETE"), ("CANDIDATE", "INCOMPLETE")],
+)
+def test_raw_strings_are_rejected(current: Any, target: Any) -> None:
+    with pytest.raises(IllegalTransitionError):
+        CASE.transition(current, target, Actor.SYSTEM)
+
+
+@pytest.mark.parametrize("actor", ["human", "system", None, CAS.CANDIDATE])
+def test_invalid_actors_are_rejected(actor: Any) -> None:
+    assert not CASE.allows(CAS.CANDIDATE, CAS.INCOMPLETE, actor)
+    with pytest.raises(IllegalTransitionError):
+        INVOICE.transition(INV.READY_FOR_REVIEW, INV.RELEASED, actor)
+
+
+@pytest.mark.parametrize("state", ["RELEASED", CAS.CONFIRMED_BY_HUMAN, "nope", None])
+def test_terminal_lookup_rejects_unknown_states(state: Any) -> None:
+    with pytest.raises(ValueError):
+        INVOICE.is_terminal(state)
+
+
+@pytest.mark.parametrize("field", ["name", "state_type", "transitions", "human_only"])
+def test_machine_configuration_cannot_be_reassigned(field: str) -> None:
+    with pytest.raises(AttributeError):
+        setattr(INVOICE, field, frozenset())
+
+
+def test_tables_reject_mixed_or_incomplete_definitions() -> None:
+    with pytest.raises(ValueError):
+        StateMachine("mixed", {CAS.CANDIDATE: frozenset(), INVG.QUEUED: frozenset()})
+    with pytest.raises(ValueError):
+        StateMachine("partial", {CAS.CANDIDATE: frozenset()})
+    full = {state: frozenset[CaseState]() for state in CaseState}
+    with pytest.raises(ValueError):
+        StateMachine("foreign", full | {CAS.CANDIDATE: frozenset({INVG.QUEUED})})  # type: ignore[misc]
+    with pytest.raises(ValueError):
+        StateMachine("foreign", full, human_only=frozenset({INVG.QUEUED}))  # type: ignore[misc]
