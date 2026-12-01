@@ -1,8 +1,8 @@
 # CI evidence: background work
 
 These results are copied from the job logs of
-[CI run 46746702166](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46746702166),
-which tested revision `299439e` on GitHub Actions (`ubuntu-24.04`, 2026-12-01). Nothing here
+[CI run 46750913781](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46750913781),
+which tested revision `0d79094` on GitHub Actions (`ubuntu-24.04`, 2026-12-01). Nothing here
 is estimated. Later documentation-only commits are covered by their own CI runs.
 
 The queue tests use the Azurite emulator (the same pinned image as `compose.yaml`, bound to
@@ -11,8 +11,8 @@ protocol, not behaviour in a deployed Azure account. No Azure resource was used.
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1034 passed, none skipped |
-| Database integration (PostgreSQL 16) | 300 tests, each run as a real login role with a random password per run. By area: sign-in and sessions 50, isolation 37, conformance 32, worker 31, dispatcher, poison and retention 24, migrations 22, constraints 21, template behaviour 17, bootstrap 17, audit 17, replay and fail API 16, context 8, provisioning 8 |
+| Python tests | 1038 passed, none skipped |
+| Database integration (PostgreSQL 16) | 304 tests, each run as a real login role with a random password per run. By area: sign-in and sessions 50, isolation 37, conformance 32, worker 35, dispatcher, poison and retention 24, migrations 22, constraints 21, template behaviour 17, bootstrap 17, audit 17, replay and fail API 16, context 8, provisioning 8 |
 | Queue integration (Azurite) | 7 tests: round trip without extra encoding, visibility, receipt replacement, a missing queue on send, hide and delete (never a lost receipt), an unreachable queue, emulator-only connection. One unit test: a result that arrives after its deadline is unknown, not success |
 | Signed envelope | 34 unit tests: the pinned canonical form and signature input, rejection by reason, size limits at their exact boundaries, and a change to any signed field |
 | Outbox rules | 89 unit tests: every window state × run mode × job for the startup gate, unknown states, modes and jobs refused, actor checks, lease loss, the receive loop asking the gate first, queue calls only after the commit, and a DEAD transition acknowledged only when made. 3 more for the jobs' exit status |
@@ -20,7 +20,7 @@ protocol, not behaviour in a deployed Azure account. No Azure resource was used.
 | Static checks | Ruff, strict mypy (106 source files), 4 of 4 import contracts kept (Azure SDK and aiohttp confined to adapters) |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
 | Web | Lint, type check and build pass; `npm audit --audit-level=high`: 0 vulnerabilities |
-| Secret scan | Self-test passes; full history (26 commits), no leaks |
+| Secret scan | Self-test passes; full history (28 commits), no leaks |
 | Image vulnerability gate | Trivy 0.76.2: no fixable HIGH or CRITICAL findings |
 | Image, informational | 53 HIGH findings in Debian base packages with no fix available; reported, not suppressed |
 | Image smoke | Migrations apply; the API holds only its own settings and connects as `spa_app`; outage and recovery; browser checks pass |
@@ -34,7 +34,7 @@ protocol, not behaviour in a deployed Azure account. No Azure resource was used.
   - A rolled-back insert publishes nothing; a failed or unknown send records only its attempt time.
 - **Uncertain outcomes are retried, not counted:**
   - A commit whose outcome is lost, whether it committed or not, at four recorded failures, records no fifth failure, makes nothing DEAD and doesn't acknowledge the message.
-  - A handler error whose rollback completed counts once.
+  - Only a failure the handler reports on purpose counts, once, after its rollback. A real business-row lock timeout and a real statement timeout at four failures, and a failed lease renewal before an outside call, are each retried: nothing counted, nothing acknowledged, and the effect never applied.
   - A row left at five failures by a crash waits for a live lease, then becomes DEAD with its obligation before the message is acknowledged.
 - **Messages are checked, not trusted:**
   - A bad signature or a tampered field changes nothing.
