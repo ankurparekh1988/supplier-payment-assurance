@@ -49,6 +49,7 @@ _TITLES = {
     "tenant_required": "Choose a tenant",
     "forbidden": "Forbidden",
     "not_found": "Not found",
+    "conflict": "Conflict",
     "service_unavailable": "Service unavailable",
     "invalid_request": "Invalid request",
 }
@@ -187,7 +188,7 @@ _REFUSALS: dict[int | str, dict[str, object]] = {
         (400, "tenant_required"),
         (401, "unauthenticated, reauth_required or step_up_required"),
         (403, "forbidden"),
-        (404, "not_found: unknown or foreign tenant"),
+        (404, "not_found: unknown or foreign tenant or object"),
         (503, "service_unavailable: signing keys or sign-in configuration unavailable"),
     )
 }

@@ -31,6 +31,9 @@ services:
       SPA_PROVISION_DATABASE_PASSWORD: ${SPA_LOCAL_DB_PASSWORD:?}
       SPA_PROVISION_MIGRATOR_PASSWORD: ${SPA_LOCAL_MIGRATOR_PASSWORD:?}
       SPA_PROVISION_APP_PASSWORD: ${SPA_LOCAL_APP_PASSWORD:?}
+      # Optional: only needed to run the background jobs locally (python -m spa.jobs).
+      SPA_PROVISION_WORKER_PASSWORD: ${SPA_LOCAL_WORKER_PASSWORD:-}
+      SPA_PROVISION_DISPATCHER_PASSWORD: ${SPA_LOCAL_DISPATCHER_PASSWORD:-}
     depends_on:
       db:
         condition: service_healthy
@@ -68,6 +71,8 @@ services:
       SPA_ENTRA_SPA_CLIENT_ID: ${SPA_ENTRA_SPA_CLIENT_ID:-}
       SPA_ENTRA_ALLOWED_TENANTS: ${SPA_ENTRA_ALLOWED_TENANTS:-}
       SPA_PSEUDONYM_KEY: ${SPA_PSEUDONYM_KEY:-}
+      # Recovery (replay, fail) needs an explicit window-state source; local only.
+      SPA_WINDOW_STATE: local-open
     ports:
       - "127.0.0.1:8000:8000"
     # Starts only after migrations succeed. After that the API still survives a database

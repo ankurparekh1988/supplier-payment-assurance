@@ -62,6 +62,8 @@ forbidden_modules =
     asyncpg
     jwt
     cryptography
+    azure
+    aiohttp
 
 [importlinter:contract:entrypoints-use-app]
 name = Entry points call application use cases only (rule 5)

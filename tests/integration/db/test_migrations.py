@@ -115,13 +115,16 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
     assert await _take(cluster) == first
 
 
-async def test_each_revision_downgrades_to_the_previous_shape(cluster: Cluster, fresh: str) -> None:
+@pytest.mark.parametrize(("previous", "revision"), [("0001", "0002"), ("0002", "0003")])
+async def test_each_revision_downgrades_to_the_previous_shape(
+    cluster: Cluster, fresh: str, previous: str, revision: str
+) -> None:
     _ok(cluster, "downgrade", "base")
-    _ok(cluster, "upgrade", "0001")
+    _ok(cluster, "upgrade", previous)
     baseline = await _take(cluster)
-    _ok(cluster, "upgrade", "head")
-    assert "spa.user_session" in (await _take(cluster))["relations"]
-    _ok(cluster, "downgrade", "0001")
+    _ok(cluster, "upgrade", revision)
+    assert await _take(cluster) != baseline
+    _ok(cluster, "downgrade", previous)
     assert await _take(cluster) == baseline
     _ok(cluster, "upgrade", "head")
 
@@ -150,6 +153,34 @@ async def test_the_vocabulary_migration_refuses_existing_unknown_classes(
             await admin.commit()
     assert result.returncode == 1
     assert "engagement_record_classes" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+async def test_the_runtime_migration_refuses_existing_terminal_rows(
+    cluster: Cluster, fresh: str
+) -> None:
+    # Their real terminal time is unknown, and a guess could prune them early.
+    _ok(cluster, "upgrade", "head")
+    _ok(cluster, "downgrade", "0002")
+    tenant = "00000000-0000-4000-8000-0000000000ef"
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql(
+            f"INSERT INTO spa.tenant (id, status) VALUES ('{tenant}', 'ACTIVE')"
+        )
+        await admin.exec_driver_sql(
+            "INSERT INTO spa.outbox (id, tenant_id, event_type, dedup_key, actor_kind, "
+            f"actor_service, status) VALUES (gen_random_uuid(), '{tenant}', 'it_effect', "
+            "'it:old', 'SERVICE', 'svc', 'DONE')"
+        )
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql("DELETE FROM spa.outbox")
+            await admin.exec_driver_sql("DELETE FROM spa.tenant")
+            await admin.commit()
+    assert result.returncode == 1
+    assert "outbox_terminal_at" in result.stderr
     _ok(cluster, "upgrade", "head")
 
 

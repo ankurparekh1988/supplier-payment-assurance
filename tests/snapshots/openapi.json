@@ -144,6 +144,43 @@
         "title": "EngagementView",
         "type": "object"
       },
+      "FailRequest": {
+        "description": "Record one failure at the counts the admin saw.",
+        "properties": {
+          "expected_failure_count": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Expected Failure Count",
+            "type": "integer"
+          },
+          "expected_lease_gen": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Lease Gen",
+            "type": "integer"
+          },
+          "expected_replay_count": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Expected Replay Count",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "A lower-case reason code.",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_replay_count",
+          "expected_failure_count",
+          "expected_lease_gen",
+          "reason"
+        ],
+        "title": "FailRequest",
+        "type": "object"
+      },
       "HealthStatus": {
         "description": "Liveness response.",
         "properties": {
@@ -206,6 +243,46 @@
         "title": "MeView",
         "type": "object"
       },
+      "OutboxTaskView": {
+        "description": "The task after the action: state and counters only.",
+        "properties": {
+          "event_type": {
+            "title": "Event Type",
+            "type": "string"
+          },
+          "failure_count": {
+            "title": "Failure Count",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lease_gen": {
+            "title": "Lease Gen",
+            "type": "integer"
+          },
+          "replay_count": {
+            "title": "Replay Count",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event_type",
+          "status",
+          "replay_count",
+          "failure_count",
+          "lease_gen"
+        ],
+        "title": "OutboxTaskView",
+        "type": "object"
+      },
       "Problem": {
         "description": "RFC 9457 problem details, with a stable ``code``.",
         "properties": {
@@ -251,6 +328,29 @@
           "status"
         ],
         "title": "ReadyStatus",
+        "type": "object"
+      },
+      "ReplayRequest": {
+        "description": "Replay the generation the admin saw.",
+        "properties": {
+          "expected_replay_count": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Expected Replay Count",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "A lower-case reason code.",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_replay_count",
+          "reason"
+        ],
+        "title": "ReplayRequest",
         "type": "object"
       },
       "StepUpProof": {
@@ -404,7 +504,7 @@
                 }
               }
             },
-            "description": "not_found: unknown or foreign tenant"
+            "description": "not_found: unknown or foreign tenant or object"
           },
           "422": {
             "content": {
@@ -511,7 +611,7 @@
                 }
               }
             },
-            "description": "not_found: unknown or foreign tenant"
+            "description": "not_found: unknown or foreign tenant or object"
           },
           "422": {
             "content": {
@@ -542,6 +642,280 @@
         "summary": "Me",
         "tags": [
           "identity"
+        ]
+      }
+    },
+    "/api/v1/outbox/{outbox_id}/fail": {
+      "post": {
+        "description": "Record one failure on a stuck task no worker holds; at five it goes DEAD.\n\nArgs:\n    outbox_id (UUID): The task.\n    body (FailRequest): The expected counts, lease generation and a reason.\n    service (RecoveryService): The recovery use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    OutboxTaskView: The task after the failure.",
+        "operationId": "fail_api_v1_outbox__outbox_id__fail_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "outbox_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Outbox Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxTaskView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict: the task is not in the expected state or generation"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fail",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/api/v1/outbox/{outbox_id}/replay": {
+      "post": {
+        "description": "Replay a DEAD or POISONED task as a new generation.\n\nArgs:\n    outbox_id (UUID): The task.\n    body (ReplayRequest): The expected generation and a reason code.\n    service (RecoveryService): The recovery use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    OutboxTaskView: The task, now PENDING.",
+        "operationId": "replay_api_v1_outbox__outbox_id__replay_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "outbox_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Outbox Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxTaskView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict: the task is not in the expected state or generation"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Replay",
+        "tags": [
+          "operations"
         ]
       }
     },
@@ -618,7 +992,7 @@
                 }
               }
             },
-            "description": "not_found: unknown or foreign tenant"
+            "description": "not_found: unknown or foreign tenant or object"
           },
           "422": {
             "content": {
@@ -728,7 +1102,7 @@
                 }
               }
             },
-            "description": "not_found: unknown or foreign tenant"
+            "description": "not_found: unknown or foreign tenant or object"
           },
           "422": {
             "content": {

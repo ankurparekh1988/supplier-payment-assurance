@@ -54,6 +54,13 @@ class NotFoundError(AuthError):
     status = 404
 
 
+class ConflictError(AuthError):
+    """The target moved on: another state or generation than the request expected."""
+
+    code = "conflict"
+    status = 409
+
+
 class InvalidRequestError(AuthError):
     """The request is malformed. Nothing from it is echoed back or logged."""
 
