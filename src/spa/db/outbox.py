@@ -7,7 +7,9 @@ single compare-and-set on owner, generation, replay generation and a live lease
 Times come from the database clock.
 
 Lock order is the R19 order: membership (``auth.lock_my_membership()``), then the
-handler's business rows, then the outbox row last.
+handler's business rows, then the outbox row. A poison obligation is locked only after
+its outbox row (failure, replay, poison marking and retention alike). The claims are
+single-row, single-statement transactions, so they hold no other lock while waiting.
 """
 
 # SQL here is assembled from module constants only, never from input; values are bound.
@@ -24,7 +26,7 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.app.authz import HumanIdentity
-from spa.app.dispatch import Alerts, Candidate, Obligation
+from spa.app.dispatch import Alerts, Candidate, Obligation, ObligationCursor
 from spa.app.ops import OutboxMissingError, OutboxMovedError, Recovered
 from spa.app.retention import Pruned
 from spa.app.tasks import (
@@ -203,6 +205,7 @@ class PostgresWorkerTransaction:
         Returns:
             int | None: The new generation, or None.
         """
+        await self.use_service_context(task.envelope.tenant_id)
         params = {**_row_params(task), "owner": owner, "ttl": ttl.total_seconds()}
         gen: int | None = await self.connection.scalar(_ACQUIRE, params)
         return gen
@@ -360,34 +363,64 @@ class PostgresWorkerStore:
             yield PostgresWorkerTransaction(connection)
 
 
-_DUE = "coalesce(o.last_published_at, o.created_at)"
+# Due from the later of the last confirmed publication (or creation) and the last attempt,
+# so an attempted row waits its turn behind rows not yet tried. greatest() skips NULL.
+_DUE = "greatest(coalesce(o.last_published_at, o.created_at), o.publish_attempted_at)"
+_RETRY = "interval '11 minutes'"
 _CANDIDATES = (
     "SELECT o.id, o.tenant_id, o.event_type, o.dedup_key, o.created_at, o.replay_count, "
-    f"o.publish_count, o.last_published_at, {_DUE} AS due FROM spa.outbox AS o "
-    f"WHERE {_LIVE} AND {_NO_LIVE_LEASE} "
-    f"AND {_DUE} <= clock_timestamp() - interval '11 minutes' AND {_NOT_PROCESSED} "
+    f"o.publish_count, o.last_published_at, o.publish_attempted_at, {_DUE} AS due "
+    f"FROM spa.outbox AS o WHERE {_LIVE} AND {_NO_LIVE_LEASE} "
+    f"AND {_DUE} <= clock_timestamp() - {_RETRY} AND {_NOT_PROCESSED} "
 )
 _CANDIDATES_FIRST = text(_CANDIDATES + f"ORDER BY {_DUE}, o.id LIMIT :limit")
 _CANDIDATES_AFTER = text(
     _CANDIDATES + f"AND ({_DUE}, o.id) > (:after_due, :after_id) ORDER BY {_DUE}, o.id LIMIT :limit"
 )
-_MARK_PUBLISHED = text(
-    "UPDATE spa.outbox AS o SET status = 'PUBLISHED', publish_count = o.publish_count + 1, "
-    f"last_published_at = clock_timestamp() WHERE {_ROW} AND {_LIVE} "
-    "AND o.publish_count = :publish_count "
+_SNAPSHOT = (
+    "o.publish_count = :publish_count "
     "AND o.last_published_at IS NOT DISTINCT FROM CAST(:last_published_at AS timestamptz) "
+)
+# Just before the send: still eligible, still exactly as read. Records the attempt.
+_CLAIM = text(
+    f"UPDATE spa.outbox AS o SET publish_attempted_at = clock_timestamp() WHERE {_ROW} "
+    f"AND {_LIVE} AND {_SNAPSHOT}"
+    "AND o.publish_attempted_at IS NOT DISTINCT FROM CAST(:attempted_at AS timestamptz) "
     f"AND {_NO_LIVE_LEASE} AND {_NOT_PROCESSED} RETURNING 1"
 )
-_OBLIGATIONS = text(
-    "SELECT o.id, o.tenant_id, o.event_type, o.dedup_key, o.created_at, ob.replay_count "
+_MARK_PUBLISHED = text(
+    "UPDATE spa.outbox AS o SET status = 'PUBLISHED', publish_count = o.publish_count + 1, "
+    f"last_published_at = clock_timestamp() WHERE {_ROW} AND {_LIVE} AND {_SNAPSHOT}"
+    f"AND {_NO_LIVE_LEASE} AND {_NOT_PROCESSED} RETURNING 1"
+)
+_OB_DUE = "coalesce(ob.attempted_at, ob.created_at)"
+_OBLIGATIONS = (
+    "SELECT o.id, o.tenant_id, o.event_type, o.dedup_key, o.created_at, ob.replay_count, "
+    f"ob.attempted_at, {_OB_DUE} AS due "
     "FROM spa.poison_obligation AS ob JOIN spa.outbox AS o "
     "ON o.tenant_id = ob.tenant_id AND o.id = ob.outbox_id WHERE ob.published_at IS NULL "
-    "ORDER BY ob.created_at, ob.outbox_id, ob.replay_count LIMIT :limit"
+    f"AND (ob.attempted_at IS NULL OR ob.attempted_at <= clock_timestamp() - {_RETRY}) "
+)
+_OB_ORDER = f"ORDER BY {_OB_DUE}, ob.outbox_id, ob.replay_count LIMIT :limit"
+_OBLIGATIONS_FIRST = text(_OBLIGATIONS + _OB_ORDER)
+_OBLIGATIONS_AFTER = text(
+    _OBLIGATIONS
+    + f"AND ({_OB_DUE}, ob.outbox_id, ob.replay_count) > (:after_due, :after_id, :after_gen) "
+    + _OB_ORDER
+)
+_OB_KEY = "tenant_id = :tenant_id AND outbox_id = :id AND replay_count = :replay_count"
+_CLAIM_OBLIGATION = text(
+    f"UPDATE spa.poison_obligation SET attempted_at = clock_timestamp() WHERE {_OB_KEY} "
+    "AND published_at IS NULL "
+    "AND attempted_at IS NOT DISTINCT FROM CAST(:attempted_at AS timestamptz) RETURNING 1"
+)
+# The parent first, as every other path that touches both locks them.
+_LOCK_PARENT = text(
+    "SELECT 1 FROM spa.outbox AS o WHERE o.tenant_id = :tenant_id AND o.id = :id FOR UPDATE OF o"
 )
 _MARK_OBLIGATION = text(
     "UPDATE spa.poison_obligation SET published_at = clock_timestamp() "
-    "WHERE tenant_id = :tenant_id AND outbox_id = :id AND replay_count = :replay_count "
-    "AND published_at IS NULL RETURNING 1"
+    f"WHERE {_OB_KEY} AND published_at IS NULL RETURNING 1"
 )
 # Only the generation the obligation is for; a replayed row is left alone.
 _POISONED = text(
@@ -401,7 +434,29 @@ _ALERTS = text(
 
 
 def _candidate(row: Row[Any]) -> Candidate:
-    return Candidate(_envelope(row), row.publish_count, row.last_published_at, row.due)
+    return Candidate(
+        _envelope(row), row.publish_count, row.last_published_at, row.publish_attempted_at, row.due
+    )
+
+
+def _snapshot(candidate: Candidate) -> dict[str, Any]:
+    envelope = candidate.envelope
+    return {
+        "tenant_id": envelope.tenant_id,
+        "id": envelope.outbox_id,
+        "replay_count": envelope.replay_count,
+        "publish_count": candidate.publish_count,
+        "last_published_at": candidate.last_published_at,
+    }
+
+
+def _obligation_key(obligation: Obligation) -> dict[str, Any]:
+    envelope = obligation.envelope
+    return {
+        "tenant_id": envelope.tenant_id,
+        "id": envelope.outbox_id,
+        "replay_count": envelope.replay_count,
+    }
 
 
 class PostgresDispatchTransaction:
@@ -432,6 +487,18 @@ class PostgresDispatchTransaction:
             result = await self._connection.execute(_CANDIDATES_AFTER, params)
         return [_candidate(row) for row in result.all()]
 
+    async def claim(self, candidate: Candidate) -> bool:
+        """Record an attempt if the row is still eligible and exactly as read.
+
+        Args:
+            candidate (Candidate): The candidate as read.
+
+        Returns:
+            bool: Whether it may be sent now.
+        """
+        params = {**_snapshot(candidate), "attempted_at": candidate.attempted_at}
+        return await self._connection.scalar(_CLAIM, params) is not None
+
     async def mark_published(self, candidate: Candidate) -> bool:
         """Record a confirmed publication if nothing moved since the snapshot.
 
@@ -441,27 +508,41 @@ class PostgresDispatchTransaction:
         Returns:
             bool: Whether it was recorded.
         """
-        envelope = candidate.envelope
-        params = {
-            "tenant_id": envelope.tenant_id,
-            "id": envelope.outbox_id,
-            "replay_count": envelope.replay_count,
-            "publish_count": candidate.publish_count,
-            "last_published_at": candidate.last_published_at,
-        }
-        return await self._connection.scalar(_MARK_PUBLISHED, params) is not None
+        return await self._connection.scalar(_MARK_PUBLISHED, _snapshot(candidate)) is not None
 
-    async def obligations(self, limit: int) -> list[Obligation]:
-        """Unpublished obligations, each with its own generation.
+    async def obligations(self, after: ObligationCursor | None, limit: int) -> list[Obligation]:
+        """Unpublished obligations due for an attempt, each with its own generation.
 
         Args:
-            limit (int): Batch size.
+            after (ObligationCursor | None): The last obligation already seen.
+            limit (int): Page size.
 
         Returns:
             list[Obligation]: Oldest first.
         """
-        result = await self._connection.execute(_OBLIGATIONS, {"limit": limit})
-        return [Obligation(_envelope(row)) for row in result.all()]
+        if after is None:
+            result = await self._connection.execute(_OBLIGATIONS_FIRST, {"limit": limit})
+        else:
+            params = {
+                "limit": limit,
+                "after_due": after[0],
+                "after_id": after[1],
+                "after_gen": after[2],
+            }
+            result = await self._connection.execute(_OBLIGATIONS_AFTER, params)
+        return [Obligation(_envelope(row), row.attempted_at, row.due) for row in result.all()]
+
+    async def claim_obligation(self, obligation: Obligation) -> bool:
+        """Record an attempt if the obligation is still unpublished and as read.
+
+        Args:
+            obligation (Obligation): The obligation as read.
+
+        Returns:
+            bool: Whether it may be sent now.
+        """
+        params = {**_obligation_key(obligation), "attempted_at": obligation.attempted_at}
+        return await self._connection.scalar(_CLAIM_OBLIGATION, params) is not None
 
     async def mark_poisoned(self, obligation: Obligation) -> bool:
         """Mark it published, and DEAD → POISONED if the row is still that generation.
@@ -472,12 +553,8 @@ class PostgresDispatchTransaction:
         Returns:
             bool: Whether this call marked it.
         """
-        envelope = obligation.envelope
-        params = {
-            "tenant_id": envelope.tenant_id,
-            "id": envelope.outbox_id,
-            "replay_count": envelope.replay_count,
-        }
+        params = _obligation_key(obligation)
+        await self._connection.execute(_LOCK_PARENT, params)
         if await self._connection.scalar(_MARK_OBLIGATION, params) is None:
             return False
         await self._connection.execute(_POISONED, params)
@@ -515,10 +592,15 @@ class PostgresDispatchStore:
             yield PostgresDispatchTransaction(connection)
 
 
+_PUBLISHED_OLD = "ob.published_at <= clock_timestamp() - interval '30 days'"
+# Parents first (skipping any a replay, failure or marker holds), then their obligations.
 _PRUNE_OBLIGATIONS = text(
-    "DELETE FROM spa.poison_obligation WHERE ctid IN (SELECT ctid FROM spa.poison_obligation "
-    "WHERE published_at <= clock_timestamp() - interval '30 days' "
-    "ORDER BY published_at LIMIT :batch)"
+    "WITH parent AS (SELECT o.tenant_id, o.id FROM spa.outbox AS o WHERE EXISTS "
+    "(SELECT 1 FROM spa.poison_obligation AS ob WHERE ob.tenant_id = o.tenant_id "
+    f"AND ob.outbox_id = o.id AND {_PUBLISHED_OLD}) "
+    "ORDER BY o.id LIMIT :batch FOR UPDATE OF o SKIP LOCKED) "
+    "DELETE FROM spa.poison_obligation AS ob USING parent "
+    f"WHERE ob.tenant_id = parent.tenant_id AND ob.outbox_id = parent.id AND {_PUBLISHED_OLD}"
 )
 # Terminal for 45 days and no obligation left; locked so a concurrent replay waits or wins.
 _PRUNE_ROWS = text(
@@ -606,20 +688,22 @@ _RECOVER_NOT_PROCESSED = (
 )
 _RECOVERED = (
     "RETURNING o.id, o.tenant_id, o.event_type, o.dedup_key, o.created_at, o.replay_count, "
-    "o.failure_count, o.status"
+    "o.failure_count, o.lease_gen, o.status"
 )
 _REPLAY = text(
     "UPDATE spa.outbox AS o SET status = 'PENDING', failure_count = 0, "
     "replay_count = o.replay_count + 1, replayed_by = :oid, replayed_by_tid = :tid, "
     "lease_owner = NULL, lease_until = NULL, publish_count = 0, last_published_at = NULL, "
-    "terminal_at = NULL WHERE o.id = :id AND o.replay_count = :expected "
+    "publish_attempted_at = NULL, terminal_at = NULL "
+    "WHERE o.id = :id AND o.replay_count = :expected "
     f"AND o.status IN ('DEAD', 'POISONED') AND {_NO_LIVE_LEASE} AND {_RECOVER_NOT_PROCESSED} "
     + _RECOVERED
 )
 _FAIL = text(
     f"UPDATE spa.outbox AS o SET failure_count = o.failure_count + 1, {_DEAD_IF_LIMIT}"
     "lease_owner = NULL, lease_until = NULL WHERE o.id = :id AND o.replay_count = :expected "
-    f"AND o.failure_count = :expected_failures AND {_LIVE} AND {_NO_LIVE_LEASE} "
+    "AND o.failure_count = :expected_failures AND o.lease_gen = :expected_gen "
+    f"AND {_LIVE} AND {_NO_LIVE_LEASE} "
     f"AND {_RECOVER_NOT_PROCESSED} " + _RECOVERED
 )
 
@@ -649,7 +733,7 @@ class PostgresRecoveryTransaction:
     def _result(before: str, row: Row[Any] | None) -> Recovered:
         if row is None:
             raise OutboxMovedError
-        return Recovered(_envelope(row), before, row.status, row.failure_count)
+        return Recovered(_envelope(row), before, row.status, row.failure_count, row.lease_gen)
 
     async def replay(
         self, outbox_id: UUID, expected_replay_count: int, by: HumanIdentity
@@ -669,7 +753,11 @@ class PostgresRecoveryTransaction:
         return self._result(before, (await self._connection.execute(_REPLAY, params)).one_or_none())
 
     async def fail(
-        self, outbox_id: UUID, expected_replay_count: int, expected_failure_count: int
+        self,
+        outbox_id: UUID,
+        expected_replay_count: int,
+        expected_failure_count: int,
+        expected_lease_gen: int,
     ) -> Recovered:
         """Record one failure on an unleased, unfinished row.
 
@@ -677,6 +765,8 @@ class PostgresRecoveryTransaction:
             outbox_id (UUID): The row.
             expected_replay_count (int): The generation the admin saw.
             expected_failure_count (int): The count the admin saw.
+            expected_lease_gen (int): The lease generation the admin saw; any lease
+                taken since (even one that expired without a failure) makes it stale.
 
         Returns:
             Recovered: The new state.
@@ -686,6 +776,7 @@ class PostgresRecoveryTransaction:
             "id": outbox_id,
             "expected": expected_replay_count,
             "expected_failures": expected_failure_count,
+            "expected_gen": expected_lease_gen,
         }
         row = (await self._connection.execute(_FAIL, params)).one_or_none()
         result = self._result(before, row)

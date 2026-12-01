@@ -2,8 +2,9 @@
 
 Both need ``outbox.recover`` (admin, sensitive): the membership is locked and a fresh
 sign-in checked in the same transaction as the change. Each is a compare-and-set on
-the generation the admin saw, so a retried or stale request can't count twice or act
-on a newer generation; a row in another tenant reads as not found. A replay's wake-up
+what the admin saw (the replay generation; for fail also the failure count and the
+lease generation), so a retried or stale request can't count twice or act on newer
+work; a row in another tenant reads as not found. A replay's wake-up
 is sent only after the transaction commits.
 """
 
@@ -37,12 +38,14 @@ class Recovered:
         before (str): Status before.
         after (str): Status after.
         failure_count (int): Recorded failures after.
+        lease_gen (int): The lease generation after; a later fail must quote it.
     """
 
     envelope: Envelope
     before: str
     after: str
     failure_count: int
+    lease_gen: int
 
 
 class OutboxMissingError(Exception):
@@ -67,13 +70,18 @@ class RecoveryTransaction(Protocol):
         """
 
     async def fail(
-        self, outbox_id: UUID, expected_replay_count: int, expected_failure_count: int
+        self,
+        outbox_id: UUID,
+        expected_replay_count: int,
+        expected_failure_count: int,
+        expected_lease_gen: int,
     ) -> Recovered:
         """Record one failure on a stuck row; at the limit, DEAD plus an obligation.
 
         Raises:
             OutboxMissingError: No such row here.
-            OutboxMovedError: Not at those counts, leased, finished or processed.
+            OutboxMovedError: Not at those counts and lease generation, leased,
+                finished or processed.
         """
 
     async def audit(
@@ -158,6 +166,7 @@ class RecoveryService:
         outbox_id: UUID,
         expected_replay_count: int,
         expected_failure_count: int,
+        expected_lease_gen: int,
         reason: str,
     ) -> Recovered:
         """Record one failure on a stuck task that no worker holds.
@@ -168,6 +177,7 @@ class RecoveryService:
             outbox_id (UUID): The task.
             expected_replay_count (int): The generation the admin saw.
             expected_failure_count (int): The failure count the admin saw.
+            expected_lease_gen (int): The lease generation the admin saw.
             reason (str): A bounded reason code for the audit log.
 
         Returns:
@@ -181,7 +191,9 @@ class RecoveryService:
             principal = request.principal
             recovery = request.transaction.recovery()
             result = await _translate(
-                recovery.fail(outbox_id, expected_replay_count, expected_failure_count)
+                recovery.fail(
+                    outbox_id, expected_replay_count, expected_failure_count, expected_lease_gen
+                )
             )
             await recovery.audit(
                 principal.tenant_id,

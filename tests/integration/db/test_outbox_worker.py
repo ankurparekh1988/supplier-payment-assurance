@@ -7,6 +7,8 @@ moving ``lease_until``), never by sleeping for the real lease length.
 import asyncio
 import base64
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -15,13 +17,15 @@ import pytest
 from sqlalchemy import text
 
 from spa.app.dispatch import FastPath
-from spa.app.lifecycle import Gate, RunMode, UnconfiguredWindow
-from spa.app.tasks import Grant, Lease, LeaseLostError, Task
+from spa.app.lifecycle import Gate, RunMode, UnconfiguredWindow, WindowState
+from spa.app.tasks import Consumer, Grant, Lease, LeaseLostError, Task
 from spa.db import context
+from spa.db.outbox import PostgresWorkerStore, PostgresWorkerTransaction, bounded
 from spa.domain.envelope import seal
 from tests.integration.db.outbox_env import (
     ANALYST,
     CLERK,
+    DATABASE,
     EVENT,
     FAST,
     SERVICE,
@@ -30,10 +34,11 @@ from tests.integration.db.outbox_env import (
     Env,
     Script,
     handler,
+    open_gate,
     outbox_db,  # noqa: F401 - fixture
     outbox_env,  # noqa: F401 - fixture
 )
-from tests.integration.db.support import require_database
+from tests.integration.db.support import connect, require_database
 from tests.integration.queue_support import require_queue
 from tests.tokens import DIRECTORY, OTHER_DIRECTORY
 
@@ -446,3 +451,202 @@ async def _new_member(env: Env, role: str) -> UUID:
         r=role,
     )
     return subject
+
+
+# --- The final transaction (R24-01, R24-02) ---
+
+
+NO_HEARTBEAT = replace(FAST, heartbeat=timedelta(minutes=10))
+"""Keeps the receipt unchanged, so a test can tell whether the message was acknowledged."""
+
+
+async def _waiting_on_a_lock(env: Env) -> bool:
+    for _ in range(60):
+        rows = await env.sql(
+            "SELECT 1 FROM pg_stat_activity WHERE usename = 'spa_worker' "
+            "AND wait_event_type = 'Lock'"
+        )
+        if rows:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def test_business_rows_are_locked_before_the_outbox_row(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    await env.sql("INSERT INTO it_effects.subject (id) VALUES (:id)", id=task.outbox_id)
+    script = Script()
+    consumer = env.consumer({EVENT: handler(script)})
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        await holder.execute(
+            text("SELECT 1 FROM it_effects.subject WHERE id = :id FOR UPDATE"),
+            {"id": task.outbox_id},
+        )
+        handling = asyncio.create_task(consumer.handle(message))
+        assert await _waiting_on_a_lock(env)
+        # Waiting on the business row, the worker holds no lock on the outbox row yet.
+        async with connect(env.cluster, "admin", database=DATABASE) as probe, probe.begin():
+            await probe.execute(
+                text("SELECT 1 FROM spa.outbox WHERE id = :id FOR UPDATE NOWAIT"),
+                {"id": task.outbox_id},
+            )
+        assert script.calls == ["lock_rows"]
+    assert await handling == "done"
+    assert script.calls == ["lock_rows", "apply"]
+    assert await env.sql(
+        "SELECT touched FROM it_effects.subject WHERE id = :id", id=task.outbox_id
+    ) == [(1,)]
+
+
+async def _take_over(env: Env, task: Task) -> None:
+    await env.expire_lease(task.envelope)
+    async with env.store().transaction() as tx:
+        loaded = await tx.load(task.envelope.tenant_id, task.envelope.outbox_id)
+        assert loaded is not None
+        assert await tx.acquire(loaded.task, "newer-worker", timedelta(minutes=5)) is not None
+
+
+async def test_a_stale_owner_after_preparation_never_enters_a_write_hook(env: Env) -> None:
+    # Normal effect: another worker takes over while this one prepares.
+    task = await env.insert(actor=SERVICE)
+
+    async def take_over(t: Task, _: Lease) -> None:
+        await _take_over(env, t)
+
+    script = Script(during_prepare=take_over)
+    consumer = env.consumer({EVENT: handler(script)}, timings=NO_HEARTBEAT)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await consumer.handle(message) == "lease_lost"
+    assert script.calls == ["lock_rows"]
+    assert await env.effects(task) == 0 and await env.processed(task) == 0
+
+    # Safe terminal: the actor is revoked and another worker takes over meanwhile.
+    clerk = await _new_member(env, "ap_clerk")
+    task = await env.insert(actor=(clerk, DIRECTORY))
+
+    async def revoke_and_take_over(t: Task, _: Lease) -> None:
+        await env.sql(
+            "UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :s", s=clerk
+        )
+        await _take_over(env, t)
+
+    script = Script(during_prepare=revoke_and_take_over)
+    consumer = env.consumer({EVENT: handler(script)}, timings=NO_HEARTBEAT)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await consumer.handle(message) == "lease_lost"
+    assert script.calls == ["lock_rows"]  # never on_refused
+    assert (
+        await env.sql("SELECT 1 FROM it_effects.refusal WHERE outbox_id = :id", id=task.outbox_id)
+        == []
+    )
+    assert (await env.row(task)).status == "PENDING"
+
+
+async def test_a_failed_effect_rolls_back_and_counts_once(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    await env.sql("INSERT INTO it_effects.subject (id) VALUES (:id)", id=task.outbox_id)
+    script = Script(apply_fails=True)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await env.consumer({EVENT: handler(script)}).handle(message) == "failed"
+    assert script.calls == ["lock_rows", "apply"]
+    row = await env.row(task)
+    assert (row.failure_count, row.status, row.lease_owner) == (1, "PENDING", None)
+    assert await env.effects(task) == 0 and await env.processed(task) == 0
+
+
+class _CommitUnknown(PostgresWorkerStore):
+    """Reports an error at the end of the transaction that finished the task.
+
+    ``committed`` decides what really happened: the commit went through and only its
+    reply was lost, or the transaction never committed.
+    """
+
+    def __init__(self, env: Env, committed: bool) -> None:
+        super().__init__(env.worker)
+        self.committed = committed
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[PostgresWorkerTransaction]:
+        finished: list[bool] = []
+
+        class Tracked(PostgresWorkerTransaction):
+            async def finish(self, task: Task, refusal: str | None) -> None:
+                await super().finish(task, refusal)
+                finished.append(True)
+
+        async with bounded(self._engine) as connection:
+            yield Tracked(connection)
+            if finished and not self.committed:
+                raise ConnectionError("connection lost before commit")
+        if finished:
+            raise ConnectionError("commit reply lost")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_an_unknown_final_commit_is_retried_never_counted(env: Env, committed: bool) -> None:
+    task = await env.insert(actor=SERVICE)
+    await env.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=task.outbox_id)
+    store = _CommitUnknown(env, committed)
+    consumer = Consumer(store, env.work, env.key, {EVENT: handler()}, open_gate(), NO_HEARTBEAT)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await consumer.handle(message) == "retry"
+    row = await env.row(task)
+    assert row.failure_count == 4  # no failure recorded, so no DEAD
+    assert row.status == ("DONE" if committed else "PENDING")
+    assert await env.effects(task) == (1 if committed else 0)
+    assert (
+        await env.sql(
+            "SELECT 1 FROM spa.poison_obligation WHERE outbox_id = :id", id=task.outbox_id
+        )
+        == []
+    )
+    await env.work.delete(message)  # still held by its receipt: never acknowledged
+
+
+async def test_a_crash_gap_dead_is_acknowledged_only_once_it_is_made(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    # Five failures recorded, the DEAD transition lost, and a lease still live.
+    await env.sql(
+        "UPDATE spa.outbox SET failure_count = 5, lease_owner = 'w', lease_gen = 1, "
+        "lease_until = clock_timestamp() + interval '5 minutes' WHERE id = :id",
+        id=task.outbox_id,
+    )
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await env.consumer(timings=NO_HEARTBEAT).handle(message) == "deferred"
+    assert (await env.row(task)).status == "PENDING"
+    await env.expire_lease(task)
+    await env.work.send(message.body, timedelta(minutes=5))
+    assert await _one(env) == ["dead"]
+    row = await env.row(task)
+    assert (row.status, row.lease_owner) == ("DEAD", None)
+    assert await env.sql(
+        "SELECT replay_count FROM spa.poison_obligation WHERE outbox_id = :id", id=task.outbox_id
+    ) == [(0,)]
+    assert [(a.action, a.after_state) for a in await env.audits(task)] == [("outbox.dead", "DEAD")]
+
+
+async def test_the_window_closing_after_triage_takes_no_lease(env: Env) -> None:
+    class ClosesAfterTwoReads:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        async def current(self) -> WindowState:
+            # Open on admission, closing by the time a lease would be taken.
+            self.reads += 1
+            return WindowState.OPEN if self.reads == 1 else WindowState.CLOSING
+
+    task = await env.insert(actor=SERVICE)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    gate = Gate(ClosesAfterTwoReads(), RunMode.NORMAL)
+    assert await env.consumer(gate=gate, timings=NO_HEARTBEAT).handle(message) == "closed"
+    row = await env.row(task)
+    assert (row.status, row.lease_gen, row.lease_owner) == ("PENDING", 0, None)
+    await env.work.delete(message)  # not acknowledged

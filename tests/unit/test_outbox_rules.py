@@ -82,6 +82,22 @@ def test_an_unknown_state_refuses(state: object) -> None:
     assert not any(allowed(state, mode, job) for mode in RunMode for job in Job)
 
 
+@pytest.mark.parametrize("unknown", ["NORMAL", "consume", None, object()])
+def test_an_unknown_mode_or_job_refuses_even_when_open(unknown: object) -> None:
+    assert not any(allowed(WindowState.OPEN, unknown, job) for job in Job)
+    assert not any(allowed(WindowState.OPEN, mode, unknown) for mode in RunMode)
+
+
+async def test_a_refusal_names_only_known_values() -> None:
+    class Odd:
+        async def current(self) -> object:
+            return "<secret-ish value>"
+
+    with pytest.raises(WindowClosedError) as refused:
+        await Gate(Odd(), RunMode.NORMAL).check(Job.CONSUME)  # type: ignore[arg-type]
+    assert str(refused.value) == "consume not allowed in unknown (NORMAL)"
+
+
 async def test_an_unreadable_or_unconfigured_state_closes_the_gate() -> None:
     for provider in (UnconfiguredWindow(), window_provider(None), window_provider("open")):
         with pytest.raises(WindowClosedError):
@@ -161,16 +177,23 @@ async def test_a_lost_lease_stays_lost_and_stops_external_sends() -> None:
 class _Queue:
     def __init__(self, batches: list[list[QueueMessage]]) -> None:
         self.batches = batches
+        self.receives = 0
 
     async def receive(self, limit: int, visibility: timedelta) -> list[QueueMessage]:
+        assert limit == 1  # one at a time: nothing waits hidden behind a long handler
+        self.receives += 1
         return self.batches.pop(0) if self.batches else []
 
 
 class _Consumer:
-    def __init__(self, stop: asyncio.Event, stop_after: int) -> None:
+    def __init__(self, stop: asyncio.Event, stop_after: int, open_: bool = True) -> None:
         self.seen: list[str] = []
         self.stop = stop
         self.stop_after = stop_after
+        self.open = open_
+
+    async def admitted(self) -> bool:
+        return self.open
 
     async def handle(self, message: QueueMessage) -> str:
         self.seen.append(message.id)
@@ -186,12 +209,12 @@ def _messages(*ids: str) -> list[QueueMessage]:
 async def test_the_loop_stops_after_the_current_message() -> None:
     stop = asyncio.Event()
     consumer = _Consumer(stop, stop_after=2)
-    queue = _Queue([_messages("a", "b", "c")])
+    queue = _Queue([_messages("a"), _messages("b"), _messages("c")])
     handled = await consume(consumer, queue, stop, timedelta(seconds=30))  # type: ignore[arg-type]
     assert (handled, consumer.seen) == (2, ["a", "b"])
 
 
-async def test_once_handles_one_batch() -> None:
+async def test_once_makes_one_pass() -> None:
     stop = asyncio.Event()
     consumer = _Consumer(stop, stop_after=99)
     queue = _Queue([_messages("a"), _messages("b")])
@@ -199,19 +222,35 @@ async def test_once_handles_one_batch() -> None:
     assert (handled, consumer.seen) == (1, ["a"])
 
 
+async def test_a_refused_window_receives_nothing() -> None:
+    stop = asyncio.Event()
+    consumer = _Consumer(stop, stop_after=99, open_=False)
+    queue = _Queue([_messages("a")])
+    handled = await consume(consumer, queue, stop, timedelta(seconds=30), once=True)  # type: ignore[arg-type]
+    assert (handled, queue.receives) == (0, 0)
+
+
 # --- Ordering: queue calls only after the transaction ends ---
 
 
 class _OrderedStore:
-    def __init__(self, row: LoadedRow, log: list[str], commit_fails: bool = False) -> None:
+    def __init__(
+        self,
+        row: LoadedRow,
+        log: list[str],
+        commit_fails: bool = False,
+        dead_made: bool = True,
+    ) -> None:
         self.row = row
         self.log = log
         self.commit_fails = commit_fails
+        self.dead_made = dead_made
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[Any]:
         log = self.log
         row = self.row
+        dead_made = self.dead_made
 
         class _Tx:
             async def load(self, tenant_id: UUID, outbox_id: UUID) -> LoadedRow:
@@ -222,7 +261,7 @@ class _OrderedStore:
 
             async def complete_dead(self, task: Task) -> bool:
                 log.append("dead")
-                return True
+                return dead_made
 
         yield _Tx()
         if self.commit_fails:
@@ -266,7 +305,14 @@ def _loaded(**changes: Any) -> LoadedRow:
             "mismatch",
             ["audit", "commit", "delete"],
         ),
-        (_loaded(failure_count=5), TASK.envelope, "dead", ["dead", "commit", "delete"]),
+        (_loaded(failure_count=5), TASK.envelope, "dead", ["dead", "audit", "commit", "delete"]),
+        (
+            # A crash-gap row whose lease is still live waits; nothing is made DEAD yet.
+            _loaded(failure_count=5, lease_remaining=timedelta(minutes=2)),
+            TASK.envelope,
+            "deferred",
+            ["commit", "hide"],
+        ),
         (
             _loaded(lease_remaining=timedelta(minutes=2)),
             TASK.envelope,
@@ -305,3 +351,32 @@ async def test_an_unknown_commit_outcome_deletes_nothing() -> None:
     message = QueueMessage("m", "r", seal(replace(TASK.envelope, dedup_key="other"), KEY), 1)
     assert await consumer.handle(message) == "retry"
     assert seen == ["audit"]
+
+
+async def test_a_dead_transition_not_made_here_is_never_acknowledged() -> None:
+    seen: list[str] = []
+    store = _OrderedStore(_loaded(failure_count=5), seen, dead_made=False)
+    consumer = Consumer(
+        store,
+        _OrderedQueue(seen),  # type: ignore[arg-type]
+        KEY,
+        {},
+        Gate(LocalOpenWindow(), RunMode.NORMAL),
+    )
+    message = QueueMessage("m", "r", seal(TASK.envelope, KEY), 1)
+    assert await consumer.handle(message) == "retry"
+    assert seen == ["dead", "commit"]  # no audit, no delete, no hide
+
+
+async def test_a_closed_window_never_validates_or_deletes() -> None:
+    seen: list[str] = []
+    consumer = Consumer(
+        _OrderedStore(_loaded(), seen),
+        _OrderedQueue(seen),  # type: ignore[arg-type]
+        KEY,
+        {},
+        Gate(UnconfiguredWindow(), RunMode.NORMAL),
+    )
+    for body in ("not an envelope", seal(TASK.envelope, KEY)):
+        assert await consumer.handle(QueueMessage("m", "r", body, 1)) == "closed"
+    assert seen == []

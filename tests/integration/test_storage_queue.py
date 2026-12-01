@@ -77,11 +77,17 @@ async def test_an_unreachable_queue_fails_fast_as_unavailable() -> None:
 
 async def test_a_missing_queue_is_unavailable_not_a_lost_receipt() -> None:
     async with scratch_queue("gone") as queue:
-        name_queue = queue
-        await name_queue.drop()
+        await queue.send("a", TTL)
+        [message] = await queue.receive(1, timedelta(seconds=30))
+        await queue.drop()
+        # QueueNotFound on every path, including the two that carry a receipt.
         with pytest.raises(QueueUnavailableError):
-            await name_queue.send("a", TTL)
-        await name_queue.create()  # so the fixture's cleanup has something to delete
+            await queue.send("a", TTL)
+        with pytest.raises(QueueUnavailableError):
+            await queue.hide(message, timedelta(seconds=10))
+        with pytest.raises(QueueUnavailableError):
+            await queue.delete(message)
+        await queue.create()  # so the fixture's cleanup has something to delete
 
 
 def test_only_the_local_emulator_is_accepted() -> None:

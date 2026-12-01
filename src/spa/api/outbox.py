@@ -1,8 +1,10 @@
 """Admin recovery routes for background work: replay a dead task, fail a stuck one.
 
 Both need ``outbox.recover`` (admin, with a fresh sign-in). The body states the
-generation (and, for fail, the failure count) the admin is acting on, so a repeated or
-stale request gets 409 instead of acting twice. Another tenant's task is 404.
+generation (and, for fail, the failure count and lease generation) the admin is acting
+on, so a repeated or stale request gets 409 instead of acting twice. Each response
+returns the current values to quote next time. Another tenant's task is 404. Counts
+are strict JSON integers: ``true`` or ``"1"`` is an invalid request.
 """
 
 from typing import Annotated
@@ -16,7 +18,9 @@ from spa.app.errors import ServiceUnavailableError
 from spa.app.ops import Recovered, RecoveryService
 
 _REASON = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$", description="A lower-case reason code.")
-_COUNT = Field(ge=0, le=2**31 - 1)
+_COUNT = Field(strict=True, ge=0, le=2**31 - 1)
+# 2**53 - 1: exact in JSON, and far beyond any real lease generation.
+_GENERATION = Field(strict=True, ge=0, le=2**53 - 1)
 
 
 class ReplayRequest(BaseModel):
@@ -31,6 +35,7 @@ class FailRequest(BaseModel):
 
     expected_replay_count: int = _COUNT
     expected_failure_count: int = _COUNT
+    expected_lease_gen: int = _GENERATION
     reason: str = _REASON
 
 
@@ -42,6 +47,7 @@ class OutboxTaskView(BaseModel):
     status: str
     replay_count: int
     failure_count: int
+    lease_gen: int
 
 
 def recovery_service(request: Request) -> RecoveryService:
@@ -80,6 +86,7 @@ def _view(result: Recovered) -> OutboxTaskView:
         status=result.after,
         replay_count=result.envelope.replay_count,
         failure_count=result.failure_count,
+        lease_gen=result.lease_gen,
     )
 
 
@@ -130,7 +137,7 @@ def outbox_router() -> APIRouter:
 
         Args:
             outbox_id (UUID): The task.
-            body (FailRequest): The expected counts and a reason code.
+            body (FailRequest): The expected counts, lease generation and a reason.
             service (RecoveryService): The recovery use cases.
             token (str): The bearer access token.
             tenant (str | None): The ``X-Tenant`` header.
@@ -144,6 +151,7 @@ def outbox_router() -> APIRouter:
             outbox_id,
             body.expected_replay_count,
             body.expected_failure_count,
+            body.expected_lease_gen,
             body.reason,
         )
         return _view(result)

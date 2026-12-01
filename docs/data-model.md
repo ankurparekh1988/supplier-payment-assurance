@@ -159,7 +159,8 @@ row's own dedup key; `poison_obligation` is keyed by `(outbox_id, replay_count)`
 deliberately not tied to the outbox's current replay count.
 
 The dispatcher reads only the metadata columns, in every tenant, and may update only
-`status`, `publish_count` and `last_published_at` (and a poison marker). It can't read
+`status`, `publish_count`, `last_published_at` and its own attempt time (and a poison
+obligation's publication and attempt times). It can't read
 the subject, actor, outcome or replay-lineage columns, change a lease, counter or key,
 insert, delete or truncate, or touch any other table. It reads `processed_event`'s
 tenant beside its dedup key, so finished work in one tenant never hides another
@@ -185,12 +186,27 @@ stateDiagram-v2
   the final effect) repeats the owner, generation, replay generation and a live
   lease, so a worker that lost its lease writes nothing. At `lease_until` the lease
   may be taken over.
-- **One effect per dedup key.** The business effect, `processed_event` and `DONE`
-  commit in one transaction, after locking the person's membership, then the
-  business rows, then the outbox row.
+- **One effect per dedup key.** The final transaction locks the person's membership,
+  then the business rows the handler will write (a lock-only step), then the outbox
+  row, which proves the lease is still held. Only then does the handler write, and the
+  effect, `processed_event` and `DONE` commit together. A safe refusal takes the same
+  locks in the same order.
 - **Failures are counted, deliveries aren't.** A recorded failure clears the lease;
   the fifth makes the row `DEAD` and inserts its `(outbox_id, replay_count)` poison
-  obligation in the same transaction.
+  obligation in the same transaction. A handler error counts only once its rollback
+  is known to have finished. Any other error, including an unknown commit outcome, is
+  retried without counting and without acknowledging the message. If a crash left a
+  row at five failures without `DEAD`, the next delivery finishes it, and acknowledges
+  the message only once that has committed.
+- **Publication makes progress.** Just before each send, the dispatcher re-checks
+  that the row is still eligible and unchanged since it was read, and records the
+  attempt time. A row whose send failed is due again 11 minutes later, behind rows not
+  yet tried, so failing rows can't hold the head of the queue from one run to the
+  next. Poison obligations are paged and retried the same way. Three failed sends in a
+  row stop the run as a queue outage.
+- **Lock order.** Membership, then business rows, then the outbox row; a poison
+  obligation only after its outbox row, whether a failure, a replay, poison marking or
+  retention touches it.
 - **Terminal age.** `terminal_at` is set on `DONE` and `DEAD`, kept through
   `POISONED` and cleared by a replay; `CHECK`s keep it consistent with the status and
   keep terminal rows unleased. A replay records the admin as oid **and** directory
@@ -198,7 +214,10 @@ stateDiagram-v2
 - **Retention.** A worker-identity job prunes one tenant at a time: obligations 30
   days after publication, then rows 45 days after `terminal_at` that have no
   obligation left, with their `processed_event`. An unpublished obligation is never
-  pruned, and the foreign key from obligation to row backs that up.
+  pruned, and the foreign key from obligation to row backs that up. Rows another
+  transaction holds (a replay, a failure, a poison marker) are skipped until the next
+  run. The migration that adds `terminal_at` refuses to run over existing terminal
+  rows rather than guess their age.
 
 ## Audit
 

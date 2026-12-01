@@ -153,6 +153,12 @@
             "title": "Expected Failure Count",
             "type": "integer"
           },
+          "expected_lease_gen": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Lease Gen",
+            "type": "integer"
+          },
           "expected_replay_count": {
             "maximum": 2147483647.0,
             "minimum": 0.0,
@@ -169,6 +175,7 @@
         "required": [
           "expected_replay_count",
           "expected_failure_count",
+          "expected_lease_gen",
           "reason"
         ],
         "title": "FailRequest",
@@ -252,6 +259,10 @@
             "title": "Id",
             "type": "string"
           },
+          "lease_gen": {
+            "title": "Lease Gen",
+            "type": "integer"
+          },
           "replay_count": {
             "title": "Replay Count",
             "type": "integer"
@@ -266,7 +277,8 @@
           "event_type",
           "status",
           "replay_count",
-          "failure_count"
+          "failure_count",
+          "lease_gen"
         ],
         "title": "OutboxTaskView",
         "type": "object"
@@ -635,7 +647,7 @@
     },
     "/api/v1/outbox/{outbox_id}/fail": {
       "post": {
-        "description": "Record one failure on a stuck task no worker holds; at five it goes DEAD.\n\nArgs:\n    outbox_id (UUID): The task.\n    body (FailRequest): The expected counts and a reason code.\n    service (RecoveryService): The recovery use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    OutboxTaskView: The task after the failure.",
+        "description": "Record one failure on a stuck task no worker holds; at five it goes DEAD.\n\nArgs:\n    outbox_id (UUID): The task.\n    body (FailRequest): The expected counts, lease generation and a reason.\n    service (RecoveryService): The recovery use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    OutboxTaskView: The task after the failure.",
         "operationId": "fail_api_v1_outbox__outbox_id__fail_post",
         "parameters": [
           {

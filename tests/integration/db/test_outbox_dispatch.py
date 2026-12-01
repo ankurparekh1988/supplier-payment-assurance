@@ -1,5 +1,6 @@
 """The dispatcher and retention on PostgreSQL 16 and Azurite, as their real logins."""
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -8,7 +9,8 @@ import pytest
 from sqlalchemy import text
 
 from spa.adapters.storage_queue import StorageQueue
-from spa.app.dispatch import PAGE, Candidate, FastPath, Obligation
+from spa.app import dispatch
+from spa.app.dispatch import OUTAGE_AFTER, PAGE, Candidate, FastPath
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.queue import QueueMessage, QueueUnavailableError
 from spa.app.retention import Pruner
@@ -16,6 +18,7 @@ from spa.db.outbox import PostgresDispatchStore
 from spa.domain.envelope import open_envelope, seal
 from tests.integration.db.outbox_env import (
     CLERK,
+    DATABASE,
     SERVICE,
     TENANT_A,
     TENANT_B,
@@ -23,7 +26,7 @@ from tests.integration.db.outbox_env import (
     outbox_db,  # noqa: F401 - fixture
     outbox_env,  # noqa: F401 - fixture
 )
-from tests.integration.db.support import require_database
+from tests.integration.db.support import connect, require_database
 from tests.integration.queue_support import require_queue
 from tests.tokens import DIRECTORY
 
@@ -114,12 +117,78 @@ async def test_a_failing_row_never_starves_the_rest(env: Env) -> None:
     assert (await env.row(oldest)).status == "PENDING"  # nothing recorded for it
 
 
-async def test_a_failed_or_unknown_send_records_nothing(env: Env) -> None:
+async def test_a_failed_or_unknown_send_records_only_the_attempt(env: Env) -> None:
     task = await env.age(await env.insert(), 12)
     report = await env.dispatcher(work=FailingQueue(env.work)).run()
-    assert (report.published, report.failed) == (0, 1)
+    assert (report.published, report.failed, report.ok) == (0, 1, True)
     row = await env.row(task)
     assert (row.status, row.publish_count, row.last_published_at) == ("PENDING", 0, None)
+    assert row.publish_attempted_at is not None
+    # Due again after the retry interval, not on the very next run.
+    assert (await env.dispatcher().run()).published == 0
+    await env.age_attempts(12)
+    assert (await env.dispatcher().run()).published == 1
+
+
+class ChangesAnotherRow(FailingQueue):
+    """After the first send, a worker takes a lease on ``other``."""
+
+    def __init__(self, env: Env, other: Any) -> None:
+        super().__init__(env.work, set())
+        self.env = env
+        self.other = other
+        self.sent: list[str] = []
+
+    async def send(self, body: str, ttl: timedelta) -> None:
+        await super().send(body, ttl)
+        self.sent.append(body)
+        if len(self.sent) == 1:
+            async with self.env.store().transaction() as tx:
+                loaded = await tx.load(self.other.tenant_id, self.other.outbox_id)
+                assert loaded is not None
+                assert await tx.acquire(loaded.task, "w", timedelta(minutes=5)) is not None
+
+
+async def test_eligibility_is_rechecked_just_before_each_send(env: Env) -> None:
+    first = await env.age(await env.insert(actor=SERVICE), 30)
+    second = await env.age(await env.insert(actor=SERVICE), 20)
+    work = ChangesAnotherRow(env, second)
+    report = await env.dispatcher(work=work).run()
+    assert (report.published, report.skipped) == (1, 1)
+    assert work.sent == [seal(first, env.key)]  # the leased row was never sent
+    row = await env.row(second)
+    assert (row.publish_count, row.publish_attempted_at) == (0, None)
+
+
+async def test_rows_that_keep_failing_never_starve_later_runs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two rows per run; the two oldest fail every time.
+    monkeypatch.setattr(dispatch, "PAGE", 2)
+    monkeypatch.setattr(dispatch, "PAGES", 1)
+    tasks = [await env.age(await env.insert(actor=SERVICE), 40 - i) for i in range(4)]
+    work = FailingQueue(env.work, {seal(t, env.key) for t in tasks[:2]})
+    first = await env.dispatcher(work=work).run()
+    assert (first.published, first.failed) == (0, 2)
+    second = await env.dispatcher(work=work).run()
+    assert (second.published, second.failed) == (2, 0)  # the next rows got their turn
+    for task in tasks[2:]:
+        assert (await env.row(task)).status == "PUBLISHED"
+    await env.age_attempts(12)
+    third = await env.dispatcher(work=work).run()
+    assert (third.published, third.failed) == (0, 2)  # the failing rows are retried
+
+
+async def test_a_queue_outage_stops_the_run_and_fails_it(env: Env) -> None:
+    tasks = [await env.age(await env.insert(actor=SERVICE), 20) for _ in range(OUTAGE_AFTER + 2)]
+    report = await env.dispatcher(work=FailingQueue(env.work)).run()
+    assert (report.failed, report.ok, report.problems) == (
+        OUTAGE_AFTER,
+        False,
+        ["queue_unavailable"],
+    )
+    attempted = [(await env.row(t)).publish_attempted_at is not None for t in tasks]
+    assert attempted.count(True) == OUTAGE_AFTER  # the rest weren't tried
 
 
 async def test_a_late_marker_after_done_or_replay_changes_nothing(env: Env) -> None:
@@ -187,6 +256,7 @@ async def test_poison_publish_failure_keeps_dead_and_retries(env: Env) -> None:
     report = await env.dispatcher(poison=FailingQueue(env.poison)).run()
     assert (report.poisoned, report.failed) == (0, 1)
     assert (await env.row(task)).status == "DEAD"
+    await env.age_attempts(12)
     # A crash after the send but before the marker: one more physical message.
     await env.poison.send(seal(task, env.key), timedelta(minutes=5))
     report = await env.dispatcher().run()
@@ -241,10 +311,65 @@ async def test_candidates_and_obligations_carry_their_snapshot(env: Env) -> None
     store = PostgresDispatchStore(env.dispatcher_engine)
     async with store.transaction() as tx:
         found = [c for c in await tx.candidates(None, PAGE) if c.envelope == task]
-    assert found == [Candidate(task, 0, None, task.created_at)]
+    assert found == [Candidate(task, 0, None, None, task.created_at)]
     dead = await _dead(env, TENANT_B)
     async with store.transaction() as tx:
-        assert Obligation(dead) in await tx.obligations(PAGE)
+        [obligation] = await tx.obligations(None, PAGE)
+    assert (obligation.envelope, obligation.attempted_at) == (dead, None)
+
+
+async def test_poison_pages_past_the_first_page_and_rotates_failures(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dispatch, "PAGE", 2)
+    tasks = [await _dead(env) for _ in range(5)]
+    assert (await env.dispatcher().run()).poisoned == 5
+    assert {(await env.row(t)).status for t in tasks} == {"POISONED"}
+
+    monkeypatch.setattr(dispatch, "PAGES", 1)
+    more = [await _dead(env) for _ in range(4)]
+    poison = FailingQueue(env.poison, {seal(t, env.key) for t in more[:2]})
+    assert (await env.dispatcher(poison=poison).run()).poisoned == 0
+    assert (await env.dispatcher(poison=poison).run()).poisoned == 2
+    assert [(await env.row(t)).status for t in more] == ["DEAD", "DEAD", "POISONED", "POISONED"]
+
+
+async def _hold_row_lock(env: Env, task: Any) -> Any:
+    holder = connect(env.cluster, "admin", database=DATABASE)
+    connection = await holder.__aenter__()
+    await connection.begin()
+    await connection.execute(
+        text("SELECT 1 FROM spa.outbox WHERE id = :id FOR UPDATE"), {"id": task.outbox_id}
+    )
+    return holder, connection
+
+
+async def test_poison_marking_locks_the_row_before_its_obligation(env: Env) -> None:
+    task = await _dead(env)
+    store = PostgresDispatchStore(env.dispatcher_engine)
+    async with store.transaction() as tx:
+        [obligation] = await tx.obligations(None, PAGE)
+    holder, held = await _hold_row_lock(env, task)  # e.g. a replay in progress
+    try:
+
+        async def mark() -> bool:
+            async with store.transaction() as tx:
+                return await tx.mark_poisoned(obligation)
+
+        marking = asyncio.create_task(mark())
+        await asyncio.sleep(0.3)
+        assert not marking.done()  # waiting for the row
+        # While it waits, it holds nothing on the obligation.
+        async with connect(env.cluster, "admin", database=DATABASE) as probe, probe.begin():
+            await probe.execute(
+                text("SELECT 1 FROM spa.poison_obligation WHERE outbox_id = :id FOR UPDATE NOWAIT"),
+                {"id": task.outbox_id},
+            )
+    finally:
+        await held.commit()
+        await holder.__aexit__(None, None, None)
+    assert await marking
+    assert (await env.row(task)).status == "POISONED"
 
 
 # --- Retention ---
@@ -309,6 +434,30 @@ async def test_prune_keeps_rows_with_any_remaining_obligation(env: Env) -> None:
         )
         == []
     )
+
+
+async def test_prune_skips_a_row_another_transaction_holds(env: Env) -> None:
+    task = await _dead(env)
+    await env.sql(
+        "UPDATE spa.poison_obligation SET published_at = clock_timestamp() - interval '31 days' "
+        "WHERE outbox_id = :id",
+        id=task.outbox_id,
+    )
+    await env.sql(
+        "UPDATE spa.outbox SET terminal_at = clock_timestamp() - interval '60 days' WHERE id = :id",
+        id=task.outbox_id,
+    )
+    holder, held = await _hold_row_lock(env, task)  # a replay or poison marker in progress
+    try:
+        pruned = await _pruner(env).run()
+    finally:
+        await held.commit()
+        await holder.__aexit__(None, None, None)
+    assert (pruned.obligations, pruned.rows) == (0, 0)  # neither the row nor its obligation
+    assert await env.row(task) is not None
+    pruned = await _pruner(env).run()
+    assert (pruned.obligations, pruned.rows) == (1, 1)
+    assert await env.row(task) is None
 
 
 async def test_a_replayed_row_is_not_terminal_and_is_kept(env: Env) -> None:

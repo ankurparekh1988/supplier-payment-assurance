@@ -57,8 +57,11 @@ _TEST_SCHEMA = [
     "CREATE TABLE it_effects.effect (outbox_id uuid NOT NULL, tenant_id uuid NOT NULL, "
     "gen bigint NOT NULL)",
     "CREATE TABLE it_effects.refusal (outbox_id uuid NOT NULL, outcome text NOT NULL)",
+    # A business row the handler locks before the fence (keyed by the task, for tests).
+    "CREATE TABLE it_effects.subject (id uuid PRIMARY KEY, touched integer NOT NULL DEFAULT 0)",
     "GRANT USAGE ON SCHEMA it_effects TO spa_worker",
     "GRANT SELECT, INSERT ON it_effects.effect, it_effects.refusal TO spa_worker",
+    "GRANT SELECT, UPDATE ON it_effects.subject TO spa_worker",
 ]
 
 
@@ -105,6 +108,8 @@ class Script:
     apply_fails: bool = False
     during_prepare: Callable[[Task, Lease], Awaitable[None]] | None = None
     prepared: list[UUID] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+    """Which final-transaction hooks were entered, in order."""
 
 
 def handler(script: Script | None = None, permission: Permission | None = None) -> Handler:
@@ -118,7 +123,16 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
             raise RuntimeError("prepare failed")
         return lease.gen
 
+    async def lock_rows(task: Task, scope: EffectScope) -> None:
+        script.calls.append("lock_rows")
+        assert isinstance(scope, PostgresWorkerTransaction)
+        await scope.connection.execute(
+            text("SELECT 1 FROM it_effects.subject WHERE id = :o FOR UPDATE"),
+            {"o": task.envelope.outbox_id},
+        )
+
     async def apply(task: Task, prepared: object, scope: EffectScope) -> None:
+        script.calls.append("apply")
         if script.apply_fails:
             raise RuntimeError("apply failed")
         assert isinstance(scope, PostgresWorkerTransaction)
@@ -126,8 +140,13 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
             text("INSERT INTO it_effects.effect (outbox_id, tenant_id, gen) VALUES (:o, :t, :g)"),
             {"o": task.envelope.outbox_id, "t": task.envelope.tenant_id, "g": prepared},
         )
+        await scope.connection.execute(
+            text("UPDATE it_effects.subject SET touched = touched + 1 WHERE id = :o"),
+            {"o": task.envelope.outbox_id},
+        )
 
     async def on_refused(task: Task, refusal: str, scope: EffectScope) -> None:
+        script.calls.append("on_refused")
         assert isinstance(scope, PostgresWorkerTransaction)
         await scope.connection.execute(
             text("INSERT INTO it_effects.refusal (outbox_id, outcome) VALUES (:o, :r)"),
@@ -141,6 +160,7 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
         prepare=prepare,
         apply=apply,
         on_refused=on_refused,
+        lock_rows=lock_rows,
     )
 
 
@@ -242,6 +262,18 @@ class Env:
         )
         return replace(envelope, created_at=rows[0].created_at)
 
+    async def age_attempts(self, minutes: float) -> None:
+        """Move every recorded send attempt back in database time."""
+        for table, column in (
+            ("spa.outbox", "publish_attempted_at"),
+            ("spa.poison_obligation", "attempted_at"),
+        ):
+            await self.sql(
+                f"UPDATE {table} SET {column} = {column} - make_interval(secs => :s) "
+                f"WHERE {column} IS NOT NULL",
+                s=minutes * 60,
+            )
+
     async def expire_lease(self, envelope: Envelope) -> None:
         await self.sql(
             "UPDATE spa.outbox SET lease_until = clock_timestamp() - interval '1 second' "
@@ -294,7 +326,7 @@ async def outbox_env(cluster: Cluster, outbox_db: str) -> AsyncIterator[Env]:
     async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
         await admin.exec_driver_sql(
             "TRUNCATE spa.poison_obligation, spa.processed_event, spa.outbox, "
-            "it_effects.effect, it_effects.refusal"
+            "it_effects.effect, it_effects.refusal, it_effects.subject"
         )
     try:
         async with scratch_queue("work") as work, scratch_queue("poison") as poison:

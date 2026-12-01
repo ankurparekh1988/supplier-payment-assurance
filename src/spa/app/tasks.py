@@ -2,10 +2,16 @@
 
 The outbox row is the truth and the message only a wake-up. A task runs under a
 fenced lease (owner + generation); every write checks the fence, so a worker that lost
-its lease can't renew, commit or record a failure over a newer owner. The business
-effect, ``processed_event`` and ``DONE`` commit together, and the message is deleted
+its lease can't renew, commit or record a failure over a newer owner. The final
+transaction takes its locks in one order: the actor's membership, then the handler's
+business rows, then the outbox row (the fence). Only then does the handler write, and
+the effect, ``processed_event`` and ``DONE`` commit together. The message is deleted
 only after that commit. No database transaction is held across a handler's
 preparation or any queue call.
+
+A handler failure counts towards DEAD only when its transaction is known to have rolled
+back. Any other error, including an unknown commit outcome, is retried without counting
+and without touching the message: the next delivery re-reads the row.
 
 Effects inside the platform happen at most once per dedup key. Calls to outside
 systems can't be made exactly-once here: :class:`Lease` narrows the window and carries
@@ -209,6 +215,7 @@ class WorkerStore(Protocol):
 
 
 Prepare = Callable[[Task, "Lease"], Awaitable[object]]
+LockRows = Callable[[Task, EffectScope], Awaitable[None]]
 Apply = Callable[[Task, object, EffectScope], Awaitable[None]]
 OnRefused = Callable[[Task, str, EffectScope], Awaitable[None]]
 
@@ -224,9 +231,13 @@ class Handler:
         services (frozenset[str]): Services that may cause it.
         prepare (Prepare): Work outside any transaction; may make guarded external
             calls through the lease. Returns what ``apply`` needs.
-        apply (Apply): The business effect, inside the final transaction.
-        on_refused (OnRefused | None): The feature's safe terminal effect when the
-            actor is revoked or unauthorized, in the same transaction.
+        apply (Apply): The business writes, inside the final transaction, after the
+            fence has proved this worker still owns the task.
+        on_refused (OnRefused | None): The feature's safe terminal writes when the
+            actor is revoked or unauthorized; also only after the fence.
+        lock_rows (LockRows | None): Locks (and may read) the business rows that
+            ``apply`` or ``on_refused`` will write, before the outbox row is fenced.
+            It must not write or call anything outside the database.
     """
 
     event_type: str
@@ -235,6 +246,7 @@ class Handler:
     prepare: Prepare
     apply: Apply
     on_refused: OnRefused | None = None
+    lock_rows: LockRows | None = None
 
 
 class LeaseLostError(Exception):
@@ -394,6 +406,19 @@ class _FenceLostError(Exception):
     pass
 
 
+class _HandlerFailedError(Exception):
+    """The handler's own code raised inside the final transaction."""
+
+
+async def _handler_step(step: LockRows | None, task: Task, scope: EffectScope) -> None:
+    if step is None:
+        return
+    try:
+        await step(task, scope)
+    except Exception as exc:
+        raise _HandlerFailedError from exc
+
+
 def refusal_for(handler: Handler, actor: TaskActor, roles: frozenset[str]) -> str | None:
     """Decide whether the actor may still cause this task, from live locked roles.
 
@@ -456,6 +481,8 @@ class Consumer:
         Returns:
             Outcome: What happened, for logs and tests.
         """
+        if not await self.admitted():
+            return "closed"
         delivery = _Delivery(self._queue, message)
         try:
             envelope = open_envelope(message.body, self._key)
@@ -469,40 +496,52 @@ class Consumer:
             await delivery.delete()
             return "rejected"
         try:
-            await self._gate.check(Job.CONSUME)
-        except WindowClosedError as exc:
-            logger.info("outbox.closed: %s", exc)
-            return "closed"
-        try:
             outcome = await self._run(envelope, delivery)
         except LeaseLostError:
             outcome = "lease_lost"
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Database or commit failure: not a verdict. The next delivery decides.
+            # Database, deadline or commit failure: not a verdict, and nothing is counted
+            # or acknowledged. The next delivery re-reads the row and decides.
             logger.warning("outbox.retry: %s", type(exc).__name__)
             return "retry"
         logger.info("outbox.%s outbox=%s", outcome, envelope.outbox_id)
         return outcome
 
+    async def admitted(self) -> bool:
+        """Ask the gate whether consuming may happen now; the loop asks before receiving.
+
+        Returns:
+            bool: False while the window refuses (or can't be read).
+        """
+        try:
+            await self._gate.check(Job.CONSUME)
+        except WindowClosedError as exc:
+            logger.info("outbox.closed: %s", exc)
+            return False
+        return True
+
     async def _run(self, envelope: Envelope, delivery: _Delivery) -> Outcome:
-        owner = secrets.token_hex(16)
         async with self._store.transaction() as tx:
             row = await tx.load(envelope.tenant_id, envelope.outbox_id)
             early = await self._triage(tx, envelope, row)
-            gen = None
-            if early is None and row is not None:
-                gen = await tx.acquire(row.task, owner, self._timings.lease_ttl)
         # Queue calls only after the transaction has committed (or ended without writes).
         if early is not None or row is None:
             outcome, action = early or ("missing", "delete")
             if action == "delete":
                 await delivery.delete()
-            elif row is not None and row.lease_remaining is not None:
+            elif action == "defer" and row is not None and row.lease_remaining is not None:
                 await delivery.hide(row.lease_remaining + DEFER_MARGIN)
             return outcome
+        # The window may have closed since receipt: then no new lease, and no ack.
+        if not await self.admitted():
+            return "closed"
         task = row.task
+        owner = secrets.token_hex(16)
+        async with self._store.transaction() as tx:
+            # The compare-and-set re-checks everything the triage read.
+            gen = await tx.acquire(task, owner, self._timings.lease_ttl)
         if gen is None:
             return "retry"
         if delivery.message.dequeue_count > DELIVERY_ALERT and row.failure_count == 0:
@@ -542,17 +581,21 @@ class Consumer:
         try:
             async with self._store.transaction() as tx:
                 await self._authorize(tx, task, handler)
-                await handler.apply(task, prepared, tx)
+                await _handler_step(handler.lock_rows, task, tx)
                 if not await tx.fence(task, grant):
                     raise _FenceLostError
+                try:
+                    await handler.apply(task, prepared, tx)
+                except Exception as exc:
+                    raise _HandlerFailedError from exc
                 await tx.finish(task, None)
         except _RefusedError as refused:
             return await self._refuse(task, grant, handler, refused.refusal, delivery)
         except _FenceLostError:
             return "lease_lost"
-        except LeaseLostError:
-            raise
-        except Exception:
+        except _HandlerFailedError:
+            # Reaching here means the rollback completed: a failed rollback replaces this
+            # exception, and that is retried without counting.
             logger.warning("outbox.handler_failed stage=apply outbox=%s", task.envelope.outbox_id)
             return await self._failed(task, grant, delivery)
         await delivery.delete()
@@ -560,7 +603,7 @@ class Consumer:
 
     async def _triage(
         self, tx: WorkerTransaction, envelope: Envelope, row: LoadedRow | None
-    ) -> tuple[Outcome, Literal["delete", "defer"]] | None:
+    ) -> tuple[Outcome, Literal["delete", "defer", "keep"]] | None:
         """Decide a delivery that needs no lease; queue calls happen after commit."""
         if row is None:
             # Another tenant's, pruned, or never existed: nothing trusted to audit.
@@ -579,11 +622,15 @@ class Consumer:
             return "mismatch", "delete"
         if row.processed or row.status in TERMINAL:
             return "duplicate", "delete"
-        if row.failure_count >= MAX_FAILURES:
-            await tx.complete_dead(row.task)
-            return "dead", "delete"
         if row.lease_remaining is not None:
             return "deferred", "defer"
+        if row.failure_count >= MAX_FAILURES:
+            # A crash between the last failure and DEAD: finish it, and acknowledge only
+            # if this transaction made the row DEAD with its obligation.
+            if not await tx.complete_dead(row.task):
+                return "retry", "keep"
+            await tx.audit(row.task, "outbox.dead", "FAILED", "failure_limit", after="DEAD")
+            return "dead", "delete"
         return None
 
     async def _authorize(self, tx: WorkerTransaction, task: Task, handler: Handler) -> None:
@@ -599,8 +646,10 @@ class Consumer:
     async def _refuse(
         self, task: Task, grant: Grant, handler: Handler, refusal: str, delivery: _Delivery
     ) -> Outcome:
+        # Service context: the actor's authority is what was refused. Same lock order.
         async with self._store.transaction() as tx:
             await tx.use_service_context(task.envelope.tenant_id)
+            await _handler_step(handler.lock_rows, task, tx)
             if not await tx.fence(task, grant):
                 return "lease_lost"
             if handler.on_refused is not None:

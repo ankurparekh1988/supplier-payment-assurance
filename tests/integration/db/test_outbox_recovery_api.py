@@ -183,6 +183,7 @@ async def test_an_admin_replays_a_dead_task_as_a_new_generation(env: RecoveryEnv
         "status": "PENDING",
         "replay_count": 1,
         "failure_count": 0,
+        "lease_gen": 0,
     }
     row = await env.outbox(outbox_id)
     assert (row.replayed_by, row.replayed_by_tid) == (ADMIN, DIRECTORY)
@@ -255,14 +256,24 @@ async def test_only_admins_with_a_fresh_sign_in_may_recover(env: RecoveryEnv) ->
     assert (await env.outbox(outbox_id)).status == "DEAD"
 
 
+async def _fail(admin: Person, outbox_id: UUID, failures: int, gen: int = 0) -> httpx.Response:
+    return await _post(
+        admin,
+        outbox_id,
+        "fail",
+        expected_replay_count=0,
+        expected_failure_count=failures,
+        expected_lease_gen=gen,
+    )
+
+
 async def test_fail_counts_once_per_expected_count_and_reaches_dead(env: RecoveryEnv) -> None:
     outbox_id = await env.task(failure_count=3)
     admin = await _admin(env)
-    first = await _post(admin, outbox_id, "fail", expected_replay_count=0, expected_failure_count=3)
+    first = await _fail(admin, outbox_id, 3)
     assert first.status_code == 200 and first.json()["failure_count"] == 4
-    again = await _post(admin, outbox_id, "fail", expected_replay_count=0, expected_failure_count=3)
-    assert_problem(again, 409, "conflict")
-    last = await _post(admin, outbox_id, "fail", expected_replay_count=0, expected_failure_count=4)
+    assert_problem(await _fail(admin, outbox_id, 3), 409, "conflict")
+    last = await _fail(admin, outbox_id, 4)
     assert last.json()["status"] == "DEAD"
     row = await env.outbox(outbox_id)
     assert row.terminal_at is not None
@@ -279,10 +290,44 @@ async def test_fail_never_touches_a_live_lease(env: RecoveryEnv) -> None:
         id=outbox_id,
     )
     admin = await _admin(env)
-    response = await _post(
-        admin, outbox_id, "fail", expected_replay_count=0, expected_failure_count=0
+    assert_problem(await _fail(admin, outbox_id, 0, gen=1), 409, "conflict")
+    assert (await env.outbox(outbox_id)).failure_count == 0
+
+
+async def test_a_fail_from_before_a_takeover_is_stale(env: RecoveryEnv) -> None:
+    # The admin saw generation 0. A worker then took a lease and it expired without a
+    # recorded failure: the counts are unchanged, but the admin's view is not current.
+    outbox_id = await env.task()
+    await env.sql(
+        "UPDATE spa.outbox SET lease_owner = 'w', lease_gen = 1, "
+        "lease_until = clock_timestamp() - interval '1 second' WHERE id = :id",
+        id=outbox_id,
     )
-    assert_problem(response, 409, "conflict")
+    admin = await _admin(env)
+    before = await env.outbox(outbox_id)
+    assert_problem(await _fail(admin, outbox_id, 0, gen=0), 409, "conflict")
+    assert await env.outbox(outbox_id) == before
+    current = await _fail(admin, outbox_id, 0, gen=1)
+    assert current.status_code == 200, current.text
+    assert (current.json()["failure_count"], current.json()["lease_gen"]) == (1, 1)
+
+
+@pytest.mark.parametrize("bad", [True, "0", 0.0, -1, 2**53])
+async def test_counts_are_strict_integers(env: RecoveryEnv, bad: object) -> None:
+    outbox_id = await env.task()
+    admin = await _admin(env)
+    for field in ("expected_replay_count", "expected_failure_count", "expected_lease_gen"):
+        body: dict[str, object] = {
+            "expected_replay_count": 0,
+            "expected_failure_count": 0,
+            "expected_lease_gen": 0,
+            "reason": "operator_check",
+            field: bad,
+        }
+        response = await admin.env.client.post(
+            f"/api/v1/outbox/{outbox_id}/fail", headers=admin.headers(TENANT_A), json=body
+        )
+        assert_problem(response, 422, "invalid_request")
     assert (await env.outbox(outbox_id)).failure_count == 0
 
 

@@ -64,15 +64,16 @@ def _columns(columns: str, grantees: tuple[str, ...], privilege: str) -> set[tup
 
 _DISPATCHER_OUTBOX = (
     "id, tenant_id, event_type, dedup_key, status, lease_owner, lease_gen, lease_until, "
-    "failure_count, publish_count, last_published_at, replay_count, created_at"
+    "failure_count, publish_count, last_published_at, publish_attempted_at, replay_count, "
+    "created_at"
 )
 _APP_OUTBOX_READ = (
-    "id, tenant_id, event_type, dedup_key, status, lease_until, failure_count, replay_count, "
-    "created_at"
+    "id, tenant_id, event_type, dedup_key, status, lease_gen, lease_until, failure_count, "
+    "replay_count, created_at"
 )
 _APP_OUTBOX_UPDATE = (
     "status, failure_count, replay_count, replayed_by, replayed_by_tid, lease_owner, "
-    "lease_until, publish_count, last_published_at, terminal_at"
+    "lease_until, publish_count, last_published_at, publish_attempted_at, terminal_at"
 )
 _WORKER_OUTBOX_UPDATE = (
     "status, outcome, lease_owner, lease_gen, lease_until, failure_count, terminal_at"
@@ -166,7 +167,11 @@ TABLES: dict[str, Table] = {
         column_grants=frozenset(
             _columns(_ENVELOPE_INSERT, _RUNTIME, "INSERT")
             | _columns(_DISPATCHER_OUTBOX, ("spa_dispatcher",), "SELECT")
-            | _columns("status, last_published_at, publish_count", ("spa_dispatcher",), "UPDATE")
+            | _columns(
+                "status, last_published_at, publish_count, publish_attempted_at",
+                ("spa_dispatcher",),
+                "UPDATE",
+            )
             | _columns(_WORKER_OUTBOX_UPDATE, ("spa_worker",), "UPDATE")
             | _columns(_APP_OUTBOX_READ, ("spa_app",), "SELECT")
             | _columns(_APP_OUTBOX_UPDATE, ("spa_app",), "UPDATE")
@@ -201,11 +206,11 @@ TABLES: dict[str, Table] = {
         grants=frozenset({("spa_worker", "SELECT"), ("spa_worker", "DELETE")}),
         column_grants=frozenset(
             _columns(
-                "outbox_id, replay_count, tenant_id, created_at, published_at",
+                "outbox_id, replay_count, tenant_id, created_at, published_at, attempted_at",
                 ("spa_dispatcher",),
                 "SELECT",
             )
-            | _columns("published_at", ("spa_dispatcher",), "UPDATE")
+            | _columns("published_at, attempted_at", ("spa_dispatcher",), "UPDATE")
             | _columns(_OBLIGATION_INSERT, ("spa_worker", "spa_app"), "INSERT")
         ),
         foreign_keys=frozenset(

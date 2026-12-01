@@ -155,7 +155,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
 | `POST /api/v1/outbox/{id}/replay` | session, `outbox.recover`, fresh sign-in | Replays a `DEAD` or `POISONED` task as a new generation; the body names the generation seen and a reason code |
-| `POST /api/v1/outbox/{id}/fail` | session, `outbox.recover`, fresh sign-in | Records one failure on a stuck, unleased task; the body names the counts seen and a reason code |
+| `POST /api/v1/outbox/{id}/fail` | session, `outbox.recover`, fresh sign-in | Records one failure on a stuck, unleased task; the body names the counts and lease generation seen and a reason code |
 
 **Errors** are RFC 9457 `application/problem+json` with a stable `code`:
 
@@ -195,7 +195,14 @@ Every `/api/` response carries `Cache-Control: no-store`. Each code has one gene
   so effects inside the database happen once, but outside effects rely on the other
   side's idempotency.
 - **Recovery is an admin action.** Replay and fail need `outbox.recover` and a fresh
-  sign-in, compare the generation the admin saw, and are audited with a reason code.
+  sign-in, and are audited with a reason code. Each compares what the admin saw: the
+  replay generation, and for fail also the failure count and lease generation, so a
+  lease taken since (even one that expired without recording a failure) makes the
+  request a 409. Responses return the current values to quote next time. Counts are
+  strict JSON integers.
+- **Nothing starts while the window is closed.** The worker asks the window state
+  before receiving a message and again before taking a lease; while it refuses,
+  nothing is received, validated, deleted or leased.
 
 ## Configuration
 

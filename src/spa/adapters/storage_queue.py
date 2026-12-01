@@ -12,13 +12,15 @@ from datetime import timedelta
 from types import TracebackType
 from typing import Final, Self
 
-from azure.core.exceptions import AzureError, HttpResponseError, ResourceNotFoundError
+from azure.core.exceptions import AzureError, HttpResponseError
 from azure.storage.queue.aio import QueueClient
 
 from spa.app.queue import QueueMessage, QueueUnavailableError, ReceiptLostError
 
 API_VERSION: Final = "2025-11-05"
 CALL_BUDGET: Final = timedelta(seconds=5)
+# Only these mean the receipt is stale or the message gone; QueueNotFound and every
+# other error leave the outcome unknown.
 _RECEIPT_ERRORS: Final = frozenset({"PopReceiptMismatch", "MessageNotFound"})
 
 
@@ -169,13 +171,15 @@ class _guard:  # noqa: N801 - used as a lower-case context manager
         except TimeoutError:
             raise QueueUnavailableError("queue call timed out") from None
         if exc is None:
+            if self._timeout.expired():
+                # The call swallowed the cancellation and returned after its deadline:
+                # a late result is treated as unknown, never as success.
+                raise QueueUnavailableError("queue call finished after its deadline")
             return
-        if self._receipt and (
-            isinstance(exc, ResourceNotFoundError)
-            or (
-                isinstance(exc, HttpResponseError)
-                and getattr(exc, "error_code", None) in _RECEIPT_ERRORS
-            )
+        if (
+            self._receipt
+            and isinstance(exc, HttpResponseError)
+            and getattr(exc, "error_code", None) in _RECEIPT_ERRORS
         ):
             raise ReceiptLostError("pop receipt no longer valid") from None
         if isinstance(exc, AzureError):

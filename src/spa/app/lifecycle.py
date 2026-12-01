@@ -98,19 +98,29 @@ def window_provider(source: str | None) -> WindowStateProvider:
     return LocalOpenWindow() if source == "local-open" else UnconfiguredWindow()
 
 
-def allowed(state: object, mode: RunMode, job: Job) -> bool:
+def _member(value: object, kind: type[StrEnum]) -> bool:
+    # Identity, not equality: a plain "OPEN" string from somewhere else never passes.
+    return any(value is member for member in kind)
+
+
+def _label(value: object, kind: type[StrEnum]) -> str:
+    return str(value) if _member(value, kind) else "unknown"
+
+
+def allowed(state: object, mode: object, job: object) -> bool:
     """Whether ``job`` may start now.
 
     Args:
         state (object): The window state as read; anything but a known state refuses.
-        mode (RunMode): Startup or normal.
-        job (Job): The job about to start.
+        mode (object): Startup or normal; anything but a known mode refuses.
+        job (object): The job about to start; anything but a known job refuses.
 
     Returns:
         bool: True if it may start.
     """
+    if not (_member(state, WindowState) and _member(mode, RunMode) and _member(job, Job)):
+        return False
     if mode is RunMode.STARTUP:
-        # Identity, not equality: a plain "OPEN" string from somewhere else never passes.
         restorable = state is WindowState.OPEN or state is WindowState.RESTORING
         return restorable and job in STARTUP_JOBS
     return state is WindowState.OPEN and job not in STARTUP_JOBS
@@ -143,4 +153,8 @@ class Gate:
         except Exception:
             raise WindowClosedError("window state unavailable") from None
         if not allowed(state, self._mode, job):
-            raise WindowClosedError(f"{job.value} not allowed in {state} ({self._mode.value})")
+            # Only known names reach the log; anything else read back is "unknown".
+            raise WindowClosedError(
+                f"{_label(job, Job)} not allowed in {_label(state, WindowState)} "
+                f"({_label(self._mode, RunMode)})"
+            )

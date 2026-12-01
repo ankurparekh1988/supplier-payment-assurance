@@ -74,7 +74,7 @@ sequenceDiagram
 | Item | Status |
 | --- | --- |
 | Local stack: PostgreSQL 16 + pgvector, Azurite, API (`docker compose`) | Implemented |
-| Background jobs: `python -m spa.jobs consume`, `dispatch`, `prune`, each as its own database login | Implemented, run locally; scheduling arrives with deployment |
+| Background jobs: `python -m spa.jobs consume`, `dispatch`, `prune`, each as its own database login; exit status 1 when a run fails, 0 when it ran or the window refused it | Implemented, run locally; scheduling arrives with deployment |
 | CI gates: lint, strict typing, import contracts, integration tests, secret scan with self-test, dependency and image vulnerability gates, browser smoke | Implemented |
 | Azure Container Apps (Consumption) deployment windows, managed identity, cost monitoring | Planned |
 

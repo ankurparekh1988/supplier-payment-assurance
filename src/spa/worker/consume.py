@@ -1,4 +1,9 @@
-"""The queue worker's receive loop: one message at a time, until asked to stop."""
+"""The queue worker's receive loop: one message at a time, until asked to stop.
+
+The gate is asked before every receive, so while the window refuses nothing is
+received, validated, deleted or leased. Messages are received one at a time: a long
+handler then never keeps other received messages hidden behind it.
+"""
 
 import asyncio
 import contextlib
@@ -10,10 +15,8 @@ from spa.app.tasks import Consumer
 
 logger = logging.getLogger(__name__)
 
-BATCH = 16
-"""Messages received per call; each is handled in turn."""
 IDLE = timedelta(seconds=5)
-"""Pause when the queue is empty or unavailable."""
+"""Pause when the queue is empty or unavailable, or the window refuses."""
 
 
 async def consume(
@@ -27,27 +30,26 @@ async def consume(
     """Receive and handle messages until ``stop`` is set (or after one pass).
 
     Args:
-        consumer (Consumer): Handles one message.
+        consumer (Consumer): Handles one message, and says whether the gate admits work.
         queue (MessageQueue): The work queue.
         stop (asyncio.Event): Set to finish after the current message.
         visibility (timedelta): How long a received message stays hidden.
-        once (bool): Handle one batch and return; for tests and manual runs.
+        once (bool): Make one pass and return; for tests and manual runs.
 
     Returns:
         int: Messages handled.
     """
     handled = 0
     while not stop.is_set():
-        try:
-            messages = await queue.receive(BATCH, visibility)
-        except QueueUnavailableError:
-            logger.warning("outbox.queue_unavailable: receive")
-            messages = []
+        messages = []
+        if await consumer.admitted():
+            try:
+                messages = await queue.receive(1, visibility)
+            except QueueUnavailableError:
+                logger.warning("outbox.queue_unavailable: receive")
         for message in messages:
             await consumer.handle(message)
             handled += 1
-            if stop.is_set():
-                break
         if once:
             break
         if not messages:
