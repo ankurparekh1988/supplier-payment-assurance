@@ -56,7 +56,7 @@ docker compose run --rm --no-deps migrate >/dev/null || fail "migrate rerun fail
 api_env="$(docker compose exec -T api env | cut -d= -f1 | grep '^SPA_' | sort | xargs)"
 expected_env="SPA_DATABASE_PASSWORD SPA_DATABASE_URL SPA_ENTRA_ALLOWED_TENANTS"
 expected_env="$expected_env SPA_ENTRA_API_CLIENT_ID SPA_ENTRA_SPA_CLIENT_ID SPA_PSEUDONYM_KEY"
-[ "$api_env" = "$expected_env SPA_WEB_DIST_DIR" ] \
+[ "$api_env" = "$expected_env SPA_WEB_DIST_DIR SPA_WINDOW_STATE" ] \
   || fail "api environment holds unexpected settings: $api_env"
 identity="$(docker compose exec -T api python - <<'PY'
 import asyncio

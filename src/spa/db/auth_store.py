@@ -26,6 +26,7 @@ from spa.app.identity import (
     SessionKey,
 )
 from spa.db import context
+from spa.db.outbox import PostgresRecoveryTransaction
 
 # Idle limit 15 minutes; the token must come from the session's latest sign-in or a
 # later one (provider auth_time markers, compared exactly); challenges live 5 minutes.
@@ -303,6 +304,14 @@ class PostgresAuthTransaction:
             params = {"limit": limit, "after_at": after[0], "after_id": after[1]}
             result = await self._connection.execute(_AUDIT_AFTER, params)
         return [AuditEvent(*row) for row in result.all()]
+
+    def recovery(self) -> PostgresRecoveryTransaction:
+        """Outbox recovery in this same transaction, after authorization.
+
+        Returns:
+            PostgresRecoveryTransaction: Recovery operations on this connection.
+        """
+        return PostgresRecoveryTransaction(self._connection)
 
 
 class PostgresAuthStore:

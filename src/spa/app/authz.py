@@ -40,6 +40,7 @@ class Permission(StrEnum):
     EVIDENCE_EXPORT = "evidence.export"
     AUDIT_READ = "audit.read"
     MEMBERSHIP_MANAGE = "membership.manage"
+    OUTBOX_RECOVER = "outbox.recover"
 
 
 class RecordClass(StrEnum):
@@ -66,13 +67,21 @@ MATRIX: Mapping[Role, frozenset[Permission]] = MappingProxyType(
         # Read-only, within the engagement; an export is a read-derived artifact.
         Role.AUDITOR: frozenset({P.CASE_READ, P.INVOICE_READ, P.EVIDENCE_EXPORT}),
         # Tenant administration and the audit log; no business data (separation of duties).
-        Role.ADMIN: frozenset({P.AUDIT_READ, P.MEMBERSHIP_MANAGE}),
+        # Replay and fail of background work are recovery, not business decisions.
+        Role.ADMIN: frozenset({P.AUDIT_READ, P.MEMBERSHIP_MANAGE, P.OUTBOX_RECOVER}),
     }
 )
 """Every role's permissions. Holding several member roles gives their union."""
 
 SENSITIVE: frozenset[Permission] = frozenset(
-    {P.CASE_DECIDE, P.HOLD_DECIDE, P.SCREENING_DECIDE, P.EVIDENCE_EXPORT, P.MEMBERSHIP_MANAGE}
+    {
+        P.CASE_DECIDE,
+        P.HOLD_DECIDE,
+        P.SCREENING_DECIDE,
+        P.EVIDENCE_EXPORT,
+        P.MEMBERSHIP_MANAGE,
+        P.OUTBOX_RECOVER,
+    }
 )
 """Permissions that also need a fresh sign-in (``require_fresh``)."""
 

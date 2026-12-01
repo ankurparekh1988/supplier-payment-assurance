@@ -16,6 +16,7 @@ from tests.integration.db import catalog
 from tests.integration.db.registry import (
     FUNCTIONS,
     FUTURE,
+    FUTURE_FUNCTIONS,
     SCHEMAS,
     TABLES,
     TENANT_EXPR,
@@ -40,6 +41,20 @@ async def test_registry_is_not_vacuous(cluster: Cluster) -> None:
     assert len(tenant_tables) == 9 and tenant_tables <= set(found)
     assert not set(FUTURE) & set(found), "a planned table exists: register it"
     assert not set(FUTURE) & set(TABLES)
+
+
+async def test_planned_scanner_functions_are_documented_not_created(cluster: Cluster) -> None:
+    # E1.4: exactly four, created with their behaviour in SPA-28 and never as stubs.
+    assert len(FUTURE_FUNCTIONS) == 4
+    assert {name.split("(")[0] for name in FUTURE_FUNCTIONS} == {
+        "scan.acquire",
+        "scan.renew",
+        "scan.complete",
+        "scan.fail",
+    }
+    async with connect(cluster, "spa_migrator") as connection:
+        schemas = await rows(connection, "SELECT 1 FROM pg_namespace WHERE nspname = 'scan'")
+    assert schemas == []
 
 
 async def test_roles_are_unprivileged_with_exact_memberships(cluster: Cluster) -> None:

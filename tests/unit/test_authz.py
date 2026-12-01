@@ -26,7 +26,8 @@ EXPECTED = {
     "assurance_analyst": {"case.read", "case.decide", "invoice.read", "investigation.request"},
     "compliance_reviewer": {"case.read", "screening.read", "screening.decide"},
     "auditor": {"case.read", "invoice.read", "evidence.export"},
-    "admin": {"audit.read", "membership.manage"},
+    # outbox.recover: R23 Q2 extension of the frozen matrix (replay and fail).
+    "admin": {"audit.read", "membership.manage", "outbox.recover"},
 }
 MUTATIONS = {
     "case.decide",
@@ -35,6 +36,7 @@ MUTATIONS = {
     "screening.decide",
     "investigation.request",
     "membership.manage",
+    "outbox.recover",
 }
 OID = UUID("20000000-0000-4000-8000-000000000001")
 TID = UUID("10000000-0000-4000-8000-000000000001")
@@ -71,7 +73,16 @@ def test_auditors_hold_no_mutation() -> None:
 
 
 def test_admin_alone_reads_no_business_data() -> None:
-    assert {p.value for p in MATRIX[Role.ADMIN]} == {"audit.read", "membership.manage"}
+    assert {p.value for p in MATRIX[Role.ADMIN]} == {
+        "audit.read",
+        "membership.manage",
+        "outbox.recover",
+    }
+
+
+def test_only_admin_recovers_background_work_and_it_needs_a_fresh_sign_in() -> None:
+    assert [r for r in Role if Permission.OUTBOX_RECOVER in MATRIX[r]] == [Role.ADMIN]
+    assert Permission.OUTBOX_RECOVER in SENSITIVE
 
 
 def test_only_admin_reads_the_audit_log() -> None:

@@ -805,8 +805,9 @@ async def test_the_app_cannot_revoke_or_unrevoke_and_locks_only_its_own_rows(env
         await engine.dispose()
 
 
-@pytest.mark.parametrize("role", ["spa_worker", "spa_dispatcher", "spa_scanner"])
-async def test_only_the_app_may_call_the_lock(env: Env, role: str) -> None:
+# The worker gains EXECUTE in SPA-05 (R23 Q4) to reauthorize a task's human actor.
+@pytest.mark.parametrize("role", ["spa_dispatcher", "spa_scanner"])
+async def test_only_the_app_and_worker_may_call_the_lock(env: Env, role: str) -> None:
     async with connect(env.cluster, role, database=DATABASE) as connection:
         with pytest.raises(Exception) as caught:
             await connection.execute(text("SELECT * FROM auth.lock_my_membership()"))

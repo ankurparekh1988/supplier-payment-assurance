@@ -115,13 +115,16 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
     assert await _take(cluster) == first
 
 
-async def test_each_revision_downgrades_to_the_previous_shape(cluster: Cluster, fresh: str) -> None:
+@pytest.mark.parametrize(("previous", "revision"), [("0001", "0002"), ("0002", "0003")])
+async def test_each_revision_downgrades_to_the_previous_shape(
+    cluster: Cluster, fresh: str, previous: str, revision: str
+) -> None:
     _ok(cluster, "downgrade", "base")
-    _ok(cluster, "upgrade", "0001")
+    _ok(cluster, "upgrade", previous)
     baseline = await _take(cluster)
-    _ok(cluster, "upgrade", "head")
-    assert "spa.user_session" in (await _take(cluster))["relations"]
-    _ok(cluster, "downgrade", "0001")
+    _ok(cluster, "upgrade", revision)
+    assert await _take(cluster) != baseline
+    _ok(cluster, "downgrade", previous)
     assert await _take(cluster) == baseline
     _ok(cluster, "upgrade", "head")
 

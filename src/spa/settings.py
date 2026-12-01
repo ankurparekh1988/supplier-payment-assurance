@@ -7,8 +7,9 @@ uses :class:`ProvisionSettings`. No process is given another identity's password
 
 import base64
 import binascii
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -16,6 +17,40 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
+# Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
+_QUEUE_NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9]){2,62}")
+WindowStateSource = Literal["local-open"]
+"""Where window state is read from. Only the explicit local provider exists until SPA-12."""
+
+
+def decode_key(value: SecretStr | None, name: str) -> bytes:
+    """Decode a base64 key of at least 32 bytes.
+
+    Args:
+        value (SecretStr | None): The configured value.
+        name (str): The variable name, for the error message.
+
+    Returns:
+        bytes: The key.
+
+    Raises:
+        ValueError: If it isn't base64 of at least 32 bytes. The message never
+            includes the value.
+    """
+    raw = value.get_secret_value() if value else ""
+    try:
+        key = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(f"{name} must be base64") from None
+    if len(key) < 32:
+        raise ValueError(f"{name} must decode to at least 32 bytes")
+    return key
+
+
+def _queue_name(value: str) -> str:
+    if not _QUEUE_NAME.fullmatch(value):
+        raise ValueError("queue names are 3-63 lower-case letters, digits and single hyphens")
+    return value
 
 
 def require_async_postgres_url(value: SecretStr) -> SecretStr:
@@ -108,18 +143,39 @@ class Settings(_DatabaseIdentity):
     entra_allowed_tenants: str | None = None
     entra_access_auth_time: bool = False
     pseudonym_key: SecretStr | None = None
+    queue_connection: SecretStr | None = None
+    queue_work: str = "spa-work"
+    envelope_key: SecretStr | None = None
+    window_state: WindowStateSource | None = None
 
     @field_validator(
         "entra_api_client_id",
         "entra_spa_client_id",
         "entra_allowed_tenants",
         "pseudonym_key",
+        "queue_connection",
+        "envelope_key",
+        "window_state",
         mode="before",
     )
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:
         # Compose passes unset variables through as empty strings.
         return None if value == "" else value
+
+    @field_validator("queue_work")
+    @classmethod
+    def _queue_name(cls, value: str) -> str:
+        return _queue_name(value)
+
+    @model_validator(mode="after")
+    def _fast_path_all_or_nothing(self) -> "Settings":
+        # The API holds the envelope key only to publish after commit (R23 Q1).
+        if (self.queue_connection is None) != (self.envelope_key is None):
+            raise ValueError("set both SPA_QUEUE_CONNECTION and SPA_ENVELOPE_KEY, or neither")
+        if self.envelope_key is not None:
+            decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
+        return self
 
     @model_validator(mode="after")
     def _auth_all_or_nothing(self) -> "Settings":
@@ -159,6 +215,16 @@ class Settings(_DatabaseIdentity):
         """
         return self.pseudonym_key is not None
 
+    def envelope_key_bytes(self) -> bytes | None:
+        """Decode the envelope key, if the fast path is configured.
+
+        Returns:
+            bytes | None: The key, or None.
+        """
+        if self.envelope_key is None:
+            return None
+        return decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
+
     def allowed_tenants(self) -> frozenset[UUID]:
         """Parse the directory allow-list.
 
@@ -183,14 +249,7 @@ class Settings(_DatabaseIdentity):
             ValueError: If it isn't base64 of at least 32 bytes. The message never
                 includes the value.
         """
-        raw = self.pseudonym_key.get_secret_value() if self.pseudonym_key else ""
-        try:
-            key = base64.b64decode(raw, validate=True)
-        except (binascii.Error, ValueError):
-            raise ValueError("SPA_PSEUDONYM_KEY must be base64") from None
-        if len(key) < 32:
-            raise ValueError("SPA_PSEUDONYM_KEY must decode to at least 32 bytes")
-        return key
+        return decode_key(self.pseudonym_key, "SPA_PSEUDONYM_KEY")
 
 
 def _canonical_uuid(value: str | None, name: str) -> UUID:
@@ -201,6 +260,49 @@ def _canonical_uuid(value: str | None, name: str) -> UUID:
     if str(parsed) != value:
         raise ValueError(f"{name} must be a lower-case hyphenated UUID")
     return parsed
+
+
+class JobSettings(_DatabaseIdentity):
+    """Settings for the worker, dispatcher and retention jobs.
+
+    Each job process connects as its own identity (``spa_worker`` or
+    ``spa_dispatcher``) through ``SPA_DATABASE_URL``; the job checks the identity at
+    startup. Everything here is required: a job never starts half-configured.
+
+    Attributes:
+        queue_connection (SecretStr): Storage connection string. Never logged.
+        queue_work (str): The work queue's name.
+        queue_poison (str): The poison queue's name.
+        envelope_key (SecretStr): Base64 key, at least 32 bytes. No default.
+        window_state (WindowStateSource): Where window state is read from; must be
+            chosen explicitly.
+    """
+
+    queue_connection: SecretStr
+    queue_work: str = "spa-work"
+    queue_poison: str = "spa-poison"
+    envelope_key: SecretStr
+    window_state: WindowStateSource
+
+    @field_validator("queue_work", "queue_poison")
+    @classmethod
+    def _queue_names(cls, value: str) -> str:
+        return _queue_name(value)
+
+    @model_validator(mode="after")
+    def _check_key(self) -> "JobSettings":
+        decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
+        if self.queue_work == self.queue_poison:
+            raise ValueError("the work and poison queues must differ")
+        return self
+
+    def envelope_key_bytes(self) -> bytes:
+        """Decode the envelope key.
+
+        Returns:
+            bytes: At least 32 bytes.
+        """
+        return decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
 
 
 class MigratorSettings(_DatabaseIdentity):

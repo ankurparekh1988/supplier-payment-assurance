@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
 from spa.app.authz import (
@@ -42,6 +42,9 @@ from spa.app.errors import (
     TenantRequiredError,
     UnauthenticatedError,
 )
+
+if TYPE_CHECKING:
+    from spa.app.ops import RecoveryTransaction
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +276,9 @@ class AuthTransaction(Protocol):
         self, after: tuple[datetime, UUID] | None, limit: int
     ) -> list[AuditEvent]:
         """The selected tenant's audit events in (occurred_at, id) order."""
+
+    def recovery(self) -> "RecoveryTransaction":
+        """Outbox recovery operations in this same transaction."""
 
 
 class AuthStore(Protocol):

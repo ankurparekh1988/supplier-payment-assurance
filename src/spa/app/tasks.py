@@ -1,0 +1,624 @@
+"""Queue worker use cases: validate, load, lease, authorize, run and finish one task.
+
+The outbox row is the truth and the message only a wake-up. A task runs under a
+fenced lease (owner + generation); every write checks the fence, so a worker that lost
+its lease can't renew, commit or record a failure over a newer owner. The business
+effect, ``processed_event`` and ``DONE`` commit together, and the message is deleted
+only after that commit. No database transaction is held across a handler's
+preparation or any queue call.
+
+Effects inside the platform happen at most once per dedup key. Calls to outside
+systems can't be made exactly-once here: :class:`Lease` narrows the window and carries
+the generation an idempotency key or ledger reservation needs (contract 13).
+"""
+
+import asyncio
+import contextlib
+import logging
+import secrets
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Literal, Protocol
+from uuid import UUID
+
+from spa.app.authz import MATRIX, Permission, Role
+from spa.app.lifecycle import Gate, Job, WindowClosedError
+from spa.app.queue import MessageQueue, QueueMessage, QueueUnavailableError, ReceiptLostError
+from spa.domain.envelope import Envelope, EnvelopeRejectedError, fingerprint, open_envelope
+
+logger = logging.getLogger(__name__)
+
+MAX_FAILURES = 5
+"""Recorded handler failures before a task goes DEAD (delivery counts never count)."""
+DEFER_MARGIN = timedelta(seconds=30)
+"""Added to a live lease's remaining time when a duplicate delivery is deferred."""
+DELIVERY_ALERT = 10
+"""Deliveries without a recorded failure before an alert."""
+
+Outcome = Literal[
+    "rejected",
+    "missing",
+    "mismatch",
+    "stale",
+    "duplicate",
+    "deferred",
+    "closed",
+    "retry",
+    "done",
+    "refused",
+    "failed",
+    "dead",
+    "lease_lost",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Timings:
+    """Lease and visibility timings; tests shorten the heartbeat, never the rules.
+
+    Attributes:
+        lease_ttl (timedelta): How long a lease lasts without renewal.
+        visibility (timedelta): How long a received message stays hidden.
+        heartbeat (timedelta): How often the lease and visibility are renewed.
+        failure_backoff (timedelta): Hide a failed task's message this long per failure.
+    """
+
+    lease_ttl: timedelta = timedelta(minutes=5)
+    visibility: timedelta = timedelta(minutes=5)
+    heartbeat: timedelta = timedelta(seconds=150)
+    failure_backoff: timedelta = timedelta(seconds=30)
+
+
+@dataclass(frozen=True, slots=True)
+class HumanActor:
+    """A person a task acts for: object id within a directory. Never a session.
+
+    Attributes:
+        oid (UUID): Object id.
+        tid (UUID): Directory id.
+    """
+
+    oid: UUID = field(repr=False)
+    tid: UUID = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceActor:
+    """A platform job a task acts for.
+
+    Attributes:
+        name (str): The service name stored on the row.
+    """
+
+    name: str
+
+
+TaskActor = HumanActor | ServiceActor
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """An outbox row's trusted fields, as loaded from the database.
+
+    Attributes:
+        envelope (Envelope): The immutable identity of the work and its generation.
+        subject_id (UUID | None): The business object it concerns.
+        actor (TaskActor): Who it acts for.
+    """
+
+    envelope: Envelope
+    subject_id: UUID | None
+    actor: TaskActor = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedRow:
+    """A row and its current state, read under the envelope's tenant.
+
+    Attributes:
+        task (Task): The trusted fields.
+        status (str): Outbox status.
+        failure_count (int): Recorded failures.
+        processed (bool): Whether ``processed_event`` exists for it.
+        lease_remaining (timedelta | None): Time left on a live lease, None if none.
+    """
+
+    task: Task
+    status: str
+    failure_count: int
+    processed: bool
+    lease_remaining: timedelta | None
+
+
+@dataclass(frozen=True, slots=True)
+class Grant:
+    """A lease this worker holds.
+
+    Attributes:
+        owner (str): Unique per acquisition.
+        gen (int): The fencing generation.
+    """
+
+    owner: str
+    gen: int
+
+
+TERMINAL = frozenset({"DONE", "DEAD", "POISONED"})
+
+
+class EffectScope(Protocol):
+    """The final transaction, as handed to a handler's ``apply`` and refusal hook.
+
+    Feature stores accept it and run their writes on its connection.
+    """
+
+
+class WorkerTransaction(EffectScope, Protocol):
+    """Outbox operations in one worker transaction. Implemented in ``spa.db``."""
+
+    async def load(self, tenant_id: UUID, outbox_id: UUID) -> LoadedRow | None:
+        """Select the tenant (service context) and read the row, or None."""
+
+    async def acquire(self, task: Task, owner: str, ttl: timedelta) -> int | None:
+        """Take the lease if the row is eligible; the new generation, or None."""
+
+    async def renew(self, task: Task, grant: Grant, ttl: timedelta) -> bool:
+        """Extend the lease if this worker still holds it."""
+
+    async def lock_actor(self, task: Task) -> frozenset[str]:
+        """Lock a human actor's live memberships in the task's tenant; their roles."""
+
+    async def use_service_context(self, tenant_id: UUID) -> None:
+        """Select the tenant for service work."""
+
+    async def fence(self, task: Task, grant: Grant) -> bool:
+        """Lock the row (``FOR UPDATE``) if this worker still holds a live lease."""
+
+    async def finish(self, task: Task, refusal: str | None) -> None:
+        """After a fence: record ``processed_event`` and mark DONE."""
+
+    async def record_failure(self, task: Task, grant: Grant) -> int | None:
+        """Count a failure under the fence; at the limit, DEAD plus a poison obligation.
+
+        Returns:
+            int | None: The new failure count, or None if the fence failed.
+        """
+
+    async def complete_dead(self, task: Task) -> bool:
+        """Finish a DEAD transition a crash interrupted (count at the limit)."""
+
+    async def audit(
+        self,
+        task: Task,
+        action: str,
+        outcome: str,
+        reason: str | None,
+        before: str | None = None,
+        after: str | None = None,
+    ) -> None:
+        """Append a SYSTEM audit row about this task in its tenant."""
+
+
+class WorkerStore(Protocol):
+    """Opens worker transactions on the ``spa_worker`` identity."""
+
+    def transaction(self) -> AbstractAsyncContextManager[WorkerTransaction]:
+        """A short, deadline-bounded transaction; commits on success."""
+
+
+Prepare = Callable[[Task, "Lease"], Awaitable[object]]
+Apply = Callable[[Task, object, EffectScope], Awaitable[None]]
+OnRefused = Callable[[Task, str, EffectScope], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class Handler:
+    """What runs for one event type, and who may cause it to run.
+
+    Attributes:
+        event_type (str): The event type it handles.
+        permission (Permission | None): What a human actor must hold; None means
+            only services may cause it.
+        services (frozenset[str]): Services that may cause it.
+        prepare (Prepare): Work outside any transaction; may make guarded external
+            calls through the lease. Returns what ``apply`` needs.
+        apply (Apply): The business effect, inside the final transaction.
+        on_refused (OnRefused | None): The feature's safe terminal effect when the
+            actor is revoked or unauthorized, in the same transaction.
+    """
+
+    event_type: str
+    permission: Permission | None
+    services: frozenset[str]
+    prepare: Prepare
+    apply: Apply
+    on_refused: OnRefused | None = None
+
+
+class LeaseLostError(Exception):
+    """This worker no longer holds the lease; it must stop and write nothing."""
+
+
+class Lease:
+    """A held lease: renew it, and fence external calls with it (contract 13).
+
+    The fence can't be atomic with a remote call: a process paused after renewing can
+    still send late. So ``external_send`` allows one attempt in flight per lease and
+    yields the generation, which the outside call's idempotency key or ledger
+    reservation must carry.
+    """
+
+    def __init__(self, store: WorkerStore, task: Task, grant: Grant, ttl: timedelta) -> None:
+        """Keep what renewal needs.
+
+        Args:
+            store (WorkerStore): Opens renewal transactions.
+            task (Task): The leased task.
+            grant (Grant): Owner and generation.
+            ttl (timedelta): Lease length.
+        """
+        self._store = store
+        self._task = task
+        self._grant = grant
+        self._ttl = ttl
+        self._lost = False
+        self._sending = False
+
+    @property
+    def gen(self) -> int:
+        """The fencing generation.
+
+        Returns:
+            int: ``lease_gen`` as acquired.
+        """
+        return self._grant.gen
+
+    @property
+    def lost(self) -> bool:
+        """Whether a renewal has failed.
+
+        Returns:
+            bool: True once the lease is known lost.
+        """
+        return self._lost
+
+    async def renew(self) -> None:
+        """Extend the lease.
+
+        Raises:
+            LeaseLostError: If it was lost, now or earlier.
+        """
+        if self._lost:
+            raise LeaseLostError("lease lost")
+        async with self._store.transaction() as tx:
+            renewed = await tx.renew(self._task, self._grant, self._ttl)
+        if not renewed:
+            self._lost = True
+            raise LeaseLostError("lease lost")
+
+    @asynccontextmanager
+    async def external_send(self) -> AsyncIterator[int]:
+        """Renew, then allow one outside call carrying the generation.
+
+        Yields:
+            int: The generation, for the call's idempotency key or reservation.
+
+        Raises:
+            LeaseLostError: If the lease is lost.
+            RuntimeError: If another attempt is already in flight on this lease.
+        """
+        if self._sending:
+            raise RuntimeError("an external attempt is already in flight on this lease")
+        self._sending = True
+        try:
+            await self.renew()
+            yield self._grant.gen
+        finally:
+            self._sending = False
+
+
+class _Delivery:
+    """The received message, its latest receipt and the lock that orders queue calls."""
+
+    def __init__(self, queue: MessageQueue, message: QueueMessage) -> None:
+        self.queue = queue
+        self.message = message
+        self.receipt_lost = False
+        self._lock = asyncio.Lock()
+
+    async def hide(self, visibility: timedelta) -> None:
+        async with self._lock:
+            if self.receipt_lost:
+                return
+            try:
+                self.message = await self.queue.hide(self.message, visibility)
+            except ReceiptLostError:
+                self.receipt_lost = True
+            except QueueUnavailableError:
+                logger.warning("outbox.queue_unavailable: visibility update")
+
+    async def delete(self) -> None:
+        async with self._lock:
+            if self.receipt_lost:
+                return
+            try:
+                await self.queue.delete(self.message)
+            except ReceiptLostError:
+                self.receipt_lost = True
+            except QueueUnavailableError:
+                # Redelivery finds the row finished and deduplicates.
+                logger.warning("outbox.queue_unavailable: delete")
+
+
+class _Heartbeat:
+    """Renews the lease and the message's visibility until stopped."""
+
+    def __init__(self, lease: Lease, delivery: _Delivery, timings: Timings) -> None:
+        self._lease = lease
+        self._delivery = delivery
+        self._timings = timings
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def _run(self) -> None:
+        while True:
+            await asyncio.sleep(self._timings.heartbeat.total_seconds())
+            try:
+                await self._lease.renew()
+            except LeaseLostError:
+                return
+            except Exception:
+                # A failed renewal isn't a lost lease; the next tick or the fence decides.
+                logger.warning("outbox.renew_failed")
+            # A lost receipt doesn't lose the lease; the database still fences the work.
+            await self._delivery.hide(self._timings.visibility)
+
+
+class _RefusedError(Exception):
+    def __init__(self, refusal: str) -> None:
+        super().__init__(refusal)
+        self.refusal = refusal
+
+
+class _FenceLostError(Exception):
+    pass
+
+
+def refusal_for(handler: Handler, actor: TaskActor, roles: frozenset[str]) -> str | None:
+    """Decide whether the actor may still cause this task, from live locked roles.
+
+    Args:
+        handler (Handler): The task's handler.
+        actor (TaskActor): Who the task acts for.
+        roles (frozenset[str]): A human actor's live roles in the tenant, as locked.
+
+    Returns:
+        str | None: ``actor_revoked`` or ``unauthorized``, or None if allowed.
+    """
+    if isinstance(actor, ServiceActor):
+        return None if actor.name in handler.services else "unauthorized"
+    if handler.permission is None:
+        return "unauthorized"
+    if not roles:
+        return "actor_revoked"
+    try:
+        held = frozenset().union(*(MATRIX[Role(role)] for role in roles))
+    except ValueError:
+        return "unauthorized"
+    return None if handler.permission in held else "unauthorized"
+
+
+class Consumer:
+    """Handles one received work message from start to finish."""
+
+    def __init__(
+        self,
+        store: WorkerStore,
+        queue: MessageQueue,
+        key: bytes,
+        handlers: Mapping[str, Handler],
+        gate: Gate,
+        timings: Timings | None = None,
+    ) -> None:
+        """Wire the ports.
+
+        Args:
+            store (WorkerStore): The worker's database identity.
+            queue (MessageQueue): The work queue.
+            key (bytes): The envelope key.
+            handlers (Mapping[str, Handler]): Handlers by event type.
+            gate (Gate): The startup gate.
+            timings (Timings | None): Lease and visibility timings.
+        """
+        self._store = store
+        self._queue = queue
+        self._key = key
+        self._handlers = handlers
+        self._gate = gate
+        self._timings = timings or Timings()
+
+    async def handle(self, message: QueueMessage) -> Outcome:
+        """Process one delivery.
+
+        Args:
+            message (QueueMessage): As received.
+
+        Returns:
+            Outcome: What happened, for logs and tests.
+        """
+        delivery = _Delivery(self._queue, message)
+        try:
+            envelope = open_envelope(message.body, self._key)
+        except EnvelopeRejectedError as exc:
+            # Untrusted input: never a tenant audit row, only a bounded log line.
+            logger.warning(
+                "outbox.envelope_rejected reason=%s message=%s",
+                exc.reason,
+                fingerprint(message.body),
+            )
+            await delivery.delete()
+            return "rejected"
+        try:
+            await self._gate.check(Job.CONSUME)
+        except WindowClosedError as exc:
+            logger.info("outbox.closed: %s", exc)
+            return "closed"
+        try:
+            outcome = await self._run(envelope, delivery)
+        except LeaseLostError:
+            outcome = "lease_lost"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Database or commit failure: not a verdict. The next delivery decides.
+            logger.warning("outbox.retry: %s", type(exc).__name__)
+            return "retry"
+        logger.info("outbox.%s outbox=%s", outcome, envelope.outbox_id)
+        return outcome
+
+    async def _run(self, envelope: Envelope, delivery: _Delivery) -> Outcome:
+        owner = secrets.token_hex(16)
+        async with self._store.transaction() as tx:
+            row = await tx.load(envelope.tenant_id, envelope.outbox_id)
+            early = await self._triage(tx, envelope, row)
+            gen = None
+            if early is None and row is not None:
+                gen = await tx.acquire(row.task, owner, self._timings.lease_ttl)
+        # Queue calls only after the transaction has committed (or ended without writes).
+        if early is not None or row is None:
+            outcome, action = early or ("missing", "delete")
+            if action == "delete":
+                await delivery.delete()
+            elif row is not None and row.lease_remaining is not None:
+                await delivery.hide(row.lease_remaining + DEFER_MARGIN)
+            return outcome
+        task = row.task
+        if gen is None:
+            return "retry"
+        if delivery.message.dequeue_count > DELIVERY_ALERT and row.failure_count == 0:
+            logger.warning(
+                "outbox.alert kind=deliveries_without_failure outbox=%s", task.envelope.outbox_id
+            )
+        grant = Grant(owner, gen)
+        handler = self._handlers.get(task.envelope.event_type)
+        if handler is None:
+            # Never run and never reported done: it fails until DEAD, for an admin to see.
+            logger.warning("outbox.unknown_handler outbox=%s", task.envelope.outbox_id)
+            return await self._failed(task, grant, delivery)
+        lease = Lease(self._store, task, grant, self._timings.lease_ttl)
+        try:
+            async with self._store.transaction() as tx:
+                await self._authorize(tx, task, handler)
+        except _RefusedError as refused:
+            return await self._refuse(task, grant, handler, refused.refusal, delivery)
+        heartbeat = _Heartbeat(lease, delivery, self._timings)
+        heartbeat.start()
+        prepared: object = None
+        prepare_failed = False
+        try:
+            prepared = await handler.prepare(task, lease)
+        except (LeaseLostError, asyncio.CancelledError):
+            raise
+        except Exception:
+            prepare_failed = True
+        finally:
+            # Stopped before any further write, so no renewal races the outcome.
+            await heartbeat.stop()
+        if lease.lost:
+            return "lease_lost"
+        if prepare_failed:
+            logger.warning("outbox.handler_failed stage=prepare outbox=%s", task.envelope.outbox_id)
+            return await self._failed(task, grant, delivery)
+        try:
+            async with self._store.transaction() as tx:
+                await self._authorize(tx, task, handler)
+                await handler.apply(task, prepared, tx)
+                if not await tx.fence(task, grant):
+                    raise _FenceLostError
+                await tx.finish(task, None)
+        except _RefusedError as refused:
+            return await self._refuse(task, grant, handler, refused.refusal, delivery)
+        except _FenceLostError:
+            return "lease_lost"
+        except LeaseLostError:
+            raise
+        except Exception:
+            logger.warning("outbox.handler_failed stage=apply outbox=%s", task.envelope.outbox_id)
+            return await self._failed(task, grant, delivery)
+        await delivery.delete()
+        return "done"
+
+    async def _triage(
+        self, tx: WorkerTransaction, envelope: Envelope, row: LoadedRow | None
+    ) -> tuple[Outcome, Literal["delete", "defer"]] | None:
+        """Decide a delivery that needs no lease; queue calls happen after commit."""
+        if row is None:
+            # Another tenant's, pruned, or never existed: nothing trusted to audit.
+            return "missing", "delete"
+        stored = row.task.envelope
+        same_work = (stored.event_type, stored.dedup_key, stored.created_at) == (
+            envelope.event_type,
+            envelope.dedup_key,
+            envelope.created_at,
+        )
+        if same_work and envelope.replay_count < stored.replay_count:
+            return "stale", "delete"
+        if not same_work or envelope.replay_count > stored.replay_count:
+            # Validly signed but contradicts the authoritative row: audit from the row.
+            await tx.audit(row.task, "outbox.envelope_rejected", "REFUSED", "envelope_mismatch")
+            return "mismatch", "delete"
+        if row.processed or row.status in TERMINAL:
+            return "duplicate", "delete"
+        if row.failure_count >= MAX_FAILURES:
+            await tx.complete_dead(row.task)
+            return "dead", "delete"
+        if row.lease_remaining is not None:
+            return "deferred", "defer"
+        return None
+
+    async def _authorize(self, tx: WorkerTransaction, task: Task, handler: Handler) -> None:
+        if isinstance(task.actor, HumanActor):
+            roles = await tx.lock_actor(task)
+        else:
+            await tx.use_service_context(task.envelope.tenant_id)
+            roles = frozenset()
+        refusal = refusal_for(handler, task.actor, roles)
+        if refusal is not None:
+            raise _RefusedError(refusal)
+
+    async def _refuse(
+        self, task: Task, grant: Grant, handler: Handler, refusal: str, delivery: _Delivery
+    ) -> Outcome:
+        async with self._store.transaction() as tx:
+            await tx.use_service_context(task.envelope.tenant_id)
+            if not await tx.fence(task, grant):
+                return "lease_lost"
+            if handler.on_refused is not None:
+                await handler.on_refused(task, refusal, tx)
+            await tx.finish(task, refusal)
+            await tx.audit(task, "outbox.refused", "REFUSED", refusal, after="DONE")
+        await delivery.delete()
+        return "refused"
+
+    async def _failed(self, task: Task, grant: Grant, delivery: _Delivery) -> Outcome:
+        async with self._store.transaction() as tx:
+            count = await tx.record_failure(task, grant)
+            if count is not None and count >= MAX_FAILURES:
+                await tx.audit(task, "outbox.dead", "FAILED", "failure_limit", after="DEAD")
+        if count is None:
+            return "lease_lost"
+        if count >= MAX_FAILURES:
+            await delivery.delete()
+            return "dead"
+        await delivery.hide(self._timings.failure_backoff * count)
+        return "failed"

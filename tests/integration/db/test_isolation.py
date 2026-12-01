@@ -24,7 +24,15 @@ pytestmark = pytest.mark.integration
 DENIED = "42501"
 A = TenantContext(TENANT_A, AuthMode.MEMBER, perm_screening=True)
 READABLE = {
-    "spa_app": {"engagement", "membership_subject", "membership", "audit_event"},
+    # spa_app reads outbox metadata columns for admin recovery (SPA-05).
+    "spa_app": {
+        "engagement",
+        "membership_subject",
+        "membership",
+        "audit_event",
+        "outbox",
+        "processed_event",
+    },
     "spa_worker": {
         "engagement",
         "membership_subject",
@@ -32,6 +40,7 @@ READABLE = {
         "audit_event",
         "outbox",
         "processed_event",
+        "poison_obligation",
     },
 }
 TENANT_ROLES = ["spa_app", "spa_worker", "spa_migrator"]

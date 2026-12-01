@@ -1,5 +1,6 @@
 """The pooled runtime engine that request and job transactions use."""
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from spa.db.readiness import database_url_with_password
@@ -29,3 +30,19 @@ def runtime_engine(database_url: str, password: str | None, *, pool_size: int = 
         pool_pre_ping=True,
         hide_parameters=True,
     )
+
+
+async def require_identity(engine: AsyncEngine, role: str) -> None:
+    """Refuse to run unless the engine logs in as ``role``.
+
+    Args:
+        engine (AsyncEngine): The process's engine.
+        role (str): The identity this process must use.
+
+    Raises:
+        RuntimeError: If it connects as anyone else.
+    """
+    async with engine.connect() as connection:
+        current = await connection.scalar(text("SELECT current_user"))
+    if current != role:
+        raise RuntimeError(f"this job must connect as {role}")

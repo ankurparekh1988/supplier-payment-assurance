@@ -1,0 +1,57 @@
+"""The queue worker's receive loop: one message at a time, until asked to stop."""
+
+import asyncio
+import contextlib
+import logging
+from datetime import timedelta
+
+from spa.app.queue import MessageQueue, QueueUnavailableError
+from spa.app.tasks import Consumer
+
+logger = logging.getLogger(__name__)
+
+BATCH = 16
+"""Messages received per call; each is handled in turn."""
+IDLE = timedelta(seconds=5)
+"""Pause when the queue is empty or unavailable."""
+
+
+async def consume(
+    consumer: Consumer,
+    queue: MessageQueue,
+    stop: asyncio.Event,
+    visibility: timedelta,
+    *,
+    once: bool = False,
+) -> int:
+    """Receive and handle messages until ``stop`` is set (or after one pass).
+
+    Args:
+        consumer (Consumer): Handles one message.
+        queue (MessageQueue): The work queue.
+        stop (asyncio.Event): Set to finish after the current message.
+        visibility (timedelta): How long a received message stays hidden.
+        once (bool): Handle one batch and return; for tests and manual runs.
+
+    Returns:
+        int: Messages handled.
+    """
+    handled = 0
+    while not stop.is_set():
+        try:
+            messages = await queue.receive(BATCH, visibility)
+        except QueueUnavailableError:
+            logger.warning("outbox.queue_unavailable: receive")
+            messages = []
+        for message in messages:
+            await consumer.handle(message)
+            handled += 1
+            if stop.is_set():
+                break
+        if once:
+            break
+        if not messages:
+            # Wakes at once when asked to stop.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), IDLE.total_seconds())
+    return handled

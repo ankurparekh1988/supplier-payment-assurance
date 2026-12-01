@@ -3,7 +3,7 @@ import base64
 import pytest
 from pydantic import ValidationError
 
-from spa.settings import MigratorSettings, ProvisionSettings, Settings
+from spa.settings import JobSettings, MigratorSettings, ProvisionSettings, Settings
 
 VALID = "postgresql+asyncpg://spa:local-only@localhost:5432/spa"
 
@@ -149,3 +149,71 @@ def test_sign_in_settings_reject_bad_values_without_echoing_the_key(
     with pytest.raises(ValidationError) as excinfo:
         Settings()
     assert _KEY not in str(excinfo.value)
+
+
+# --- Queue and job settings (SPA-05) ---
+
+ENVELOPE_KEY = base64.b64encode(b"e" * 32).decode()  # deliberately low-entropy test value
+JOB_ENV = {
+    "SPA_DATABASE_URL": VALID,
+    "SPA_QUEUE_CONNECTION": "UseDevelopmentStorage=true",
+    "SPA_ENVELOPE_KEY": ENVELOPE_KEY,
+    "SPA_WINDOW_STATE": "local-open",
+}
+
+
+def _job_env(monkeypatch: pytest.MonkeyPatch, values: dict[str, str]) -> None:
+    for name in (*JOB_ENV, "SPA_QUEUE_WORK", "SPA_QUEUE_POISON"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_jobs_need_every_setting_and_hide_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    _job_env(monkeypatch, JOB_ENV)
+    settings = JobSettings()
+    assert settings.envelope_key_bytes() == b"e" * 32
+    assert (settings.queue_work, settings.queue_poison) == ("spa-work", "spa-poison")
+    assert ENVELOPE_KEY not in repr(settings) and "UseDevelopment" not in repr(settings)
+    for missing in ("SPA_QUEUE_CONNECTION", "SPA_ENVELOPE_KEY", "SPA_WINDOW_STATE"):
+        _job_env(monkeypatch, {k: v for k, v in JOB_ENV.items() if k != missing})
+        with pytest.raises(ValidationError):
+            JobSettings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SPA_ENVELOPE_KEY", base64.b64encode(b"short").decode()),
+        ("SPA_ENVELOPE_KEY", "not base64!"),
+        ("SPA_WINDOW_STATE", "open"),
+        ("SPA_QUEUE_WORK", "Bad_Name"),
+        ("SPA_QUEUE_WORK", "a--b"),
+        ("SPA_QUEUE_POISON", "spa-work"),
+    ],
+)
+def test_job_settings_reject_bad_values_without_echoing_them(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    _job_env(monkeypatch, {**JOB_ENV, name: value})
+    with pytest.raises(ValidationError) as caught:
+        JobSettings()
+    if name == "SPA_ENVELOPE_KEY":
+        assert value not in str(caught.value)
+
+
+def test_the_api_fast_path_is_all_or_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _job_env(monkeypatch, {"SPA_DATABASE_URL": VALID})
+    assert Settings().envelope_key_bytes() is None
+    _job_env(monkeypatch, {"SPA_DATABASE_URL": VALID, "SPA_ENVELOPE_KEY": ENVELOPE_KEY})
+    with pytest.raises(ValidationError):
+        Settings()
+    _job_env(
+        monkeypatch,
+        {
+            "SPA_DATABASE_URL": VALID,
+            "SPA_ENVELOPE_KEY": ENVELOPE_KEY,
+            "SPA_QUEUE_CONNECTION": "UseDevelopmentStorage=true",
+        },
+    )
+    assert Settings().envelope_key_bytes() == b"e" * 32

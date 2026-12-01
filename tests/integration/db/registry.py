@@ -66,6 +66,18 @@ _DISPATCHER_OUTBOX = (
     "id, tenant_id, event_type, dedup_key, status, lease_owner, lease_gen, lease_until, "
     "failure_count, publish_count, last_published_at, replay_count, created_at"
 )
+_APP_OUTBOX_READ = (
+    "id, tenant_id, event_type, dedup_key, status, lease_until, failure_count, replay_count, "
+    "created_at"
+)
+_APP_OUTBOX_UPDATE = (
+    "status, failure_count, replay_count, replayed_by, replayed_by_tid, lease_owner, "
+    "lease_until, publish_count, last_published_at, terminal_at"
+)
+_WORKER_OUTBOX_UPDATE = (
+    "status, outcome, lease_owner, lease_gen, lease_until, failure_count, terminal_at"
+)
+_OBLIGATION_INSERT = "outbox_id, replay_count, tenant_id"
 _ENVELOPE_INSERT = (
     "id, tenant_id, event_type, dedup_key, subject_id, actor_kind, actor_oid, "
     "actor_directory_tid, actor_service"
@@ -150,21 +162,26 @@ TABLES: dict[str, Table] = {
     "spa.outbox": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, _read(), _update("dispatcher_publish")}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_worker", "DELETE")}),
         column_grants=frozenset(
             _columns(_ENVELOPE_INSERT, _RUNTIME, "INSERT")
             | _columns(_DISPATCHER_OUTBOX, ("spa_dispatcher",), "SELECT")
             | _columns("status, last_published_at, publish_count", ("spa_dispatcher",), "UPDATE")
+            | _columns(_WORKER_OUTBOX_UPDATE, ("spa_worker",), "UPDATE")
+            | _columns(_APP_OUTBOX_READ, ("spa_app",), "SELECT")
+            | _columns(_APP_OUTBOX_UPDATE, ("spa_app",), "UPDATE")
         ),
         foreign_keys=frozenset({TENANT_FK}),
     ),
     "spa.processed_event": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, _read()}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_worker", "DELETE")}),
         column_grants=frozenset(
             _columns("tenant_id, dedup_key, outbox_id", ("spa_worker",), "INSERT")
-            | _columns("dedup_key", ("spa_dispatcher",), "SELECT")
+            # The tenant beside the key: the sweep's dedup check never crosses tenants.
+            | _columns("tenant_id, dedup_key", ("spa_dispatcher",), "SELECT")
+            | _columns("tenant_id, outbox_id", ("spa_app",), "SELECT")
         ),
         foreign_keys=frozenset(
             {
@@ -181,6 +198,7 @@ TABLES: dict[str, Table] = {
     "spa.poison_obligation": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, _read(), _update("dispatcher_mark")}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_worker", "DELETE")}),
         column_grants=frozenset(
             _columns(
                 "outbox_id, replay_count, tenant_id, created_at, published_at",
@@ -188,6 +206,7 @@ TABLES: dict[str, Table] = {
                 "SELECT",
             )
             | _columns("published_at", ("spa_dispatcher",), "UPDATE")
+            | _columns(_OBLIGATION_INSERT, ("spa_worker", "spa_app"), "INSERT")
         ),
         foreign_keys=frozenset(
             {TENANT_FK, (("tenant_id", "outbox_id"), "spa.outbox", ("tenant_id", "id"), "a")}
@@ -227,9 +246,9 @@ FUNCTIONS: dict[str, Function] = {
     "auth.my_memberships()": Function(
         owner="spa_auth_owner", security_definer=True, execute=_RUNTIME
     ),
-    # The worker gets EXECUTE in SPA-05 only if its reauthorization needs the lock.
+    # The worker reauthorizes a task's human actor under the same lock (R23 Q4).
     "auth.lock_my_membership()": Function(
-        owner="spa_auth_owner", security_definer=True, execute=("spa_app",)
+        owner="spa_auth_owner", security_definer=True, execute=("spa_app", "spa_worker")
     ),
     # Trigger function: runs only from its triggers; nobody needs EXECUTE.
     "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
@@ -248,3 +267,15 @@ FUTURE = {
     "spa.document_asset": "SPA-28 (scanner functions)",
 }
 """Planned tables. Each is absent today; adding one without a registry entry fails."""
+
+FUTURE_FUNCTIONS = {
+    # The scanner's only write path (errata E1.4), owned by a dedicated NOLOGIN role
+    # with a fixed search_path and EXECUTE for spa_scanner alone. Documented here;
+    # created and tested with their behaviour in SPA-28, never as placeholders.
+    "scan.acquire(outbox_id uuid)": "SPA-28",
+    "scan.renew(outbox_id uuid, gen bigint)": "SPA-28",
+    "scan.complete(outbox_id uuid, gen bigint, sha256 bytea, blob_gen text, engine text, "
+    "sig_version text, sig_date date, verdict text, inspection text)": "SPA-28",
+    "scan.fail(outbox_id uuid, gen bigint, reason text)": "SPA-28",
+}
+"""Planned functions. None exists yet, and the ``scan`` schema doesn't either."""

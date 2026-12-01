@@ -11,8 +11,12 @@ import httpx
 from fastapi import FastAPI
 
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
-from spa.api.app import IdentityProvider, create_app
+from spa.adapters.storage_queue import open_queue
+from spa.api.app import IdentityProvider, RecoveryProvider, create_app
+from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.lifecycle import Gate, RunMode, window_provider
+from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe
 from spa.db.auth_store import PostgresAuthStore
 from spa.db.engine import runtime_engine
@@ -55,7 +59,33 @@ def identity_provider(settings: Settings) -> IdentityProvider | None:
     return provide
 
 
-def _log_to_stderr() -> None:
+def recovery_provider(settings: Settings) -> RecoveryProvider:
+    """Build outbox recovery, with the post-commit fast path when a queue is configured.
+
+    Args:
+        settings (Settings): Validated settings.
+
+    Returns:
+        RecoveryProvider: Opens the queue client, if any, for the app's life.
+    """
+    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
+    key = settings.envelope_key_bytes()
+    connection = settings.queue_connection
+
+    @asynccontextmanager
+    async def provide(identity: IdentityService) -> AsyncIterator[RecoveryService]:
+        if key is None or connection is None:
+            # No queue: replayed work waits for the dispatcher's sweep.
+            yield RecoveryService(identity, gate)
+            return
+        async with open_queue(connection.get_secret_value(), settings.queue_work) as work:
+            yield RecoveryService(identity, gate, FastPath(work, key))
+
+    return provide
+
+
+def log_to_stderr() -> None:
+    """Send the application's INFO lines to stderr (API and jobs alike)."""
     # Uvicorn configures only its own loggers; without this, the application's INFO
     # lines (refusal reasons) would be dropped.
     app_logger = logging.getLogger("spa")
@@ -76,7 +106,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     Returns:
         FastAPI: The wired application.
     """
-    _log_to_stderr()
+    log_to_stderr()
     resolved = settings if settings is not None else Settings()
     database_url = resolved.database_url.get_secret_value()
     password = resolved.password()
@@ -89,4 +119,5 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         readiness_timeout_seconds=resolved.readiness_timeout_seconds,
         web_dist_dir=resolved.web_dist_dir,
         identity_provider=identity_provider(resolved),
+        recovery_provider=recovery_provider(resolved),
     )
