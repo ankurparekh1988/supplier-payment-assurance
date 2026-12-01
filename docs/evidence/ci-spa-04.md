@@ -13,7 +13,7 @@ developer machine, at the same revision ([below](#real-entra-sign-in-local)).
 | --- | --- |
 | Python tests | 812 passed, none skipped |
 | Database integration (PostgreSQL 16) | 227 tests, each run as a real login role with a random password per run. By area: sign-in and sessions 51, isolation 37, conformance 31, constraints 21, migrations 20, bootstrap 17, audit 17, template behaviour 17, context 8, provisioning 8 |
-| Token verifier | 92 unit tests: each rejection rule, each required claim, out-of-range times, and the key cache (refresh limit, single fetch under concurrency, rotation, expiry, outage, failure state kept during cooldown, unusable or conflicting keys, a fetch returning past its budget) |
+| Token verifier | 93 unit tests: each rejection rule, each required claim, out-of-range times, and the key cache (refresh limit, single fetch under concurrency, rotation, expiry, outage, failure state kept during cooldown, unusable or conflicting keys, a fetch returning past its budget) |
 | Request errors | Malformed bodies, JSON, cursors and calendar-edge times return a generic `invalid_request` problem; tests plant a marker and confirm it appears in neither the response nor the log |
 | Permission matrix | Every role × permission pair, checked against an independently written expected table |
 | Static checks | Ruff, strict mypy, 4 of 4 import contracts kept (PyJWT confined to adapters) |
@@ -35,7 +35,7 @@ developer machine, at the same revision ([below](#real-entra-sign-in-local)).
   - Without a session, a request returns 401 `reauth_required`.
   - A challenge needs no session.
   - After 15 minutes idle, neither the same token nor the same proof revives the session. Only a strictly newer sign-in renews it.
-  - A token issued before the latest sign-in can't use the session.
+  - A token from a sign-in older than the latest one can't use the session.
   - Refused requests don't extend it.
 - **Step-up proofs:**
   - Proofs that are stale, from the future, or issued before the challenge are refused.
