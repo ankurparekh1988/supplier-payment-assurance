@@ -365,8 +365,9 @@ class IdentityService:
                     require(principal, permission)
                 except ForbiddenError:
                     logger.info(
-                        "permission denied",
-                        extra={"subject": principal.subject_pseudonym, "permission": permission},
+                        "permission denied: %s for %s",
+                        permission.value,
+                        principal.subject_pseudonym,
                     )
                     raise
                 if sensitive:

@@ -67,7 +67,8 @@ def problem(exc: AuthError) -> JSONResponse:
 
 async def _on_auth_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AuthError)  # noqa: S101 - registered for AuthError only
-    logger.info("request refused", extra={"code": exc.code, "reason": str(exc)})
+    # Reasons are fixed phrases and exception class names, never token or claim values.
+    logger.info("request refused: %s (%s)", exc.code, exc)
     return problem(exc)
 
 

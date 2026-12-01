@@ -1,6 +1,7 @@
 // A9 harness: one real Entra sign-in against the local API. Shows claim presence and
 // step outcomes only; tokens stay in MSAL's session cache and are never displayed.
 import { createStandardPublicClientApplication, type AuthenticationResult } from '@azure/msal-browser'
+import { broadcastResponseToMainFrame } from '@azure/msal-browser/redirect-bridge'
 
 type Claims = Record<string, unknown>
 
@@ -102,8 +103,19 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
   report('API /me with the refreshed token (expect 200)', await outcome(await call('/api/v1/me', third.accessToken)))
 }
 
+// The sign-in pop-up returns to this same page. There, hand the response to the main
+// window and do nothing else; running the harness inside the pop-up would nest pop-ups.
+const returned = `${window.location.search}${window.location.hash}`
+const isSignInReturn = /[?#&](code|error)=/.test(returned) && /[?#&]state=/.test(returned)
+if (isSignInReturn) {
+  document.body.textContent = 'Completing sign-in…'
+  broadcastResponseToMainFrame().catch((error: unknown) => {
+    document.body.textContent = `Sign-in hand-off failed: ${(error as { errorCode?: string }).errorCode ?? 'unknown'}`
+  })
+}
+
 const form = document.getElementById('settings') as HTMLFormElement
-form.addEventListener('submit', (event) => {
+if (!isSignInReturn) form.addEventListener('submit', (event) => {
   event.preventDefault()
   const value = (id: string): string => (document.getElementById(id) as HTMLInputElement).value.trim()
   run(value('tenant'), value('client'), value('api')).catch((error: unknown) => {

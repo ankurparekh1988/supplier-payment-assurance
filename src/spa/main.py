@@ -3,6 +3,7 @@
 Run with ``uvicorn --factory spa.main:build_app``.
 """
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
@@ -54,6 +55,17 @@ def identity_provider(settings: Settings) -> IdentityProvider | None:
     return provide
 
 
+def _log_to_stderr() -> None:
+    # Uvicorn configures only its own loggers; without this, the application's INFO
+    # lines (refusal reasons) would be dropped.
+    app_logger = logging.getLogger("spa")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        app_logger.addHandler(handler)
+        app_logger.setLevel(logging.INFO)
+
+
 def build_app(settings: Settings | None = None) -> FastAPI:
     """Create the application from validated settings.
 
@@ -64,6 +76,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     Returns:
         FastAPI: The wired application.
     """
+    _log_to_stderr()
     resolved = settings if settings is not None else Settings()
     database_url = resolved.database_url.get_secret_value()
     password = resolved.password()
