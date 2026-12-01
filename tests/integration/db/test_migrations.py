@@ -175,9 +175,52 @@ def test_migrate_output_never_contains_the_password(cluster: Cluster, fresh: str
             "REVOKE GRANT OPTION FOR SELECT (dedup_key) ON spa.processed_event FROM spa_dispatcher",
             "spa.processed_event.dedup_key has a privilege granted WITH GRANT OPTION",
         ),
+        (
+            "GRANT CREATE ON SCHEMA auth TO spa_app",
+            "REVOKE CREATE ON SCHEMA auth FROM spa_app",
+            "spa_app has CREATE on schema auth",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA spa TO spa_auth_owner",
+            "REVOKE CREATE ON SCHEMA spa FROM spa_auth_owner",
+            "spa_auth_owner has CREATE on schema spa",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA public TO PUBLIC",
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+            "has CREATE on schema public",
+        ),
+        (
+            "GRANT TEMP ON DATABASE spa_migrate_it TO spa_worker",
+            "REVOKE TEMP ON DATABASE spa_migrate_it FROM spa_worker",
+            "spa_worker has TEMP on the database",
+        ),
+        (
+            "GRANT CREATE ON DATABASE spa_migrate_it TO spa_migrator",
+            "REVOKE CREATE ON DATABASE spa_migrate_it FROM spa_migrator",
+            "spa_migrator has CREATE on the database",
+        ),
+        (
+            "GRANT CONNECT ON DATABASE spa_migrate_it TO spa_scanner WITH GRANT OPTION",
+            "REVOKE GRANT OPTION FOR CONNECT ON DATABASE spa_migrate_it FROM spa_scanner",
+            "database spa_migrate_it has a privilege granted WITH GRANT OPTION",
+        ),
+        (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator GRANT EXECUTE ON FUNCTIONS TO PUBLIC",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator "
+            "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+            "spa_migrator's default privileges must revoke function EXECUTE from PUBLIC",
+        ),
+        (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator IN SCHEMA spa "
+            "GRANT SELECT ON TABLES TO PUBLIC",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator IN SCHEMA spa "
+            "REVOKE SELECT ON TABLES FROM PUBLIC",
+            "spa_migrator's default privileges must revoke function EXECUTE from PUBLIC",
+        ),
     ],
 )
-async def test_preflight_refuses_memberships_owners_and_grant_options(
+async def test_preflight_refuses_unsafe_memberships_owners_and_privileges(
     cluster: Cluster, fresh: str, change: str, revert: str, message: str
 ) -> None:
     _ok(cluster, "upgrade", "head")

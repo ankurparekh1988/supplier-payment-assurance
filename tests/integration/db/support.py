@@ -32,25 +32,40 @@ _SYSTEM_DATABASES = frozenset({"postgres", "template0", "template1"})
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def disposable_problem(url: str, opted_in: str | None, databases: set[str]) -> str | None:
-    """Why this cluster must not be used for destructive tests, or None if it may.
+def target_problem(url: str, opted_in: str | None) -> str | None:
+    """Why this connection target must not be used for destructive tests, or None.
 
-    The suite drops and recreates databases and resets cluster-wide role passwords, so it
-    runs only on an explicitly disposable, local cluster that holds nothing else.
+    Checked before any connection is opened. The suite drops and recreates databases and
+    resets cluster-wide role passwords, so it runs only on an explicitly disposable,
+    loopback cluster. Query parameters are refused outright: the driver lets them
+    override the host in the URL's authority (``?host=...``), and a test URL needs none.
     """
     if opted_in != "1":
         return "set SPA_TEST_CLUSTER_DISPOSABLE=1 to confirm the cluster is disposable"
     parsed = make_url(url)
+    if parsed.query:
+        return f"refusing URL query parameters ({', '.join(sorted(parsed.query))})"
     if parsed.host not in _LOOPBACK:
         return f"refusing a non-loopback host ({parsed.host})"
-    expected = _SYSTEM_DATABASES | TEST_DATABASES | {parsed.database or ""}
+    return None
+
+
+def inventory_problem(url: str, databases: set[str]) -> str | None:
+    """Why a cluster holding these databases isn't disposable, or None if it may be."""
+    expected = _SYSTEM_DATABASES | TEST_DATABASES | {make_url(url).database or ""}
     if others := sorted(databases - expected):
         return f"cluster holds other databases {others}; use a disposable cluster"
     return None
 
 
 async def require_disposable_cluster() -> None:
-    """Fail before any destructive setup unless the cluster is clearly disposable."""
+    """Fail before any destructive setup unless the cluster is clearly disposable.
+
+    The opt-in and target are validated before connecting; the database inventory is
+    read only after that.
+    """
+    if problem := target_problem(ADMIN_URL, os.environ.get("SPA_TEST_CLUSTER_DISPOSABLE")):
+        pytest.fail(f"database integration tests refused: {problem}", pytrace=False)
     engine = create_async_engine(make_url(ADMIN_URL), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
@@ -59,8 +74,7 @@ async def require_disposable_cluster() -> None:
             }
     finally:
         await engine.dispose()
-    problem = disposable_problem(ADMIN_URL, os.environ.get("SPA_TEST_CLUSTER_DISPOSABLE"), names)
-    if problem:
+    if problem := inventory_problem(ADMIN_URL, names):
         pytest.fail(f"database integration tests refused: {problem}", pytrace=False)
 
 

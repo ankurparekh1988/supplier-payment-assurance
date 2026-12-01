@@ -160,8 +160,11 @@ and lawful erasure will go through a reviewed, restricted path, not row edits.
    reported, never repaired or dropped.
 2. `python -m spa.db.migrate upgrade head`, as `spa_migrator`: a preflight check
    refuses any other login, a drifted role, an unexpected or unsafe role membership, a
-   missing schema, an object with an unexpected owner, or any privilege granted
-   `WITH GRANT OPTION`, then applies the migrations.
+   missing schema, an object with an unexpected owner, `CREATE` on `spa` or `auth` for
+   any project role but the migrator, `CREATE` on `public` or `CREATE`/`TEMP` on the
+   database for any project role (directly or through `PUBLIC`), default privileges that
+   let `PUBLIC` execute the migrator's functions or grant `PUBLIC` anything, or any
+   privilege granted `WITH GRANT OPTION`, then applies the migrations.
 
 In the local compose stack these are one-shot services that run before the API on every
 `docker compose up`, so an existing volume is handled the same way as a new one. Each

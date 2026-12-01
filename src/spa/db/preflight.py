@@ -1,4 +1,4 @@
-"""Checks run before any migration: the right identity, safe roles, owned schemas.
+"""Checks run before any migration: the right identity, safe roles and privileges.
 
 Migrations never create roles. If provisioning hasn't run, or a role has drifted to
 something unsafe, the migration stops here with a message saying what to fix.
@@ -16,7 +16,7 @@ class PreflightError(RuntimeError):
 
 
 def check(connection: Connection) -> None:
-    """Verify the migration identity, roles, memberships, ownership and grant options.
+    """Verify identity, roles, memberships, ownership, effective privileges and grant options.
 
     Args:
         connection (Connection): The migration connection.
@@ -71,7 +71,60 @@ def check(connection: Connection) -> None:
         if schema_owners.get(schema) != "spa_migrator":
             raise PreflightError(f"schema {schema} must exist, owned by spa_migrator; {_HINT}")
     _check_ownership(connection)
+    _check_effective_privileges(connection)
+    _check_default_privileges(connection)
     _check_no_grant_options(connection)
+
+
+def _check_effective_privileges(connection: Connection) -> None:
+    # Only the migrator may create in the application schemas; no project role may
+    # create in public, create schemas or use temporary tables. Effective rights
+    # include anything granted to PUBLIC.
+    wrong = connection.execute(
+        text(
+            "SELECT r.rolname || ' has CREATE on schema ' || s.nspname "
+            "FROM pg_catalog.pg_roles AS r CROSS JOIN pg_catalog.pg_namespace AS s "
+            "WHERE r.rolname = ANY(:roles) AND s.nspname = ANY(:schemas) "
+            "AND NOT (r.rolname = 'spa_migrator' AND s.nspname = ANY(:owned)) "
+            "AND pg_catalog.has_schema_privilege(r.oid, s.oid, 'CREATE') "
+            "UNION ALL "
+            "SELECT r.rolname || ' has ' || p.privilege || ' on the database' "
+            "FROM pg_catalog.pg_roles AS r "
+            "CROSS JOIN (VALUES ('CREATE'), ('TEMP')) AS p(privilege) "
+            "WHERE r.rolname = ANY(:roles) "
+            "AND pg_catalog.has_database_privilege(r.oid, current_database(), p.privilege) "
+            "ORDER BY 1 LIMIT 1"
+        ),
+        {
+            "roles": sorted(ROLE_NAMES),
+            "schemas": [*SCHEMAS, "public"],
+            "owned": list(SCHEMAS),
+        },
+    ).scalar()
+    if wrong is not None:
+        raise PreflightError(f"{wrong}; {_HINT}")
+
+
+def _check_default_privileges(connection: Connection) -> None:
+    # Functions the migrator creates must not default to PUBLIC EXECUTE, and no
+    # default privilege of the migrator's may grant anything to PUBLIC.
+    revoked, public_default = connection.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl AS d "
+            "  WHERE d.defaclrole = 'spa_migrator'::regrole AND d.defaclnamespace = 0 "
+            "  AND d.defaclobjtype = 'f' AND NOT EXISTS (SELECT 1 "
+            "    FROM pg_catalog.aclexplode(d.defaclacl) AS a "
+            "    WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')), "
+            "EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl AS d "
+            "  CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) AS a "
+            "  WHERE d.defaclrole = 'spa_migrator'::regrole AND a.grantee = 0)"
+        )
+    ).one()
+    if not revoked or public_default:
+        raise PreflightError(
+            "spa_migrator's default privileges must revoke function EXECUTE from PUBLIC "
+            f"and grant PUBLIC nothing; {_HINT}"
+        )
 
 
 def _check_memberships(connection: Connection) -> None:
@@ -144,10 +197,14 @@ def _check_no_grant_options(connection: Connection) -> None:
             "UNION ALL "
             "SELECT n.nspname FROM pg_catalog.pg_namespace AS n "
             "CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) AS a "
-            "WHERE n.nspname = ANY(:schemas) AND a.is_grantable AND a.grantee <> n.nspowner "
+            "WHERE n.nspname = ANY(:namespaces) AND a.is_grantable AND a.grantee <> n.nspowner "
+            "UNION ALL "
+            "SELECT 'database ' || d.datname FROM pg_catalog.pg_database AS d "
+            "CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) AS a "
+            "WHERE d.datname = current_database() AND a.is_grantable AND a.grantee <> d.datdba "
             "ORDER BY 1 LIMIT 1"
         ),
-        {"schemas": list(SCHEMAS)},
+        {"schemas": list(SCHEMAS), "namespaces": [*SCHEMAS, "public"]},
     ).scalar()
     if granted is not None:
         raise PreflightError(f"{granted} has a privilege granted WITH GRANT OPTION; {_HINT}")
