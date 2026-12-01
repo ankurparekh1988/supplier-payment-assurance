@@ -91,6 +91,14 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
   report('access auth_time moved forward on interactive sign-in',
     typeof access1.auth_time === 'number' && typeof access2.auth_time === 'number'
       ? (access2.auth_time > access1.auth_time ? 'yes' : 'no') : 'n/a (claim absent)')
+  // Durations only (seconds), never the timestamps themselves.
+  const gap = (later: unknown, earlier: unknown): string =>
+    typeof later === 'number' && typeof earlier === 'number'
+      ? `${later - earlier} s`
+      : 'n/a (claim absent)'
+  report('step-up: ID auth_time minus access iat', gap(id2.auth_time, access2.iat))
+  report('step-up: access nbf minus access iat', gap(access2.nbf, access2.iat))
+  report('step-up: access auth_time equals ID auth_time', same(access2.auth_time, id2.auth_time))
   const complete = await call('/api/v1/step-up/complete', second.accessToken, { id_token: second.idToken })
   report('API complete (expect 204)', await outcome(complete))
   const afterStepUp = await call('/api/v1/me', second.accessToken)
