@@ -75,8 +75,12 @@ jobs:
           docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1
           echo "SPA_TEST_DATABASE_URL=postgresql+asyncpg://spa:$password@127.0.0.1:5432/spa" >> "$GITHUB_ENV"
       - name: Tests (unit, architecture, integration on PostgreSQL 16)
+        # The integration suite provisions the roles itself, with random per-run passwords,
+        # and migrates as spa_migrator. A skipped test fails the run.
         env:
           SPA_REQUIRE_INTEGRATION: "1"
+          # The per-run container above holds nothing else.
+          SPA_TEST_CLUSTER_DISPOSABLE: "1"
         run: uv run pytest -v
 
   python-audit:
@@ -141,14 +145,18 @@ jobs:
           trivy image --exit-code 0 --severity HIGH,CRITICAL --no-progress spa-api:local
       - name: Smoke test (compose, outage, recovery, Playwright + axe)
         run: |
-          # A random, per-run password for the throwaway compose database.
+          # Random, per-run passwords for each identity in the throwaway compose stack.
           SPA_LOCAL_DB_PASSWORD="$(openssl rand -hex 24)"
-          export SPA_LOCAL_DB_PASSWORD
+          SPA_LOCAL_MIGRATOR_PASSWORD="$(openssl rand -hex 24)"
+          SPA_LOCAL_APP_PASSWORD="$(openssl rand -hex 24)"
+          export SPA_LOCAL_DB_PASSWORD SPA_LOCAL_MIGRATOR_PASSWORD SPA_LOCAL_APP_PASSWORD
           bash scripts/ci/smoke.sh
       - name: Stop stack
         if: always()
         env:
           SPA_LOCAL_DB_PASSWORD: unused-for-teardown
+          SPA_LOCAL_MIGRATOR_PASSWORD: unused-for-teardown
+          SPA_LOCAL_APP_PASSWORD: unused-for-teardown
         run: docker compose down --volumes
 
   ci-gate:

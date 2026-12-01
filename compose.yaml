@@ -1,5 +1,9 @@
-# Local development stack. Ports bind to 127.0.0.1 only. There is no default password:
-# set SPA_LOCAL_DB_PASSWORD in a local .env (see .env.example), never in this file.
+# Local development stack. Ports bind to 127.0.0.1 only. There are no default passwords:
+# set them in a local .env (see .env.example), never in this file.
+#
+# Startup order: db → provision (administrator creates roles and schemas) → migrate
+# (spa_migrator applies migrations) → api (spa_app). Each one-shot service gets only its
+# own credentials, and both are safe to rerun on an existing volume.
 name: spa
 
 services:
@@ -19,6 +23,30 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+  provision:
+    image: spa-api:local
+    command: ["python", "-m", "spa.db.provision"]
+    environment:
+      SPA_PROVISION_DATABASE_URL: postgresql+asyncpg://spa@db:5432/spa
+      SPA_PROVISION_DATABASE_PASSWORD: ${SPA_LOCAL_DB_PASSWORD:?}
+      SPA_PROVISION_MIGRATOR_PASSWORD: ${SPA_LOCAL_MIGRATOR_PASSWORD:?}
+      SPA_PROVISION_APP_PASSWORD: ${SPA_LOCAL_APP_PASSWORD:?}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    image: spa-api:local
+    command: ["python", "-m", "spa.db.migrate", "upgrade", "head"]
+    environment:
+      SPA_MIGRATOR_DATABASE_URL: postgresql+asyncpg://spa_migrator@db:5432/spa
+      SPA_MIGRATOR_DATABASE_PASSWORD: ${SPA_LOCAL_MIGRATOR_PASSWORD:?}
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    restart: "no"
+
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
     command: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--tableHost", "0.0.0.0"]
@@ -31,16 +59,17 @@ services:
     build: .
     image: spa-api:local
     environment:
-      # The password is passed separately, never embedded in the URL.
-      SPA_DATABASE_URL: postgresql+asyncpg://spa@db:5432/spa
-      SPA_DATABASE_PASSWORD: ${SPA_LOCAL_DB_PASSWORD:?}
+      # The runtime identity: no superuser, bound by row-level security. The password is
+      # passed separately, never embedded in the URL.
+      SPA_DATABASE_URL: postgresql+asyncpg://spa_app@db:5432/spa
+      SPA_DATABASE_PASSWORD: ${SPA_LOCAL_APP_PASSWORD:?}
     ports:
       - "127.0.0.1:8000:8000"
-    # service_started, not service_healthy: the API must start while the database is
-    # down and recover when it returns; /ready reports the difference.
+    # Starts only after migrations succeed. After that the API still survives a database
+    # outage and recovers when it returns; /ready reports the difference.
     depends_on:
-      db:
-        condition: service_started
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

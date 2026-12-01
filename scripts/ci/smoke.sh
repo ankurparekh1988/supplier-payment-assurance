@@ -37,12 +37,49 @@ playwright() {
     sh -c 'cp -r /src /w && cd /w && rm -rf node_modules && npm ci --no-audit --no-fund >/dev/null && npx playwright test'
 }
 
-# --no-build: run exactly the image that was built and scanned, never a rebuild.
+# --no-build: run exactly the image that was built and scanned, never a rebuild. The api
+# depends on the one-shot provision and migrate services, so they run first.
 docker compose up --detach --no-build db api
 scanned="$(docker image inspect --format '{{.Id}}' spa-api:local)"
 running="$(docker inspect --format '{{.Image}}' "$(docker compose ps --quiet api)")"
 [ "$scanned" = "$running" ] || fail "api container is not running the scanned image"
 wait_for /ready 200
+
+# Migrations ran as their own one-shot service, and both setup steps are safe to rerun
+# on the existing volume.
+[ "$(docker compose ps --all --format '{{.ExitCode}}' migrate)" = 0 ] || fail "migrate did not succeed"
+docker compose run --rm --no-deps provision >/dev/null || fail "provision rerun failed"
+docker compose run --rm --no-deps migrate >/dev/null || fail "migrate rerun failed"
+
+# The API holds only its own identity and connects as the unprivileged spa_app.
+api_env="$(docker compose exec -T api env | cut -d= -f1 | grep '^SPA_' | sort | xargs)"
+[ "$api_env" = "SPA_DATABASE_PASSWORD SPA_DATABASE_URL SPA_WEB_DIST_DIR" ] \
+  || fail "api environment holds unexpected settings: $api_env"
+identity="$(docker compose exec -T api python - <<'PY'
+import asyncio
+
+from sqlalchemy import text
+
+from spa.db.engine import runtime_engine
+from spa.settings import Settings
+
+
+async def main() -> None:
+    settings = Settings()
+    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
+    async with engine.connect() as connection:
+        row = (await connection.execute(text(
+            "SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        ))).one()
+    await engine.dispose()
+    print(*row)
+
+
+asyncio.run(main())
+PY
+)"
+[ "$identity" = "spa_app False False" ] || fail "api database identity is '$identity'"
+echo "migrations ok; api connects as: $identity"
 
 [ "$(code /health)" = 200 ] || fail "/health"
 [ "$(code /openapi.json)" = 200 ] || fail "/openapi.json"

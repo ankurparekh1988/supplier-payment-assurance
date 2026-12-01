@@ -1,0 +1,197 @@
+# Data model, roles and row-level security
+
+This page describes the schema foundation that exists today: the database roles, the
+tenant isolation template, the identity tables, the outbox metadata tables and the
+audit table. Business tables (payments, suppliers, cases, screening results) arrive with
+their features and use the same template; they're listed at the end as **planned**.
+
+Everything here runs against real PostgreSQL 16 in CI, as the real login roles.
+
+## Roles
+
+No role is a superuser, and none can bypass row-level security, create databases or
+create roles.
+
+| Role | Logs in | Purpose | Reaches today |
+| --- | --- | --- | --- |
+| `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; the bootstrap function |
+| `spa_worker` | yes | Background job use cases | As `spa_app`, plus reading the outbox and reading and inserting `processed_event` |
+| `spa_dispatcher` | yes | Outbox sweeper | Outbox **metadata columns** in every tenant; nothing else |
+| `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
+| `spa_auth_owner` | no | Owns `auth.my_memberships()` | The token subject's own active membership rows |
+| `spa_view_owner` | no | Will own agent views | Nothing yet |
+| `spa_agent_ro` | no | Agent tool reads; entered by the worker with `SET ROLE` | Nothing yet |
+
+Memberships between roles are PostgreSQL 16 `SET`-only grants (`INHERIT FALSE`,
+`ADMIN FALSE`): the migrator may become the function owner to hand over a function, and
+the worker may become the agent role, but neither gains the other's privileges by
+default or can grant them on.
+
+```mermaid
+flowchart LR
+  subgraph Logins
+    APP[spa_app]
+    WRK[spa_worker]
+    DSP[spa_dispatcher]
+    MIG[spa_migrator]
+  end
+  subgraph "Tenant tables (forced RLS)"
+    ID[engagement<br/>membership_subject<br/>membership]
+    OB[outbox<br/>processed_event<br/>poison_obligation]
+    AU[audit_event]
+  end
+  T[(tenant<br/>shared)]
+  F{{auth.my_memberships<br/>SECURITY DEFINER}}
+  APP -- "read, selected tenant only" --> ID
+  WRK -- "read, selected tenant only" --> ID
+  APP -- "append" --> AU
+  WRK -- "append" --> AU
+  APP -- "insert envelope" --> OB
+  WRK -- "insert, read" --> OB
+  DSP -. "metadata columns,<br/>every tenant" .-> OB
+  APP --> F
+  WRK --> F
+  F -- "token subject's<br/>active rows only" --> ID
+  APP & WRK & DSP -- "id, status" --> T
+  MIG -- "owns; still bound by RLS" --> ID
+```
+
+## The tenant table template
+
+Every tenant table has:
+
+- `tenant_id uuid NOT NULL REFERENCES tenant (id)`, and a `(tenant_id, id)` key;
+- **every foreign key to another tenant table includes `tenant_id`**, so a row can never
+  point into another tenant;
+- row-level security **enabled and forced**, so the owner is bound too;
+- one permissive policy for the tenant roles (never `PUBLIC`):
+
+  ```sql
+  USING      (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  ```
+
+An unset or empty tenant compares as `NULL`: no row is visible and no write passes the
+check. Any restriction beyond tenancy (screening permission, auditor engagement) is a
+**restrictive** policy, which PostgreSQL ANDs with the tenant policy rather than ORing.
+The template lives in `spa.db.rls` so every migration writes the same SQL.
+
+**Classified tables (template ready, tables planned):** a `restricted_class` column that
+is `NOT NULL`, has no default and allows only `STANDARD` or `SCREENING`; a restrictive
+policy hiding `SCREENING` rows without the screening permission. Only approved
+**roots** set their own class (a case, and a screening result, which may exist before
+any case). Every other classified table is a **dependent**: a composite foreign key
+carries `(tenant_id, parent, restricted_class)` from its parent, so it can't be weaker
+than the parent. The conformance checks refuse a dependent registered without that key.
+
+**Auditor scope (template ready):** a restrictive policy lets members and service work
+through, and an auditor only with a complete engagement whose period covers the row and
+whose record classes include it. An unset or unknown mode sees nothing.
+
+## Transaction context
+
+Policies read transaction-local settings (`app.tenant_id`, `app.auth_mode`,
+`app.perm_screening`, the engagement settings, `app.auth_oid`, `app.auth_tid`).
+`spa.db.context.apply` is the only writer:
+
+- it runs only inside a transaction, with bound parameters and a fixed list of keys;
+- every call writes **every** key, blanking the ones it doesn't use;
+- settings are `is_local`, so they end with the transaction whatever its outcome;
+- the pooled engine is configured to roll back every returned connection; SQLAlchemy
+  discards a connection whose reset fails rather than reusing it.
+
+Tests check, on the same physical connection, that nothing survives a commit, a rollback
+or a cancelled statement. After a task is cancelled mid-query and after a connection is
+invalidated, the next checkout (a replacement connection, for the invalidated one) has
+no settings and sees no tenant rows.
+
+## Membership bootstrap
+
+A user's tenant isn't known before their memberships are read, but `membership` is
+itself tenant-scoped. `auth.my_memberships()` bridges that:
+
+- it takes **no arguments**: the subject comes only from `app.auth_oid` and
+  `app.auth_tid`, which trusted code sets from the validated token;
+- it's `SECURITY DEFINER`, owned by the `NOLOGIN` role `spa_auth_owner`, with a pinned
+  `search_path` and schema-qualified references;
+- revoked rows are filtered before anything is returned, and it returns only
+  `tenant_id`, `role` and `engagement_id`;
+- the owner's own policy matches both the oid and the directory, so selecting a tenant
+  can't widen what it sees;
+- only `spa_app` and `spa_worker` may execute it.
+
+## Outbox metadata
+
+`outbox` holds the task envelope only: id, tenant, event type, dedup key, the trusted
+subject and actor references (a human actor as oid plus directory, the same identity a
+membership uses), status, lease, counters and replay generation. Business
+payloads stay in tenant tables under normal RLS. `processed_event` must match its outbox
+row's own dedup key; `poison_obligation` is keyed by `(outbox_id, replay_count)` and
+deliberately not tied to the outbox's current replay count.
+
+The dispatcher reads only the metadata columns, in every tenant, and may update only
+`status`, `publish_count` and `last_published_at` (and a poison marker). It can't read
+the subject, actor, outcome or replay-lineage columns, change a lease, counter or key,
+insert, delete or truncate, or touch any other table. Lease, publish and failure statements arrive with the queue
+work.
+
+## Audit
+
+`audit_event` is **logically append-only**:
+
+- runtime roles can insert and read, never update, delete or truncate;
+- the database sets `id` and `occurred_at`; callers can't supply them;
+- fields are bounded identifiers and codes, never free text, names or raw payloads;
+- row triggers refuse `UPDATE` and `DELETE`, and a statement trigger refuses
+  `TRUNCATE`, even for the owner;
+- deleting a tenant never cascades into its audit rows.
+
+**Limitation:** a superuser, or a migration that drops the triggers, can still change
+rows. This is append-only by privilege and trigger, not a tamper-proof ledger. Retention
+and lawful erasure will go through a reviewed, restricted path, not row edits.
+
+## Setup and migrations
+
+1. `python -m spa.db.provision`, as the database administrator: creates the roles,
+   memberships and the `spa` and `auth` schemas; removes `PUBLIC`'s `CONNECT` and
+   `TEMP` on the database and its privileges on the `public` schema; makes functions
+   the migrator creates non-executable by `PUBLIC` by default. Safe to rerun. An existing role with unsafe attributes or an unexpected membership is
+   reported, never repaired or dropped.
+2. `python -m spa.db.migrate upgrade head`, as `spa_migrator`: a preflight check
+   refuses any other login, a drifted role, an unexpected or unsafe role membership, a
+   missing schema, an object with an unexpected owner, `CREATE` on `spa` or `auth` for
+   any project role but the migrator, `CREATE` on `public` or `CREATE`/`TEMP` on the
+   database for any project role (directly or through `PUBLIC`), default privileges that
+   let `PUBLIC` execute the migrator's functions or grant `PUBLIC` anything, or any
+   privilege granted `WITH GRANT OPTION`, then applies the migrations.
+
+In the local compose stack these are one-shot services that run before the API on every
+`docker compose up`, so an existing volume is handled the same way as a new one. Each
+service receives only its own credentials; the API receives only `spa_app`'s.
+
+## Conformance checks
+
+A hand-written registry lists every relation and function with its expected policies,
+table and column grants, foreign keys and ownership. The tests compare the live catalog
+with it exactly:
+
+- an unregistered table, or a registered one that's missing, fails;
+- tenant tables need `tenant_id`, forced RLS, the tenant foreign key and composite keys;
+- a permissive policy for `PUBLIC`, or any `PUBLIC` grant, fails;
+- every relation has its registered owner, and no one but an owner holds a grant
+  option;
+- project roles have safe attributes and exactly the planned `SET`-only memberships;
+- a classified table is an approved root, or a dependent with the class-carrying key to
+  its registered parent;
+- `SECURITY DEFINER` functions need a `NOLOGIN`, unprivileged owner, a pinned
+  `search_path`, and exactly the registered `EXECUTE` grants.
+
+Each check is also run against a deliberately broken schema to prove it fires.
+
+## Planned tables
+
+Added by later increments, each with a registry entry and the same template:
+sessions; council payments (auditor scope); the shared sanctions list root; screening
+results, cases and their dependants (classified); documents, with the scanner's
+constrained functions.

@@ -25,7 +25,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     """
     resolved = settings if settings is not None else Settings()
     database_url = resolved.database_url.get_secret_value()
-    password = resolved.database_password.get_secret_value() if resolved.database_password else None
+    password = resolved.password()
 
     def probe_provider() -> AbstractAsyncContextManager[ReadinessProbe]:
         return postgres_readiness_probe(database_url, password)
