@@ -62,13 +62,15 @@ class AccessClaims:
         oid (UUID): Object id.
         tid (UUID): Directory id.
         sid (str): Sign-in session id.
-        issued_at (datetime): ``iat``.
+        replay_auth_time (datetime): The token's ``auth_time``: which sign-in it came
+            from. Used only to keep tokens from an earlier sign-in off a session; never
+            as proof of a fresh sign-in, which only step-up provides.
     """
 
     oid: UUID = field(repr=False)
     tid: UUID = field(repr=False)
     sid: str = field(repr=False)
-    issued_at: datetime
+    replay_auth_time: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +233,11 @@ class AuthTransaction(Protocol):
     async def lock_memberships(self) -> list[MembershipRow]:
         """Lock and return the caller's live memberships in the selected tenant."""
 
-    async def touch_session(self, key: SessionKey, token_issued_at: datetime) -> LiveSession | None:
-        """Extend a live session, unless idle too long or the token predates its sign-in."""
+    async def touch_session(self, key: SessionKey, token_auth_time: datetime) -> LiveSession | None:
+        """Extend a live session, unless idle too long or the token is from an older sign-in.
+
+        Never changes the session's freshness.
+        """
 
     async def issue_challenge(self, key: SessionKey, nonce_hash: bytes) -> None:
         """Store a new challenge for this key, replacing any earlier one."""
@@ -380,7 +385,7 @@ class IdentityService:
             if sensitive:
                 await self._recheck_locked(tx, mine)
             key = SessionKey(principal.tenant_id, _human(principal))
-            session = await tx.touch_session(key, claims.issued_at)
+            session = await tx.touch_session(key, claims.replay_auth_time)
             if session is None:
                 raise ReauthRequiredError("no live session")
             principal = replace(principal, step_up_at=session.fresh_auth_at)
@@ -439,6 +444,10 @@ class IdentityService:
             raise ServiceUnavailableError("signing keys unavailable") from None
         if (proof.oid, proof.tid, proof.sid) != (claims.oid, claims.tid, claims.sid):
             raise UnauthenticatedError("id token is for a different person or sign-in session")
+        # Both tokens must come from the same sign-in event, or the new session could not
+        # be used by the token that completed it (or could be used by an older one).
+        if proof.auth_time != claims.replay_auth_time:
+            raise UnauthenticatedError("access and id tokens are from different sign-ins")
         async with self._store.transaction() as tx:
             principal, mine = await self._enter(tx, claims, tenant_header)
             await self._recheck_locked(tx, mine)

@@ -38,7 +38,8 @@ SCOPE = "access_as_user"
 
 _SID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _COMMON = ("iss", "aud", "exp", "nbf", "iat", "ver", "tid", "oid", "sid")
-ACCESS_REQUIRED = (*_COMMON, "scp", "azp")
+# auth_time is required on access tokens (R21-Q2) as the replay floor's sign-in marker.
+ACCESS_REQUIRED = (*_COMMON, "scp", "azp", "auth_time")
 ID_REQUIRED = (*_COMMON, "nonce", "auth_time")
 
 Fetch = Callable[[str], Awaitable[bytes]]
@@ -305,7 +306,7 @@ class EntraVerifier:
             oid=_uuid(claims["oid"]),
             tid=_uuid(claims["tid"]),
             sid=claims["sid"],
-            issued_at=_utc(claims["iat"]),
+            replay_auth_time=_utc(self._auth_time(claims)),
         )
 
     async def verify_id(self, raw: str) -> IdClaims:
@@ -325,7 +326,7 @@ class EntraVerifier:
         nonce = claims["nonce"]
         if not isinstance(nonce, str) or not 1 <= len(nonce) <= 256:
             raise InvalidTokenError("nonce malformed")
-        auth_time = _numeric_date(claims, "auth_time")
+        auth_time = self._auth_time(claims)
         return IdClaims(
             oid=_uuid(claims["oid"]),
             tid=_uuid(claims["tid"]),
@@ -333,6 +334,12 @@ class EntraVerifier:
             nonce=nonce,
             auth_time=_utc(auth_time),
         )
+
+    def _auth_time(self, claims: dict[str, Any]) -> int:
+        value = _numeric_date(claims, "auth_time")
+        if value > self._clock() + LEEWAY_SECONDS:
+            raise InvalidTokenError("auth_time is in the future")
+        return value
 
     async def _decode(self, raw: str, audience: str, required: Collection[str]) -> dict[str, Any]:
         if not isinstance(raw, str) or len(raw.encode()) > MAX_TOKEN_BYTES:

@@ -174,6 +174,15 @@ async def test_malformed_json_is_refused_without_echo() -> None:
             "after_id": "00000000-0000-4000-8000-000000000001",
         },
         {"after_occurred_at": MARKER, "after_id": "00000000-0000-4000-8000-000000000001"},
+        # Valid ISO times whose conversion to UTC leaves the calendar (R21).
+        {
+            "after_occurred_at": "0001-01-01T00:00:00+01:00",
+            "after_id": "00000000-0000-4000-8000-000000000001",
+        },
+        {
+            "after_occurred_at": "9999-12-31T23:59:59-01:00",
+            "after_id": "00000000-0000-4000-8000-000000000001",
+        },
     ],
 )
 async def test_bad_audit_cursors_are_refused_before_any_lookup(params: dict[str, str]) -> None:

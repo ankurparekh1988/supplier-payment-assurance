@@ -27,13 +27,13 @@ from spa.app.identity import (
 )
 from spa.db import context
 
-# Idle limit 15 minutes; a token may predate the session's fresh sign-in by at most
-# 60 seconds of clock skew; challenges live 5 minutes.
+# Idle limit 15 minutes; the token must come from the session's latest sign-in or a
+# later one (provider auth_time markers, compared exactly); challenges live 5 minutes.
 _TOUCH = text(
     "UPDATE spa.user_session SET last_seen_at = clock_timestamp() "
     "WHERE tenant_id = :tenant_id AND directory_tid = :tid AND subject_oid = :oid AND sid = :sid "
     "AND last_seen_at > clock_timestamp() - interval '15 minutes' "
-    "AND fresh_auth_at <= CAST(:iat AS timestamptz) + interval '60 seconds' "
+    "AND fresh_auth_at <= CAST(:token_auth_time AS timestamptz) "
     "RETURNING fresh_auth_at, clock_timestamp()"
 )
 _ISSUE = text(
@@ -182,19 +182,20 @@ class PostgresAuthTransaction:
         )
         return [MembershipRow(tenant, role, engagement_id) for role, engagement_id in result.all()]
 
-    async def touch_session(self, key: SessionKey, token_issued_at: datetime) -> LiveSession | None:
+    async def touch_session(self, key: SessionKey, token_auth_time: datetime) -> LiveSession | None:
         """Extend a live session in one statement, or report that there is none.
 
-        A token issued before the session's latest fresh sign-in can't use it.
+        A token from a sign-in older than the session's latest fresh sign-in can't use
+        it. Freshness itself is never changed here.
 
         Args:
             key (SessionKey): The session.
-            token_issued_at (datetime): The access token's ``iat``.
+            token_auth_time (datetime): The access token's ``auth_time``.
 
         Returns:
             LiveSession | None: The session's freshness and the database clock.
         """
-        params = {**_key(key), "iat": token_issued_at}
+        params = {**_key(key), "token_auth_time": token_auth_time}
         row = (await self._connection.execute(_TOUCH, params)).one_or_none()
         return LiveSession(row[0], row[1]) if row else None
 

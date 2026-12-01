@@ -127,12 +127,21 @@ class Person:
     oid: UUID
     sid: str
     tid: UUID = DIRECTORY
+    signed_in_at: int | None = None  # this sign-in session's latest auth_time
 
     def _mine(self, overrides: dict[str, Any]) -> dict[str, Any]:
         own = {"oid": str(self.oid), "sid": self.sid, "tid": str(self.tid), "iss": issuer(self.tid)}
         return {**own, **overrides}
 
     def access(self, **overrides: Any) -> str:
+        if self.signed_in_at is not None and "auth_time" not in overrides:
+            # Like Entra: the marker of the latest sign-in, iat and nbf backdated ~300 s.
+            overrides = {
+                "auth_time": self.signed_in_at,
+                "iat": self.signed_in_at - 299,
+                "nbf": self.signed_in_at - 299,
+                **overrides,
+            }
         return self.env.provider.sign(access_claims(**self._mine(overrides)), tid=self.tid)
 
     def proof(self, nonce: str, auth_time: int, **overrides: Any) -> str:
@@ -161,6 +170,9 @@ class Person:
         token: str | None = None,
         **overrides: Any,
     ) -> httpx.Response:
+        if token is None:
+            # The interactive sign-in also issues the access token that completes it.
+            self.signed_in_at = auth_time
         return await self.env.client.post(
             "/api/v1/step-up/complete",
             headers=self.headers(tenant, token),
@@ -412,12 +424,108 @@ async def test_an_idle_session_expires_and_the_same_proof_cannot_revive_it(env: 
     ]
 
 
-async def test_a_token_issued_before_the_latest_sign_in_cannot_use_the_session(env: Env) -> None:
-    clerk = person(env, CLERK)
+async def test_a_real_shaped_token_with_backdated_iat_uses_the_session(env: Env) -> None:
+    clerk = await new_clerk(env)
+    auth_time = await clerk.sign_in()  # access iat and nbf are 299 s before auth_time
+    assert (await clerk.get("/api/v1/me")).status_code == 200
+    exact = clerk.access(iat=auth_time - 300, nbf=auth_time - 300)
+    response = await env.client.get("/api/v1/me", headers=clerk.headers(token=exact))
+    assert response.status_code == 200
+
+
+async def test_a_token_from_an_older_sign_in_cannot_use_the_session(env: Env) -> None:
+    clerk = await new_clerk(env)
     auth_time = await clerk.sign_in()
-    stale = clerk.access(iat=auth_time - 120, nbf=auth_time - 120)
-    response = await env.client.get("/api/v1/me", headers=clerk.headers(token=stale))
+    await env.sql(
+        "UPDATE spa.user_session SET last_seen_at = clock_timestamp() - "
+        "interval '1 minute' WHERE sid = :s",
+        s=clerk.sid,
+    )
+    (before,) = (
+        await env.sql("SELECT last_seen_at FROM spa.user_session WHERE sid = :s", s=clerk.sid)
+    )[0]
+    # One second older marker, even with a brand-new iat: refused, and nothing touched.
+    older = clerk.access(auth_time=auth_time - 1, iat=auth_time + 30, nbf=auth_time + 30)
+    response = await env.client.get("/api/v1/me", headers=clerk.headers(token=older))
     assert_problem(response, 401, "reauth_required")
+    (after,) = (
+        await env.sql("SELECT last_seen_at FROM spa.user_session WHERE sid = :s", s=clerk.sid)
+    )[0]
+    assert after == before
+    equal = clerk.access(auth_time=auth_time)
+    assert (
+        await env.client.get("/api/v1/me", headers=clerk.headers(token=equal))
+    ).status_code == 200
+
+
+async def test_a_later_marker_never_moves_freshness_or_revives_a_session(env: Env) -> None:
+    clerk = await new_clerk(env)
+    auth_time = await clerk.sign_in()
+    (fresh,) = (
+        await env.sql("SELECT fresh_auth_at FROM spa.user_session WHERE sid = :s", s=clerk.sid)
+    )[0]
+    later = clerk.access(auth_time=auth_time + 50)  # a later sign-in, within the clock limit
+    assert (
+        await env.client.get("/api/v1/me", headers=clerk.headers(token=later))
+    ).status_code == 200
+    (unchanged,) = (
+        await env.sql("SELECT fresh_auth_at FROM spa.user_session WHERE sid = :s", s=clerk.sid)
+    )[0]
+    assert unchanged == fresh
+    # Sensitive actions still look only at the stored, step-up-derived freshness.
+    await env.sql(
+        "UPDATE spa.user_session SET fresh_auth_at = fresh_auth_at - "
+        "interval '16 minutes' WHERE sid = :s",
+        s=clerk.sid,
+    )
+    analyst = await _analyst(env)
+    stale_fresh = analyst.access(auth_time=(await env.db_now()))
+    await env.sql(
+        "UPDATE spa.user_session SET fresh_auth_at = fresh_auth_at - "
+        "interval '16 minutes' WHERE sid = :s",
+        s=analyst.sid,
+    )
+    response = await env.client.post("/test/sensitive", headers=analyst.headers(token=stale_fresh))
+    assert_problem(response, 401, "step_up_required")
+    # An expired session isn't revived by a later marker either.
+    await env.sql(
+        "UPDATE spa.user_session SET last_seen_at = last_seen_at - "
+        "interval '16 minutes' WHERE sid = :s",
+        s=clerk.sid,
+    )
+    response = await env.client.get("/api/v1/me", headers=clerk.headers(token=later))
+    assert_problem(response, 401, "reauth_required")
+
+
+async def _analyst(env: Env) -> Person:
+    subject = uuid4()
+    await env.sql(
+        "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
+        "VALUES (:t, :s, 'MEMBER')",
+        t=TENANT_A,
+        s=subject,
+    )
+    await env.sql(
+        "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, kind, "
+        "role) VALUES (gen_random_uuid(), :t, :s, :d, 'MEMBER', 'assurance_analyst')",
+        t=TENANT_A,
+        s=subject,
+        d=DIRECTORY,
+    )
+    analyst = person(env, subject)
+    await analyst.sign_in()
+    return analyst
+
+
+async def test_completion_needs_matching_access_and_id_markers(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce = await clerk.challenge()
+    auth_time = await env.db_now() - 5
+    mismatched = clerk.access(auth_time=auth_time - 30)
+    response = await clerk.complete(nonce, auth_time, token=mismatched)
+    assert_problem(response, 401, "unauthenticated")
+    # Refused before anything was consumed: the matching pair still completes once.
+    assert (await clerk.complete(nonce, auth_time)).status_code == 204
 
 
 @pytest.mark.parametrize(
@@ -818,9 +926,10 @@ async def test_a_failed_audit_write_leaves_no_session_and_an_unused_challenge(
     engine = create_async_engine(cluster.url("spa_app", DATABASE), poolclass=NullPool)
     try:
         service = IdentityService(verifier(env.provider), Store(engine), Pseudonyms(KEY))
+        signed_in = await env.db_now() - 5
         with pytest.raises(RuntimeError):
             await service.complete_step_up(
-                clerk.access(), None, clerk.proof(nonce, await env.db_now() - 5)
+                clerk.access(auth_time=signed_in), None, clerk.proof(nonce, signed_in)
             )
     finally:
         await engine.dispose()
@@ -866,3 +975,43 @@ async def test_another_persons_nonce_never_completes(env: Env) -> None:
     intruder = await new_clerk(env)
     assert_problem(await intruder.complete(nonce, await env.db_now() - 5), 401, "unauthenticated")
     assert (await owner.complete(nonce, await env.db_now() - 5)).status_code == 204
+
+
+async def test_a_nonce_from_another_tenant_never_completes(env: Env) -> None:
+    analyst = person(env, ANALYST)  # a member of tenants A and B
+    nonce = await analyst.challenge(TENANT_A)
+    response = await analyst.complete(nonce, await env.db_now() - 5, TENANT_B)
+    assert_problem(response, 401, "unauthenticated")
+    assert (await analyst.complete(nonce, await env.db_now() - 5, TENANT_A)).status_code == 204
+
+
+async def test_the_same_oid_in_another_directory_cannot_consume_the_nonce(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce = await clerk.challenge()
+    # The same oid also holds a live membership through another directory.
+    await env.sql(
+        "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, kind, "
+        "role) VALUES (gen_random_uuid(), :t, :s, :d, 'MEMBER', 'ap_approver')",
+        t=TENANT_A,
+        s=clerk.oid,
+        d=OTHER_DIRECTORY,
+    )
+    twin = Person(env, clerk.oid, clerk.sid, OTHER_DIRECTORY)
+    assert_problem(await twin.complete(nonce, await env.db_now() - 5), 401, "unauthenticated")
+    assert (await clerk.complete(nonce, await env.db_now() - 5)).status_code == 204
+
+
+async def test_an_old_live_session_gains_nothing_from_a_rebound_step_up(env: Env) -> None:
+    before = await new_clerk(env)
+    await before.sign_in()
+    (old_fresh,) = (
+        await env.sql("SELECT fresh_auth_at FROM spa.user_session WHERE sid = :s", s=before.sid)
+    )[0]
+    nonce = await before.challenge()
+    after = Person(env, before.oid, f"sid-{uuid4()}")
+    assert (await after.complete(nonce, await env.db_now() - 1)).status_code == 204
+    (still,) = (
+        await env.sql("SELECT fresh_auth_at FROM spa.user_session WHERE sid = :s", s=before.sid)
+    )[0]
+    assert still == old_fresh  # the earlier sign-in session keeps only its own state
+    assert (await before.get("/api/v1/me")).status_code == 200

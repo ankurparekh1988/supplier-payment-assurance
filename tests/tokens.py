@@ -80,6 +80,7 @@ def access_claims(**overrides: Any) -> dict[str, Any]:
         "sid": SID,
         "scp": "access_as_user",
         "azp": WEB,
+        "auth_time": now - 10,
     }
     claims.update(overrides)
     return {k: v for k, v in claims.items() if v is not None}

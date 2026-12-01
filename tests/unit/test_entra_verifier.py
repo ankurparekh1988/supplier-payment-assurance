@@ -42,9 +42,9 @@ async def test_a_valid_access_token_yields_only_the_verified_subject(provider: I
 
 async def test_a_valid_id_token_carries_nonce_and_auth_time(provider: Issuer) -> None:
     proof = await verifier(provider).verify_id(
-        provider.sign(id_claims("n-1", auth_time=1_800_000_000))
+        provider.sign(id_claims("n-1", auth_time=1_700_000_000))
     )
-    assert proof.nonce == "n-1" and int(proof.auth_time.timestamp()) == 1_800_000_000
+    assert proof.nonce == "n-1" and int(proof.auth_time.timestamp()) == 1_700_000_000
     assert "n-1" not in repr(proof)
 
 
@@ -70,6 +70,11 @@ ACCESS_REJECTIONS: list[tuple[str, dict[str, Any]]] = [
     ("bool exp", {"exp": True}),
     ("string iat", {"iat": "1700000000"}),
     ("float nbf", {"nbf": 1.5}),
+    ("bool auth_time", {"auth_time": True}),
+    ("string auth_time", {"auth_time": "1700000000"}),
+    ("huge auth_time", {"auth_time": 10**20}),
+    ("negative auth_time", {"auth_time": -1}),
+    ("future auth_time", {"auth_time": 4_000_000_000}),
 ]
 
 

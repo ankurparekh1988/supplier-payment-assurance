@@ -5,11 +5,14 @@ features that use these checks (cases, invoice holds, screening, exports) arrive
 and call the same functions.
 
 > **Verification status.** Everything below is covered by tests against real PostgreSQL 16, using
-> tokens signed with locally generated keys. One local run against a real Microsoft Entra
-> sign-in showed that real access tokens pass the verifier and that the nonce comes back
-> in the ID token. It also showed that Entra starts a new sign-in session (`sid`) on a
-> forced sign-in, which led to the rebinding rule below. A full real-provider run of the
-> complete flow is still pending.
+> tokens signed with locally generated keys. Three local runs against a real Microsoft Entra
+> sign-in showed that real access tokens pass the verifier and the nonce comes back in the
+> ID token. They also showed two provider behaviours that shaped the rules below:
+>
+> - Entra starts a new sign-in session (`sid`) on a forced sign-in.
+> - Entra backdates `iat` and `nbf` by about five minutes.
+>
+> A final real-provider run of the complete flow, after those rule changes, is still pending.
 
 ## Request path
 
@@ -37,7 +40,7 @@ The API accepts only **delegated v2 access tokens issued to this API**.
 | --- | --- |
 | Algorithm | `RS256` only; `none`, HMAC and other algorithms are refused |
 | Signing key | Fetched only from the fixed `login.microsoftonline.com/{tid}` authority for an allow-listed directory. Token headers that name a key URL (`jku`, `x5u`) or embed a key (`jwk`, `x5c`) are ignored |
-| Required claims | `iss`, `aud`, `exp`, `nbf`, `iat`, `ver`, `tid`, `oid`, `sid`, `scp`, `azp`. All are required explicitly, because PyJWT on its own only validates claims that are present |
+| Required claims | `iss`, `aud`, `exp`, `nbf`, `iat`, `ver`, `tid`, `oid`, `sid`, `scp`, `azp`, `auth_time` (configured as an optional claim on the API registration). All are required explicitly, because PyJWT on its own only validates claims that are present |
 | Issuer and directory | `iss` is the v2 issuer of an allow-listed directory, and `tid` matches it |
 | Audience | Exactly the API's client id |
 | Scope and client | `scp` contains `access_as_user` as a whole word; `azp` is the web client |
@@ -83,18 +86,20 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
    - The challenge expires after five minutes. A new challenge replaces the previous one.
 2. The client signs in interactively with that nonce, then posts the resulting **ID token** to `POST /api/v1/step-up/complete`, along with a valid access token. The ID token is checked by a separate verifier:
    - audience is the web client, not the API;
-   - same person and same sign-in session (`sid`) as the access token sent with it;
+   - same person, same sign-in session (`sid`) and same `auth_time` as the access token sent with it, so both tokens come from one sign-in;
    - its nonce, hashed, equals a live, unused challenge for that person and tenant;
    - `auth_time` is no more than five minutes old, no more than 60 s in the future, no more than 60 s before the challenge was issued, and strictly newer than the session's last fresh sign-in.
-   Entra gives a forced sign-in a new `sid`, so the challenge may name the earlier one. The session is then started under the new `sid`, and the audit entry records `new_sign_in_session`. The earlier sign-in session gains nothing: its tokens carry the old `sid`.
+   Entra gives a forced sign-in a new `sid`, so the challenge may name the earlier one. The session is then started under the new `sid`, and the audit entry records `new_sign_in_session`. The earlier sign-in session gains nothing: its tokens carry the old `sid`, and if it already had a live session, that session keeps only its own earlier freshness and idle limit. It isn't revoked either: this isn't a global sign-out.
 3. In one transaction, the API locks the person's membership, consumes the challenge, starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
 
 **Replay protection:**
 - Session rows are never deleted. An expired session keeps its last fresh sign-in time, so replaying the same proof can't revive it.
-- An access token issued more than 60 s before the session's latest fresh sign-in can't use the session.
-- Residual risk: a token stolen after that sign-in stays usable until it expires. That is the identity provider's token lifetime.
+- An access token whose `auth_time` is older than the session's latest fresh sign-in can't use the session. The two provider markers are compared exactly, with no tolerance.
+  - **Why `auth_time` and not `iat`:** Entra backdates `iat` by about five minutes, so `iat` can't tell an earlier token from a new one.
+  - **Freshness is unaffected:** a later `auth_time` on an access token never moves the session's freshness and never revives an expired session.
+- **Residual risk:** this isn't per-token replay protection. Any token from the same sign-in (the same `sid` and `auth_time`), including a stolen one, stays usable until it expires (the identity provider's token lifetime) while the session is live.
 
-**Sensitive actions** need a fresh sign-in within the last 15 minutes. Otherwise the API returns 401 `step_up_required` with `WWW-Authenticate: Bearer error="insufficient_user_authentication"`. The `auth_time` claim in access tokens isn't trusted for this: the API relies only on its own step-up record.
+**Sensitive actions** need a fresh sign-in within the last 15 minutes. Otherwise the API returns 401 `step_up_required` with `WWW-Authenticate: Bearer error="insufficient_user_authentication"`. Access-token `auth_time` isn't trusted for this: the API relies only on its own step-up record, set from the nonce-bound ID token. Access-token `auth_time` serves only the replay check above.
 
 ## Membership locking
 
@@ -173,7 +178,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
 
-`SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false` until the real-provider check shows that access-token `auth_time` can be trusted.
+`SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
 
 ## Not covered yet
 

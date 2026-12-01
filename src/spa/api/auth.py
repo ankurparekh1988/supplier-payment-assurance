@@ -252,10 +252,10 @@ def _aware_utc(value: str) -> datetime:
     if not _ISO_WITH_OFFSET.fullmatch(value):
         raise InvalidRequestError("audit cursor time needs an ISO 8601 offset")
     try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
+        # Normalizing can overflow at the calendar's edges, e.g. 0001-01-01T00:00+01:00.
+        return datetime.fromisoformat(value).astimezone(UTC)
+    except (ValueError, OverflowError):
         raise InvalidRequestError("audit cursor time is not a valid time") from None
-    return parsed.astimezone(UTC)
 
 
 def auth_router() -> APIRouter:
