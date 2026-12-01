@@ -826,3 +826,43 @@ async def test_a_failed_audit_write_leaves_no_session_and_an_unused_challenge(
         await engine.dispose()
     assert await env.sql("SELECT 1 FROM spa.user_session WHERE sid = :s", s=clerk.sid) == []
     assert (await clerk.complete(nonce, await env.db_now() - 5)).status_code == 204
+
+
+# --- R20-Q1: Entra issues a new sid on a forced sign-in (A9, 2026-12-01) ---
+
+
+async def test_step_up_moves_the_session_to_the_new_sign_in_session(env: Env) -> None:
+    before = await new_clerk(env)
+    nonce = await before.challenge()  # requested from the pre-step-up sign-in
+    after = Person(env, before.oid, f"sid-{uuid4()}")  # the forced sign-in's new sid
+    assert (await after.complete(nonce, await env.db_now() - 5)).status_code == 204
+    assert (await after.get("/api/v1/me")).status_code == 200
+    # The old sign-in session gets nothing from it.
+    assert_problem(await before.get("/api/v1/me"), 401, "reauth_required")
+    reasons = await env.sql(
+        "SELECT action, reason FROM spa.audit_event WHERE actor_pseudonym = :p "
+        "ORDER BY occurred_at",
+        p=Pseudonyms(KEY).of(_identity(after)),
+    )
+    assert reasons == [("session.started", None), ("step_up.completed", "new_sign_in_session")]
+    # The nonce is spent for both sign-in sessions.
+    assert_problem(await after.complete(nonce, await env.db_now() - 4), 401, "unauthenticated")
+    assert_problem(await before.complete(nonce, await env.db_now() - 4), 401, "unauthenticated")
+
+
+async def test_rebinding_still_needs_matching_proof_and_token_sids(env: Env) -> None:
+    before = await new_clerk(env)
+    nonce = await before.challenge()
+    after = Person(env, before.oid, f"sid-{uuid4()}")
+    # A proof from yet another sign-in session than the completing token: refused.
+    response = await after.complete(nonce, await env.db_now() - 5, sid=f"sid-{uuid4()}")
+    assert_problem(response, 401, "unauthenticated")
+    assert (await after.complete(nonce, await env.db_now() - 5)).status_code == 204
+
+
+async def test_another_persons_nonce_never_completes(env: Env) -> None:
+    owner = await new_clerk(env)
+    nonce = await owner.challenge()
+    intruder = await new_clerk(env)
+    assert_problem(await intruder.complete(nonce, await env.db_now() - 5), 401, "unauthenticated")
+    assert (await owner.complete(nonce, await env.db_now() - 5)).status_code == 204

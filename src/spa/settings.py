@@ -141,6 +141,11 @@ class Settings(_DatabaseIdentity):
             raise ValueError("SPA_ENTRA_ACCESS_AUTH_TIME must be false")
         _canonical_uuid(self.entra_api_client_id, "SPA_ENTRA_API_CLIENT_ID")
         _canonical_uuid(self.entra_spa_client_id, "SPA_ENTRA_SPA_CLIENT_ID")
+        if self.entra_api_client_id == self.entra_spa_client_id:
+            raise ValueError(
+                "SPA_ENTRA_API_CLIENT_ID and SPA_ENTRA_SPA_CLIENT_ID must be different "
+                "registrations"
+            )
         self.allowed_tenants()
         self.pseudonym_key_bytes()
         return self

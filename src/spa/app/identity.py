@@ -169,6 +169,19 @@ class LiveSession:
 
 
 @dataclass(frozen=True, slots=True)
+class ConsumedChallenge:
+    """A challenge that was just consumed.
+
+    Attributes:
+        issued_at (datetime): When it was issued.
+        same_sign_in (bool): Whether it was issued to the sign-in session completing it.
+    """
+
+    issued_at: datetime
+    same_sign_in: bool
+
+
+@dataclass(frozen=True, slots=True)
 class AuditEvent:
     """Bounded audit metadata; no names, tokens or business payloads.
 
@@ -224,8 +237,14 @@ class AuthTransaction(Protocol):
     async def issue_challenge(self, key: SessionKey, nonce_hash: bytes) -> None:
         """Store a new challenge for this key, replacing any earlier one."""
 
-    async def consume_challenge(self, key: SessionKey, nonce_hash: bytes) -> datetime | None:
-        """Consume a live matching challenge once; return when it was issued."""
+    async def consume_challenge(
+        self, key: SessionKey, nonce_hash: bytes
+    ) -> ConsumedChallenge | None:
+        """Consume, once, the live challenge with this nonce for this person and tenant.
+
+        The challenge may have been issued to an earlier sign-in session (``sid``) of
+        the same person: Entra starts a new one on a forced sign-in.
+        """
 
     async def start_session(
         self, key: SessionKey, auth_time: datetime
@@ -236,7 +255,12 @@ class AuthTransaction(Protocol):
         """The database clock."""
 
     async def record(
-        self, tenant_id: UUID, actor_pseudonym: str, action: str, object_type: str
+        self,
+        tenant_id: UUID,
+        actor_pseudonym: str,
+        action: str,
+        object_type: str,
+        reason: str | None = None,
     ) -> None:
         """Append a successful human action to the audit log."""
 
@@ -419,9 +443,12 @@ class IdentityService:
             principal, mine = await self._enter(tx, claims, tenant_header)
             await self._recheck_locked(tx, mine)
             key = SessionKey(principal.tenant_id, _human(principal))
-            issued_at = await tx.consume_challenge(key, _hash(proof.nonce))
-            if issued_at is None:
+            # The proof's sid already equals the completing token's; the challenge may
+            # name the sign-in session that requested it, which a forced sign-in replaces.
+            consumed = await tx.consume_challenge(key, _hash(proof.nonce))
+            if consumed is None:
                 raise UnauthenticatedError("no live matching challenge")
+            issued_at = consumed.issued_at
             now = await tx.now()
             if not (now - FRESH_SIGN_IN <= proof.auth_time <= now + CLOCK_SKEW):
                 raise UnauthenticatedError("sign-in is not fresh")
@@ -432,7 +459,10 @@ class IdentityService:
                 raise UnauthenticatedError("sign-in is not newer than the session's")
             pseudonym = principal.subject_pseudonym
             await tx.record(principal.tenant_id, pseudonym, f"session.{outcome}", "user_session")
-            await tx.record(principal.tenant_id, pseudonym, "step_up.completed", "user_session")
+            rebound = None if consumed.same_sign_in else "new_sign_in_session"
+            await tx.record(
+                principal.tenant_id, pseudonym, "step_up.completed", "user_session", rebound
+            )
 
     async def audit_events(
         self,

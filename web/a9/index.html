@@ -2,35 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Local sign-in check</title>
-    <style>
-      body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; }
-      label { display: block; margin: 0.5rem 0; }
-      input { font: inherit; width: 24rem; }
-      table { border-collapse: collapse; margin-top: 1rem; width: 100%; }
-      th, td { border: 1px solid #999; padding: 0.25rem 0.5rem; text-align: left; }
-      .note { color: #555; }
-    </style>
+    <title>Completing sign-in</title>
   </head>
   <body>
-    <h1>Local sign-in check</h1>
-    <p class="note">
-      A developer harness, not product UI. It signs in with Microsoft Entra, calls the
-      local API through this server's proxy, and shows only which claims are present and
-      whether each step passed. It never displays a token or a claim value.
-    </p>
-    <form id="settings">
-      <label>Directory (tenant) ID <input id="tenant" required autocomplete="off" /></label>
-      <label>Harness (SPA) client ID <input id="client" required autocomplete="off" /></label>
-      <label>API client ID <input id="api" required autocomplete="off" /></label>
-      <button type="submit">Run the check</button>
-      <button type="button" id="clear">Clear cached sign-in</button>
-    </form>
-    <table>
-      <thead><tr><th>Step or claim</th><th>Result</th></tr></thead>
-      <tbody id="results"></tbody>
-    </table>
-    <script type="module" src="./main.ts"></script>
+    <p id="status">Completing sign-in…</p>
+    <script type="module" src="./bridge.ts"></script>
   </body>
 </html>

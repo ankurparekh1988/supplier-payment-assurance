@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from spa.app.authz import HumanIdentity, Role
 from spa.app.identity import (
     AuditEvent,
+    ConsumedChallenge,
     EngagementRow,
     LiveSession,
     MembershipRow,
@@ -43,11 +44,12 @@ _ISSUE = text(
     "nonce_hash = EXCLUDED.nonce_hash, issued_at = EXCLUDED.issued_at, "
     "expires_at = EXCLUDED.expires_at, consumed_at = NULL"
 )
+# Matched by person, tenant and nonce, not by sid: a forced sign-in gets a new sid.
 _CONSUME = text(
     "UPDATE spa.step_up_challenge SET consumed_at = clock_timestamp() "
-    "WHERE tenant_id = :tenant_id AND directory_tid = :tid AND subject_oid = :oid AND sid = :sid "
+    "WHERE tenant_id = :tenant_id AND directory_tid = :tid AND subject_oid = :oid "
     "AND nonce_hash = :hash AND consumed_at IS NULL AND expires_at > clock_timestamp() "
-    "RETURNING issued_at"
+    "RETURNING issued_at, sid = :sid"
 )
 # Strictly newer only: replaying the same sign-in changes nothing. xmax = 0 on insert.
 _START = text(
@@ -205,20 +207,23 @@ class PostgresAuthTransaction:
         """
         await self._connection.execute(_ISSUE, {**_key(key), "hash": nonce_hash})
 
-    async def consume_challenge(self, key: SessionKey, nonce_hash: bytes) -> datetime | None:
-        """Consume the live challenge if the nonce matches; once only.
+    async def consume_challenge(
+        self, key: SessionKey, nonce_hash: bytes
+    ) -> ConsumedChallenge | None:
+        """Consume, once, the person's live challenge in this tenant with this nonce.
 
         Args:
-            key (SessionKey): The binding.
+            key (SessionKey): The completing session; its sid may differ from the
+                challenge's.
             nonce_hash (bytes): SHA-256 of the nonce from the ID token.
 
         Returns:
-            datetime | None: When it was issued, or None if nothing matched.
+            ConsumedChallenge | None: The challenge, or None if nothing matched.
         """
-        issued_at: datetime | None = await self._connection.scalar(
-            _CONSUME, {**_key(key), "hash": nonce_hash}
-        )
-        return issued_at
+        row = (
+            await self._connection.execute(_CONSUME, {**_key(key), "hash": nonce_hash})
+        ).one_or_none()
+        return ConsumedChallenge(row[0], bool(row[1])) if row else None
 
     async def start_session(
         self, key: SessionKey, auth_time: datetime
@@ -248,7 +253,12 @@ class PostgresAuthTransaction:
         return value
 
     async def record(
-        self, tenant_id: UUID, actor_pseudonym: str, action: str, object_type: str
+        self,
+        tenant_id: UUID,
+        actor_pseudonym: str,
+        action: str,
+        object_type: str,
+        reason: str | None = None,
     ) -> None:
         """Append a successful human action to the audit log.
 
@@ -257,18 +267,20 @@ class PostgresAuthTransaction:
             actor_pseudonym (str): The person's pseudonym.
             action (str): What happened.
             object_type (str): The kind of object.
+            reason (str | None): A reason code, if any.
         """
         await self._connection.execute(
             text(
                 "INSERT INTO spa.audit_event (tenant_id, actor_kind, actor_pseudonym, action, "
-                "object_type, outcome) VALUES (:tenant_id, 'HUMAN', :actor, :action, :object, "
-                "'SUCCEEDED')"
+                "object_type, outcome, reason) VALUES (:tenant_id, 'HUMAN', :actor, :action, "
+                ":object, 'SUCCEEDED', :reason)"
             ),
             {
                 "tenant_id": tenant_id,
                 "actor": actor_pseudonym,
                 "action": action,
                 "object": object_type,
+                "reason": reason,
             },
         )
 

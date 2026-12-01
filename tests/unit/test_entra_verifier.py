@@ -1,6 +1,7 @@
 """The Entra verifier accepts only delegated v2 tokens for this API, and keys stay bounded."""
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -309,3 +310,114 @@ async def test_https_fetch_refuses_redirects_and_large_bodies() -> None:
             await fetch("https://login.example/redirect")
         with pytest.raises(KeysUnavailableError):
             await fetch("https://login.example/big")
+
+
+# --- R20-02: a failed refresh stays "unavailable" until the next allowed fetch ---
+
+
+async def test_a_missing_kid_after_a_failed_refresh_stays_unavailable(provider: Issuer) -> None:
+    clock = Clock()
+    v = verifier(provider, monotonic=clock)
+    await v.verify_access(provider.sign(access_claims()))  # cache k1
+    provider.add_key(kid="k2")
+    clock.now += entra.REFRESH_INTERVAL_SECONDS
+    provider.fail = True
+    rotated = provider.sign(access_claims(), kid="k2")
+    for _ in range(3):  # first try fetches and fails; later ones don't fetch again
+        with pytest.raises(KeysUnavailableError):
+            await v.verify_access(rotated)
+    results = await asyncio.gather(
+        *(v.verify_access(rotated) for _ in range(5)), return_exceptions=True
+    )
+    assert all(isinstance(r, KeysUnavailableError) for r in results)
+    assert len(provider.fetches) == 2
+    await v.verify_access(provider.sign(access_claims()))  # known cached key still works
+    provider.fail = False
+    clock.now += entra.REFRESH_INTERVAL_SECONDS  # next allowed fetch succeeds
+    await v.verify_access(rotated)
+    rogue = provider.sign(access_claims(), kid="never", key=new_key())
+    with pytest.raises(InvalidTokenError):  # after a success, unknown is 401
+        await v.verify_access(rogue)
+    assert len(provider.fetches) == 3
+
+
+def _document(*items: dict[str, Any]) -> bytes:
+    return json.dumps({"keys": list(items)}).encode()
+
+
+async def _with(body: bytes, provider: Issuer) -> None:
+    async def fetch(url: str) -> bytes:
+        return body
+
+    await entra.EntraVerifier(verifier(provider)._config, fetch).verify_access(
+        provider.sign(access_claims())
+    )
+
+
+async def test_a_document_without_usable_keys_is_unavailable(provider: Issuer) -> None:
+    jwk = public_jwk(provider.keys[DIRECTORY]["k1"], "k1")
+    for body in (
+        _document(),
+        _document({**jwk, "use": "enc"}),
+        _document({"kty": "EC", "kid": "k1"}),
+    ):
+        with pytest.raises(KeysUnavailableError):
+            await _with(body, provider)
+
+
+async def test_one_kid_with_two_different_keys_is_refused(provider: Issuer) -> None:
+    jwk = public_jwk(provider.keys[DIRECTORY]["k1"], "k1")
+    other = public_jwk(new_key(), "k1")
+    with pytest.raises(KeysUnavailableError):
+        await _with(_document(jwk, other), provider)
+    await _with(_document(jwk, jwk), provider)  # an exact duplicate is harmless
+
+
+async def test_a_key_published_for_another_issuer_is_not_used(provider: Issuer) -> None:
+    jwk = public_jwk(provider.keys[DIRECTORY]["k1"], "k1")
+    template = "https://login.microsoftonline.com/{tenantid}/v2.0"
+    await _with(_document({**jwk, "issuer": template}), provider)
+    await _with(_document({**jwk, "issuer": issuer(DIRECTORY)}), provider)
+    foreign = {**jwk, "issuer": issuer(OTHER_DIRECTORY)}
+    with pytest.raises(KeysUnavailableError):  # the only key is unusable
+        await _with(_document(foreign), provider)
+
+
+async def test_a_fetch_that_ignores_cancellation_still_counts_as_late(
+    provider: Issuer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(entra, "FETCH_BUDGET_SECONDS", 0.05)
+    good = _document(public_jwk(provider.keys[DIRECTORY]["k1"], "k1"))
+
+    async def stubborn(url: str) -> bytes:
+        # Misbehaves: swallows the cancellation and returns anyway.
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(1)
+        return good
+
+    v = entra.EntraVerifier(verifier(provider)._config, stubborn)
+    with pytest.raises(KeysUnavailableError):
+        await v.verify_access(provider.sign(access_claims()))
+
+
+# --- R20-01: unrepresentable or out-of-range times are refused, never crash ---
+
+
+@pytest.mark.parametrize("value", [10**20, -1, 0, 4_102_444_800, 2**63])
+async def test_out_of_range_auth_time_is_refused(provider: Issuer, value: int) -> None:
+    with pytest.raises(InvalidTokenError):
+        await verifier(provider).verify_id(provider.sign(id_claims("n", auth_time=value)))
+
+
+@pytest.mark.parametrize("claim", ["exp", "nbf"])
+@pytest.mark.parametrize("value", [10**20, -1])
+async def test_out_of_range_token_times_are_refused(
+    provider: Issuer, claim: str, value: int
+) -> None:
+    with pytest.raises(InvalidTokenError):
+        await verifier(provider).verify_access(provider.sign(access_claims(**{claim: value})))
+
+
+def test_the_api_and_web_client_must_differ() -> None:
+    with pytest.raises(ValueError):
+        entra.EntraConfig(api_client_id=API, spa_client_id=API, tenants=frozenset({DIRECTORY}))

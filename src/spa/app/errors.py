@@ -54,6 +54,13 @@ class NotFoundError(AuthError):
     status = 404
 
 
+class InvalidRequestError(AuthError):
+    """The request is malformed. Nothing from it is echoed back or logged."""
+
+    code = "invalid_request"
+    status = 422
+
+
 class ServiceUnavailableError(AuthError):
     """A dependency needed to decide (the signing keys) is unavailable."""
 

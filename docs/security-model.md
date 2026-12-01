@@ -5,10 +5,11 @@ features that use these checks (cases, invoice holds, screening, exports) arrive
 and call the same functions.
 
 > **Verification status.** Everything below is covered by tests against real PostgreSQL 16, using
-> tokens signed with locally generated keys. The flow hasn't yet been exercised against
-> a real Microsoft Entra sign-in. That check is pending, and until it passes, some
-> provider-specific details (notably `sid` behaviour on a fresh sign-in) are assumptions
-> the code fails closed on.
+> tokens signed with locally generated keys. One local run against a real Microsoft Entra
+> sign-in showed that real access tokens pass the verifier and that the nonce comes back
+> in the ID token. It also showed that Entra starts a new sign-in session (`sid`) on a
+> forced sign-in, which led to the rebinding rule below. A full real-provider run of the
+> complete flow is still pending.
 
 ## Request path
 
@@ -41,7 +42,7 @@ The API accepts only **delegated v2 access tokens issued to this API**.
 | Audience | Exactly the API's client id |
 | Scope and client | `scp` contains `access_as_user` as a whole word; `azp` is the web client |
 | Token type | `ver` is `2.0`. Tokens marked app-only (`idtyp` = `app`) are refused, and so are tokens without `scp` |
-| Times | `exp`, `nbf` and `iat` must be integers, with 60 s leeway, and `iat` can't be in the future |
+| Times | `exp`, `nbf` and `iat` must be integers, with 60 s leeway, and `iat` can't be more than 60 s in the future; all three must fall before the year 2100 |
 | Identifiers | `oid` and `tid` must be canonical lower-case UUIDs; `sid` must be a bounded token |
 | Size | At most 16 KB, checked before parsing |
 
@@ -49,7 +50,9 @@ The API accepts only **delegated v2 access tokens issued to this API**.
 - Keys are cached per directory for an hour.
 - An unknown key id triggers at most one refresh per directory every five minutes. Concurrent requests share that one fetch.
 - A fetch has a 2-second budget, a 64 KB and 20-key cap, and doesn't follow redirects.
-- If keys can't be fetched, the API returns 503 (`service_unavailable`), never 401. A random key id can't make the API fetch repeatedly.
+- If keys can't be fetched, the API returns 503 (`service_unavailable`), never 401. Until the next fetch is allowed, an unknown key id still gets 503 after a failed fetch and 401 after a successful one, and keys from the last good fetch keep working.
+- A key document with no usable RSA signing key, a key id published twice with different keys, or a key published for another directory's issuer is not used.
+- A random key id can't make the API fetch repeatedly.
 
 **Identity comes only from the verified token.** No header, query parameter or body can name a subject or a role.
 
@@ -76,18 +79,19 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 **Creating or renewing a session.** Only a completed **step-up** creates or renews a session; an ordinary request never does.
 1. `POST /api/v1/step-up/challenge` needs a valid access token and a live membership, but no session, because that is how the first session starts.
    - It returns a 256-bit random nonce once.
-   - Only the nonce's SHA-256 hash is stored, bound to the person, sign-in session and tenant.
+   - Only the nonce's SHA-256 hash is stored, bound to the person and tenant (and recorded against the sign-in session that asked for it).
    - The challenge expires after five minutes. A new challenge replaces the previous one.
 2. The client signs in interactively with that nonce, then posts the resulting **ID token** to `POST /api/v1/step-up/complete`, along with a valid access token. The ID token is checked by a separate verifier:
    - audience is the web client, not the API;
-   - same person and sign-in session as the access token;
-   - nonce matches the stored hash;
-   - `auth_time` is no more than five minutes old, not in the future, not earlier than the challenge, and strictly newer than the session's last fresh sign-in.
+   - same person and same sign-in session (`sid`) as the access token sent with it;
+   - its nonce, hashed, equals a live, unused challenge for that person and tenant;
+   - `auth_time` is no more than five minutes old, no more than 60 s in the future, no more than 60 s before the challenge was issued, and strictly newer than the session's last fresh sign-in.
+   Entra gives a forced sign-in a new `sid`, so the challenge may name the earlier one. The session is then started under the new `sid`, and the audit entry records `new_sign_in_session`. The earlier sign-in session gains nothing: its tokens carry the old `sid`.
 3. In one transaction, the API locks the person's membership, consumes the challenge, starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
 
 **Replay protection:**
 - Session rows are never deleted. An expired session keeps its last fresh sign-in time, so replaying the same proof can't revive it.
-- An access token issued before the session's latest fresh sign-in can't use the session.
+- An access token issued more than 60 s before the session's latest fresh sign-in can't use the session.
 - Residual risk: a token stolen after that sign-in stays usable until it expires. That is the identity provider's token lifetime.
 
 **Sensitive actions** need a fresh sign-in within the last 15 minutes. Otherwise the API returns 401 `step_up_required` with `WWW-Authenticate: Bearer error="insufficient_user_authentication"`. The `auth_time` claim in access tokens isn't trusted for this: the API relies only on its own step-up record.
@@ -141,13 +145,14 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | `GET /api/v1/me` | session | Tenant, roles, engagement, last fresh sign-in; no identifiers |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
-| `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` and `id` for the next page; `limit` 1–100 |
+| `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
 
 **Errors** are RFC 9457 `application/problem+json` with a stable `code`:
 
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 | `tenant_required` | Several tenants, no `X-Tenant` |
+| 422 | `invalid_request` | Malformed body, query or header: the input is never echoed or logged |
 | 401 | `unauthenticated` | No valid access token, or a failed step-up proof |
 | 401 | `reauth_required` | No live session |
 | 401 | `step_up_required` | Sensitive action without a recent fresh sign-in |
@@ -155,7 +160,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | 404 | `not_found` | Unknown, foreign or malformed tenant |
 | 503 | `service_unavailable` | Signing keys unavailable, or sign-in not configured |
 
-Each code has one generic title. The specific reason goes only to the server log, never to the client. Library error text is never shown.
+Every `/api/` response carries `Cache-Control: no-store`. Each code has one generic title. The specific reason goes only to the server log, never to the client. Library error text is never shown.
 
 ## Configuration
 
@@ -164,7 +169,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | Setting | Meaning |
 | --- | --- |
 | `SPA_ENTRA_API_CLIENT_ID` | The API registration's client id (access-token audience) |
-| `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience) |
+| `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience). Must differ from the API's |
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
 
@@ -172,7 +177,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 
 ## Not covered yet
 
-- **Real-provider check:** not yet done (see the verification status note at the top).
+- **Real-provider check:** a full run of the complete flow is still pending (see the verification status note at the top). The local harness for it is in `web/a9`.
 - **Rate limiting:** there's no per-client rate limiting on the step-up endpoints. It belongs at the edge, with the deployment.
 - **Membership administration:** no endpoints yet.
 - **Sensitive actions:** no real sensitive action exists yet. The fresh-sign-in guard is tested through a route registered only in the test application.

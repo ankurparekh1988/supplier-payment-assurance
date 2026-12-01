@@ -10,7 +10,8 @@
     "lint": "oxlint src e2e a9",
     "preview": "vite preview",
     "test:e2e": "playwright test",
-    "a9": "vite --config vite.a9.config.ts"
+    "a9": "vite --config vite.a9.config.ts",
+    "a9:build": "vite build --config vite.a9.config.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

@@ -12,7 +12,6 @@ request as unavailable (503), never as an invalid signature.
 
 import asyncio
 import json
-import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Collection
@@ -60,6 +59,16 @@ class EntraConfig:
     api_client_id: str
     spa_client_id: str
     tenants: frozenset[UUID]
+
+    def __post_init__(self) -> None:
+        """Keep the two token kinds apart.
+
+        Raises:
+            ValueError: If the API and web client share one id, which would let an ID
+                token pass as an access token's audience or the reverse.
+        """
+        if self.api_client_id == self.spa_client_id:
+            raise ValueError("the API and the web client need separate registrations")
 
 
 def issuer(tid: UUID) -> str:
@@ -123,12 +132,23 @@ def _uuid(value: Any) -> UUID:
     return parsed
 
 
+# Latest NumericDate accepted (2100-01-01): any real token is far below it, and every
+# value up to it converts to a datetime on every platform.
+_MAX_NUMERIC_DATE = 4_102_444_800
+
+
 def _numeric_date(claims: dict[str, Any], name: str) -> int:
     value = claims[name]
     # bool is an int subclass; strings and floats are refused outright.
-    if type(value) is not int or not math.isfinite(value):
+    if type(value) is not int:
         raise InvalidTokenError(f"{name} is not an integer NumericDate")
+    if not 0 < value < _MAX_NUMERIC_DATE:
+        raise InvalidTokenError(f"{name} is out of range")
     return value
+
+
+def _utc(value: int) -> datetime:
+    return datetime.fromtimestamp(value, UTC)
 
 
 @dataclass
@@ -137,15 +157,25 @@ class _Entry:
     fetched_at: float
 
 
+@dataclass
+class _Attempt:
+    at: float
+    succeeded: bool
+
+
 class _KeyCache:
-    """Per-tenant signing keys with bounded, single-flight refresh."""
+    """Per-tenant signing keys with bounded, single-flight refresh.
+
+    The outcome of the latest fetch decides how a missing key is reported until the
+    next fetch is allowed: after a failure it stays unavailable (503); after a success
+    it's an unknown key (401). Keys from the last good fetch serve until their TTL.
+    """
 
     def __init__(self, fetch: Fetch, monotonic: Callable[[], float]) -> None:
         self._fetch = fetch
         self._monotonic = monotonic
         self._entries: dict[UUID, _Entry] = {}
-        self._attempted_at: dict[UUID, float] = {}
-        self._failed_at: dict[UUID, float] = {}
+        self._attempts: dict[UUID, _Attempt] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     async def key(self, tid: UUID, kid: str) -> jwt.PyJWK:
@@ -156,19 +186,22 @@ class _KeyCache:
             now = self._monotonic()
             entry = self._entries.get(tid)
             live = entry is not None and self._live(entry)
-            if entry is not None and live:
-                if kid in entry.keys:
-                    return entry.keys[kid]
-                if now - self._attempted_at.get(tid, -math.inf) < REFRESH_INTERVAL_SECONDS:
+            if entry is not None and live and kid in entry.keys:
+                return entry.keys[kid]
+            # A live cache with a missing kid waits the full refresh interval; with no
+            # usable cache, only a short back-off after a failure.
+            wait = REFRESH_INTERVAL_SECONDS if live else FAILED_FETCH_BACKOFF_SECONDS
+            last = self._attempts.get(tid)
+            if last is not None and now - last.at < wait and (live or not last.succeeded):
+                if last.succeeded:
                     raise InvalidTokenError("unknown signing key")
-            elif now - self._failed_at.get(tid, -math.inf) < FAILED_FETCH_BACKOFF_SECONDS:
-                raise KeysUnavailableError("recent key fetch failed")
-            self._attempted_at[tid] = now
+                raise KeysUnavailableError("latest key fetch failed")
             try:
                 keys = await self._load(tid)
             except KeysUnavailableError:
-                self._failed_at[tid] = now
+                self._attempts[tid] = _Attempt(now, succeeded=False)
                 raise
+            self._attempts[tid] = _Attempt(now, succeeded=True)
             self._entries[tid] = _Entry(keys, now)
         if kid in keys:
             return keys[kid]
@@ -179,31 +212,49 @@ class _KeyCache:
 
     async def _load(self, tid: UUID) -> dict[str, jwt.PyJWK]:
         try:
-            async with asyncio.timeout(FETCH_BUDGET_SECONDS):
+            async with asyncio.timeout(FETCH_BUDGET_SECONDS) as budget:
                 body = await self._fetch(jwks_url(tid))
         except KeysUnavailableError:
             raise
         except Exception as exc:  # timeout, connection, TLS: all mean "unavailable"
             raise KeysUnavailableError(f"key fetch failed: {type(exc).__name__}") from None
+        # A fetch that swallowed its cancellation and returned late is still too late.
+        if budget.expired():
+            raise KeysUnavailableError("key fetch exceeded its budget")
         if len(body) > MAX_JWKS_BYTES:
             raise KeysUnavailableError("key document too large")
         try:
-            document = json.loads(body)
-            entries = document["keys"]
-            if not isinstance(entries, list) or len(entries) > MAX_KEYS:
-                raise ValueError("bad key list")
-            keys: dict[str, jwt.PyJWK] = {}
-            for item in entries:
-                if not isinstance(item, dict) or item.get("kty") != "RSA":
-                    continue
-                kid = item.get("kid")
-                if not isinstance(kid, str) or item.get("use", "sig") != "sig":
-                    continue
-                public = {k: item[k] for k in ("kty", "kid", "n", "e") if k in item}
-                keys[kid] = jwt.PyJWK(public, algorithm="RS256")
+            keys = _parse_keys(json.loads(body), tid)
         except (ValueError, KeyError, TypeError, jwt.PyJWTError):
             raise KeysUnavailableError("key document malformed") from None
+        if not keys:
+            raise KeysUnavailableError("key document has no usable key")
         return keys
+
+
+def _parse_keys(document: Any, tid: UUID) -> dict[str, jwt.PyJWK]:
+    entries = document["keys"]
+    if not isinstance(entries, list) or len(entries) > MAX_KEYS:
+        raise ValueError("bad key list")
+    # Microsoft may publish a key's issuer: this tenant's, or the multi-tenant template.
+    allowed_issuers = {issuer(tid), "https://login.microsoftonline.com/{tenantid}/v2.0"}
+    keys: dict[str, jwt.PyJWK] = {}
+    seen: dict[str, tuple[Any, Any]] = {}
+    for item in entries:
+        if not isinstance(item, dict) or item.get("kty") != "RSA":
+            continue
+        kid = item.get("kid")
+        if not isinstance(kid, str) or item.get("use", "sig") != "sig":
+            continue
+        if "issuer" in item and item["issuer"] not in allowed_issuers:
+            continue
+        material = (item.get("n"), item.get("e"))
+        if kid in seen and seen[kid] != material:
+            raise ValueError("one kid with two different keys")
+        seen[kid] = material
+        public = {k: item[k] for k in ("kty", "kid", "n", "e") if k in item}
+        keys[kid] = jwt.PyJWK(public, algorithm="RS256")
+    return keys
 
 
 class EntraVerifier:
@@ -254,7 +305,7 @@ class EntraVerifier:
             oid=_uuid(claims["oid"]),
             tid=_uuid(claims["tid"]),
             sid=claims["sid"],
-            issued_at=datetime.fromtimestamp(claims["iat"], UTC),
+            issued_at=_utc(claims["iat"]),
         )
 
     async def verify_id(self, raw: str) -> IdClaims:
@@ -280,7 +331,7 @@ class EntraVerifier:
             tid=_uuid(claims["tid"]),
             sid=claims["sid"],
             nonce=nonce,
-            auth_time=datetime.fromtimestamp(auth_time, UTC),
+            auth_time=_utc(auth_time),
         )
 
     async def _decode(self, raw: str, audience: str, required: Collection[str]) -> dict[str, Any]:

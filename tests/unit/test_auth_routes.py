@@ -98,11 +98,96 @@ async def test_missing_or_bad_bearer_is_401_with_a_challenge(authorization: str 
     }
 
 
-async def test_an_oversized_step_up_proof_is_rejected_before_verification() -> None:
+MARKER = "SECRET-MARKER-eyJhbGciOi"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"id_token": MARKER + "x" * (16 * 1024)},  # oversized
+        {"id_token": {"nested": MARKER}},  # wrong type
+        {"token": MARKER},  # missing field
+        MARKER,  # not an object
+    ],
+    ids=["oversized", "nested", "missing", "not an object"],
+)
+async def test_malformed_proofs_are_refused_without_echo(
+    body: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     provider = Issuer()
     provider.add_key()
-    body = {"id_token": "x" * (16 * 1024 + 1)}
-    response = await _call(
-        _app(provider), "POST", "/api/v1/step-up/complete", body, provider.sign(access_claims())
-    )
+    with caplog.at_level("DEBUG"):
+        response = await _call(
+            _app(provider),
+            "POST",
+            "/api/v1/step-up/complete",
+            body,
+            provider.sign(access_claims()),
+        )
     assert response.status_code == 422
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "type": "about:blank",
+        "title": "Invalid request",
+        "status": 422,
+        "code": "invalid_request",
+    }
+    assert MARKER not in response.text
+    assert MARKER not in caplog.text
+
+
+async def test_malformed_json_is_refused_without_echo() -> None:
+    provider = Issuer()
+    provider.add_key()
+    app = _app(provider)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            response = await client.post(
+                "/api/v1/step-up/complete",
+                content=b'{"id_token": "' + MARKER.encode() + b'"',
+                headers={
+                    "Authorization": f"Bearer {provider.sign(access_claims())}",
+                    "Content-Type": "application/json",
+                },
+            )
+    assert response.status_code == 422 and response.json()["code"] == "invalid_request"
+    assert MARKER not in response.text
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": "0"},
+        {"limit": "101"},
+        {"limit": MARKER},
+        {"after_id": "00000000-0000-4000-8000-000000000001"},
+        {"after_occurred_at": "2026-12-01T10:00:00+00:00"},
+        {
+            "after_occurred_at": "2026-12-01T10:00:00",
+            "after_id": "00000000-0000-4000-8000-000000000001",
+        },
+        {"after_occurred_at": "1764583200", "after_id": "00000000-0000-4000-8000-000000000001"},
+        {
+            "after_occurred_at": "2026-13-45T99:00:00Z",
+            "after_id": "00000000-0000-4000-8000-000000000001",
+        },
+        {"after_occurred_at": MARKER, "after_id": "00000000-0000-4000-8000-000000000001"},
+    ],
+)
+async def test_bad_audit_cursors_are_refused_before_any_lookup(params: dict[str, str]) -> None:
+    provider = Issuer()
+    provider.add_key()
+    app = _app(provider)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            response = await client.get(
+                "/api/v1/audit-events",
+                params=params,
+                headers={"Authorization": f"Bearer {provider.sign(access_claims())}"},
+            )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "invalid_request"
+    assert MARKER not in response.text

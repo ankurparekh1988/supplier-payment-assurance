@@ -1,7 +1,6 @@
 // A9 harness: one real Entra sign-in against the local API. Shows claim presence and
 // step outcomes only; tokens stay in MSAL's session cache and are never displayed.
 import { createStandardPublicClientApplication, type AuthenticationResult } from '@azure/msal-browser'
-import { broadcastResponseToMainFrame } from '@azure/msal-browser/redirect-bridge'
 
 type Claims = Record<string, unknown>
 
@@ -51,6 +50,9 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
       redirectUri: `${window.location.origin}/`,
     },
     cache: { cacheLocation: 'sessionStorage' },
+    // MSAL waits only 60 s for the pop-up by default; allow as long as the server's
+    // challenge lives, so typing a password and MFA isn't rushed.
+    system: { popupBridgeTimeout: 300_000 },
   })
 
   // 1. An ordinary sign-in.
@@ -72,6 +74,8 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
     scopes: [scope],
     account: first.account ?? undefined,
     prompt: 'login',
+    // MSAL v5 passes max_age only this way; the API checks auth_time itself.
+    extraQueryParameters: { max_age: '0' },
     nonce,
   })
   const access2 = claimsOf(second.accessToken)
@@ -89,7 +93,11 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
       ? (access2.auth_time > access1.auth_time ? 'yes' : 'no') : 'n/a (claim absent)')
   const complete = await call('/api/v1/step-up/complete', second.accessToken, { id_token: second.idToken })
   report('API complete (expect 204)', await outcome(complete))
-  report('API /me after step-up (expect 200)', await outcome(await call('/api/v1/me', second.accessToken)))
+  const afterStepUp = await call('/api/v1/me', second.accessToken)
+  report('API /me after step-up (expect 200)', await outcome(afterStepUp))
+  const freshAfterStepUp = afterStepUp.ok
+    ? ((await afterStepUp.json()) as { fresh_auth_at?: string }).fresh_auth_at
+    : undefined
 
   // 3. A silent refresh must not look like a fresh sign-in.
   const third = await msal.acquireTokenSilent({
@@ -100,22 +108,17 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
   const access3 = claimsOf(third.accessToken)
   report('silent refresh: access auth_time unchanged', same(access2.auth_time, access3.auth_time))
   report('silent refresh: sid unchanged', same(access2.sid, access3.sid))
-  report('API /me with the refreshed token (expect 200)', await outcome(await call('/api/v1/me', third.accessToken)))
-}
-
-// The sign-in pop-up returns to this same page. There, hand the response to the main
-// window and do nothing else; running the harness inside the pop-up would nest pop-ups.
-const returned = `${window.location.search}${window.location.hash}`
-const isSignInReturn = /[?#&](code|error)=/.test(returned) && /[?#&]state=/.test(returned)
-if (isSignInReturn) {
-  document.body.textContent = 'Completing sign-in…'
-  broadcastResponseToMainFrame().catch((error: unknown) => {
-    document.body.textContent = `Sign-in hand-off failed: ${(error as { errorCode?: string }).errorCode ?? 'unknown'}`
-  })
+  const afterRefresh = await call('/api/v1/me', third.accessToken)
+  report('API /me with the refreshed token (expect 200)', await outcome(afterRefresh))
+  const freshAfterRefresh = afterRefresh.ok
+    ? ((await afterRefresh.json()) as { fresh_auth_at?: string }).fresh_auth_at
+    : undefined
+  report('silent refresh: server fresh sign-in time unchanged', same(freshAfterStepUp, freshAfterRefresh))
+  report('check finished', 'yes')
 }
 
 const form = document.getElementById('settings') as HTMLFormElement
-if (!isSignInReturn) form.addEventListener('submit', (event) => {
+form.addEventListener('submit', (event) => {
   event.preventDefault()
   const value = (id: string): string => (document.getElementById(id) as HTMLInputElement).value.trim()
   run(value('tenant'), value('client'), value('api')).catch((error: unknown) => {

@@ -144,19 +144,6 @@
         "title": "EngagementView",
         "type": "object"
       },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "title": "Detail",
-            "type": "array"
-          }
-        },
-        "title": "HTTPValidationError",
-        "type": "object"
-      },
       "HealthStatus": {
         "description": "Liveness response.",
         "properties": {
@@ -281,46 +268,6 @@
         ],
         "title": "StepUpProof",
         "type": "object"
-      },
-      "ValidationError": {
-        "properties": {
-          "ctx": {
-            "title": "Context",
-            "type": "object"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "title": "Location",
-            "type": "array"
-          },
-          "msg": {
-            "title": "Message",
-            "type": "string"
-          },
-          "type": {
-            "title": "Error Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "loc",
-          "msg",
-          "type"
-        ],
-        "title": "ValidationError",
-        "type": "object"
       }
     },
     "securitySchemes": {
@@ -339,7 +286,7 @@
   "paths": {
     "/api/v1/audit-events": {
       "get": {
-        "description": "Read the tenant's audit log, oldest first (admin only).\n\nArgs:\n    service (IdentityService): The identity use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    limit (int): Page size, 1 to 100.\n    after_occurred_at (datetime | None): Cursor time: the last event seen.\n    after_id (UUID | None): Cursor id: the last event seen.\n\nReturns:\n    AuditPage: The next page.",
+        "description": "Read the tenant's audit log, oldest first (admin only).\n\nArgs:\n    service (IdentityService): The identity use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    limit (int): Page size, 1 to 100.\n    after_occurred_at (str | None): Cursor time: the last event seen, ISO 8601\n        with an explicit offset.\n    after_id (UUID | None): Cursor id: the last event seen.\n\nReturns:\n    AuditPage: The next page.",
         "operationId": "audit_events_api_v1_audit_events_get",
         "parameters": [
           {
@@ -355,19 +302,20 @@
             }
           },
           {
+            "description": "Cursor: the last event's occurred_at, ISO 8601 with offset.",
             "in": "query",
             "name": "after_occurred_at",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "format": "date-time",
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "Cursor: the last event's occurred_at, ISO 8601 with offset.",
               "title": "After Occurred At"
             }
           },
@@ -460,13 +408,13 @@
           },
           "422": {
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "invalid_request: malformed input (never echoed)"
           },
           "503": {
             "content": {
@@ -567,13 +515,13 @@
           },
           "422": {
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "invalid_request: malformed input (never echoed)"
           },
           "503": {
             "content": {
@@ -674,13 +622,13 @@
           },
           "422": {
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "invalid_request: malformed input (never echoed)"
           },
           "503": {
             "content": {
@@ -784,13 +732,13 @@
           },
           "422": {
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "invalid_request: malformed input (never echoed)"
           },
           "503": {
             "content": {

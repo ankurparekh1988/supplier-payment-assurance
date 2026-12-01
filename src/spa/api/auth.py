@@ -6,17 +6,25 @@ subject or a role. Refusals use one generic title per code; the reason goes to l
 """
 
 import logging
-from datetime import date, datetime
+import re
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from spa.app.errors import AuthError, ServiceUnavailableError, UnauthenticatedError
+from spa.app.errors import (
+    AuthError,
+    InvalidRequestError,
+    ServiceUnavailableError,
+    UnauthenticatedError,
+)
 from spa.app.identity import AUDIT_PAGE_MAX, IdentityService
 
 logger = logging.getLogger(__name__)
@@ -39,9 +47,10 @@ _TITLES = {
     "reauth_required": "Sign in again",
     "step_up_required": "Fresh sign-in required",
     "tenant_required": "Choose a tenant",
-    "forbidden": "ForbiddenError",
+    "forbidden": "Forbidden",
     "not_found": "Not found",
     "service_unavailable": "Service unavailable",
+    "invalid_request": "Invalid request",
 }
 
 
@@ -72,23 +81,51 @@ async def _on_auth_error(request: Request, exc: Exception) -> JSONResponse:
     return problem(exc)
 
 
+async def _on_invalid_request(request: Request, exc: Exception) -> JSONResponse:
+    # FastAPI's default 422 body echoes the rejected input, which may be a token. Log
+    # only how many fields failed, never their values or the validation context.
+    count = len(exc.errors()) if isinstance(exc, RequestValidationError) else 0
+    logger.info("request refused: invalid_request (%d invalid fields)", count)
+    return problem(InvalidRequestError("invalid request"))
+
+
+async def _no_store(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        # Every API answer is private to its caller.
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def install_problem_handler(app: FastAPI) -> None:
-    """Map every :class:`AuthError` to problem+json, and document it that way.
+    """Map refusals and malformed requests to problem+json, and document them that way.
 
     Args:
         app (FastAPI): The application.
     """
     app.add_exception_handler(AuthError, _on_auth_error)
+    app.add_exception_handler(RequestValidationError, _on_invalid_request)
+    app.middleware("http")(_no_store)
 
     def openapi() -> dict[str, Any]:
         if app.openapi_schema is None:
             schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
             # Refusals are only ever problem+json; drop the default JSON alternative.
             for operation in (o for path in schema["paths"].values() for o in path.values()):
-                for response in operation.get("responses", {}).values():
+                responses = operation.get("responses", {})
+                if "422" in responses:
+                    responses["422"] = {
+                        "description": "invalid_request: malformed input (never echoed)",
+                        "content": {PROBLEM: _PROBLEM_REF},
+                    }
+                for response in responses.values():
                     content = response.get("content", {})
                     if PROBLEM in content:
                         content.pop("application/json", None)
+            for unused in ("HTTPValidationError", "ValidationError"):
+                schema.get("components", {}).get("schemas", {}).pop(unused, None)
             app.openapi_schema = schema
         return app.openapi_schema
 
@@ -207,6 +244,20 @@ class AuditPage(BaseModel):
     items: list[AuditEventView]
 
 
+_ISO_WITH_OFFSET = re.compile(r"\d{4}-\d{2}-\d{2}T[0-9:.]+(Z|[+-]\d{2}:\d{2})")
+
+
+def _aware_utc(value: str) -> datetime:
+    # An explicit offset only: a naive or numeric time would be read in some local zone.
+    if not _ISO_WITH_OFFSET.fullmatch(value):
+        raise InvalidRequestError("audit cursor time needs an ISO 8601 offset")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise InvalidRequestError("audit cursor time is not a valid time") from None
+    return parsed.astimezone(UTC)
+
+
 def auth_router() -> APIRouter:
     """Build the authentication and audit routes.
 
@@ -287,7 +338,10 @@ def auth_router() -> APIRouter:
         token: Token,
         tenant: TenantHeader = None,
         limit: Annotated[int, Query(ge=1, le=AUDIT_PAGE_MAX)] = 50,
-        after_occurred_at: datetime | None = None,
+        after_occurred_at: Annotated[
+            str | None,
+            Query(description="Cursor: the last event's occurred_at, ISO 8601 with offset."),
+        ] = None,
         after_id: UUID | None = None,
     ) -> AuditPage:
         """Read the tenant's audit log, oldest first (admin only).
@@ -297,15 +351,18 @@ def auth_router() -> APIRouter:
             token (str): The bearer access token.
             tenant (str | None): The ``X-Tenant`` header.
             limit (int): Page size, 1 to 100.
-            after_occurred_at (datetime | None): Cursor time: the last event seen.
+            after_occurred_at (str | None): Cursor time: the last event seen, ISO 8601
+                with an explicit offset.
             after_id (UUID | None): Cursor id: the last event seen.
 
         Returns:
             AuditPage: The next page.
         """
         if (after_occurred_at is None) != (after_id is None):
-            raise HTTPException(422, "after_occurred_at and after_id go together")
-        cursor = (after_occurred_at, after_id) if after_occurred_at and after_id else None
+            raise InvalidRequestError("partial audit cursor")
+        cursor = None
+        if after_occurred_at is not None and after_id is not None:
+            cursor = (_aware_utc(after_occurred_at), after_id)
         events = await service.audit_events(token, tenant, cursor, limit)
         return AuditPage(
             items=[AuditEventView.model_validate(e, from_attributes=True) for e in events]

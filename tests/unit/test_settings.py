@@ -139,6 +139,7 @@ def test_sign_in_settings_are_all_or_nothing(monkeypatch: pytest.MonkeyPatch, mi
         ("SPA_PSEUDONYM_KEY", "c2hvcnQ="),
         ("SPA_PSEUDONYM_KEY", "not base64 at all!"),
         ("SPA_ENTRA_ACCESS_AUTH_TIME", "true"),
+        ("SPA_ENTRA_SPA_CLIENT_ID", "a0000000-0000-4000-8000-0000000000a1"),  # same as the API
     ],
 )
 def test_sign_in_settings_reject_bad_values_without_echoing_the_key(
