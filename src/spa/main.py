@@ -3,14 +3,55 @@
 Run with ``uvicorn --factory spa.main:build_app``.
 """
 
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 
-from spa.api.app import create_app
+from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
+from spa.api.app import IdentityProvider, create_app
+from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.readiness import ReadinessProbe
+from spa.db.auth_store import PostgresAuthStore
+from spa.db.engine import runtime_engine
 from spa.db.readiness import postgres_readiness_probe
 from spa.settings import Settings
+
+
+def identity_provider(settings: Settings) -> IdentityProvider | None:
+    """Build the identity service's lifecycle, or None when sign-in isn't configured.
+
+    Args:
+        settings (Settings): Validated settings.
+
+    Returns:
+        IdentityProvider | None: Opens the key fetcher and database engine together.
+    """
+    if not settings.auth_configured:
+        return None
+    config = EntraConfig(
+        api_client_id=settings.entra_api_client_id or "",
+        spa_client_id=settings.entra_spa_client_id or "",
+        tenants=settings.allowed_tenants(),
+    )
+    pseudonyms = Pseudonyms(settings.pseudonym_key_bytes())
+    database_url = settings.database_url.get_secret_value()
+    password = settings.password()
+
+    @asynccontextmanager
+    async def provide() -> AsyncIterator[IdentityService]:
+        engine = runtime_engine(database_url, password)
+        # No redirects: keys come only from the fixed authority URL.
+        client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
+        try:
+            verifier = EntraVerifier(config, https_fetch(client))
+            yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms)
+        finally:
+            await client.aclose()
+            await engine.dispose()
+
+    return provide
 
 
 def build_app(settings: Settings | None = None) -> FastAPI:
@@ -34,4 +75,5 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         probe_provider,
         readiness_timeout_seconds=resolved.readiness_timeout_seconds,
         web_dist_dir=resolved.web_dist_dir,
+        identity_provider=identity_provider(resolved),
     )

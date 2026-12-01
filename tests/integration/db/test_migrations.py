@@ -115,12 +115,51 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
     assert await _take(cluster) == first
 
 
+async def test_each_revision_downgrades_to_the_previous_shape(cluster: Cluster, fresh: str) -> None:
+    _ok(cluster, "downgrade", "base")
+    _ok(cluster, "upgrade", "0001")
+    baseline = await _take(cluster)
+    _ok(cluster, "upgrade", "head")
+    assert "spa.user_session" in (await _take(cluster))["relations"]
+    _ok(cluster, "downgrade", "0001")
+    assert await _take(cluster) == baseline
+    _ok(cluster, "upgrade", "head")
+
+
+async def test_the_vocabulary_migration_refuses_existing_unknown_classes(
+    cluster: Cluster, fresh: str
+) -> None:
+    _ok(cluster, "upgrade", "head")
+    _ok(cluster, "downgrade", "0001")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql(
+            "INSERT INTO spa.tenant (id, status) VALUES ('00000000-0000-4000-8000-0000000000ee', "
+            "'ACTIVE')"
+        )
+        await admin.exec_driver_sql(
+            "INSERT INTO spa.engagement (id, tenant_id, period_start, period_end, "
+            "record_classes) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-0000000000ee', "
+            "'2026-01-01', '2026-02-01', ARRAY['widget'])"
+        )
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql("DELETE FROM spa.engagement")
+            await admin.exec_driver_sql("DELETE FROM spa.tenant")
+            await admin.commit()
+    assert result.returncode == 1
+    assert "engagement_record_classes" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
 async def test_the_migration_ran_as_the_migrator(cluster: Cluster, fresh: str) -> None:
     _ok(cluster, "upgrade", "head")
     snapshot = await _take(cluster)
     owners = {owner for _, owner in snapshot["owners"]}
     assert owners == {"spa_migrator"}
-    assert snapshot["functions"]["auth.my_memberships()"]["owner"] == "spa_auth_owner"
+    for name in ("auth.my_memberships()", "auth.lock_my_membership()"):
+        assert snapshot["functions"][name]["owner"] == "spa_auth_owner"
 
 
 def test_preflight_refuses_any_other_login(cluster: Cluster, fresh: str) -> None:

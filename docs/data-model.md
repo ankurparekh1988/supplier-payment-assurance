@@ -1,8 +1,8 @@
 # Data model, roles and row-level security
 
 This page describes the schema foundation that exists today: the database roles, the
-tenant isolation template, the identity tables, the outbox metadata tables and the
-audit table. Business tables (payments, suppliers, cases, screening results) arrive with
+tenant isolation template, the identity tables, sessions and step-up challenges, the
+outbox metadata tables and the audit table. Business tables (payments, suppliers, cases, screening results) arrive with
 their features and use the same template; they're listed at the end as **planned**.
 
 Everything here runs against real PostgreSQL 16 in CI, as the real login roles.
@@ -15,11 +15,11 @@ create roles.
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
-| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; the bootstrap function |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions |
 | `spa_worker` | yes | Background job use cases | As `spa_app`, plus reading the outbox and reading and inserting `processed_event` |
 | `spa_dispatcher` | yes | Outbox sweeper | Outbox **metadata columns** in every tenant; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
-| `spa_auth_owner` | no | Owns `auth.my_memberships()` | The token subject's own active membership rows |
+| `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
 | `spa_view_owner` | no | Will own agent views | Nothing yet |
 | `spa_agent_ro` | no | Agent tool reads; entered by the worker with `SET ROLE` | Nothing yet |
 
@@ -40,9 +40,11 @@ flowchart LR
     ID[engagement<br/>membership_subject<br/>membership]
     OB[outbox<br/>processed_event<br/>poison_obligation]
     AU[audit_event]
+    SE[user_session<br/>step_up_challenge]
   end
   T[(tenant<br/>shared)]
   F{{auth.my_memberships<br/>SECURITY DEFINER}}
+  LK{{auth.lock_my_membership<br/>SECURITY DEFINER}}
   APP -- "read, selected tenant only" --> ID
   WRK -- "read, selected tenant only" --> ID
   APP -- "append" --> AU
@@ -50,8 +52,11 @@ flowchart LR
   APP -- "insert envelope" --> OB
   WRK -- "insert, read" --> OB
   DSP -. "metadata columns,<br/>every tenant" .-> OB
+  APP -- "insert, touch" --> SE
   APP --> F
   WRK --> F
+  APP --> LK
+  LK -- "lock FOR SHARE,<br/>selected tenant" --> ID
   F -- "token subject's<br/>active rows only" --> ID
   APP & WRK & DSP -- "id, status" --> T
   MIG -- "owns; still bound by RLS" --> ID
@@ -120,6 +125,28 @@ itself tenant-scoped. `auth.my_memberships()` bridges that:
 - the owner's own policy matches both the oid and the directory, so selecting a tenant
   can't widen what it sees;
 - only `spa_app` and `spa_worker` may execute it.
+
+## Sessions, step-up challenges and the membership lock
+
+How these are used is in the [security model](security-model.md).
+
+- `user_session`: one row per tenant, directory, subject and sign-in session (`sid`),
+  with `last_seen_at` and `fresh_auth_at`. `spa_app` can insert it and update only those
+  two times; no role can delete it, so an expired row keeps the latest verified sign-in
+  as a high-water mark.
+- `step_up_challenge`: the same key, a 32-byte nonce hash, issue and expiry times (expiry
+  at most five minutes after issue, enforced by a `CHECK`) and a consumed time.
+- `auth.lock_my_membership()`: like the bootstrap function it takes no arguments and is
+  `SECURITY DEFINER` under `spa_auth_owner` with a pinned `search_path`, but it also binds
+  the selected tenant, and it locks the rows `FOR SHARE` in the caller's transaction.
+  `FOR SHARE` needs an `UPDATE` privilege, so the owner holds `UPDATE (revoked_at)` under
+  a policy whose `WITH CHECK (false)` refuses every actual update; `spa_app` has no
+  `UPDATE` on `membership` at all. Only `spa_app` may execute it.
+
+**Engagement record classes** are limited to `payment`, `supplier`, `flag`, `case`,
+`invoice`, `decision` and `evidence` by a `CHECK` (non-empty, no nulls, a subset of
+that list). The migration that added it fails if an existing engagement holds any other
+class, rather than accepting it.
 
 ## Outbox metadata
 
@@ -192,6 +219,6 @@ Each check is also run against a deliberately broken schema to prove it fires.
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-sessions; council payments (auditor scope); the shared sanctions list root; screening
+council payments (auditor scope); the shared sanctions list root; screening
 results, cases and their dependants (classified); documents, with the scanner's
 constrained functions.

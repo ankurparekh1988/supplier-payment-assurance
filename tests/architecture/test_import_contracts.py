@@ -49,6 +49,8 @@ def test_all_contracts_load_and_pass_on_real_code() -> None:
         ),
         # External: an entry point importing an I/O client directly.
         ({"spa/api/x.py": "import httpx\n"}, "Only adapters import external I/O clients"),
+        # Token handling stays in the Entra adapter.
+        ({"spa/app/x.py": "import jwt\n"}, "Only adapters import external I/O clients"),
         # Rule 5: transport reaching the database.
         ({"spa/api/x.py": "import spa.db.y\n", "spa/db/y.py": ""}, "Entry points call application"),
         # Rule 2: application layer reaching infrastructure or a database driver.

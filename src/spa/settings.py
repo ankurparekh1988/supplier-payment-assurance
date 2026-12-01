@@ -5,10 +5,14 @@ Each process gets only the database identity it needs: the API and workers use
 uses :class:`ProvisionSettings`. No process is given another identity's password.
 """
 
+import base64
+import binascii
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
@@ -88,10 +92,110 @@ class Settings(_DatabaseIdentity):
         readiness_timeout_seconds (float): Overall budget for one readiness check,
             covering connection setup and the query. At most 2 seconds, the approved
             readiness contract; tests may set it lower.
+        entra_api_client_id (str | None): The API registration's client id.
+        entra_spa_client_id (str | None): The web client's id.
+        entra_allowed_tenants (str | None): Comma-separated directory ids.
+        entra_access_auth_time (bool): Trust access-token ``auth_time``; must stay
+            false until the real-provider check.
+        pseudonym_key (SecretStr | None): Base64 key, at least 32 bytes, for subject
+            pseudonyms. Never committed; no default.
     """
 
     web_dist_dir: Path | None = None
     readiness_timeout_seconds: float = Field(default=2.0, gt=0, le=2)
+    entra_api_client_id: str | None = None
+    entra_spa_client_id: str | None = None
+    entra_allowed_tenants: str | None = None
+    entra_access_auth_time: bool = False
+    pseudonym_key: SecretStr | None = None
+
+    @field_validator(
+        "entra_api_client_id",
+        "entra_spa_client_id",
+        "entra_allowed_tenants",
+        "pseudonym_key",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        # Compose passes unset variables through as empty strings.
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _auth_all_or_nothing(self) -> "Settings":
+        values = (
+            self.entra_api_client_id,
+            self.entra_spa_client_id,
+            self.entra_allowed_tenants,
+            self.pseudonym_key,
+        )
+        if all(v is None for v in values):
+            return self
+        if any(v is None for v in values):
+            raise ValueError(
+                "set all of SPA_ENTRA_API_CLIENT_ID, SPA_ENTRA_SPA_CLIENT_ID, "
+                "SPA_ENTRA_ALLOWED_TENANTS and SPA_PSEUDONYM_KEY, or none of them"
+            )
+        if self.entra_access_auth_time:
+            # Stays off until the real-provider check (A9) shows it can be trusted.
+            raise ValueError("SPA_ENTRA_ACCESS_AUTH_TIME must be false")
+        _canonical_uuid(self.entra_api_client_id, "SPA_ENTRA_API_CLIENT_ID")
+        _canonical_uuid(self.entra_spa_client_id, "SPA_ENTRA_SPA_CLIENT_ID")
+        self.allowed_tenants()
+        self.pseudonym_key_bytes()
+        return self
+
+    @property
+    def auth_configured(self) -> bool:
+        """Whether sign-in is configured; without it, protected routes return 503.
+
+        Returns:
+            bool: True when every authentication setting is present.
+        """
+        return self.pseudonym_key is not None
+
+    def allowed_tenants(self) -> frozenset[UUID]:
+        """Parse the directory allow-list.
+
+        Returns:
+            frozenset[UUID]: Accepted directories.
+
+        Raises:
+            ValueError: If the list is empty or an entry isn't a canonical UUID.
+        """
+        names = [n.strip() for n in (self.entra_allowed_tenants or "").split(",") if n.strip()]
+        if not names:
+            raise ValueError("SPA_ENTRA_ALLOWED_TENANTS needs at least one directory id")
+        return frozenset(_canonical_uuid(n, "SPA_ENTRA_ALLOWED_TENANTS") for n in names)
+
+    def pseudonym_key_bytes(self) -> bytes:
+        """Decode the pseudonym key.
+
+        Returns:
+            bytes: At least 32 bytes.
+
+        Raises:
+            ValueError: If it isn't base64 of at least 32 bytes. The message never
+                includes the value.
+        """
+        raw = self.pseudonym_key.get_secret_value() if self.pseudonym_key else ""
+        try:
+            key = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("SPA_PSEUDONYM_KEY must be base64") from None
+        if len(key) < 32:
+            raise ValueError("SPA_PSEUDONYM_KEY must decode to at least 32 bytes")
+        return key
+
+
+def _canonical_uuid(value: str | None, name: str) -> UUID:
+    try:
+        parsed = UUID(value or "")
+    except ValueError:
+        raise ValueError(f"{name} must be a UUID") from None
+    if str(parsed) != value:
+        raise ValueError(f"{name} must be a lower-case hyphenated UUID")
+    return parsed
 
 
 class MigratorSettings(_DatabaseIdentity):

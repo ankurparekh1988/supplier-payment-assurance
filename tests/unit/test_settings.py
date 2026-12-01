@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from pydantic import ValidationError
 
@@ -84,3 +86,65 @@ def test_provision_passwords_are_optional_and_keyed_by_role(
     settings = ProvisionSettings()
     assert settings.role_passwords() == {"spa_migrator": "m-secret", "spa_app": "app-secret"}
     assert "app-secret" not in repr(settings)
+
+
+_KEY = base64.b64encode(b"k" * 33).decode()  # deliberately low-entropy test value
+_AUTH = {
+    "SPA_ENTRA_API_CLIENT_ID": "a0000000-0000-4000-8000-0000000000a1",
+    "SPA_ENTRA_SPA_CLIENT_ID": "a0000000-0000-4000-8000-0000000000b2",
+    "SPA_ENTRA_ALLOWED_TENANTS": "10000000-0000-4000-8000-000000000001",
+    "SPA_PSEUDONYM_KEY": _KEY,
+}
+
+
+def _env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
+    monkeypatch.setenv("SPA_DATABASE_URL", VALID)
+    for name in (*_AUTH, "SPA_ENTRA_ACCESS_AUTH_TIME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_sign_in_is_off_when_nothing_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch)
+    assert not Settings().auth_configured
+    # Compose passes unset variables as empty strings.
+    _env(monkeypatch, **dict.fromkeys(_AUTH, ""))
+    assert not Settings().auth_configured
+
+
+def test_sign_in_settings_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch, **_AUTH)
+    settings = Settings()
+    assert settings.auth_configured
+    assert len(settings.allowed_tenants()) == 1
+    assert len(settings.pseudonym_key_bytes()) >= 32
+    assert _KEY not in repr(settings)
+
+
+@pytest.mark.parametrize("missing", list(_AUTH))
+def test_sign_in_settings_are_all_or_nothing(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+    _env(monkeypatch, **{k: v for k, v in _AUTH.items() if k != missing})
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SPA_ENTRA_API_CLIENT_ID", "not-a-uuid"),
+        ("SPA_ENTRA_SPA_CLIENT_ID", "A0000000-0000-4000-8000-0000000000B2"),
+        ("SPA_ENTRA_ALLOWED_TENANTS", " , "),
+        ("SPA_ENTRA_ALLOWED_TENANTS", "10000000-0000-4000-8000-000000000001,common"),
+        ("SPA_PSEUDONYM_KEY", "c2hvcnQ="),
+        ("SPA_PSEUDONYM_KEY", "not base64 at all!"),
+        ("SPA_ENTRA_ACCESS_AUTH_TIME", "true"),
+    ],
+)
+def test_sign_in_settings_reject_bad_values_without_echoing_the_key(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    _env(monkeypatch, **{**_AUTH, name: value})
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+    assert _KEY not in str(excinfo.value)

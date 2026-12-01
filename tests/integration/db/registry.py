@@ -79,7 +79,14 @@ _AUTH_QUAL = (
     "(subject_oid = (NULLIF(current_setting('app.auth_oid'::text, true), ''::text))::uuid) AND "
     "(directory_tid = (NULLIF(current_setting('app.auth_tid'::text, true), ''::text))::uuid))"
 )
+_LOCK_QUAL = (
+    "((revoked_at IS NULL) AND "
+    "(subject_oid = (NULLIF(current_setting('app.auth_oid'::text, true), ''::text))::uuid) AND "
+    "(directory_tid = (NULLIF(current_setting('app.auth_tid'::text, true), ''::text))::uuid) AND "
+    "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))"
+)
 _RUNTIME = ("spa_app", "spa_worker")
+_SESSION_KEY = "tenant_id, directory_tid, subject_oid, sid"
 
 
 def _read(name: str = "dispatcher_read") -> Policy:
@@ -114,6 +121,8 @@ TABLES: dict[str, Table] = {
             {
                 TENANT_POLICY,
                 ("auth_bootstrap", "PERMISSIVE", ("spa_auth_owner",), "SELECT", _AUTH_QUAL, None),
+                # The lock function's FOR SHARE needs an UPDATE policy; it allows no update.
+                ("auth_lock", "PERMISSIVE", ("spa_auth_owner",), "UPDATE", _LOCK_QUAL, "false"),
             }
         ),
         grants=frozenset({(g, "SELECT") for g in _RUNTIME}),
@@ -123,6 +132,7 @@ TABLES: dict[str, Table] = {
                 ("spa_auth_owner",),
                 "SELECT",
             )
+            | _columns("revoked_at", ("spa_auth_owner",), "UPDATE")
         ),
         foreign_keys=frozenset(
             {
@@ -183,6 +193,27 @@ TABLES: dict[str, Table] = {
             {TENANT_FK, (("tenant_id", "outbox_id"), "spa.outbox", ("tenant_id", "id"), "a")}
         ),
     ),
+    # Sessions are never deleted: an expired row keeps the latest sign-in as a high-water.
+    "spa.user_session": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_app", "SELECT")}),
+        column_grants=frozenset(
+            _columns(f"{_SESSION_KEY}, fresh_auth_at", ("spa_app",), "INSERT")
+            | _columns("last_seen_at, fresh_auth_at", ("spa_app",), "UPDATE")
+        ),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+    "spa.step_up_challenge": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_app", "SELECT")}),
+        column_grants=frozenset(
+            _columns(f"{_SESSION_KEY}, nonce_hash, issued_at, expires_at", ("spa_app",), "INSERT")
+            | _columns("nonce_hash, issued_at, expires_at, consumed_at", ("spa_app",), "UPDATE")
+        ),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
     "spa.audit_event": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY}),
@@ -196,6 +227,10 @@ FUNCTIONS: dict[str, Function] = {
     "auth.my_memberships()": Function(
         owner="spa_auth_owner", security_definer=True, execute=_RUNTIME
     ),
+    # The worker gets EXECUTE in SPA-05 only if its reauthorization needs the lock.
+    "auth.lock_my_membership()": Function(
+        owner="spa_auth_owner", security_definer=True, execute=("spa_app",)
+    ),
     # Trigger function: runs only from its triggers; nobody needs EXECUTE.
     "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
 }
@@ -206,7 +241,6 @@ case). Every other classified table is a dependent of one of these, directly or 
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
-    "spa.user_session": "SPA-04",
     "spa.payment": "SPA-06 (engagement policy)",
     "spa.fanout_root": "SPA-17 (first UKSL activation)",
     "spa.screening_result": "screening PR (classified)",

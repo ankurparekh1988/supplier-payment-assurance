@@ -32,10 +32,22 @@ def test_identity_context_selects_no_tenant() -> None:
     assert values["app.tenant_id"] == "" and values["app.auth_mode"] == ""
 
 
-def test_tenant_context_carries_no_subject() -> None:
+def test_service_context_carries_no_subject() -> None:
     values = settings_for(TenantContext(uuid4(), AuthMode.SERVICE, perm_screening=True))
     assert values["app.auth_oid"] == "" and values["app.auth_tid"] == ""
     assert values["app.perm_screening"] == "on" and values["app.eng_classes"] == ""
+
+
+def test_a_human_tenant_context_carries_the_verified_subject() -> None:
+    subject = IdentityContext(uuid4(), uuid4())
+    values = settings_for(TenantContext(uuid4(), AuthMode.MEMBER, subject=subject))
+    assert values["app.auth_oid"] == str(subject.subject_oid)
+    assert values["app.auth_tid"] == str(subject.directory_tid)
+
+
+def test_service_work_cannot_carry_a_person() -> None:
+    with pytest.raises(ValueError):
+        TenantContext(uuid4(), AuthMode.SERVICE, subject=IdentityContext(uuid4(), uuid4()))
 
 
 def test_auditor_engagement_is_written_in_full() -> None:

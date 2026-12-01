@@ -37,7 +37,7 @@ async def test_registry_is_not_vacuous(cluster: Cluster) -> None:
     async with connect(cluster, "spa_migrator") as connection:
         found = await catalog.relations(connection, SCHEMAS)
     tenant_tables = {n for n, t in TABLES.items() if t.kind == "tenant"}
-    assert len(tenant_tables) == 7 and tenant_tables <= set(found)
+    assert len(tenant_tables) == 9 and tenant_tables <= set(found)
     assert not set(FUTURE) & set(found), "a planned table exists: register it"
     assert not set(FUTURE) & set(TABLES)
 
@@ -138,9 +138,10 @@ async def test_database_schema_and_default_privileges(cluster: Cluster) -> None:
 async def test_auth_function_is_owned_by_its_nologin_owner(cluster: Cluster) -> None:
     async with connect(cluster, "spa_migrator") as connection:
         found = await catalog.functions(connection, SCHEMAS)
-    bootstrap = found["auth.my_memberships()"]
-    assert bootstrap["owner"] == "spa_auth_owner" and bootstrap["security_definer"]
-    assert not bootstrap["owner_can_login"] and not bootstrap["owner_privileged"]
+    for name in ("auth.my_memberships()", "auth.lock_my_membership()"):
+        function = found[name]
+        assert function["owner"] == "spa_auth_owner" and function["security_definer"]
+        assert not function["owner_can_login"] and not function["owner_privileged"]
 
 
 # --- Each guard must fire on a deliberate mistake (non-vacuity) ---
@@ -324,4 +325,4 @@ async def test_each_guard_fires_on_a_deliberate_mistake(
 
 def test_function_registry_covers_definer_functions() -> None:
     definers = [name for name, spec in FUNCTIONS.items() if spec.security_definer]
-    assert definers == ["auth.my_memberships()"]
+    assert definers == ["auth.my_memberships()", "auth.lock_my_membership()"]
