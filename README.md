@@ -30,7 +30,7 @@ exists **today**; everything else on this page is labelled as planned.
 | CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
 | Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
 | Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
-| Outbox dispatch and queue | Planned (next increment) |
+| Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
 | Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -99,6 +99,12 @@ flowchart TB
   fresh sign-in that's newer than anything recorded, so a replayed proof or an older token
   can't revive it. Unavailable signing keys give 503, never a false 401, and a refused
   request never extends a session.
+- **Background work is fenced, not trusted.** A queue message only names a database
+  row and is signed; the worker rechecks the row and the person behind it before
+  acting. Each write repeats the lease owner and generation, so a worker that stalled
+  and lost its lease can't commit over its successor, and the effect, its dedup marker
+  and completion commit together. Interleavings are tested with real transactions and
+  database time, not sleeps.
 - **The secret scanner is tested too.** CI plants a random credential in a throwaway git
   history at run time and checks the scan rejects it, including after it's deleted.
 
@@ -122,6 +128,13 @@ it: the suite creates its own databases and resets role passwords. It checks the
 and a loopback host before connecting, refuses URL query parameters (they can redirect
 the connection), and refuses a cluster that holds anything else.
 Optional local hooks: `uv run --locked pre-commit install`.
+
+Background jobs run from a checkout against the same stack, each as its own login
+(set the optional worker and dispatcher passwords in `.env`, then
+`SPA_DATABASE_URL`, `SPA_QUEUE_CONNECTION=UseDevelopmentStorage=true`,
+`SPA_ENVELOPE_KEY` and `SPA_WINDOW_STATE=local-open`):
+`uv run python -m spa.jobs consume`, `dispatch` or `prune`. Queue tests need
+`SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
@@ -149,6 +162,7 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [Security model: sign-in, tenants, sessions and permissions](docs/security-model.md)
 - [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
 - [CI evidence: sign-in and authorization](docs/evidence/ci-spa-04.md)
+- [CI evidence: background work](docs/evidence/ci-spa-05.md)
 
 ## License
 

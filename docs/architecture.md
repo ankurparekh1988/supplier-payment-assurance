@@ -27,8 +27,9 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.db` | Engines, sessions, migrations, query modules | Implemented: readiness probe |
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
-| `spa.adapters` | The only modules that import cloud SDKs | Planned |
-| `spa.worker`, `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Workers, investigation agent, MCP server, anomaly model, evaluation | Planned |
+| `spa.adapters` | The only modules that import cloud SDKs | Implemented: Entra token verifier, Storage Queue (tested on Azurite) |
+| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention) | Implemented, run locally; no business handlers yet |
+| `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
 
 Package boundaries are enforced in CI by import-linter contracts and an AST check.
@@ -53,7 +54,9 @@ sequenceDiagram
 - **No external call inside a request transaction.** Companies House, the sanctions list
   and AI services are reached only by workers.
 - **The outbox row is the work's single authority.** Its lease, generation and terminal
-  state are updated in one row, so a stale worker can't commit after a takeover.
+  state are updated in one row, so a stale worker can't commit after a takeover. This
+  part is implemented: the dispatcher, worker, poison handling, replay and retention
+  ([outbox lifecycle](data-model.md#outbox-lifecycle)); the invoice path above is not.
 
 ## Tenancy and security (planned)
 
@@ -71,6 +74,7 @@ sequenceDiagram
 | Item | Status |
 | --- | --- |
 | Local stack: PostgreSQL 16 + pgvector, Azurite, API (`docker compose`) | Implemented |
+| Background jobs: `python -m spa.jobs consume`, `dispatch`, `prune`, each as its own database login | Implemented, run locally; scheduling arrives with deployment |
 | CI gates: lint, strict typing, import contracts, integration tests, secret scan with self-test, dependency and image vulnerability gates, browser smoke | Implemented |
 | Azure Container Apps (Consumption) deployment windows, managed identity, cost monitoring | Planned |
 

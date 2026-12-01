@@ -15,9 +15,9 @@ create roles.
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
-| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions |
-| `spa_worker` | yes | Background job use cases | As `spa_app`, plus reading the outbox and reading and inserting `processed_event` |
-| `spa_dispatcher` | yes | Outbox sweeper | Outbox **metadata columns** in every tenant; nothing else |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change |
+| `spa_worker` | yes | Queue worker and retention | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, and the lock function |
+| `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
 | `spa_view_owner` | no | Will own agent views | Nothing yet |
@@ -141,7 +141,8 @@ How these are used is in the [security model](security-model.md).
   the selected tenant, and it locks the rows `FOR SHARE` in the caller's transaction.
   `FOR SHARE` needs an `UPDATE` privilege, so the owner holds `UPDATE (revoked_at)` under
   a policy whose `WITH CHECK (false)` refuses every actual update; `spa_app` has no
-  `UPDATE` on `membership` at all. Only `spa_app` may execute it.
+  `UPDATE` on `membership` at all. Only `spa_app` and `spa_worker` may execute it; the
+  worker uses it to recheck the person a task acts for.
 
 **Engagement record classes** are limited to `payment`, `supplier`, `flag`, `case`,
 `invoice`, `decision` and `evidence` by a `CHECK` (non-empty, no nulls, a subset of
@@ -160,8 +161,44 @@ deliberately not tied to the outbox's current replay count.
 The dispatcher reads only the metadata columns, in every tenant, and may update only
 `status`, `publish_count` and `last_published_at` (and a poison marker). It can't read
 the subject, actor, outcome or replay-lineage columns, change a lease, counter or key,
-insert, delete or truncate, or touch any other table. Lease, publish and failure statements arrive with the queue
-work.
+insert, delete or truncate, or touch any other table. It reads `processed_event`'s
+tenant beside its dedup key, so finished work in one tenant never hides another
+tenant's work with the same key.
+
+## Outbox lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: use case commits the row
+  PENDING --> PUBLISHED: dispatcher confirms a send
+  PENDING --> DONE: effect + processed_event, or a safe refusal
+  PUBLISHED --> DONE: effect + processed_event, or a safe refusal
+  PENDING --> DEAD: fifth recorded failure (+ poison obligation)
+  PUBLISHED --> DEAD: fifth recorded failure (+ poison obligation)
+  DEAD --> POISONED: obligation published
+  DEAD --> PENDING: admin replay (new generation)
+  POISONED --> PENDING: admin replay (new generation)
+```
+
+- **Leases are fenced.** A worker takes a row with one compare-and-set that bumps
+  `lease_gen` and sets a 5-minute `lease_until`. Every later write (renewal, failure,
+  the final effect) repeats the owner, generation, replay generation and a live
+  lease, so a worker that lost its lease writes nothing. At `lease_until` the lease
+  may be taken over.
+- **One effect per dedup key.** The business effect, `processed_event` and `DONE`
+  commit in one transaction, after locking the person's membership, then the
+  business rows, then the outbox row.
+- **Failures are counted, deliveries aren't.** A recorded failure clears the lease;
+  the fifth makes the row `DEAD` and inserts its `(outbox_id, replay_count)` poison
+  obligation in the same transaction.
+- **Terminal age.** `terminal_at` is set on `DONE` and `DEAD`, kept through
+  `POISONED` and cleared by a replay; `CHECK`s keep it consistent with the status and
+  keep terminal rows unleased. A replay records the admin as oid **and** directory
+  (`replayed_by`, `replayed_by_tid`, paired by a `CHECK`).
+- **Retention.** A worker-identity job prunes one tenant at a time: obligations 30
+  days after publication, then rows 45 days after `terminal_at` that have no
+  obligation left, with their `processed_event`. An unpublished obligation is never
+  pruned, and the foreign key from obligation to row backs that up.
 
 ## Audit
 

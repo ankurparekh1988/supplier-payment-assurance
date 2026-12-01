@@ -108,7 +108,7 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 A sensitive action calls `auth.lock_my_membership()`. The function:
 - takes no arguments; the subject and the selected tenant come from the transaction's verified context;
 - runs as `SECURITY DEFINER`, owned by the `NOLOGIN` `spa_auth_owner`, with a pinned `search_path`;
-- may be executed only by `spa_app`;
+- may be executed only by `spa_app`, and by `spa_worker` to recheck the person a task acts for;
 - returns the person's live membership rows in the selected tenant and locks them `FOR SHARE` until the request's transaction ends.
 
 **Revocation:**
@@ -135,6 +135,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | `evidence.export` (sensitive) | | | | | ✓ (engagement) | |
 | `audit.read` | | | | | | ✓ |
 | `membership.manage` (sensitive) | | | | | | ✓ |
+| `outbox.recover` (sensitive) | | | | | | ✓ |
 
 - **Auditors** are read-only. An export is a read-derived artifact, not a change. An auditor's rows are limited to their engagement's period and record classes by row-level security.
 - **Admins** see no business data.
@@ -153,6 +154,8 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
+| `POST /api/v1/outbox/{id}/replay` | session, `outbox.recover`, fresh sign-in | Replays a `DEAD` or `POISONED` task as a new generation; the body names the generation seen and a reason code |
+| `POST /api/v1/outbox/{id}/fail` | session, `outbox.recover`, fresh sign-in | Records one failure on a stuck, unleased task; the body names the counts seen and a reason code |
 
 **Errors** are RFC 9457 `application/problem+json` with a stable `code`:
 
@@ -164,10 +167,35 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | 401 | `reauth_required` | No live session |
 | 401 | `step_up_required` | Sensitive action without a recent fresh sign-in |
 | 403 | `forbidden` | Not permitted |
-| 404 | `not_found` | Unknown, foreign or malformed tenant |
+| 404 | `not_found` | Unknown, foreign or malformed tenant, or a task outside the selected tenant |
+| 409 | `conflict` | The task isn't in the state or generation the request names |
 | 503 | `service_unavailable` | Signing keys unavailable, or sign-in not configured |
 
 Every `/api/` response carries `Cache-Control: no-store`. Each code has one generic title. The specific reason goes only to the server log, never to the client. Library error text is never shown.
+
+## Background work
+
+- **Queue messages are signed wake-ups.** Each names one outbox row and its replay
+  generation, with an HMAC-SHA256 over a fixed canonical form (`SPA_ENVELOPE_KEY`). The
+  worker checks size, encoding, every field and the signature before it touches
+  tenant data, then loads the row under the message's tenant and compares every field.
+  The row, not the message, decides what runs.
+- **Rejected messages.** A malformed, unsigned or unmatched message goes to the server
+  log only (a fixed reason and a hash of the message): its claimed tenant isn't trusted
+  to choose an audit log. A correctly signed message that contradicts its row is
+  audited in the row's own tenant.
+- **The person behind a task is checked again.** A task stores the person as oid and
+  directory. Before preparing and again inside the final transaction, the worker locks
+  their live memberships with the same lock function and recomputes the permission. A
+  revoked or unauthorized person ends the task as `DONE` with that outcome, an audit
+  row and no business effect. A task never borrows the person's sign-in session.
+- **Outside calls aren't exactly-once.** A worker renews its lease and gets its
+  generation before an outside call; the call must carry that generation as its
+  idempotency key. A process paused between renewal and the call can still send late,
+  so effects inside the database happen once, but outside effects rely on the other
+  side's idempotency.
+- **Recovery is an admin action.** Replay and fail need `outbox.recover` and a fresh
+  sign-in, compare the generation the admin saw, and are audited with a reason code.
 
 ## Configuration
 
@@ -180,6 +208,11 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
 
+Recovery needs `SPA_WINDOW_STATE=local-open` locally; without a window-state source it
+returns 503. `SPA_QUEUE_CONNECTION` and `SPA_ENVELOPE_KEY` together let the API send a
+replayed task's wake-up straight after commit; without them the dispatcher's sweep
+publishes it.
+
 `SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
 
 ## Not covered yet
@@ -187,4 +220,4 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 - **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens.
 - **Rate limiting:** there's no per-client rate limiting on the step-up endpoints. It belongs at the edge, with the deployment.
 - **Membership administration:** no endpoints yet.
-- **Sensitive actions:** no real sensitive action exists yet. The fresh-sign-in guard is tested through a route registered only in the test application.
+- **Sensitive business actions:** none exists yet. Outbox recovery is the first sensitive action; business decisions arrive with their features.
