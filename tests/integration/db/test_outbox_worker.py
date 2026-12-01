@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -650,3 +651,99 @@ async def test_the_window_closing_after_triage_takes_no_lease(env: Env) -> None:
     row = await env.row(task)
     assert (row.status, row.lease_gen, row.lease_owner) == ("PENDING", 0, None)
     await env.work.delete(message)  # not acknowledged
+
+
+# --- What counts as a failure (R25-01) ---
+
+
+async def _at_four_failures(env: Env) -> Any:
+    task = await env.insert(actor=SERVICE)
+    await env.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=task.outbox_id)
+    await env.sql("INSERT INTO it_effects.subject (id) VALUES (:id)", id=task.outbox_id)
+    await FastPath(env.work, env.key).publish(task)
+    return task
+
+
+async def _nothing_counted(env: Env, task: Any, message: Any) -> None:
+    row = await env.row(task)
+    assert (row.failure_count, row.status) == (4, "PENDING")
+    assert await env.effects(task) == 0
+    assert (
+        await env.sql(
+            "SELECT 1 FROM spa.poison_obligation WHERE outbox_id = :id", id=task.outbox_id
+        )
+        == []
+    )
+    await env.work.delete(message)  # still held by its receipt: never acknowledged
+
+
+async def test_a_business_lock_timeout_is_retried_not_counted(env: Env) -> None:
+    task = await _at_four_failures(env)
+    [message] = await env.received()
+    script = Script()
+    consumer = env.consumer({EVENT: handler(script)}, timings=NO_HEARTBEAT)
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        # Another transaction holds the business row past the worker's 2 s lock timeout.
+        await holder.execute(
+            text("SELECT 1 FROM it_effects.subject WHERE id = :id FOR UPDATE"),
+            {"id": task.outbox_id},
+        )
+        assert await consumer.handle(message) == "retry"
+    assert script.calls == ["lock_rows"]  # apply never ran
+    await _nothing_counted(env, task, message)
+
+
+async def test_a_statement_timeout_in_apply_is_retried_not_counted(env: Env) -> None:
+    task = await _at_four_failures(env)
+    [message] = await env.received()
+    script = Script(apply_statement="SELECT pg_sleep(3)")  # past the 2 s statement timeout
+    consumer = env.consumer({EVENT: handler(script)}, timings=NO_HEARTBEAT)
+    assert await consumer.handle(message) == "retry"
+    assert script.calls == ["lock_rows", "apply"]
+    await _nothing_counted(env, task, message)
+
+
+class _RenewalFails(PostgresWorkerStore):
+    """Every lease renewal hits a broken connection; everything else works."""
+
+    def __init__(self, env: Env) -> None:
+        super().__init__(env.worker)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[PostgresWorkerTransaction]:
+        class Broken(PostgresWorkerTransaction):
+            async def renew(self, task: Task, grant: Grant, ttl: timedelta) -> bool:
+                raise ConnectionError("connection reset")
+
+        async with bounded(self._engine) as connection:
+            yield Broken(connection)
+
+
+async def test_a_renewal_error_before_an_external_call_is_retried_not_counted(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    reached: list[int] = []
+
+    async def call_outside(_: Task, lease: Lease) -> None:
+        async with lease.external_send() as gen:
+            reached.append(gen)  # never: the renewal failed first
+
+    script = Script(during_prepare=call_outside)
+    consumer = Consumer(
+        _RenewalFails(env), env.work, env.key, {EVENT: handler(script)}, open_gate(), NO_HEARTBEAT
+    )
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    assert await consumer.handle(message) == "retry"
+    assert reached == [] and script.calls == []
+    row = await env.row(task)
+    assert (row.failure_count, row.status) == (0, "PENDING")
+    await env.work.delete(message)  # not acknowledged
+
+
+async def test_only_a_handler_failure_counts_and_once(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    await FastPath(env.work, env.key).publish(task)
+    [message] = await env.received()
+    consumer = env.consumer({EVENT: handler(Script(prepare_fails=True))})
+    assert await consumer.handle(message) == "failed"
+    assert (await env.row(task)).failure_count == 1

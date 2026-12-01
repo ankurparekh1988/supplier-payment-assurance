@@ -9,9 +9,11 @@ the effect, ``processed_event`` and ``DONE`` commit together. The message is del
 only after that commit. No database transaction is held across a handler's
 preparation or any queue call.
 
-A handler failure counts towards DEAD only when its transaction is known to have rolled
-back. Any other error, including an unknown commit outcome, is retried without counting
-and without touching the message: the next delivery re-reads the row.
+Only an intentional handler failure counts towards DEAD: a handler raises
+:class:`HandlerFailedError` for it, and it counts only once the transaction has rolled
+back. Every other error, wherever it is raised (a lock or statement timeout, a lost
+connection, a lease renewal that failed, an unknown commit outcome), is retried without
+counting and without touching the message: the next delivery re-reads the row.
 
 Effects inside the platform happen at most once per dedup key. Calls to outside
 systems can't be made exactly-once here: :class:`Lease` narrows the window and carries
@@ -238,6 +240,9 @@ class Handler:
         lock_rows (LockRows | None): Locks (and may read) the business rows that
             ``apply`` or ``on_refused`` will write, before the outbox row is fenced.
             It must not write or call anything outside the database.
+
+    A callback reports a deterministic failure by raising :class:`HandlerFailedError`;
+    any other exception it lets escape is retried without counting.
     """
 
     event_type: str
@@ -251,6 +256,16 @@ class Handler:
 
 class LeaseLostError(Exception):
     """This worker no longer holds the lease; it must stop and write nothing."""
+
+
+class HandlerFailedError(Exception):
+    """A handler's deliberate verdict that this task can't succeed as it stands.
+
+    Raise it from ``prepare``, ``lock_rows`` or ``apply`` for a deterministic failure
+    (invalid business data, a definite refusal from the outside service). It is the only
+    error that counts towards DEAD. Anything else a handler lets escape is treated as
+    transient and retried, so a handler must not use it for timeouts or lost connections.
+    """
 
 
 class Lease:
@@ -406,8 +421,8 @@ class _FenceLostError(Exception):
     pass
 
 
-class _HandlerFailedError(Exception):
-    """The handler's own code raised inside the final transaction."""
+class _CountedFailureError(Exception):
+    """A :class:`HandlerFailedError` from inside the final transaction, carried out of it."""
 
 
 async def _handler_step(step: LockRows | None, task: Task, scope: EffectScope) -> None:
@@ -415,8 +430,8 @@ async def _handler_step(step: LockRows | None, task: Task, scope: EffectScope) -
         return
     try:
         await step(task, scope)
-    except Exception as exc:
-        raise _HandlerFailedError from exc
+    except HandlerFailedError as exc:
+        raise _CountedFailureError from exc
 
 
 def refusal_for(handler: Handler, actor: TaskActor, roles: frozenset[str]) -> str | None:
@@ -566,9 +581,7 @@ class Consumer:
         prepare_failed = False
         try:
             prepared = await handler.prepare(task, lease)
-        except (LeaseLostError, asyncio.CancelledError):
-            raise
-        except Exception:
+        except HandlerFailedError:
             prepare_failed = True
         finally:
             # Stopped before any further write, so no renewal races the outcome.
@@ -586,14 +599,14 @@ class Consumer:
                     raise _FenceLostError
                 try:
                     await handler.apply(task, prepared, tx)
-                except Exception as exc:
-                    raise _HandlerFailedError from exc
+                except HandlerFailedError as exc:
+                    raise _CountedFailureError from exc
                 await tx.finish(task, None)
         except _RefusedError as refused:
             return await self._refuse(task, grant, handler, refused.refusal, delivery)
         except _FenceLostError:
             return "lease_lost"
-        except _HandlerFailedError:
+        except _CountedFailureError:
             # Reaching here means the rollback completed: a failed rollback replaces this
             # exception, and that is retried without counting.
             logger.warning("outbox.handler_failed stage=apply outbox=%s", task.envelope.outbox_id)

@@ -193,9 +193,10 @@ stateDiagram-v2
   locks in the same order.
 - **Failures are counted, deliveries aren't.** A recorded failure clears the lease;
   the fifth makes the row `DEAD` and inserts its `(outbox_id, replay_count)` poison
-  obligation in the same transaction. A handler error counts only once its rollback
-  is known to have finished. Any other error, including an unknown commit outcome, is
-  retried without counting and without acknowledging the message. If a crash left a
+  obligation in the same transaction. Only a failure the handler reports on purpose
+  counts, and only once its rollback is known to have finished. Any other error (a lock
+  or statement timeout, a lost connection, a failed lease renewal, an unknown commit
+  outcome) is retried without counting and without acknowledging the message. If a crash left a
   row at five failures without `DEAD`, the next delivery finishes it, and acknowledges
   the message only once that has committed.
 - **Publication makes progress.** Just before each send, the dispatcher re-checks

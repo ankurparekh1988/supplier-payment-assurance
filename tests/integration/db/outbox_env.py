@@ -21,7 +21,15 @@ from spa.app.authz import Permission
 from spa.app.dispatch import Dispatcher
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.queue import MessageQueue, QueueMessage
-from spa.app.tasks import Consumer, EffectScope, Handler, Lease, Task, Timings
+from spa.app.tasks import (
+    Consumer,
+    EffectScope,
+    Handler,
+    HandlerFailedError,
+    Lease,
+    Task,
+    Timings,
+)
 from spa.db import context
 from spa.db.outbox import (
     PostgresDispatchStore,
@@ -106,6 +114,8 @@ class Script:
 
     prepare_fails: bool = False
     apply_fails: bool = False
+    apply_statement: str | None = None
+    """SQL ``apply`` runs first, e.g. to hit a real statement timeout."""
     during_prepare: Callable[[Task, Lease], Awaitable[None]] | None = None
     prepared: list[UUID] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
@@ -120,7 +130,7 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
         if script.during_prepare is not None:
             await script.during_prepare(task, lease)
         if script.prepare_fails:
-            raise RuntimeError("prepare failed")
+            raise HandlerFailedError("prepare failed")
         return lease.gen
 
     async def lock_rows(task: Task, scope: EffectScope) -> None:
@@ -134,8 +144,10 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
     async def apply(task: Task, prepared: object, scope: EffectScope) -> None:
         script.calls.append("apply")
         if script.apply_fails:
-            raise RuntimeError("apply failed")
+            raise HandlerFailedError("apply failed")
         assert isinstance(scope, PostgresWorkerTransaction)
+        if script.apply_statement is not None:
+            await scope.connection.execute(text(script.apply_statement))
         await scope.connection.execute(
             text("INSERT INTO it_effects.effect (outbox_id, tenant_id, gen) VALUES (:o, :t, :g)"),
             {"o": task.envelope.outbox_id, "t": task.envelope.tenant_id, "g": prepared},
