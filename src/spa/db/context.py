@@ -80,7 +80,8 @@ class Engagement:
 class IdentityContext:
     """Bootstrap context: only the verified token subject, before a tenant is chosen.
 
-    Only ``auth.my_memberships()`` reads these; no tenant row is visible.
+    Only the ``auth`` functions read these; with no tenant selected, no tenant row is
+    visible.
 
     Attributes:
         subject_oid (UUID): The token's ``oid``.
@@ -100,21 +101,27 @@ class TenantContext:
         auth_mode (AuthMode): Member, auditor or service.
         perm_screening (bool): Whether SCREENING rows may be read.
         engagement (Engagement | None): Required for auditors, forbidden otherwise.
+        subject (IdentityContext | None): The verified person acting, so the membership
+            lock can bind subject and tenant together. Never set for service work.
     """
 
     tenant_id: UUID
     auth_mode: AuthMode
     perm_screening: bool = False
     engagement: Engagement | None = None
+    subject: IdentityContext | None = None
 
     def __post_init__(self) -> None:
-        """Refuse an auditor without an engagement, or an engagement for anyone else.
+        """Refuse an engagement that doesn't match the mode, or a person on service work.
 
         Raises:
-            ValueError: If the engagement doesn't match the mode.
+            ValueError: If the engagement doesn't match the mode, or service work
+                carries a subject.
         """
         if (self.auth_mode is AuthMode.AUDITOR) != (self.engagement is not None):
             raise ValueError("an engagement is required for auditors and only for auditors")
+        if self.auth_mode is AuthMode.SERVICE and self.subject is not None:
+            raise ValueError("service work has no human subject")
 
 
 def settings_for(context: IdentityContext | TenantContext) -> dict[str, str]:
@@ -134,6 +141,9 @@ def settings_for(context: IdentityContext | TenantContext) -> dict[str, str]:
     values["app.tenant_id"] = str(context.tenant_id)
     values["app.auth_mode"] = context.auth_mode.value
     values["app.perm_screening"] = "on" if context.perm_screening else "off"
+    if context.subject is not None:
+        values["app.auth_oid"] = str(context.subject.subject_oid)
+        values["app.auth_tid"] = str(context.subject.directory_tid)
     if context.engagement is not None:
         values["app.engagement_id"] = str(context.engagement.id)
         values["app.eng_from"] = context.engagement.period_start.isoformat()

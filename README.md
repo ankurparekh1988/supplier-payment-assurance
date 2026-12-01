@@ -29,7 +29,8 @@ exists **today**; everything else on this page is labelled as planned.
 | Domain contracts: exact GBP money (no floats), UTC and London-date rules, typed IDs, invoice / case / investigation state machines, validated boundary records ([contracts](docs/domain-contracts.md)) | **Implemented, tested** (property tests; every state transition checked) |
 | CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
 | Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
-| Entra ID sign-in, outbox dispatch and queue | Planned (next increments) |
+| Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
+| Outbox dispatch and queue | Planned (next increment) |
 | Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -57,8 +58,9 @@ number it cites is recomputed from registered evidence. Details:
 
 ## Security model
 
-The database layer is implemented today; token validation, use-case authorization, the
-citation validator and the spend ledger are planned.
+Token validation, membership-based tenant selection, the permission matrix and the
+database layer are implemented today; separation-of-duties rules arrive with the
+business features, and the citation validator and spend ledger are planned.
 
 ```mermaid
 flowchart TB
@@ -68,8 +70,8 @@ flowchart TB
     M[Model output]
   end
   subgraph Trusted enforcement
-    T[Entra token validation<br/>+ server-side membership]
-    A[Use-case authorization<br/>+ separation of duties]
+    T[Entra token validation<br/>+ server-side membership<br/>implemented]
+    A[Use-case authorization<br/>permission matrix implemented]
     R[(PostgreSQL forced RLS<br/>implemented)]
     V[Citation validator]
     L[Spend ledger]
@@ -92,6 +94,11 @@ flowchart TB
   credentials and is checked for unset-tenant, cross-tenant, pooled-connection and
   column-level access. A registry of every table, policy, grant and function is compared
   with the live catalog, and each check is proven against a deliberately broken schema.
+- **Sign-in fails closed.** Only delegated v2 access tokens for this API pass, with
+  every relied-on claim required explicitly. A session starts only from a nonce-bound
+  fresh sign-in that's newer than anything recorded, so a replayed proof or an older token
+  can't revive it. Unavailable signing keys give 503, never a false 401, and a refused
+  request never extends a session.
 - **The secret scanner is tested too.** CI plants a random credential in a throwaway git
   history at run time and checks the scan rejects it, including after it's deleted.
 
@@ -116,7 +123,9 @@ and a loopback host before connecting, refuses URL query parameters (they can re
 the connection), and refuses a cluster that holds anything else.
 Optional local hooks: `uv run --locked pre-commit install`.
 
-Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
+Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
+off by default (its routes return 503); the settings that turn it on are in the
+[security model](docs/security-model.md#configuration).
 
 ## Limitations
 
@@ -137,8 +146,9 @@ Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
 - [Domain contracts](docs/domain-contracts.md)
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
+- [Security model: sign-in, tenants, sessions and permissions](docs/security-model.md)
 - [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
-- [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
+- [CI evidence: sign-in and authorization](docs/evidence/ci-spa-04.md)
 
 ## License
 

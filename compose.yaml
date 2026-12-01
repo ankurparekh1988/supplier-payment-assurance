@@ -63,6 +63,11 @@ services:
       # passed separately, never embedded in the URL.
       SPA_DATABASE_URL: postgresql+asyncpg://spa_app@db:5432/spa
       SPA_DATABASE_PASSWORD: ${SPA_LOCAL_APP_PASSWORD:?}
+      # Sign-in stays off (routes return 503) unless all four are set in .env.
+      SPA_ENTRA_API_CLIENT_ID: ${SPA_ENTRA_API_CLIENT_ID:-}
+      SPA_ENTRA_SPA_CLIENT_ID: ${SPA_ENTRA_SPA_CLIENT_ID:-}
+      SPA_ENTRA_ALLOWED_TENANTS: ${SPA_ENTRA_ALLOWED_TENANTS:-}
+      SPA_PSEUDONYM_KEY: ${SPA_PSEUDONYM_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"
     # Starts only after migrations succeed. After that the API still survives a database

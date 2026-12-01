@@ -1,0 +1,190 @@
+# Security model: sign-in, tenants, sessions and permissions
+
+This page describes how the API authenticates and authorizes a request today. Business
+features that use these checks (cases, invoice holds, screening, exports) arrive later
+and call the same functions.
+
+> **Verification status.** Everything below is covered by tests against real PostgreSQL 16, using
+> tokens signed with locally generated keys. Three local runs against a real Microsoft Entra
+> sign-in showed that real access tokens pass the verifier and the nonce comes back in the
+> ID token. They also showed two provider behaviours that shaped the rules below:
+>
+> - Entra starts a new sign-in session (`sid`) on a forced sign-in.
+> - Entra backdates `iat` and `nbf` by about five minutes.
+>
+> A final local run at revision `bf38f9f` then passed the complete flow against real Entra:
+> step-up completed, the session served requests, and after a silent token refresh it kept
+> its server-recorded fresh sign-in time.
+
+## Request path
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant K as Entra signing keys
+  participant D as PostgreSQL (spa_app)
+  C->>A: Authorization: Bearer <access token>, X-Tenant (optional)
+  A->>K: keys for the token's directory (cached; never inside a transaction)
+  A->>A: verify signature and claims
+  A->>D: begin; subject-only context; auth.my_memberships()
+  A->>D: tenant context from the chosen membership
+  A->>D: touch the session (idle check) in one UPDATE
+  A->>A: permission check; fresh sign-in for sensitive actions
+  A->>D: use case; commit (a refusal rolls everything back)
+```
+
+## Access tokens
+
+The API accepts only **delegated v2 access tokens issued to this API**.
+
+| Check | Rule |
+| --- | --- |
+| Algorithm | `RS256` only; `none`, HMAC and other algorithms are refused |
+| Signing key | Fetched only from the fixed `login.microsoftonline.com/{tid}` authority for an allow-listed directory. Token headers that name a key URL (`jku`, `x5u`) or embed a key (`jwk`, `x5c`) are ignored |
+| Required claims | `iss`, `aud`, `exp`, `nbf`, `iat`, `ver`, `tid`, `oid`, `sid`, `scp`, `azp`, `auth_time` (configured as an optional claim on the API registration). All are required explicitly, because PyJWT on its own only validates claims that are present |
+| Issuer and directory | `iss` is the v2 issuer of an allow-listed directory, and `tid` matches it |
+| Audience | Exactly the API's client id |
+| Scope and client | `scp` contains `access_as_user` as a whole word; `azp` is the web client |
+| Token type | `ver` is `2.0`. Tokens marked app-only (`idtyp` = `app`) are refused, and so are tokens without `scp` |
+| Times | `exp`, `nbf` and `iat` must be integers, with 60 s leeway, and `iat` can't be more than 60 s in the future; all three must fall before the year 2100 |
+| Identifiers | `oid` and `tid` must be canonical lower-case UUIDs; `sid` must be a bounded token |
+| Size | At most 16 KB, checked before parsing |
+
+**Signing keys:**
+- Keys are cached per directory for an hour.
+- An unknown key id triggers at most one refresh per directory every five minutes. Concurrent requests share that one fetch.
+- A fetch has a 2-second budget, a 64 KB and 20-key cap, and doesn't follow redirects.
+- If keys can't be fetched, the API returns 503 (`service_unavailable`), never 401. Until the next fetch is allowed, an unknown key id still gets 503 after a failed fetch and 401 after a successful one, and keys from the last good fetch keep working.
+- A key document with no usable RSA signing key, a key id published twice with different keys, or a key published for another directory's issuer is not used.
+- A random key id can't make the API fetch repeatedly.
+
+**Identity comes only from the verified token.** No header, query parameter or body can name a subject or a role.
+
+The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned by the API and isn't logged. Logs and audit records carry a keyed pseudonym instead: HMAC-SHA256 over the directory and object id, with a server key of at least 32 bytes. Rotating that key breaks pseudonym continuity with earlier records.
+
+## Choosing a tenant
+
+1. `auth.my_memberships()` returns the subject's live memberships, matched on both `oid` and directory.
+2. Tenant selection:
+   - If `X-Tenant` is sent, it must name one of those tenants. An unknown, foreign or malformed value gets **404**, so a tenant's existence isn't revealed.
+   - With exactly one tenant, no header is needed.
+   - With several tenants and no header, the API returns **400** `tenant_required`.
+   - A verified person with no live membership gets **403**.
+3. The transaction's security context is set from the chosen memberships:
+   - an auditor gets their engagement's period and record classes;
+   - only a compliance reviewer gets the screening permission.
+
+## Sessions and fresh sign-in
+
+**Session key.** A session belongs to one sign-in session (`sid`) of one person in one tenant. It lives in `spa.user_session`, and every time comes from the database clock.
+
+**Idle timeout.** A request extends the session only if it was used in the last 15 minutes. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
+
+**Creating or renewing a session.** Only a completed **step-up** creates or renews a session; an ordinary request never does.
+1. `POST /api/v1/step-up/challenge` needs a valid access token and a live membership, but no session, because that is how the first session starts.
+   - It returns a 256-bit random nonce once.
+   - Only the nonce's SHA-256 hash is stored, bound to the person and tenant (and recorded against the sign-in session that asked for it).
+   - The challenge expires after five minutes. A new challenge replaces the previous one.
+2. The client signs in interactively with that nonce, then posts the resulting **ID token** to `POST /api/v1/step-up/complete`, along with a valid access token. The ID token is checked by a separate verifier:
+   - audience is the web client, not the API;
+   - same person, same sign-in session (`sid`) and same `auth_time` as the access token sent with it, so both tokens come from one sign-in;
+   - its nonce, hashed, equals a live, unused challenge for that person and tenant;
+   - `auth_time` is no more than five minutes old, no more than 60 s in the future, no more than 60 s before the challenge was issued, and strictly newer than the session's last fresh sign-in.
+   Entra gives a forced sign-in a new `sid`, so the challenge may name the earlier one. The session is then started under the new `sid`, and the audit entry records `new_sign_in_session`. The earlier sign-in session gains nothing: its tokens carry the old `sid`, and if it already had a live session, that session keeps only its own earlier freshness and idle limit. It isn't revoked either: this isn't a global sign-out.
+3. In one transaction, the API locks the person's membership, consumes the challenge, starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
+
+**Replay protection:**
+- Session rows are never deleted. An expired session keeps its last fresh sign-in time, so replaying the same proof can't revive it.
+- An access token whose `auth_time` is older than the session's latest fresh sign-in can't use the session. The two provider markers are compared exactly, with no tolerance.
+  - **Why `auth_time` and not `iat`:** Entra backdates `iat` by about five minutes, so `iat` can't tell an earlier token from a new one.
+  - **Freshness is unaffected:** a later `auth_time` on an access token never moves the session's freshness and never revives an expired session.
+- **Residual risk:** this isn't per-token replay protection. Any token from the same sign-in (the same `sid` and `auth_time`), including a stolen one, stays usable until it expires (the identity provider's token lifetime) while the session is live.
+
+**Sensitive actions** need a fresh sign-in within the last 15 minutes. Otherwise the API returns 401 `step_up_required` with `WWW-Authenticate: Bearer error="insufficient_user_authentication"`. Access-token `auth_time` isn't trusted for this: the API relies only on its own step-up record, set from the nonce-bound ID token. Access-token `auth_time` serves only the replay check above.
+
+## Membership locking
+
+A sensitive action calls `auth.lock_my_membership()`. The function:
+- takes no arguments; the subject and the selected tenant come from the transaction's verified context;
+- runs as `SECURITY DEFINER`, owned by the `NOLOGIN` `spa_auth_owner`, with a pinned `search_path`;
+- may be executed only by `spa_app`;
+- returns the person's live membership rows in the selected tenant and locks them `FOR SHARE` until the request's transaction ends.
+
+**Revocation:**
+- A revocation that starts while the lock is held waits until the request finishes.
+- A request that starts after an uncommitted revocation waits for it, then sees the row as revoked, and is refused.
+- Both orders are tested with real logins.
+
+**Why a function, not a direct grant.** `FOR SHARE` needs an `UPDATE` privilege. Giving `spa_app` direct `UPDATE` on `membership` would let it revoke or restore memberships, so only the function's owner holds `UPDATE (revoked_at)`. Its policy is scoped to the exact person, directory and tenant, with `WITH CHECK (false)`, so not even the owner can change a row through it.
+
+## Permissions
+
+`spa.app.authz.require()` is the only place a permission is decided. The matrix is immutable:
+
+| Permission | AP clerk | AP approver | Assurance analyst | Compliance reviewer | Auditor | Admin |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: |
+| `case.read` | | ✓ | ✓ | ✓ | ✓ (engagement) | |
+| `case.decide` (sensitive) | | | ✓ | | | |
+| `invoice.register` | ✓ | | | | | |
+| `invoice.read` | ✓ | ✓ | ✓ | | ✓ (engagement) | |
+| `hold.decide` (sensitive) | | ✓ | | | | |
+| `screening.read` | | | | ✓ | | |
+| `screening.decide` (sensitive) | | | | ✓ | | |
+| `investigation.request` | | | ✓ | | | |
+| `evidence.export` (sensitive) | | | | | ✓ (engagement) | |
+| `audit.read` | | | | | | ✓ |
+| `membership.manage` (sensitive) | | | | | | ✓ |
+
+- **Auditors** are read-only. An export is a read-derived artifact, not a change. An auditor's rows are limited to their engagement's period and record classes by row-level security.
+- **Admins** see no business data.
+- **Several member roles** give the union of their permissions.
+- **Fail-closed cases:**
+  - an unknown role is refused;
+  - an auditor holding more than one engagement in a tenant is refused rather than given merged scopes.
+
+**Engagement record classes** are limited to `payment`, `supplier`, `flag`, `case`, `invoice`, `decision` and `evidence`. The limit is enforced by a database `CHECK` and mirrored by a Python enum. A new class arrives with the feature that needs it.
+
+## API
+
+| Route | Needs | Returns |
+| --- | --- | --- |
+| `GET /api/v1/me` | session | Tenant, roles, engagement, last fresh sign-in; no identifiers |
+| `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
+| `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
+| `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
+
+**Errors** are RFC 9457 `application/problem+json` with a stable `code`:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `tenant_required` | Several tenants, no `X-Tenant` |
+| 422 | `invalid_request` | Malformed body, query or header: the input is never echoed or logged |
+| 401 | `unauthenticated` | No valid access token, or a failed step-up proof |
+| 401 | `reauth_required` | No live session |
+| 401 | `step_up_required` | Sensitive action without a recent fresh sign-in |
+| 403 | `forbidden` | Not permitted |
+| 404 | `not_found` | Unknown, foreign or malformed tenant |
+| 503 | `service_unavailable` | Signing keys unavailable, or sign-in not configured |
+
+Every `/api/` response carries `Cache-Control: no-store`. Each code has one generic title. The specific reason goes only to the server log, never to the client. Library error text is never shown.
+
+## Configuration
+
+Sign-in is off unless all four of these are set. While it's off, every route above returns 503.
+
+| Setting | Meaning |
+| --- | --- |
+| `SPA_ENTRA_API_CLIENT_ID` | The API registration's client id (access-token audience) |
+| `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience). Must differ from the API's |
+| `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
+| `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
+
+`SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
+
+## Not covered yet
+
+- **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens.
+- **Rate limiting:** there's no per-client rate limiting on the step-up endpoints. It belongs at the edge, with the deployment.
+- **Membership administration:** no endpoints yet.
+- **Sensitive actions:** no real sensitive action exists yet. The fresh-sign-in guard is tested through a route registered only in the test application.

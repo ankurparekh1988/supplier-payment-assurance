@@ -1,7 +1,7 @@
 """FastAPI application factory with liveness and readiness endpoints."""
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +11,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from spa import __version__
+from spa.api.auth import auth_router, install_problem_handler
+from spa.app.identity import IdentityService
 from spa.app.readiness import ReadinessProbe, ReadinessProbeProvider, is_ready
+
+IdentityProvider = Callable[[], AbstractAsyncContextManager[IdentityService]]
+"""Opens the identity service (its key fetcher and database engine) for the app's life."""
 
 
 class HealthStatus(BaseModel):
@@ -31,6 +36,7 @@ def create_app(
     *,
     readiness_timeout_seconds: float,
     web_dist_dir: Path | None = None,
+    identity_provider: IdentityProvider | None = None,
 ) -> FastAPI:
     """Build the API application.
 
@@ -40,6 +46,8 @@ def create_app(
         readiness_timeout_seconds (float): Overall budget for one readiness check.
         web_dist_dir (Path | None): Built web UI to serve at ``/``. Ignored when None or
             when the directory has no ``index.html``.
+        identity_provider (IdentityProvider | None): Opens the identity service. When
+            None, sign-in isn't configured and every protected route returns 503.
 
     Returns:
         FastAPI: The configured application.
@@ -49,8 +57,13 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The probe's engine opens no connection here, so the API starts even while the
         # database is down; /ready reports it instead.
-        async with probe_provider() as probe:
-            app.state.readiness_probe = probe
+        async with AsyncExitStack() as stack:
+            app.state.readiness_probe = await stack.enter_async_context(probe_provider())
+            app.state.identity = (
+                await stack.enter_async_context(identity_provider())
+                if identity_provider is not None
+                else None
+            )
             yield
 
     app = FastAPI(
@@ -95,6 +108,9 @@ def create_app(
         if await is_ready(probe, readiness_timeout_seconds):
             return JSONResponse(ReadyStatus(status="ready").model_dump())
         return JSONResponse(ReadyStatus(status="unavailable").model_dump(), status_code=503)
+
+    install_problem_handler(app)
+    app.include_router(auth_router())
 
     if web_dist_dir is not None and (web_dist_dir / "index.html").is_file():
         # Mounted last so API routes win. StaticFiles has no SPA fallback, so an unknown

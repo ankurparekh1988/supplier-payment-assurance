@@ -25,6 +25,8 @@ forbidden_modules =
     starlette
     uvicorn
     httpx
+    jwt
+    cryptography
 
 [importlinter:contract:app-no-infrastructure]
 name = Application layer never imports infrastructure, transport or workers (rule 2)
@@ -58,6 +60,8 @@ source_modules =
 forbidden_modules =
     httpx
     asyncpg
+    jwt
+    cryptography
 
 [importlinter:contract:entrypoints-use-app]
 name = Entry points call application use cases only (rule 5)
