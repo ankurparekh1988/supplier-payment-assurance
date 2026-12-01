@@ -12,7 +12,9 @@ and call the same functions.
 > - Entra starts a new sign-in session (`sid`) on a forced sign-in.
 > - Entra backdates `iat` and `nbf` by about five minutes.
 >
-> A final real-provider run of the complete flow, after those rule changes, is still pending.
+> A final local run at revision `bf38f9f` then passed the complete flow against real Entra:
+> step-up completed, the session served requests, and after a silent token refresh it kept
+> its server-recorded fresh sign-in time.
 
 ## Request path
 
@@ -182,7 +184,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 
 ## Not covered yet
 
-- **Real-provider check:** a full run of the complete flow is still pending (see the verification status note at the top). The local harness for it is in `web/a9`.
+- **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens.
 - **Rate limiting:** there's no per-client rate limiting on the step-up endpoints. It belongs at the edge, with the deployment.
 - **Membership administration:** no endpoints yet.
 - **Sensitive actions:** no real sensitive action exists yet. The fresh-sign-in guard is tested through a route registered only in the test application.
