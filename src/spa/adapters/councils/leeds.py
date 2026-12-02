@@ -9,7 +9,8 @@ unencoded; the body is held in memory, hashed once complete, and never written a
 
 A conditional request is scoped to one representation: ``If-None-Match`` is sent only
 to the exact URL that answered the last successful run, only with a strong entity tag,
-and never to a redirect target. A ``304`` is accepted only in answer to that request.
+and never to a redirect target. A ``304`` is accepted only as the answer to a request
+that actually carried that tag, so never after a redirect, even one back to the same URL.
 
 Requests within one run are at least a second apart, a few transient failures are
 retried, and one monotonic budget covers the whole fetch. This is an application
@@ -228,6 +229,7 @@ class _Got:
     body: bytes
     response: httpx.Response
     effective_url: str
+    validator: str | None  # the If-None-Match the final request actually carried
 
 
 class LeedsSource:
@@ -344,8 +346,14 @@ class LeedsSource:
         got = await self._get(client, url, _download_allowed, MAX_BODY_BYTES, headers)
         response = got.response
         if response.status_code == 304:
-            # Only an answer to the request that carried the validator, from its own URL.
-            if etag is None or conditional is None or got.effective_url != url:
+            # Only an answer to a request that carried the validator, at its own URL.
+            # URL equality alone isn't enough: A -> B -> A ends at A without the header.
+            if (
+                etag is None
+                or conditional is None
+                or got.validator != etag
+                or got.effective_url != url
+            ):
                 raise IngestFailedError(Reason.UNEXPECTED_STATUS, got.effective_url, 304)
             returned = response.headers.get("ETag")
             if returned is not None and strong_etag(returned) != etag:
@@ -373,8 +381,9 @@ class LeedsSource:
         """GET with manual redirects, retries, pacing and a byte limit.
 
         ``headers`` go to ``url`` itself only: a redirect target is requested without
-        them. Returns the complete body (empty for a 304), the final response and the
-        URL that gave it.
+        them, even when the redirect leads back to ``url``. Returns the complete body
+        (empty for a 304), the final response, the URL that gave it and the
+        ``If-None-Match`` the final request carried.
         """
         attempts = 0
         redirects = 0
@@ -415,7 +424,7 @@ class LeedsSource:
                 delay = _retry_after(response.headers.get("Retry-After"), datetime.now(UTC))
                 await self._sleep(max(delay, 2.0**attempts))
                 continue
-            return _Got(body, response, target)
+            return _Got(body, response, target, sent.get("If-None-Match"))
 
     async def _once(
         self, client: httpx.AsyncClient, url: str, limit: int, headers: dict[str, str]

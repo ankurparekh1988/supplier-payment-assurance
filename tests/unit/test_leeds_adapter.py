@@ -537,6 +537,52 @@ async def test_a_304_from_a_redirect_target_is_unsolicited() -> None:
     assert await refused(site, observed()) is Reason.UNEXPECTED_STATUS
 
 
+def _hops(*responses: httpx.Response) -> Handler:
+    # Answers successive requests to one URL in turn.
+    queue = list(responses)
+    return lambda _: queue.pop(0)
+
+
+async def test_a_304_after_a_redirect_back_to_the_observed_url_is_unsolicited() -> None:
+    site = Site()  # A -> B -> A, and A then answers 304 to the unconditional request
+    site.csv = _hops(
+        httpx.Response(302, headers={"Location": MOVED}),
+        httpx.Response(304, headers={"ETag": '"v1"'}),
+    )
+    site.other = lambda r: (
+        httpx.Response(302, headers={"Location": CSV_URL})
+        if str(r.url) == MOVED
+        else httpx.Response(404)
+    )
+    assert await refused(site, observed()) is Reason.UNEXPECTED_STATUS
+    urls = [str(r.url) for r in site.requests]
+    assert urls[1:] == [CSV_URL, MOVED, CSV_URL]
+    assert site.requests[1].headers["If-None-Match"] == '"v1"'
+    assert "If-None-Match" not in site.requests[2].headers
+    assert "If-None-Match" not in site.requests[3].headers
+
+
+async def test_a_304_after_a_self_redirect_is_unsolicited() -> None:
+    site = Site()  # A -> A
+    site.csv = _hops(
+        httpx.Response(302, headers={"Location": CSV_URL}),
+        httpx.Response(304, headers={"ETag": '"v1"'}),
+    )
+    assert await refused(site, observed()) is Reason.UNEXPECTED_STATUS
+    assert [str(r.url) for r in site.requests][1:] == [CSV_URL, CSV_URL]
+    assert site.requests[1].headers["If-None-Match"] == '"v1"'
+    assert "If-None-Match" not in site.requests[2].headers
+
+
+async def test_a_304_after_a_retry_of_the_conditional_request_is_accepted() -> None:
+    site = Site()  # a retry is the same request to the same URL, validator included
+    site.csv = _hops(httpx.Response(503), httpx.Response(304, headers={"ETag": '"v1"'}))
+    seen = observed()
+    result = await fetch(site, seen)
+    assert isinstance(result, NotModified) and result.manifest_id == seen.manifest_id
+    assert all(r.headers["If-None-Match"] == '"v1"' for r in site.requests[1:])
+
+
 async def test_an_observation_from_a_redirect_target_makes_the_next_request_unconditional() -> None:
     site = Site()
     assert isinstance(await fetch(site, observed(url=MOVED)), Download)

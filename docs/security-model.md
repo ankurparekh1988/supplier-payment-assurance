@@ -218,8 +218,9 @@ Every `/api/` response carries `Cache-Control: no-store`. Each code has one gene
 - **Validators belong to one representation.** `If-None-Match` is sent only to the
   exact URL that answered the last successful import, only with one well-formed strong
   entity tag (never `*`, a list or a weak tag), and never forwarded to a redirect
-  target. A `304` counts only as the answer to that request: from any other URL, or
-  carrying a different tag, it fails the run. Both the listed URL and the one that
+  target. A `304` counts only as the answer to a request that actually carried the tag:
+  after any redirect (even one back to the same URL), from any other URL, or carrying a
+  different tag, it fails the run. Both the listed URL and the one that
   answered are recorded.
 - **The file is untrusted data.** Responses must be complete, unencoded and within
   bounds (1 MiB catalogue, 32 MiB file, 100,000 records, 64 fields, 2,000 characters a
