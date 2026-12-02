@@ -193,6 +193,7 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [CI evidence: sign-in and authorization](docs/evidence/ci-spa-04.md)
 - [CI evidence: background work](docs/evidence/ci-spa-05.md)
 - [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
+- [CI evidence: payment normalization](docs/evidence/ci-spa-07.md)
 - [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
 - [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
 
