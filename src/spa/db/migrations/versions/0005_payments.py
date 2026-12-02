@@ -40,15 +40,16 @@ _PERIOD = "period date NOT NULL CHECK (period = date_trunc('month', period)::dat
 _FIELDS = ("supplier_name", "expense_type", "reference", "service_area", "purpose")
 NORMALIZER = "~ '^[a-z][a-z0-9-]{0,31}/[0-9]{1,6}$'"
 
-# Which field each rejection code can name: a closed matrix.
+# Which field each rejection code can name: a closed matrix. IS TRUE, because a NULL
+# field would otherwise make a field-level branch unknown, which a CHECK accepts.
 _CODES = (
-    "(code IN ('WRONG_FIELD_COUNT', 'EMPTY_RECORD') AND field IS NULL)"
+    "((code IN ('WRONG_FIELD_COUNT', 'EMPTY_RECORD') AND field IS NULL)"
     " OR (code = 'MISSING_VALUE' AND field IN ('amount', 'payment_date', 'card_payment'))"
     " OR (code = 'INVALID_FORMAT' AND field IN ('amount', 'payment_date', 'irrecoverable_vat'))"
     " OR (code = 'OUT_OF_RANGE' AND field IN ('amount', 'irrecoverable_vat'))"
     " OR (code = 'INVALID_VALUE' AND field = 'card_payment')"
     " OR (code = 'TOO_LONG' AND field IN "
-    "('supplier_name', 'expense_type', 'reference', 'service_area', 'purpose'))"
+    "('supplier_name', 'expense_type', 'reference', 'service_area', 'purpose'))) IS TRUE"
 )
 
 ORDER = [
@@ -194,10 +195,17 @@ GUARDS = [
         END
     $$""",
     # Outcomes are written only while their version is STAGED and within its deadline.
-    # Once per insert statement, over the statement's rows.
+    # Once per insert statement, over the statement's rows. The version row is locked
+    # first, until commit: a second writer waits for the first to commit, then sees its
+    # verification and is refused; verification never runs beside another writer's
+    # uncommitted outcomes. The check below reads after the lock, with a new snapshot.
     """CREATE FUNCTION spa.guard_outcome() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
+            PERFORM 1 FROM spa.source_manifest m
+             WHERE (m.tenant_id, m.id) IN (SELECT tenant_id, manifest_id FROM added)
+             ORDER BY m.tenant_id, m.id
+               FOR NO KEY UPDATE OF m;
             IF EXISTS (
                 SELECT 1 FROM (SELECT DISTINCT tenant_id, manifest_id FROM added) AS a
                   LEFT JOIN spa.source_manifest m

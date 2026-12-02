@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.adapters.councils.leeds import HEADER, SPEC
@@ -44,7 +45,7 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
-from tests.integration.db.support import connect, expect_error, require_database
+from tests.integration.db.support import connect, expect_error, require_database, sqlstate
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -635,6 +636,100 @@ async def test_outcomes_can_t_name_another_tenants_version(env: Env) -> None:
             )
 
     await expect_error(foreign, FK)
+
+
+async def _waits_on_a_lock(env: Env, pid: list[int]) -> None:
+    for _ in range(100):
+        if pid and await env.sql(
+            "SELECT 1 FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'",
+            p=pid[0],
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the second writer never waited")
+
+
+@pytest.mark.parametrize("when", ["before", "after"])  # the first writer's verification
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(_PAY, _REJECT), (_REJECT, _PAY)],
+    ids=["payment-then-rejection", "rejection-then-payment"],
+)
+async def test_a_second_writer_waits_for_the_first_and_is_refused(
+    env: Env, first: str, second: str, when: str
+) -> None:
+    # R32-01: two direct worker transactions write outcomes for one version. The second
+    # must wait for the first and then be refused: it never commits an outcome of its own
+    # beside a verification that didn't count it.
+    manifest_id = await _stage(env, [row(1), row(2)])
+    params = {"t": TENANT_A, "m": manifest_id, "p": SEPTEMBER}
+    pid: list[int] = []
+
+    async def late() -> None:
+        async with _worker(env) as connection:
+            pid.append((await connection.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+            await connection.execute(text(second), {**params, "r": 1, "l": 2})
+
+    async with _worker(env) as connection:
+        for record in (1, 2):
+            await connection.execute(text(first), {**params, "r": record, "l": record + 1})
+        counts = (2, 0) if first == _PAY else (0, 2)
+        verify = {"m": manifest_id, "n": counts[0], "j": counts[1]}
+        if when == "after":
+            await connection.execute(text(_VERIFY), verify)
+        task = asyncio.ensure_future(late())
+        await _waits_on_a_lock(env, pid)
+        if when == "before":
+            await connection.execute(text(_VERIFY), verify)
+    await expect_error(lambda: task, RAISED, "staged, unexpired")
+
+    after = await _manifest(env, manifest_id)
+    payments, rejections = await _payments(env, manifest_id), await _rejections(env, manifest_id)
+    assert after.status == "VERIFIED"
+    assert (after.rows_normalized, after.rows_rejected) == (len(payments), len(rejections))
+    assert sorted(o.record_number for o in [*payments, *rejections]) == [1, 2]
+
+
+# R32-02: which field each code may name, written independently of the migration.
+_MATRIX = {
+    "WRONG_FIELD_COUNT": {None},
+    "EMPTY_RECORD": {None},
+    "MISSING_VALUE": {"amount", "payment_date", "card_payment"},
+    "INVALID_FORMAT": {"amount", "payment_date", "irrecoverable_vat"},
+    "OUT_OF_RANGE": {"amount", "irrecoverable_vat"},
+    "INVALID_VALUE": {"card_payment"},
+    "TOO_LONG": {"supplier_name", "expense_type", "reference", "service_area", "purpose"},
+    "NOT_A_CODE": set(),
+}
+_NAMED = [None, "amount", "payment_date", "card_payment", "irrecoverable_vat", "supplier_name",
+          "expense_type", "reference", "service_area", "purpose", "vendor"]  # fmt: skip
+
+
+@pytest.mark.parametrize("code", sorted(_MATRIX))
+async def test_a_rejection_names_exactly_the_fields_its_code_allows(env: Env, code: str) -> None:
+    manifest_id = await _stage(env, [row(1)])
+    accepted: set[str | None] = set()
+    async with connect(env.cluster, "spa_worker", database=DATABASE) as connection:
+        await connection.begin()
+        await context.apply(connection, context.TenantContext(TENANT_A, context.AuthMode.SERVICE))
+        for field in _NAMED:
+            savepoint = await connection.begin_nested()
+            try:
+                await connection.execute(
+                    text(
+                        "INSERT INTO spa.payment_rejection (tenant_id, manifest_id, "
+                        "record_number, line_number, code, field, source_fingerprint) "
+                        "VALUES (:t, :m, 1, 2, :c, :f, repeat('a', 64))"
+                    ),
+                    {"t": TENANT_A, "m": manifest_id, "c": code, "f": field},
+                )
+            except DBAPIError as error:
+                assert sqlstate(error) == CHECK, error
+            else:
+                accepted.add(field)
+            await savepoint.rollback()
+        await connection.rollback()  # never verified: nothing to commit
+    assert accepted == _MATRIX[code]
 
 
 @pytest.mark.parametrize(
