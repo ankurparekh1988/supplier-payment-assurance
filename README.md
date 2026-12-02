@@ -32,7 +32,8 @@ exists **today**; everything else on this page is labelled as planned.
 | Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
 | Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
 | Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
-| Normalization, duplicate and anomaly detection, sanctions and ownership screening | Planned |
+| Normalization: every staged record becomes exactly one payment (exact GBP, credits and blank or redacted names kept) or one coded rejection, reconciled by the database in the same transaction; a sign-aware £500 view ([how a record becomes a payment](docs/data-sources.md#how-a-leeds-record-becomes-a-payment)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month normalized locally, matching an independent count of the file ([evidence](docs/evidence/normalize-leeds-2026-09.md)) |
+| Duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
 
@@ -176,6 +177,8 @@ off by default (its routes return 503); the settings that turn it on are in the
   | Camden | Transactions over £500 |
   | Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
 
+  So the common £500 view isn't complete or like-for-like across councils.
+
 ## Documentation
 
 - [Architecture overview](docs/architecture.md)
@@ -189,6 +192,7 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [CI evidence: background work](docs/evidence/ci-spa-05.md)
 - [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
 - [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
+- [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
 
 ## License
 
