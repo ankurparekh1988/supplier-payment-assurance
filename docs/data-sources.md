@@ -40,9 +40,11 @@ and attribution, and the publisher's statement above in its own words.
 - **Records are kept exactly as published,** in a private staging table: credits,
   amounts below £500, blank and redacted names, duplicate-looking rows and rows of the
   wrong width alike. Nothing is converted, trimmed or filtered at this stage.
-- **Staged records are deleted within 168 hours** of staging, whether or not they have
-  been normalized; the manifest stays. Deletion is live deletion: backups follow their
-  own, shorter horizon, and no physical erasure is claimed.
+- **Staged records can be read for exactly 168 hours** after staging, whether or not
+  they have been normalized; from then on the only read path refuses. They are then
+  deleted on the next retention run, in bounded batches, and any still held past the
+  deadline are reported as overdue; the manifest stays. Deletion is live deletion:
+  backups follow their own, shorter horizon, and no physical erasure is claimed.
 - **A URL and a hash don't guarantee the file can be downloaded again.** Once staging is
   deleted, the exact bytes can be re-checked against the recorded hash only if the
   publisher still serves them. An expired version isn't staged again automatically.

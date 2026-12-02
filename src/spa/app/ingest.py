@@ -7,10 +7,12 @@ tenant, source and period are one version; changed bytes make a new version and 
 overwrite an old one. Nothing is converted, trimmed, filtered or de-duplicated here:
 that is normalization's job (SPA-07).
 
-Network and parsing happen outside any database transaction. A failure is recorded on
-the run only once the staging transaction is known to have rolled back; if its commit
-outcome is unknown, the run is re-read and, if still unresolved, left for the next run
-to reconcile after its deadline.
+Network and parsing happen outside any database transaction. Staging and a ``304``
+finish the run under the same checks: the window gate, then, inside the transaction and
+after its locks, the run's ownership, the tenant and the run's deadline by the
+database clock. A failure is recorded on the run only once the transaction is known to
+have rolled back; if its commit outcome is unknown, the run is re-read and, if still
+unresolved, left for the next run to reconcile after its deadline.
 """
 
 import asyncio
@@ -20,10 +22,11 @@ import io
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypeVar
 from uuid import UUID
 
 from spa.app.lifecycle import Gate, Job, WindowClosedError
@@ -31,9 +34,10 @@ from spa.app.lifecycle import Gate, Job, WindowClosedError
 logger = logging.getLogger(__name__)
 
 MAX_RECORDS = 100_000
-"""Data records per file. Leeds months hold about 20,000 to 35,000. Measured: 100,000
-records at the 32 MiB body cap stage in about 4 s, inside the 10 s transaction deadline
-(R27-M03: the bound was lowered from 250,000 rather than widening the deadline)."""
+"""Data records per file. Leeds months hold about 20,000 to 35,000. Measured with the
+database's insert guard: 100,000 records of about 30 MB stage in about 3 s, inside the
+10 s transaction deadline (the bound was lowered from 250,000 rather than widening the
+deadline)."""
 MAX_FIELDS = 64
 """Fields per record."""
 MAX_FIELD_CHARS = 2_000
@@ -68,6 +72,7 @@ class Reason(StrEnum):
     URL_REFUSED = "url_refused"
     TOO_MANY_REDIRECTS = "too_many_redirects"
     UNEXPECTED_STATUS = "unexpected_status"
+    VALIDATOR_MISMATCH = "validator_mismatch"
     CONTENT_ENCODING = "content_encoding"
     PARTIAL_CONTENT = "partial_content"
     LENGTH_MISMATCH = "length_mismatch"
@@ -159,7 +164,8 @@ class Observation:
     """What a successful earlier run saw for the same tenant, source and period.
 
     Attributes:
-        url (str): The resource URL it fetched.
+        url (str): The URL that answered it (after any redirect): the representation
+            its ETag belongs to.
         etag (str | None): The ETag it received, as sent.
         manifest_id (UUID): The version that run staged or matched.
     """
@@ -175,7 +181,8 @@ class Download:
 
     Attributes:
         resource_name (str): The catalogue's name for the resource.
-        url (str): The validated resource URL.
+        url (str): The validated resource URL, as listed.
+        effective_url (str): The validated URL that answered (after any redirect).
         body (bytes): Exactly the bytes received; never written anywhere.
         sha256 (str): Hex SHA-256 of ``body``.
         etag (str | None): ETag, as sent (bounded).
@@ -185,6 +192,7 @@ class Download:
 
     resource_name: str
     url: str
+    effective_url: str
     body: bytes
     sha256: str
     etag: str | None
@@ -197,13 +205,13 @@ class NotModified:
     """A ``304`` to a conditional request: the file is the observed version.
 
     Attributes:
-        url (str): The validated resource URL.
-        etag (str | None): The ETag sent with the 304, if any.
+        url (str): The URL the conditional request went to and the 304 came from.
+        etag (str): The strong ETag the request carried (and the 304 matched, if sent).
         manifest_id (UUID): The observed version's manifest.
     """
 
     url: str
-    etag: str | None
+    etag: str
     manifest_id: UUID
 
 
@@ -270,7 +278,8 @@ class StageRequest:
         spec (SourceSpec): The adapter's identity.
         period (date): First day of the month.
         resource_name (str): The catalogue's name.
-        url (str): The validated resource URL.
+        url (str): The validated resource URL, as listed.
+        effective_url (str): The URL that answered.
         etag (str | None): ETag as sent.
         last_modified (str | None): Last-Modified as sent.
         sha256 (str): Hex SHA-256 of the bytes.
@@ -285,6 +294,7 @@ class StageRequest:
     period: date
     resource_name: str
     url: str
+    effective_url: str
     etag: str | None
     last_modified: str | None
     sha256: str
@@ -321,6 +331,21 @@ class Started:
     latest: Observation | None
 
 
+@dataclass(frozen=True, slots=True)
+class RunState:
+    """A run as the database records it.
+
+    Attributes:
+        outcome (Outcome): Its outcome.
+        manifest_id (UUID | None): The version it staged, matched or confirmed.
+        reason (Reason | None): Why it failed, if it did.
+    """
+
+    outcome: Outcome
+    manifest_id: UUID | None
+    reason: Reason | None
+
+
 class IngestStore(Protocol):
     """The worker's ingestion transactions. Times come from the database."""
 
@@ -341,16 +366,25 @@ class IngestStore(Protocol):
             CommitUnknownError: The commit outcome is unknown.
         """
 
-    async def not_modified(self, tenant_id: UUID, run_id: UUID, seen: NotModified) -> bool:
-        """Finish the run as NOT_MODIFIED if it is still ours; True if it was."""
+    async def not_modified(
+        self, tenant_id: UUID, run_id: UUID, source: str, period: date, seen: NotModified
+    ) -> None:
+        """Finish the run as NOT_MODIFIED, under the same checks as ``stage``.
+
+        Raises:
+            TenantInactiveError: The tenant stopped being ACTIVE (rolled back).
+            RunNotOwnedError: The run isn't RUNNING any more (rolled back).
+            RunExpiredError: The run's deadline passed (rolled back).
+            CommitUnknownError: The commit outcome is unknown.
+        """
 
     async def fail(
         self, tenant_id: UUID, run_id: UUID, reason: Reason, url: str | None, status: int | None
     ) -> bool:
         """Finish the run as FAILED if it is still RUNNING; True if it was."""
 
-    async def outcome(self, tenant_id: UUID, run_id: UUID) -> tuple[Outcome, UUID | None]:
-        """Re-read the run's outcome and manifest."""
+    async def outcome(self, tenant_id: UUID, run_id: UUID) -> RunState:
+        """Re-read the run as recorded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +493,9 @@ def parse(body: bytes, header: tuple[str, ...]) -> Parsed:
     return Parsed(encoding, _fingerprint(list(header)), _fingerprint(raw_header), records)
 
 
+_T = TypeVar("_T")
+
+
 class Ingestor:
     """The ingestion use case: one tenant, one source, one period per run."""
 
@@ -498,12 +535,16 @@ class Ingestor:
         conditional = None if force_fetch else started.latest
         try:
             fetched = await self._source.fetch(period, conditional)
-            if isinstance(fetched, NotModified):
-                return await self._not_modified(tenant_id, run_id, fetched)
+        except IngestFailedError as exc:
+            return await self._failed(tenant_id, run_id, exc.reason, exc.url, exc.status)
+        if isinstance(fetched, NotModified):
+            return await self._not_modified(tenant_id, run_id, spec.source, period, fetched)
+        try:
             # Parsing is CPU work; keep it off the event loop.
             parsed = await asyncio.to_thread(parse, fetched.body, spec.header)
         except IngestFailedError as exc:
-            return await self._failed(tenant_id, run_id, exc.reason, exc.url, exc.status)
+            # The URL and status are known; the content never leaves the parser.
+            return await self._failed(tenant_id, run_id, exc.reason, fetched.effective_url, 200)
         request = StageRequest(
             tenant_id=tenant_id,
             run_id=run_id,
@@ -511,6 +552,7 @@ class Ingestor:
             period=period,
             resource_name=fetched.resource_name,
             url=fetched.url,
+            effective_url=fetched.effective_url,
             etag=fetched.etag,
             last_modified=fetched.last_modified,
             sha256=fetched.sha256,
@@ -521,30 +563,52 @@ class Ingestor:
         del fetched  # the bytes are no longer needed; only the parsed records remain
         return await self._stage(request)
 
-    async def _stage(self, request: StageRequest) -> RunResult:
-        tenant_id, run_id = request.tenant_id, request.run_id
+    async def _finish(
+        self,
+        tenant_id: UUID,
+        run_id: UUID,
+        observed: tuple[str, int],
+        sha256: str | None,
+        action: Callable[[], Awaitable[_T]],
+    ) -> _T | RunResult:
+        """Run a finishing transaction behind the gate; map its refusals to outcomes.
+
+        Returns the action's value, or the run's result if the action didn't finish it.
+        """
+        url, status = observed
         try:
             await self._gate.check(Job.INGEST)
         except WindowClosedError:
-            return await self._failed(tenant_id, run_id, Reason.WINDOW_CLOSED, request.url, 200)
-        began = time.perf_counter()
+            return await self._failed(tenant_id, run_id, Reason.WINDOW_CLOSED, url, status)
         try:
-            staged = await self._store.stage(request)
+            return await action()
         except CommitUnknownError:
-            return await self._reconcile(request)
+            return await self._reconcile(tenant_id, run_id, sha256)
         except RunNotOwnedError:
             # Another run abandoned this one after its deadline; that outcome stands.
-            outcome, _ = await self._store.outcome(tenant_id, run_id)
-            return RunResult(run_id, outcome, Reason.ABANDONED, sha256=request.sha256)
+            return await self._recorded(tenant_id, run_id, sha256)
         except RunExpiredError:
-            return await self._failed(tenant_id, run_id, Reason.RUN_EXPIRED, request.url, 200)
+            return await self._failed(tenant_id, run_id, Reason.RUN_EXPIRED, url, status)
         except TenantInactiveError:
-            return await self._failed(tenant_id, run_id, Reason.TENANT_INACTIVE, request.url, 200)
+            return await self._failed(tenant_id, run_id, Reason.TENANT_INACTIVE, url, status)
         except Exception as exc:
             # Rolled back before commit; only the class name is logged.
             logger.warning("ingest.stage_failed run=%s error=%s", run_id, type(exc).__name__)
-            return await self._failed(tenant_id, run_id, Reason.DATABASE_ERROR, request.url, 200)
+            return await self._failed(tenant_id, run_id, Reason.DATABASE_ERROR, url, status)
+
+    async def _stage(self, request: StageRequest) -> RunResult:
+        began = time.perf_counter()
+        staged = await self._finish(
+            request.tenant_id,
+            request.run_id,
+            (request.effective_url, 200),
+            request.sha256,
+            lambda: self._store.stage(request),
+        )
+        if isinstance(staged, RunResult):
+            return staged
         seconds = time.perf_counter() - began
+        run_id = request.run_id
         rows = len(request.parsed.records) if staged.outcome is Outcome.STAGED_NEW_VERSION else 0
         result = RunResult(
             run_id,
@@ -558,36 +622,48 @@ class Ingestor:
         _log(result)
         return result
 
-    async def _reconcile(self, request: StageRequest) -> RunResult:
-        run_id = request.run_id
+    async def _reconcile(self, tenant_id: UUID, run_id: UUID, sha256: str | None) -> RunResult:
         try:
-            outcome, manifest_id = await self._store.outcome(request.tenant_id, run_id)
+            state = await self._store.outcome(tenant_id, run_id)
         except Exception:
-            outcome, manifest_id = Outcome.RUNNING, None
-        if outcome is Outcome.RUNNING:
+            state = RunState(Outcome.RUNNING, None, None)
+        if state.outcome is Outcome.RUNNING:
             # Unresolved: left RUNNING for the next run to abandon after its deadline.
             logger.warning("ingest.commit_unknown run=%s", run_id)
-        result = RunResult(run_id, outcome, manifest_id=manifest_id, sha256=request.sha256)
+        result = RunResult(run_id, state.outcome, state.reason, state.manifest_id, sha256=sha256)
         _log(result)
         return result
 
-    async def _not_modified(self, tenant_id: UUID, run_id: UUID, seen: NotModified) -> RunResult:
-        if await self._store.not_modified(tenant_id, run_id, seen):
-            result = RunResult(run_id, Outcome.NOT_MODIFIED, manifest_id=seen.manifest_id)
-        else:
-            outcome, _ = await self._store.outcome(tenant_id, run_id)
-            result = RunResult(run_id, outcome, Reason.ABANDONED)
+    async def _recorded(self, tenant_id: UUID, run_id: UUID, sha256: str | None) -> RunResult:
+        # The run was finished elsewhere: report what the database says, nothing else.
+        state = await self._store.outcome(tenant_id, run_id)
+        result = RunResult(run_id, state.outcome, state.reason, state.manifest_id, sha256=sha256)
+        _log(result)
+        return result
+
+    async def _not_modified(
+        self, tenant_id: UUID, run_id: UUID, source: str, period: date, seen: NotModified
+    ) -> RunResult:
+        done = await self._finish(
+            tenant_id,
+            run_id,
+            (seen.url, 304),
+            None,
+            lambda: self._store.not_modified(tenant_id, run_id, source, period, seen),
+        )
+        if isinstance(done, RunResult):
+            return done
+        result = RunResult(run_id, Outcome.NOT_MODIFIED, manifest_id=seen.manifest_id)
         _log(result)
         return result
 
     async def _failed(
         self, tenant_id: UUID, run_id: UUID, reason: Reason, url: str | None, status: int | None
     ) -> RunResult:
-        recorded = await self._store.fail(tenant_id, run_id, reason, url, status)
+        if not await self._store.fail(tenant_id, run_id, reason, url, status):
+            # Already finished (a success is never overwritten): its record stands.
+            return await self._recorded(tenant_id, run_id, None)
         result = RunResult(run_id, Outcome.FAILED, reason)
-        if not recorded:
-            outcome, _ = await self._store.outcome(tenant_id, run_id)
-            result = RunResult(run_id, outcome, reason)
         _log(result)
         return result
 

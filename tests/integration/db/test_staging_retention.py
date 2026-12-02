@@ -1,5 +1,6 @@
 """Raw staging retention as the real worker: expiry on read, bounded deletion, disposition."""
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ from spa.app import staging
 from spa.app.ingest import Outcome
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode, WindowClosedError, WindowState
 from spa.app.staging import StagingPruner, StagingUnavailableError
-from tests.ingest_fixtures import month
+from tests.ingest_fixtures import csv_bytes, month
 from tests.integration.db.ingest_env import (
     DATABASE,
     SEPTEMBER,
@@ -33,10 +34,12 @@ async def _stage(env: Env, rows: int = 12, tenant: Any = TENANT_A) -> Any:
     return manifest
 
 
-async def _verify(env: Env, manifest_id: Any) -> None:
-    await env.sql(
-        "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
+async def _verify(env: Env, manifest_id: Any, tenant: Any = TENANT_A) -> None:
+    # As the worker, with its real grants (normalization arrives in SPA-07).
+    await env.as_worker(
+        "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
         "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
+        tenant,
         id=manifest_id,
     )
 
@@ -110,6 +113,15 @@ async def test_deletion_is_bounded_resumable_and_completes_once(
     assert len(await env.audits(manifest.id)) == 2  # one disposition audit, not per batch
 
 
+async def test_an_empty_version_is_verified_and_completed(env: Env) -> None:
+    result = await env.ingestor(download(csv_bytes([]))).run(TENANT_A, SEPTEMBER)
+    assert (result.outcome, result.rows) == (Outcome.STAGED_NEW_VERSION, 0)
+    await _verify(env, result.manifest_id)
+    assert (await _pruner(env).run()).verified == 1
+    after = await _manifest(env, result.manifest_id)
+    assert (after.raw_disposition, after.raw_deleted_rows) == ("VERIFIED_DELETED", 0)
+
+
 async def test_an_audit_failure_rolls_back_the_completing_batch(env: Env) -> None:
     manifest = await _stage(env)
     await env.expire(manifest.id)
@@ -122,8 +134,8 @@ async def test_an_audit_failure_rolls_back_the_completing_batch(env: Env) -> Non
         "CREATE TRIGGER it_fail_audit BEFORE INSERT ON spa.audit_event FOR EACH ROW "
         "EXECUTE FUNCTION public.it_fail_audit('source.staging_deleted')"
     )
-    with pytest.raises(Exception):  # noqa: B017 - the database error, any class
-        await _pruner(env).run()
+    failed = await _pruner(env).run()
+    assert (failed.failed, failed.expired, failed.overdue, failed.ok) == (1, 0, 1, False)
     assert (await _manifest(env, manifest.id)).status == "STAGED"
     assert len(await env.rows(manifest.id)) == 12  # the batch rolled back with it
     await env.sql("DROP TRIGGER it_fail_audit ON spa.audit_event")
@@ -160,18 +172,24 @@ async def test_prune_never_runs_while_the_window_is_not_open(env: Env) -> None:
         await pruner.run()
 
 
-async def test_prune_waits_for_a_reader_holding_the_manifest(env: Env) -> None:
-    manifest = await _stage(env)
-    await env.expire(manifest.id, by="0 seconds")
+async def test_a_manifest_held_by_a_reader_is_skipped_and_the_rest_are_pruned(
+    env: Env,
+) -> None:
+    held = await _stage(env, tenant=TENANT_A)
+    other = await _stage(env, tenant=TENANT_B)
+    await env.expire(held.id, by="0 seconds")
+    await env.expire(other.id, by="0 seconds")
     async with connect(env.cluster, "admin", database=DATABASE) as reader, reader.begin():
         await reader.execute(
             text("SELECT 1 FROM spa.source_manifest WHERE id = :id FOR SHARE"),
-            {"id": manifest.id},
+            {"id": held.id},
         )
-        with pytest.raises(Exception):  # noqa: B017 - the 2 s lock timeout
-            await _pruner(env).run()
-    assert len(await env.rows(manifest.id)) == 12  # nothing deleted under the reader
-    assert (await _pruner(env).run()).expired == 1
+        result = await _pruner(env).run()  # the 2 s lock timeout on the held one only
+    assert (result.failed, result.expired, result.overdue, result.ok) == (1, 1, 1, False)
+    assert len(await env.rows(held.id)) == 12  # nothing deleted under the reader
+    assert (await _manifest(env, other.id)).status == "RAW_DELETED"
+    again = await _pruner(env).run()
+    assert (again.expired, again.overdue, again.ok) == (1, 0, True)
 
 
 # --- The read contract (R27-M05) ---
@@ -194,6 +212,34 @@ async def test_rows_are_unreadable_from_the_deadline_even_before_prune(env: Env)
     with pytest.raises(StagingUnavailableError):
         await _read(env, manifest.id)
     assert len(await env.rows(manifest.id)) == 12  # still there, but unreadable
+
+
+async def test_a_deadline_that_passes_during_the_read_lock_wait_refuses(env: Env) -> None:
+    manifest = await _stage(env)
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        # Holds the manifest and moves its deadline 400 ms ahead (exactly 168 h kept).
+        await holder.execute(
+            text(
+                "UPDATE spa.source_manifest SET staged_at = c.t - interval '168 hours', "
+                "raw_delete_by = c.t FROM (SELECT clock_timestamp() + "
+                "interval '400 milliseconds' AS t) AS c WHERE id = :id"
+            ),
+            {"id": manifest.id},
+        )
+        read = asyncio.ensure_future(_read(env, manifest.id))
+        await env.a_lock_waiter()  # began before the deadline; now waits for the lock
+        await asyncio.sleep(0.6)  # the deadline passes; well inside the 2 s lock timeout
+    with pytest.raises(StagingUnavailableError):
+        await read
+
+
+async def test_an_incomplete_staging_is_never_read_in_part(env: Env) -> None:
+    manifest = await _stage(env)
+    await env.sql(
+        "DELETE FROM spa.raw_row WHERE manifest_id = :id AND record_number = 3", id=manifest.id
+    )
+    with pytest.raises(StagingUnavailableError):
+        await _read(env, manifest.id)
 
 
 async def test_verified_deleted_or_foreign_staging_is_unreadable(env: Env) -> None:

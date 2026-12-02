@@ -55,6 +55,13 @@ Synthetic files on the same machine, through the same code: 35,000 records stage
 1.4 s, and 100,000 records at the 32 MiB body cap in 3.8 s. That measurement set the
 record bound at 100,000 per file, inside the 10-second transaction deadline.
 
+These runs used the first implementation (`6b42ed9`). The later corrections added a
+database guard on every raw-row insert and now insert each batch of 1,000 rows as one
+statement. Re-measured on the same machine with synthetic files (three runs each):
+20,000 records in 0.54 to 0.57 s, 35,000 in 0.89 to 0.91 s, and 100,000 records
+(30.2 MB) in 2.6 to 3.1 s. The real month wasn't imported again: its staging stays as
+it is, and its 168-hour deadline isn't renewed.
+
 ## Commands
 
 ```bash

@@ -5,7 +5,11 @@ picks the one CSV resource named for the period, and downloads it. Every URL is
 checked before it is requested, including each redirect target: the catalogue must be
 exactly its fixed URL, and a download must stay inside the dataset's own download
 path on the exact host. Responses are bounded and must arrive complete and
-unencoded; the body is hashed as it streams and is never written anywhere.
+unencoded; the body is held in memory, hashed once complete, and never written anywhere.
+
+A conditional request is scoped to one representation: ``If-None-Match`` is sent only
+to the exact URL that answered the last successful run, only with a strong entity tag,
+and never to a redirect target. A ``304`` is accepted only in answer to that request.
 
 Requests within one run are at least a second apart, a few transient failures are
 retried, and one monotonic budget covers the whole fetch. This is an application
@@ -18,6 +22,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Final
@@ -91,6 +96,7 @@ MIN_INTERVAL_SECONDS: Final = 1.0
 MAX_RETRY_AFTER_SECONDS: Final = 60.0
 _MAX_ETAG = 256
 _MAX_LAST_MODIFIED = 64
+_MAX_URL = 2048
 
 _MONTHS: Final = (
     "January",
@@ -110,6 +116,9 @@ _DOWNLOAD_PATH = re.compile(
     rf"/download/{DATASET}/(?P<resource>[A-Za-z0-9-]{{1,64}})/"
     r"(?P<file>[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.csv)"
 )
+# RFC 9110 entity-tag, ASCII only: one quoted tag, optionally weak. No list, no "*".
+_ENTITY_TAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{0,250}"')
+_DIGITS = re.compile(r"[0-9]{1,15}")
 _RETRY_STATUSES = frozenset({429, 503})
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
@@ -138,15 +147,42 @@ def download_resource(url: str) -> str | None:
     Returns:
         str | None: The resource id, or None.
     """
-    if "%" in url or "\\" in url or len(url) > 2048:
+    if not _plain(url) or "%" in url or "\\" in url:
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
     if parts.scheme != "https" or parts.netloc != HOST or parts.query or parts.fragment:
         return None
     match = _DOWNLOAD_PATH.fullmatch(parts.path)
     if match is None or ".." in match["file"]:
         return None
     return match["resource"]
+
+
+def _plain(url: object) -> bool:
+    # Visible ASCII only: no whitespace or control character that a parser might strip
+    # or split differently from the server.
+    return (
+        isinstance(url, str)
+        and 0 < len(url) <= _MAX_URL
+        and all("\x21" <= c <= "\x7e" for c in url)
+    )
+
+
+def strong_etag(value: str | None) -> str | None:
+    """Return ``value`` if it is one valid, strong entity tag, else None.
+
+    Args:
+        value (str | None): A header value.
+
+    Returns:
+        str | None: The tag, quotes included; never a weak tag, a list or ``*``.
+    """
+    if value is None or value.startswith("W/") or not _ENTITY_TAG.fullmatch(value):
+        return None
+    return value
 
 
 def _catalogue_allowed(url: str) -> bool:
@@ -158,16 +194,16 @@ def _download_allowed(url: str) -> bool:
 
 
 def _retry_after(value: str | None, now: datetime) -> float:
-    if value is None:
+    if value is None or len(value) > 64:
         return 0.0
     value = value.strip()
     seconds: float
-    if value.isdigit():
+    if _DIGITS.fullmatch(value):
         seconds = float(value)
     else:
         try:
             when = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError, IndexError):
             return 0.0
         if when.tzinfo is None:
             return 0.0
@@ -179,6 +215,19 @@ def _bounded_header(response: httpx.Response, name: str, limit: int) -> str | No
     # Recorded as metadata only; an oversized value is dropped, never truncated.
     value = response.headers.get(name)
     return value if value is not None and len(value) <= limit else None
+
+
+def _entity_tag(response: httpx.Response) -> str | None:
+    # Kept only when it is one well-formed tag (strong or weak); otherwise dropped.
+    value = _bounded_header(response, "ETag", _MAX_ETAG)
+    return value if value is not None and _ENTITY_TAG.fullmatch(value) else None
+
+
+@dataclass(frozen=True, slots=True)
+class _Got:
+    body: bytes
+    response: httpx.Response
+    effective_url: str
 
 
 class LeedsSource:
@@ -208,8 +257,11 @@ class LeedsSource:
     async def fetch(self, period: date, conditional: Observation | None) -> Download | NotModified:
         """Fetch the period's CSV, conditionally only when the observation allows it.
 
-        A conditional request is sent only if the observation is for the exact resource
-        URL now listed and has a strong ETag; only ``If-None-Match`` is sent.
+        A conditional request is sent only if the observation's URL (the URL that
+        answered last time) is exactly the URL now listed, and its ETag is one strong
+        entity tag; only ``If-None-Match`` is sent, and only on the first hop. A result
+        that arrives after the budget has run out is refused, even if a transport
+        swallowed the cancellation.
 
         Args:
             period (date): First day of the month.
@@ -222,16 +274,17 @@ class LeedsSource:
             IngestFailedError: For any refusal, limit, status or network failure.
         """
         try:
-            async with asyncio.timeout(BUDGET_SECONDS), self._client() as client:
+            async with asyncio.timeout(BUDGET_SECONDS) as budget, self._client() as client:
                 name, url = await self._resource(client, period)
                 etag = None
                 if conditional is not None and conditional.url == url:
-                    candidate = conditional.etag
-                    if candidate and not candidate.startswith("W/") and len(candidate) <= _MAX_ETAG:
-                        etag = candidate
-                return await self._download(client, name, url, etag, conditional)
+                    etag = strong_etag(conditional.etag)
+                result = await self._download(client, name, url, etag, conditional)
         except TimeoutError:
             raise IngestFailedError(Reason.TIMEOUT) from None
+        if budget.expired():
+            raise IngestFailedError(Reason.TIMEOUT)
+        return result
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -244,14 +297,13 @@ class LeedsSource:
         )
 
     async def _resource(self, client: httpx.AsyncClient, period: date) -> tuple[str, str]:
-        body, response = await self._get(
-            client, CATALOGUE_URL, _catalogue_allowed, MAX_CATALOGUE_BYTES
-        )
+        got = await self._get(client, CATALOGUE_URL, _catalogue_allowed, MAX_CATALOGUE_BYTES)
+        body, response = got.body, got.response
         if response.status_code != 200:
             raise IngestFailedError(Reason.UNEXPECTED_STATUS, status=response.status_code)
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise IngestFailedError(Reason.CATALOGUE_INVALID) from None
         if not isinstance(document, dict) or document.get("success") is not True:
             raise IngestFailedError(Reason.CATALOGUE_INVALID)
@@ -274,8 +326,9 @@ class LeedsSource:
             raise IngestFailedError(Reason.RESOURCE_NOT_FOUND)
         if len(matches) > 1:
             raise IngestFailedError(Reason.RESOURCE_AMBIGUOUS)
-        url = matches[0]["url"]
-        if download_resource(url) != matches[0].get("id"):
+        url, resource_id = matches[0]["url"], matches[0].get("id")
+        listed = download_resource(url)
+        if listed is None or not isinstance(resource_id, str) or listed != resource_id:
             raise IngestFailedError(Reason.URL_REFUSED)
         return wanted, url
 
@@ -288,19 +341,23 @@ class LeedsSource:
         conditional: Observation | None,
     ) -> Download | NotModified:
         headers = {"If-None-Match": etag} if etag else {}
-        body, response = await self._get(client, url, _download_allowed, MAX_BODY_BYTES, headers)
+        got = await self._get(client, url, _download_allowed, MAX_BODY_BYTES, headers)
+        response = got.response
         if response.status_code == 304:
-            if etag is None or conditional is None:
-                raise IngestFailedError(Reason.UNEXPECTED_STATUS, url, 304)
-            return NotModified(
-                url, _bounded_header(response, "ETag", _MAX_ETAG), conditional.manifest_id
-            )
+            # Only an answer to the request that carried the validator, from its own URL.
+            if etag is None or conditional is None or got.effective_url != url:
+                raise IngestFailedError(Reason.UNEXPECTED_STATUS, got.effective_url, 304)
+            returned = response.headers.get("ETag")
+            if returned is not None and strong_etag(returned) != etag:
+                raise IngestFailedError(Reason.VALIDATOR_MISMATCH, got.effective_url, 304)
+            return NotModified(got.effective_url, etag, conditional.manifest_id)
         return Download(
             resource_name=name,
             url=url,
-            body=body,
-            sha256=hashlib.sha256(body).hexdigest(),
-            etag=_bounded_header(response, "ETag", _MAX_ETAG),
+            effective_url=got.effective_url,
+            body=got.body,
+            sha256=hashlib.sha256(got.body).hexdigest(),
+            etag=_entity_tag(response),
             last_modified=_bounded_header(response, "Last-Modified", _MAX_LAST_MODIFIED),
             fetched_at=datetime.now(UTC),
         )
@@ -312,21 +369,24 @@ class LeedsSource:
         allowed: Callable[[str], bool],
         limit: int,
         headers: dict[str, str] | None = None,
-    ) -> tuple[bytes, httpx.Response]:
+    ) -> _Got:
         """GET with manual redirects, retries, pacing and a byte limit.
 
-        Returns the complete body (empty for a 304) and the final response.
+        ``headers`` go to ``url`` itself only: a redirect target is requested without
+        them. Returns the complete body (empty for a 304), the final response and the
+        URL that gave it.
         """
         attempts = 0
         redirects = 0
         target = url
+        sent = dict(headers or {})
         while True:
             if not allowed(target):
                 raise IngestFailedError(Reason.URL_REFUSED)
             await self._pace()
             attempts += 1
             try:
-                outcome = await self._once(client, target, limit, headers or {})
+                outcome = await self._once(client, target, limit, sent)
             except httpx.TransportError:
                 if attempts >= MAX_ATTEMPTS:
                     raise IngestFailedError(Reason.UNAVAILABLE, url) from None
@@ -341,7 +401,13 @@ class LeedsSource:
                     raise IngestFailedError(Reason.TOO_MANY_REDIRECTS, url, status)
                 if not location:
                     raise IngestFailedError(Reason.UNEXPECTED_STATUS, url, status)
-                target = urljoin(target, location)
+                if not _plain(location):
+                    raise IngestFailedError(Reason.URL_REFUSED, url, status)
+                try:
+                    target = urljoin(target, location)
+                except ValueError:
+                    raise IngestFailedError(Reason.URL_REFUSED, url, status) from None
+                sent = {}  # a validator belongs to its own URL's representation
                 continue
             if status in _RETRY_STATUSES:
                 if attempts >= MAX_ATTEMPTS:
@@ -349,7 +415,7 @@ class LeedsSource:
                 delay = _retry_after(response.headers.get("Retry-After"), datetime.now(UTC))
                 await self._sleep(max(delay, 2.0**attempts))
                 continue
-            return body, response
+            return _Got(body, response, target)
 
     async def _once(
         self, client: httpx.AsyncClient, url: str, limit: int, headers: dict[str, str]
@@ -372,9 +438,9 @@ class LeedsSource:
             body = bytearray()
             # Identity only (checked above), so these are exactly the bytes sent.
             async for chunk in response.aiter_bytes():
-                body += chunk
-                if len(body) > limit:
+                if len(body) + len(chunk) > limit:
                     raise IngestFailedError(Reason.LIMIT_EXCEEDED, url, status)
+                body += chunk
             if expected is not None and len(body) != expected:
                 raise IngestFailedError(Reason.LENGTH_MISMATCH, url, status)
             if not body:
@@ -394,7 +460,7 @@ def _content_length(response: httpx.Response, url: str) -> int | None:
     value = response.headers.get("Content-Length")
     if value is None:
         return None
-    if not value.isdigit():
+    if not _DIGITS.fullmatch(value):
         raise IngestFailedError(Reason.LENGTH_MISMATCH, url, response.status_code)
     return int(value)
 
@@ -403,4 +469,9 @@ def _is_csv(resource: Any) -> bool:
     if not isinstance(resource, dict):
         return False
     url = resource.get("url")
-    return isinstance(url, str) and urlsplit(url).path.lower().endswith(".csv")
+    if not isinstance(url, str) or not _plain(url):
+        return False
+    try:
+        return urlsplit(url).path.lower().endswith(".csv")
+    except ValueError:
+        return False

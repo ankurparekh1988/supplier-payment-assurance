@@ -1,5 +1,6 @@
 """Shared setup for the ingestion tests: a migrated database and the real worker login."""
 
+import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from sqlalchemy.pool import NullPool
 from spa.adapters.councils.leeds import SPEC
 from spa.app.ingest import Download, IngestFailedError, Ingestor, NotModified, Observation
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
+from spa.db import context
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from tests.integration.db.support import (
     Cluster,
@@ -53,10 +55,13 @@ def ingest_db(cluster: Cluster) -> Iterator[str]:
     yield DATABASE
 
 
-def download(body: bytes, url: str = URL, etag: str | None = '"v1"') -> Download:
+def download(
+    body: bytes, url: str = URL, etag: str | None = '"v1"', effective: str | None = None
+) -> Download:
     return Download(
         "September 2026",
         url,
+        effective or url,
         body,
         hashlib.sha256(body).hexdigest(),
         etag,
@@ -102,6 +107,23 @@ class Env:
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
             result = await admin.execute(text(statement), params)
             return list(result) if result.returns_rows else []
+
+    async def as_worker(self, statement: str, tenant: UUID = TENANT_A, **params: Any) -> None:
+        """Run as the real worker login under the tenant's context, committing."""
+        async with (
+            connect(self.cluster, "spa_worker", database=DATABASE) as connection,
+            connection.begin(),
+        ):
+            await context.apply(connection, context.TenantContext(tenant, context.AuthMode.SERVICE))
+            await connection.execute(text(statement), params)
+
+    async def a_lock_waiter(self) -> None:
+        """Return once some backend is waiting for a lock (polled, at most 2 s)."""
+        for _ in range(100):
+            if await self.sql("SELECT 1 FROM pg_locks WHERE NOT granted LIMIT 1"):
+                return
+            await asyncio.sleep(0.02)
+        raise AssertionError("nothing waited for the lock")
 
     async def manifests(self, tenant: UUID = TENANT_A) -> list[Any]:
         return await self.sql(

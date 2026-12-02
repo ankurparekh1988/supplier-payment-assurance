@@ -15,8 +15,10 @@ and ``ingest`` need no queue settings or envelope key.
 Exit status, for the scheduler: 0 when the job ran, including when there was nothing
 to do or the window refused it (logged as ``outbox.closed`` or ``ingest.closed``); 1
 when it failed: an error, a dispatcher sweep or poison step that failed, a queue
-outage, or an import run that didn't stage, match or confirm its file. Individual rows
-that fail and are retried later don't fail the run.
+outage, an import run that didn't stage, match or confirm its file, or a prune that
+failed a step, skipped a manifest or left staging past its deadline. ``prune`` runs
+its outbox and staging steps independently: one failing never stops the other.
+Individual queue rows that fail and are retried later don't fail the run.
 """
 
 import argparse
@@ -25,7 +27,7 @@ import contextlib
 import logging
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from types import MappingProxyType
 from uuid import UUID
@@ -72,6 +74,30 @@ def _peak_memory_kib() -> int | None:
     return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)  # KiB on Linux
 
 
+async def prune(steps: Sequence[tuple[str, Callable[[], Awaitable[bool]]]]) -> int:
+    """Run every retention step, whatever happens to the others.
+
+    Args:
+        steps (Sequence[tuple[str, Callable[[], Awaitable[bool]]]]): Named steps; each
+            returns whether it fully succeeded.
+
+    Returns:
+        int: 0 if every step succeeded or the window refused it, else 1.
+    """
+    status = 0
+    for name, step in steps:
+        try:
+            if not await step():
+                status = 1
+        except WindowClosedError as exc:
+            logger.info("outbox.closed: step=%s %s", name, exc)
+        except Exception as exc:
+            # Only the class name: messages can carry connection details.
+            logger.error("prune.step_failed step=%s error=%s", name, type(exc).__name__)
+            status = 1
+    return status
+
+
 async def _database_job(args: argparse.Namespace) -> int:
     settings = DatabaseJobSettings()
     gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
@@ -79,12 +105,15 @@ async def _database_job(args: argparse.Namespace) -> int:
     try:
         await require_identity(engine, _IDENTITY[args.command])
         if args.command == "prune":
-            try:
+
+            async def outbox() -> bool:
                 await Pruner(PostgresPruneStore(engine), gate).run()
-                await StagingPruner(PostgresStagingStore(engine), gate).run()
-            except WindowClosedError as exc:
-                logger.info("outbox.closed: %s", exc)
-            return 0
+                return True
+
+            async def staging() -> bool:
+                return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
+
+            return await prune([("outbox", outbox), ("staging", staging)])
         ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
         try:
             result = await ingestor.run(args.tenant, args.period, args.force_fetch)

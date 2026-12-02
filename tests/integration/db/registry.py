@@ -106,9 +106,10 @@ _RUN_UPDATE = (
 )
 _MANIFEST_INSERT = (
     "id, tenant_id, source, period, version, origin_run_id, resource_name, resource_url, "
-    "fetched_at, etag, last_modified, sha256, byte_size, encoding, header_fingerprint, "
-    "raw_header_fingerprint, adapter_version, licence, licence_evidence_url, attribution, "
-    "publisher_statement, rows_read, rows_staged, raw_delete_by"
+    "effective_url, fetched_at, etag, last_modified, sha256, byte_size, encoding, "
+    "header_fingerprint, raw_header_fingerprint, adapter_version, licence, "
+    "licence_evidence_url, attribution, publisher_statement, rows_read, rows_staged, "
+    "raw_delete_by"
 )
 _MANIFEST_UPDATE = (
     "status, verified_at, rows_normalized, rows_rejected, raw_disposition, raw_deleted_at, "
@@ -326,6 +327,7 @@ FUNCTIONS: dict[str, Function] = {
     "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_import_run()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_source_manifest()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_raw_row()": Function(owner="spa_migrator", security_definer=False),
 }
 
 CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})

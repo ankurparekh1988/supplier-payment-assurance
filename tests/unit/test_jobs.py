@@ -1,12 +1,13 @@
 """The jobs entry point: its arguments, its settings, and what a scheduler sees."""
 
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 import pytest
 
 from spa import jobs
-from spa.app.lifecycle import Job, RunMode, WindowState, allowed
+from spa.app.lifecycle import Job, RunMode, WindowClosedError, WindowState, allowed
 from spa.settings import DatabaseJobSettings
 
 
@@ -106,3 +107,45 @@ def test_ingestion_runs_only_in_an_open_window_never_at_startup() -> None:
         assert not allowed(state, RunMode.NORMAL, Job.INGEST)
     for state in WindowState:
         assert not allowed(state, RunMode.STARTUP, Job.INGEST)
+
+
+# --- Prune steps are independent (R28-03) ---
+
+
+def _step(ran: list[str], name: str, outcome: bool | Exception) -> tuple[str, Any]:
+    async def step() -> bool:
+        ran.append(name)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return name, step
+
+
+async def test_an_outbox_prune_failure_never_stops_staging_cleanup(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ran: list[str] = []
+    steps = [_step(ran, "outbox", ConnectionError("detail-marker")), _step(ran, "staging", True)]
+    assert await jobs.prune(steps) == 1
+    assert ran == ["outbox", "staging"]
+    assert "prune.step_failed step=outbox error=ConnectionError" in caplog.text
+    assert "detail-marker" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("outbox", "staging", "status"),
+    [
+        (True, True, 0),
+        (True, False, 1),  # a skipped manifest or staging past its deadline
+        (WindowClosedError("closing"), WindowClosedError("closing"), 0),
+        (True, RuntimeError(), 1),
+    ],
+)
+async def test_the_prune_status_reports_any_step_that_did_not_finish(
+    outbox: bool | Exception, staging: bool | Exception, status: int
+) -> None:
+    ran: list[str] = []
+    steps = [_step(ran, "outbox", outbox), _step(ran, "staging", staging)]
+    assert await jobs.prune(steps) == status
+    assert ran == ["outbox", "staging"]

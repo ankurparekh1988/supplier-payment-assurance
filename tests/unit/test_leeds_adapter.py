@@ -1,11 +1,12 @@
 """The Leeds adapter against an in-process transport: no request leaves the machine."""
 
 import asyncio
+import contextlib
 import gzip
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -145,6 +146,12 @@ def test_dataset_download_urls_are_allowed(url: str) -> None:
         "https://datamillnorth.org/download/other/jg3/a.csv",  # another dataset
         "https://datamillnorth.org/api/action/package_show?id=2gpp0",
         "https://datamillnorth.org/download/2gpp0/jg3/a.pdf",
+        "https://[::1/download/2gpp0/jg3/a.csv",  # unparseable (urlsplit raises)
+        " https://datamillnorth.org/download/2gpp0/jg3/a.csv",  # leading space
+        "https://datamillnorth.org/download/2gpp0/jg3/a.csv\n",  # trailing newline
+        "https://datamillnorth.org/download/2gpp0/jg3/a\t.csv",  # tab
+        "https://datamillnorth.org/download/2gpp0/jg3/\u00e9.csv",  # non-ASCII
+        "",
     ],
 )
 def test_anything_else_is_refused(url: str) -> None:
@@ -189,6 +196,10 @@ async def test_two_csvs_for_one_month_are_ambiguous() -> None:
             "name": "September 2026",
             "url": "https://evil.example/download/2gpp0/jg3/a.csv",
         },
+        # No id and a refused URL: two absences must not count as a match.
+        {"name": "September 2026", "url": "https://evil.example/a.csv"},
+        {"name": "September 2026", "url": CSV_URL},  # no id
+        {"id": "", "name": "September 2026", "url": CSV_URL},
     ],
 )
 async def test_a_listed_url_must_be_the_resources_own(resource: dict[str, str]) -> None:
@@ -204,6 +215,7 @@ async def test_a_listed_url_must_be_the_resources_own(resource: dict[str, str]) 
         lambda: httpx.Response(200, content=b"not json"),
         lambda: httpx.Response(200, json={"success": False, "result": {}}),
         lambda: httpx.Response(200, json=[1, 2]),
+        lambda: httpx.Response(200, content=b"[" * 200_000),  # nesting past the parser
     ],
 )
 async def test_an_invalid_catalogue_is_refused(respond: Callable[[], httpx.Response]) -> None:
@@ -281,6 +293,10 @@ async def test_redirects_are_bounded() -> None:
             Reason.LENGTH_MISMATCH,
         ),
         (lambda: httpx.Response(200, content=b""), Reason.LENGTH_MISMATCH),
+        (
+            lambda: httpx.Response(200, content=BODY, headers={"Content-Length": "+12"}),
+            Reason.LENGTH_MISMATCH,
+        ),
     ],
 )
 async def test_unusable_responses_are_refused(
@@ -443,3 +459,116 @@ async def test_oversized_validators_are_dropped_not_stored() -> None:
     fetched = await fetch(site)
     assert isinstance(fetched, Download)
     assert (fetched.etag, fetched.last_modified) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "\u0661\u0662",  # digits that str.isdigit accepts and float refuses
+        "9" * 80,  # over the length bound
+        "Wed, 99 Foo 2015 07:28:00 GMT",
+        "",
+    ],
+)
+def test_a_malformed_retry_after_waits_only_the_backoff(value: str) -> None:
+    assert leeds._retry_after(value, datetime.now(UTC)) == 0.0
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://datamillnorth.org/download/2gpp0/jg3/a b.csv",  # whitespace
+        "https://datamillnorth.org/download/2gpp0/jg3/a.csv\r\nX: y",  # control
+        "https://[::1/download/2gpp0/jg3/a.csv",  # unparseable
+    ],
+)
+async def test_a_malformed_redirect_is_never_requested(location: str) -> None:
+    site = Site()
+    site.csv = lambda _: httpx.Response(302, headers={"Location": location})
+    # Refused by this adapter, or by httpx itself as a protocol error (retried, then
+    # reported unavailable); either way the run fails and the target is never asked.
+    assert await refused(site) in {Reason.URL_REFUSED, Reason.UNAVAILABLE}
+    assert {str(r.url) for r in site.requests} == {CATALOGUE_URL, CSV_URL}
+
+
+async def test_a_result_after_the_budget_is_refused_even_if_cancellation_is_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(leeds, "BUDGET_SECONDS", 0.05)
+    site = Site()
+
+    class Stubborn(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            # A transport that ignores cancellation and answers late.
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(0.2)
+            return site(request)
+
+    with pytest.raises(IngestFailedError) as caught:
+        await LeedsSource(Stubborn(), sleep=Waits()).fetch(SEPTEMBER, None)
+    assert caught.value.reason is Reason.TIMEOUT
+
+
+# --- Validators belong to one representation (R28-01) ---
+
+MOVED = "https://datamillnorth.org/download/2gpp0/jg3/moved.csv"
+CHANGED = month(4)
+
+
+def _redirecting(site: Site, moved: Handler) -> None:
+    site.csv = lambda _: httpx.Response(302, headers={"Location": MOVED})
+    site.other = lambda r: moved(r) if str(r.url) == MOVED else httpx.Response(404)
+
+
+async def test_a_validator_is_never_forwarded_to_a_redirect_target() -> None:
+    site = Site()
+    # B answers with the same tag A had, for different bytes.
+    _redirecting(site, lambda _: httpx.Response(200, content=CHANGED, headers={"ETag": '"v1"'}))
+    fetched = await fetch(site, observed())
+    assert isinstance(fetched, Download)
+    assert site.requests[1].headers["If-None-Match"] == '"v1"'  # to A, the observed URL
+    assert "If-None-Match" not in site.requests[2].headers  # never to B
+    assert (fetched.url, fetched.effective_url, fetched.body) == (CSV_URL, MOVED, CHANGED)
+
+
+async def test_a_304_from_a_redirect_target_is_unsolicited() -> None:
+    site = Site()
+    _redirecting(site, lambda _: httpx.Response(304, headers={"ETag": '"v1"'}))
+    assert await refused(site, observed()) is Reason.UNEXPECTED_STATUS
+
+
+async def test_an_observation_from_a_redirect_target_makes_the_next_request_unconditional() -> None:
+    site = Site()
+    assert isinstance(await fetch(site, observed(url=MOVED)), Download)
+    assert "If-None-Match" not in site.requests[-1].headers
+
+
+async def test_a_304_without_a_tag_keeps_the_tag_that_was_sent() -> None:
+    site = Site()
+    site.csv = lambda _: httpx.Response(304)
+    seen = observed()
+    result = await fetch(site, seen)
+    assert isinstance(result, NotModified)
+    assert (result.url, result.etag, result.manifest_id) == (CSV_URL, '"v1"', seen.manifest_id)
+
+
+@pytest.mark.parametrize("returned", ['"v2"', 'W/"v1"', "*", "v1", '"v1", "v2"'])
+async def test_a_304_with_another_tag_is_refused(returned: str) -> None:
+    site = Site()
+    site.csv = lambda _: httpx.Response(304, headers={"ETag": returned})
+    assert await refused(site, observed()) is Reason.VALIDATOR_MISMATCH
+
+
+@pytest.mark.parametrize("etag", ["*", "v1", '"v1', '"v1", "v2"', '"a b"', '""x'])
+async def test_a_malformed_or_wildcard_tag_is_never_sent(etag: str) -> None:
+    site = Site()
+    assert isinstance(await fetch(site, observed(etag=etag)), Download)
+    assert "If-None-Match" not in site.requests[-1].headers
+
+
+@pytest.mark.parametrize(("sent", "kept"), [("v1", None), ("*", None), ('W/"v1"', 'W/"v1"')])
+async def test_only_well_formed_tags_are_recorded(sent: str, kept: str | None) -> None:
+    site = Site()
+    site.csv = lambda _: httpx.Response(200, content=BODY, headers={"ETag": sent})
+    fetched = await fetch(site)
+    assert isinstance(fetched, Download) and fetched.etag == kept

@@ -74,11 +74,12 @@ INSERT INTO spa.import_run (id, tenant_id, source, period, force_fetch, deadline
     ('{RUN_A}', '{TENANT_A}', 'leeds-spending', '2026-09-01', true, now() + interval '10 min'),
     ('{RUN_B}', '{TENANT_B}', 'leeds-spending', '2026-09-01', true, now() + interval '10 min');
 INSERT INTO spa.source_manifest (id, tenant_id, source, period, version, origin_run_id,
-    resource_name, resource_url, fetched_at, sha256, byte_size, encoding, header_fingerprint,
-    raw_header_fingerprint, adapter_version, licence, licence_evidence_url, attribution,
-    publisher_statement, rows_read, rows_staged, raw_delete_by)
+    resource_name, resource_url, effective_url, fetched_at, sha256, byte_size, encoding,
+    header_fingerprint, raw_header_fingerprint, adapter_version, licence, licence_evidence_url,
+    attribution, publisher_statement, rows_read, rows_staged, raw_delete_by)
 SELECT m.id, m.tenant, 'leeds-spending', '2026-09-01', 1, m.run, 'September 2026',
-       'https://example.invalid/a.csv', now(), repeat('a', 64), 10, 'utf-8',
+       'https://example.invalid/a.csv', 'https://example.invalid/a.csv', now(),
+       repeat('a', 64), 10, 'utf-8',
        repeat('b', 64), repeat('c', 64), 'leeds/1', 'OGL-UK-3.0', 'https://example.invalid',
        'attribution', 'statement', 1, 1, now() + interval '168 hours'
   FROM (VALUES ('{MANIFEST_A}'::uuid, '{TENANT_A}'::uuid, '{RUN_A}'::uuid),

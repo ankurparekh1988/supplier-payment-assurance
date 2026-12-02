@@ -31,7 +31,7 @@ exists **today**; everything else on this page is labelled as planned.
 | Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
 | Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
 | Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
-| Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, and deletion of staged rows within 168 hours ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
+| Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
 | Normalization, duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -162,9 +162,11 @@ off by default (its routes return 503); the settings that turn it on are in the
 ## Limitations
 
 - Nothing is deployed, and no production readiness is claimed.
-- Imported council records stay in private staging for at most 168 hours. After that,
-  a version can be re-checked only if the publisher still serves the same bytes; a URL
-  and a hash don't guarantee that.
+- Imported council records can be read from private staging for exactly 168 hours.
+  Deletion follows on the next retention run, in bounded batches; anything still held
+  past its deadline is reported as overdue, and backups keep their own horizon. After
+  that, a version can be re-checked only if the publisher still serves the same bytes; a
+  URL and a hash don't guarantee that.
 - Council data will cover only what each publisher states it publishes
   ([details and sources](docs/data-sources.md)):
 

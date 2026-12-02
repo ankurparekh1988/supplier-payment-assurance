@@ -7,8 +7,12 @@ automatically. Rows are deleted in bounded batches; the manifest is marked
 ``RAW_DELETED``, with its disposition and one audit row, only in the transaction that
 finds none left. The manifest itself stays as provenance.
 
-Deletion here is live, logical deletion. Copies in backups or checkpoints follow their
-own horizons; nothing here claims physical erasure.
+Access ends at the deadline exactly: the only read path refuses from then on. Deletion
+follows on the next prune run, bounded per run; a manifest past its deadline that still
+holds rows is reported as overdue. A manifest that fails (a lock held elsewhere, say) is
+skipped and retried on the next run, and the run reports the failure; it never stops
+the other manifests. Deletion here is live, logical deletion. Copies in backups or
+checkpoints follow their own horizons; nothing here claims physical erasure.
 """
 
 import logging
@@ -61,12 +65,23 @@ class StagingPruned:
         verified (int): Manifests completed as verified deletions.
         expired (int): Manifests completed as expired, unverified deletions.
         overdue (int): Manifests past their deadline still holding rows afterwards.
+        failed (int): Manifests (or tenants) skipped after an error; retried next run.
     """
 
     rows: int
     verified: int
     expired: int
     overdue: int
+    failed: int = 0
+
+    @property
+    def ok(self) -> bool:
+        """Whether nothing failed and nothing is left past its deadline.
+
+        Returns:
+            bool: True when the run fully kept the retention rule.
+        """
+        return self.failed == 0 and self.overdue == 0
 
 
 class StagingTransaction(Protocol):
@@ -109,21 +124,33 @@ class StagingPruner:
         """Delete due staged rows in every tenant, within the per-run bound.
 
         Returns:
-            StagingPruned: Totals, and how many manifests are still overdue.
+            StagingPruned: Totals, how many manifests are still overdue, and how many
+                were skipped after an error.
         """
         await self._gate.check(Job.PRUNE)
         async with self._store.transaction() as tx:
             tenants = await tx.tenants()
-        rows = verified = expired = 0
+        rows = verified = expired = failed = 0
         budget = MAX_TRANSACTIONS
         for tenant_id in tenants:
-            async with self._store.transaction() as tx:
-                manifests = await tx.due(tenant_id, MAX_TRANSACTIONS)
+            try:
+                async with self._store.transaction() as tx:
+                    manifests = await tx.due(tenant_id, MAX_TRANSACTIONS)
+            except Exception as exc:
+                failed += 1
+                _skipped("tenant", tenant_id, exc)
+                continue
             for manifest_id in manifests:
                 while budget > 0:
                     budget -= 1
-                    async with self._store.transaction() as tx:
-                        step = await tx.delete_batch(tenant_id, manifest_id, BATCH)
+                    try:
+                        async with self._store.transaction() as tx:
+                            step = await tx.delete_batch(tenant_id, manifest_id, BATCH)
+                    except Exception as exc:
+                        # Rolled back; earlier batches stay committed. Retried next run.
+                        failed += 1
+                        _skipped("manifest", manifest_id, exc)
+                        break
                     rows += step.deleted
                     if step.disposition is Disposition.VERIFIED_DELETED:
                         verified += 1
@@ -133,9 +160,22 @@ class StagingPruner:
                         break
         async with self._store.transaction() as tx:
             overdue = await tx.overdue()
-        result = StagingPruned(rows, verified, expired, overdue)
-        logger.info("ingest.staging_pruned rows=%d verified=%d expired=%d", rows, verified, expired)
+        result = StagingPruned(rows, verified, expired, overdue, failed)
+        logger.info(
+            "ingest.staging_pruned rows=%d verified=%d expired=%d failed=%d",
+            rows,
+            verified,
+            expired,
+            failed,
+        )
         if overdue:
             # The operator's signal: staging past its deadline still exists (FR-17).
             logger.warning("ingest.staging_overdue manifests=%d", overdue)
         return result
+
+
+def _skipped(kind: str, object_id: UUID, exc: Exception) -> None:
+    # The class name only: database messages can carry values.
+    logger.warning(
+        "ingest.staging_prune_failed %s=%s error=%s", kind, object_id, type(exc).__name__
+    )

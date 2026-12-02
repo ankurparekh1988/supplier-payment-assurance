@@ -11,6 +11,11 @@ are tenant tables under forced row-level security, reachable by the worker alone
 
 Database time decides ``started_at``, ``staged_at`` and the deletion deadline, and the
 triggers keep a finished run, and a manifest's provenance, from being changed later.
+Each manifest state carries exactly its own evidence, and verification evidence can't
+change once written. Raw rows can be added only by the run staging their version,
+while it is still running; nothing can be added to a version once that run has finished.
+These are the schema's rules for the worker's own code, not isolation from a hostile
+worker, which holds direct table grants.
 """
 
 from alembic import op
@@ -71,6 +76,7 @@ SCHEMA = [
         origin_run_id uuid NOT NULL,
         resource_name text NOT NULL CHECK (char_length(resource_name) BETWEEN 1 AND 200),
         resource_url text NOT NULL CHECK (char_length(resource_url) BETWEEN 1 AND 2048),
+        effective_url text NOT NULL CHECK (char_length(effective_url) BETWEEN 1 AND 2048),
         fetched_at timestamptz NOT NULL,
         etag text CHECK (char_length(etag) <= 256),
         last_modified text CHECK (char_length(last_modified) <= 64),
@@ -108,12 +114,21 @@ SCHEMA = [
         CHECK (rows_staged = rows_read),
         -- Exactly 168 hours, whatever the time zone or daylight saving.
         CHECK (extract(epoch FROM raw_delete_by - staged_at) = 604800),
-        CHECK (verified_at IS NULL OR verified_at >= staged_at),
+        -- Verification evidence is all or nothing, reconciles to the rows staged, and
+        -- falls inside the staging window.
+        CHECK ((verified_at IS NULL) = (rows_normalized IS NULL)
+               AND (verified_at IS NULL) = (rows_rejected IS NULL)),
+        CHECK (verified_at IS NULL
+               OR (rows_normalized + rows_rejected = rows_staged
+                   AND verified_at >= staged_at AND verified_at < raw_delete_by)),
+        CHECK (status <> 'STAGED' OR verified_at IS NULL),
         CHECK (status <> 'VERIFIED' OR verified_at IS NOT NULL),
         CHECK ((status = 'RAW_DELETED') = (raw_disposition IS NOT NULL)),
         CHECK ((raw_disposition IS NULL) = (raw_deleted_at IS NULL)),
         CHECK ((raw_disposition IS NULL) = (raw_deleted_rows IS NULL)),
-        CHECK (raw_disposition IS DISTINCT FROM 'VERIFIED_DELETED' OR verified_at IS NOT NULL),
+        CHECK (raw_deleted_rows IS NULL OR raw_deleted_rows = rows_staged),
+        CHECK (raw_disposition IS DISTINCT FROM 'VERIFIED_DELETED'
+               OR (verified_at IS NOT NULL AND raw_deleted_at >= verified_at)),
         CHECK (raw_disposition IS DISTINCT FROM 'EXPIRED_UNVERIFIED'
                OR (verified_at IS NULL AND raw_deleted_at >= raw_delete_by))
     )""",
@@ -128,7 +143,11 @@ SCHEMA = [
         manifest_id uuid NOT NULL,
         record_number integer NOT NULL CHECK (record_number BETWEEN 1 AND 100000),
         line_number integer NOT NULL CHECK (line_number > record_number),
+        -- A flat array (an empty record has no dimensions); field length is checked by
+        -- the insert guard below.
         fields text[] NOT NULL CHECK (cardinality(fields) <= 64
+                                      AND array_ndims(fields) = 1
+                                      AND array_lower(fields, 1) = 1
                                       AND array_position(fields, NULL) IS NULL),
         PRIMARY KEY (tenant_id, manifest_id, record_number),
         FOREIGN KEY (tenant_id, manifest_id) REFERENCES spa.source_manifest (tenant_id, id)
@@ -146,7 +165,9 @@ SCHEMA = [
     "REVOKE ALL ON FUNCTION spa.guard_import_run() FROM PUBLIC",
     "CREATE TRIGGER import_run_finished BEFORE UPDATE ON spa.import_run "
     "FOR EACH ROW EXECUTE FUNCTION spa.guard_import_run()",
-    # Status only moves forward: STAGED -> VERIFIED -> RAW_DELETED, or STAGED -> RAW_DELETED.
+    # Status only moves forward: STAGED -> VERIFIED -> RAW_DELETED, or STAGED -> RAW_DELETED
+    # as expired. Verification happens before the deadline and its evidence is then fixed;
+    # a version is marked deleted only once it holds no rows.
     """CREATE FUNCTION spa.guard_source_manifest() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
@@ -155,12 +176,57 @@ SCHEMA = [
                 RAISE EXCEPTION 'source_manifest % can''t go from % to %',
                     OLD.id, OLD.status, NEW.status;
             END IF;
+            IF OLD.status = 'VERIFIED'
+               AND (NEW.verified_at, NEW.rows_normalized, NEW.rows_rejected)
+                   IS DISTINCT FROM (OLD.verified_at, OLD.rows_normalized, OLD.rows_rejected) THEN
+                RAISE EXCEPTION 'source_manifest % verification is final', OLD.id;
+            END IF;
+            IF OLD.status = 'STAGED' AND NEW.status = 'VERIFIED'
+               AND clock_timestamp() >= OLD.raw_delete_by THEN
+                RAISE EXCEPTION 'source_manifest % expired before verification', OLD.id;
+            END IF;
+            IF NEW.raw_disposition = 'VERIFIED_DELETED' AND OLD.status <> 'VERIFIED' THEN
+                RAISE EXCEPTION 'source_manifest % wasn''t verified', OLD.id;
+            END IF;
+            IF NEW.status = 'RAW_DELETED' AND EXISTS (
+                SELECT 1 FROM spa.raw_row r
+                 WHERE r.tenant_id = OLD.tenant_id AND r.manifest_id = OLD.id) THEN
+                RAISE EXCEPTION 'source_manifest % still holds rows', OLD.id;
+            END IF;
             RETURN NEW;
         END
     $$""",
     "REVOKE ALL ON FUNCTION spa.guard_source_manifest() FROM PUBLIC",
     "CREATE TRIGGER source_manifest_forward BEFORE UPDATE ON spa.source_manifest "
     "FOR EACH ROW EXECUTE FUNCTION spa.guard_source_manifest()",
+    # Rows join a version only inside the transaction that stages it: the version is
+    # STAGED, within its deadline, and its origin run is still RUNNING (it finishes in
+    # that same transaction). So a finished, expired or deleted version gains nothing.
+    # Once per insert statement, over the statement's rows.
+    """CREATE FUNCTION spa.guard_raw_row() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM (SELECT DISTINCT tenant_id, manifest_id FROM added) AS a
+                  LEFT JOIN spa.source_manifest m
+                    ON m.tenant_id = a.tenant_id AND m.id = a.manifest_id
+                  LEFT JOIN spa.import_run r
+                    ON r.tenant_id = m.tenant_id AND r.id = m.origin_run_id
+                 WHERE m.id IS NULL OR m.status <> 'STAGED'
+                    OR r.outcome IS DISTINCT FROM 'RUNNING'
+                    OR clock_timestamp() >= m.raw_delete_by) THEN
+                RAISE EXCEPTION 'raw rows can only be added by the run staging their version';
+            END IF;
+            IF EXISTS (SELECT 1 FROM added a, unnest(a.fields) AS v
+                        WHERE char_length(v) > 2000) THEN
+                RAISE EXCEPTION 'a raw field is longer than 2000 characters';
+            END IF;
+            RETURN NULL;
+        END
+    $$""",
+    "REVOKE ALL ON FUNCTION spa.guard_raw_row() FROM PUBLIC",
+    "CREATE TRIGGER raw_row_staging AFTER INSERT ON spa.raw_row "
+    "REFERENCING NEW TABLE AS added FOR EACH STATEMENT EXECUTE FUNCTION spa.guard_raw_row()",
 ]
 
 RUN_INSERT = "id, tenant_id, source, period, force_fetch, deadline_at"
@@ -170,7 +236,8 @@ RUN_UPDATE = (
 )
 MANIFEST_INSERT = (
     "id, tenant_id, source, period, version, origin_run_id, resource_name, resource_url, "
-    "fetched_at, etag, last_modified, sha256, byte_size, encoding, header_fingerprint, "
+    "effective_url, fetched_at, etag, last_modified, sha256, byte_size, encoding, "
+    "header_fingerprint, "
     "raw_header_fingerprint, adapter_version, licence, licence_evidence_url, attribution, "
     "publisher_statement, rows_read, rows_staged, raw_delete_by"
 )
@@ -211,6 +278,7 @@ def downgrade() -> None:
             "ALTER TABLE spa.import_run DROP CONSTRAINT import_run_manifest",
             "DROP TABLE spa.source_manifest",
             "DROP TABLE spa.import_run",
+            "DROP FUNCTION spa.guard_raw_row()",
             "DROP FUNCTION spa.guard_source_manifest()",
             "DROP FUNCTION spa.guard_import_run()",
         ]

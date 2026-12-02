@@ -20,6 +20,7 @@ from spa.app.ingest import (
     Reason,
     RunExpiredError,
     RunNotOwnedError,
+    RunState,
     Staged,
     StageRequest,
     Started,
@@ -37,6 +38,7 @@ BODY = month(3)
 def download(body: bytes = BODY) -> Download:
     return Download(
         "September 2026",
+        URL,
         URL,
         body,
         hashlib.sha256(body).hexdigest(),
@@ -63,9 +65,13 @@ class FakeSource:
 class FakeStore:
     latest: Observation | None = None
     stage_error: Exception | None = None
+    not_modified_error: Exception | None = None
     reread: Outcome = Outcome.RUNNING
+    reread_reason: Reason | None = None
+    fail_records: bool = True
     calls: list[str] = field(default_factory=list)
     failed: list[Reason] = field(default_factory=list)
+    observed: list[tuple[str | None, int | None]] = field(default_factory=list)
     staged: list[StageRequest] = field(default_factory=list)
     run_id: UUID = field(default_factory=uuid4)
 
@@ -80,20 +86,24 @@ class FakeStore:
         self.staged.append(request)
         return Staged(Outcome.STAGED_NEW_VERSION, uuid4(), 1)
 
-    async def not_modified(self, tenant_id: UUID, run_id: UUID, seen: NotModified) -> bool:
+    async def not_modified(
+        self, tenant_id: UUID, run_id: UUID, source: str, period: date, seen: NotModified
+    ) -> None:
         self.calls.append("not_modified")
-        return True
+        if self.not_modified_error is not None:
+            raise self.not_modified_error
 
     async def fail(
         self, tenant_id: UUID, run_id: UUID, reason: Reason, url: str | None, status: int | None
     ) -> bool:
         self.calls.append("fail")
         self.failed.append(reason)
-        return True
+        self.observed.append((url, status))
+        return self.fail_records
 
-    async def outcome(self, tenant_id: UUID, run_id: UUID) -> tuple[Outcome, UUID | None]:
+    async def outcome(self, tenant_id: UUID, run_id: UUID) -> RunState:
         self.calls.append("outcome")
-        return self.reread, None
+        return RunState(self.reread, None, self.reread_reason)
 
 
 class Window:
@@ -129,6 +139,7 @@ async def test_a_parse_failure_is_recorded_and_nothing_is_staged() -> None:
     store = FakeStore()
     result = await ingestor(FakeSource(download(b"\x81")), store).run(TENANT, SEPTEMBER)
     assert result.reason is Reason.UNDECODABLE and "stage" not in store.calls
+    assert store.observed == [(URL, 200)]  # the known URL and status, never content
 
 
 async def test_not_modified_finishes_the_run_without_staging() -> None:
@@ -161,9 +172,21 @@ async def test_an_unknown_commit_that_committed_is_reported_as_committed() -> No
 
 
 async def test_a_run_another_run_abandoned_records_nothing_more() -> None:
-    store = FakeStore(stage_error=RunNotOwnedError(), reread=Outcome.FAILED)
+    store = FakeStore(
+        stage_error=RunNotOwnedError(), reread=Outcome.FAILED, reread_reason=Reason.ABANDONED
+    )
     result = await ingestor(FakeSource(), store).run(TENANT, SEPTEMBER)
-    assert result.outcome is Outcome.FAILED and "fail" not in store.calls
+    assert (result.outcome, result.reason) == (Outcome.FAILED, Reason.ABANDONED)
+    assert "fail" not in store.calls
+
+
+async def test_a_failure_on_a_finished_run_reports_the_recorded_outcome() -> None:
+    # The run committed elsewhere first: its success stands, with no conflicting reason.
+    store = FakeStore(
+        stage_error=RunExpiredError(), fail_records=False, reread=Outcome.STAGED_NEW_VERSION
+    )
+    result = await ingestor(FakeSource(), store).run(TENANT, SEPTEMBER)
+    assert (result.outcome, result.reason) == (Outcome.STAGED_NEW_VERSION, None)
 
 
 @pytest.mark.parametrize(
@@ -185,6 +208,51 @@ async def test_the_window_closing_before_staging_stages_nothing() -> None:
     gate = Gate(Window([WindowState.OPEN, WindowState.CLOSING]), RunMode.NORMAL)
     result = await ingestor(FakeSource(), store, gate).run(TENANT, SEPTEMBER)
     assert result.reason is Reason.WINDOW_CLOSED and "stage" not in store.calls
+
+
+# --- A 304 finishes under the same checks as staging (R28-02) ---
+
+
+def _seen() -> NotModified:
+    return NotModified(URL, '"v1"', uuid4())
+
+
+async def test_the_window_closing_during_a_conditional_fetch_records_nothing_unchanged() -> None:
+    store = FakeStore()
+    gate = Gate(Window([WindowState.OPEN, WindowState.CLOSING]), RunMode.NORMAL)
+    result = await ingestor(FakeSource(_seen()), store, gate).run(TENANT, SEPTEMBER)
+    assert result.reason is Reason.WINDOW_CLOSED and "not_modified" not in store.calls
+    assert store.observed == [(URL, 304)]
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (RunExpiredError(), Reason.RUN_EXPIRED),
+        (TenantInactiveError(), Reason.TENANT_INACTIVE),
+        (ConnectionError("db"), Reason.DATABASE_ERROR),
+    ],
+)
+async def test_a_refused_304_is_recorded_as_a_failure(error: Exception, reason: Reason) -> None:
+    store = FakeStore(not_modified_error=error)
+    result = await ingestor(FakeSource(_seen()), store).run(TENANT, SEPTEMBER)
+    assert (result.outcome, result.reason) == (Outcome.FAILED, reason)
+
+
+async def test_a_304_on_an_abandoned_run_reports_the_abandonment() -> None:
+    store = FakeStore(
+        not_modified_error=RunNotOwnedError(), reread=Outcome.FAILED, reread_reason=Reason.ABANDONED
+    )
+    result = await ingestor(FakeSource(_seen()), store).run(TENANT, SEPTEMBER)
+    assert (result.outcome, result.reason) == (Outcome.FAILED, Reason.ABANDONED)
+    assert "fail" not in store.calls
+
+
+@pytest.mark.parametrize("recorded", [Outcome.NOT_MODIFIED, Outcome.RUNNING])
+async def test_a_304_whose_commit_is_unknown_is_reread(recorded: Outcome) -> None:
+    store = FakeStore(not_modified_error=CommitUnknownError(), reread=recorded)
+    result = await ingestor(FakeSource(_seen()), store).run(TENANT, SEPTEMBER)
+    assert result.outcome is recorded and "fail" not in store.calls
 
 
 async def test_a_period_must_be_a_month() -> None:

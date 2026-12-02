@@ -1,6 +1,7 @@
 """Ingestion against PostgreSQL 16 as the real worker login: versions, runs, atomicity."""
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -18,7 +19,10 @@ from spa.app.ingest import (
     Ingestor,
     NotModified,
     Outcome,
+    Parsed,
     Reason,
+    Record,
+    RunExpiredError,
     Staged,
     StageRequest,
     TenantInactiveError,
@@ -130,6 +134,19 @@ async def test_every_record_is_staged_exactly_as_published(env: Env) -> None:
     assert [r.record_number for r in staged] == list(range(1, 10))
 
 
+async def test_values_that_mean_something_to_sql_or_json_are_kept_verbatim(env: Env) -> None:
+    published = [
+        ["{a,b}", "NULL", "null", "", "\\", "\\N", "[1]", '{"k": 1}', "\N{GRINNING FACE}", "\t"],
+        ["", "", ""],
+        [],
+    ]
+    body = csv_bytes(published, encoding="utf-8")
+    result = await env.ingestor(download(body)).run(TENANT_A, SEPTEMBER)
+    assert result.manifest_id is not None
+    staged = await env.rows(result.manifest_id)
+    assert [list(r.fields) for r in staged] == published
+
+
 async def test_the_manifest_records_its_provenance(env: Env) -> None:
     body = csv_bytes([row(1, beneficiary="O\N{RIGHT SINGLE QUOTATION MARK}Brien")])
     result = await env.ingestor(download(body)).run(TENANT_A, SEPTEMBER)
@@ -147,6 +164,20 @@ async def test_the_manifest_records_its_provenance(env: Env) -> None:
     )
     assert (m.raw_delete_by - m.staged_at).total_seconds() == 168 * 3600
     assert m.origin_run_id == result.run_id
+    assert m.effective_url == URL
+
+
+async def test_a_redirected_download_records_both_urls_and_is_next_fetched_unconditionally(
+    env: Env,
+) -> None:
+    moved = "https://datamillnorth.org/download/2gpp0/jg3/moved.csv"
+    result = await env.ingestor(download(FILE_A, effective=moved)).run(TENANT_A, SEPTEMBER)
+    [m] = await env.manifests()
+    assert (m.resource_url, m.effective_url) == (URL, moved)
+    assert (await env.run_row(result.run_id)).observed_url == moved
+    started = await env.store().start(TENANT_A, "leeds-spending", SEPTEMBER, False)
+    # The observation is the redirect target's, so the listed URL won't match it.
+    assert started.latest is not None and started.latest.url == moved
 
 
 # --- Conditional requests and runs (R27-M02, M03) ---
@@ -263,6 +294,146 @@ async def test_a_run_past_its_deadline_stages_nothing(env: Env) -> None:
     assert result.reason is Reason.RUN_EXPIRED and await env.manifests() == []
 
 
+# --- A 304 finishes under the same checks as staging (R28-02) ---
+
+
+async def _observed_run(env: Env) -> tuple[Any, NotModified]:
+    """A staged version, then a new run whose 304 would confirm it."""
+    first = await env.ingestor(download(FILE_A)).run(TENANT_A, SEPTEMBER)
+    assert first.manifest_id is not None
+    started = await env.store().start(TENANT_A, "leeds-spending", SEPTEMBER, False)
+    return started, NotModified(URL, '"v1"', first.manifest_id)
+
+
+def _resuming(env: Env, started: Any) -> PostgresIngestStore:
+    class Resuming(PostgresIngestStore):
+        async def start(self, *args: Any) -> Any:
+            return started
+
+    return Resuming(env.worker)
+
+
+async def test_a_tenant_suspended_during_a_conditional_fetch_confirms_nothing(env: Env) -> None:
+    started, seen = await _observed_run(env)
+
+    class Suspending(ScriptedSource):
+        async def fetch(self, period: Any, conditional: Any) -> Any:
+            await env.sql("UPDATE spa.tenant SET status = 'SUSPENDED' WHERE id = :t", t=TENANT_A)
+            return await super().fetch(period, conditional)
+
+    gate = Gate(LocalOpenWindow(), RunMode.NORMAL)
+    result = await Ingestor(Suspending([seen]), _resuming(env, started), gate).run(
+        TENANT_A, SEPTEMBER
+    )
+    assert (result.outcome, result.reason) == (Outcome.FAILED, Reason.TENANT_INACTIVE)
+    run = await env.run_row(started.run_id)
+    assert (run.outcome, run.reason, run.manifest_id) == ("FAILED", "tenant_inactive", None)
+
+
+async def test_an_expired_304_confirms_nothing(env: Env) -> None:
+    started, seen = await _observed_run(env)
+    await _expire_run(env, started.run_id)
+    gate = Gate(LocalOpenWindow(), RunMode.NORMAL)
+    result = await Ingestor(ScriptedSource([seen]), _resuming(env, started), gate).run(
+        TENANT_A, SEPTEMBER
+    )
+    assert (result.outcome, result.reason) == (Outcome.FAILED, Reason.RUN_EXPIRED)
+    run = await env.run_row(started.run_id)
+    assert (run.outcome, run.reason, run.manifest_id) == ("FAILED", "run_expired", None)
+
+
+async def test_an_expired_304_on_an_abandoned_run_leaves_the_abandonment(env: Env) -> None:
+    started, seen = await _observed_run(env)
+    await _expire_run(env, started.run_id)
+    await env.store().start(TENANT_A, "leeds-spending", SEPTEMBER, True)  # abandons it
+    gate = Gate(LocalOpenWindow(), RunMode.NORMAL)
+    result = await Ingestor(ScriptedSource([seen]), _resuming(env, started), gate).run(
+        TENANT_A, SEPTEMBER
+    )
+    assert (result.outcome, result.reason) == (Outcome.FAILED, Reason.ABANDONED)
+    run = await env.run_row(started.run_id)
+    assert (run.reason, run.observed_status) == ("abandoned", None)
+
+
+class _LostFinish(PostgresIngestStore):
+    """Runs a finishing transaction for real, then reports its commit as unknown."""
+
+    def __init__(self, env: Env, committed: bool, started: Any = None) -> None:
+        super().__init__(env.worker)
+        self._committed = committed
+        self._started = started
+
+    async def start(self, *args: Any) -> Any:
+        return self._started or await super().start(*args)
+
+    async def _atomic(self, work: Any) -> Any:
+        class _RollbackError(Exception):
+            pass
+
+        try:
+            async with bounded(self._engine) as connection:
+                await work(connection)
+                if not self._committed:
+                    raise _RollbackError
+        except _RollbackError:
+            pass
+        raise CommitUnknownError
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_304_whose_commit_is_lost_is_reread(env: Env, committed: bool) -> None:
+    started, seen = await _observed_run(env)
+    gate = Gate(LocalOpenWindow(), RunMode.NORMAL)
+    store = _LostFinish(env, committed, started)
+    result = await Ingestor(ScriptedSource([seen]), store, gate).run(TENANT_A, SEPTEMBER)
+    run = await env.run_row(started.run_id)
+    expected = "NOT_MODIFIED" if committed else "RUNNING"
+    assert (result.outcome.value, run.outcome) == (expected, expected)
+    assert result.reason is None
+
+
+# --- Deadlines are checked after the locks (R28-02) ---
+
+
+async def _deadline_in(env: Env, run_id: Any, milliseconds: int) -> None:
+    await env.sql(
+        "UPDATE spa.import_run SET deadline_at = clock_timestamp() + "
+        "make_interval(secs => :s) WHERE id = :id",
+        s=milliseconds / 1000,
+        id=run_id,
+    )
+
+
+@pytest.mark.parametrize("finish", ["stage", "not_modified"])
+async def test_a_deadline_that_passes_during_the_lock_wait_finishes_nothing(
+    env: Env, finish: str
+) -> None:
+    started, seen = await _observed_run(env)
+    store = env.store()
+    key = advisory_key(TENANT_A, "leeds-spending", SEPTEMBER)
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        await holder.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
+        await _deadline_in(env, started.run_id, 400)
+        task: asyncio.Future[Any] = asyncio.ensure_future(
+            store.stage(_request(started.run_id, FILE_B))
+            if finish == "stage"
+            else store.not_modified(TENANT_A, started.run_id, SPEC.source, SEPTEMBER, seen)
+        )
+        await env.a_lock_waiter()  # it began before the deadline and now waits
+        await asyncio.sleep(0.6)  # the deadline passes; well inside the 2 s lock timeout
+    with pytest.raises(RunExpiredError):
+        await task
+    assert (await env.run_row(started.run_id)).outcome == "RUNNING"  # rolled back
+    assert len(await env.manifests()) == 1  # FILE_B was never staged
+
+
+async def test_a_run_of_another_period_can_t_be_finished(env: Env) -> None:
+    started, seen = await _observed_run(env)
+    with pytest.raises(Exception):  # noqa: B017 - refused, whatever the class
+        await env.store().not_modified(TENANT_A, started.run_id, SPEC.source, AUGUST, seen)
+    assert (await env.run_row(started.run_id)).outcome == "RUNNING"
+
+
 async def test_a_failure_never_overwrites_a_success(env: Env) -> None:
     result = await env.ingestor(download(FILE_A)).run(TENANT_A, SEPTEMBER)
     assert result.run_id is not None
@@ -280,6 +451,7 @@ def _request(run_id: Any, body: bytes) -> StageRequest:
         SEPTEMBER,
         fetched.resource_name,
         fetched.url,
+        fetched.effective_url,
         fetched.etag,
         None,
         fetched.sha256,
@@ -481,14 +653,36 @@ async def test_a_deleted_staging_never_comes_back(env: Env) -> None:
 @pytest.mark.parametrize(
     ("statement", "code"),
     [
+        # Verification evidence on a version that isn't verified.
+        (
+            "UPDATE spa.source_manifest SET verified_at = now(), "
+            "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
+            CHECK,
+        ),
+        # Verified without counts.
+        (
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now() "
+            "WHERE id = :id",
+            CHECK,
+        ),
+        # Counts that don't reconcile to the rows staged.
+        (
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
+            "rows_normalized = 1, rows_rejected = 1 WHERE id = :id",
+            CHECK,
+        ),
+        # Verified at or after the deadline.
+        (
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = raw_delete_by, "
+            "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
+            CHECK,
+        ),
         # A deadline other than exactly 168 hours.
         (
             "UPDATE spa.source_manifest SET staged_at = staged_at + interval '1 hour' "
             "WHERE id = :id",
             CHECK,
         ),
-        # A deleted state without its disposition.
-        ("UPDATE spa.source_manifest SET status = 'RAW_DELETED' WHERE id = :id", CHECK),
         # Verified without a time.
         ("UPDATE spa.source_manifest SET status = 'VERIFIED' WHERE id = :id", CHECK),
         # A run pointing at another period's manifest.
@@ -509,6 +703,149 @@ async def test_the_schema_refuses_inconsistent_states(env: Env, statement: str, 
         )
     finally:
         await env.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        # A deletion count that isn't the rows staged.
+        (
+            "raw_disposition = 'EXPIRED_UNVERIFIED', raw_deleted_at = clock_timestamp(), "
+            "raw_deleted_rows = 4",
+            CHECK,
+        ),
+        # An expired deletion dated before the deadline.
+        (
+            "raw_disposition = 'EXPIRED_UNVERIFIED', raw_deleted_at = staged_at, "
+            "raw_deleted_rows = rows_staged",
+            CHECK,
+        ),
+        # A deleted state without its disposition.
+        ("raw_deleted_at = clock_timestamp(), raw_deleted_rows = rows_staged", CHECK),
+    ],
+)
+async def test_a_deletion_record_must_be_accurate(env: Env, changes: str, code: str) -> None:
+    manifest = await _staged(env)
+    await env.expire(manifest.id)
+    await env.sql("DELETE FROM spa.raw_row WHERE manifest_id = :id", id=manifest.id)
+    statement = f"UPDATE spa.source_manifest SET status = 'RAW_DELETED', {changes} WHERE id = :id"
+    await expect_error(lambda: env.sql(statement, id=manifest.id), code)
+
+
+# The lifecycle as the worker sees it, with its real grants (R28-03).
+
+_VERIFY = (
+    "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
+    "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id"
+)
+
+
+async def test_the_worker_can_verify_a_version_within_its_deadline(env: Env) -> None:
+    manifest = await _staged(env)
+    await env.as_worker(_VERIFY, id=manifest.id)
+    [after] = await env.manifests()
+    assert (after.status, after.rows_normalized, after.rows_rejected) == ("VERIFIED", 5, 0)
+
+
+async def test_an_expired_version_can_t_be_verified(env: Env) -> None:
+    manifest = await _staged(env)
+    await env.expire(manifest.id)
+    statement = (
+        "UPDATE spa.source_manifest SET status = 'VERIFIED', "
+        "verified_at = staged_at + interval '1 hour', rows_normalized = rows_staged, "
+        "rows_rejected = 0 WHERE id = :id"
+    )
+    await expect_error(_as_worker_sql(env, statement, id=manifest.id), RAISED)
+
+
+async def test_verification_evidence_is_final(env: Env) -> None:
+    manifest = await _staged(env)
+    await env.as_worker(_VERIFY, id=manifest.id)
+    statement = (
+        "UPDATE spa.source_manifest SET rows_normalized = 4, rows_rejected = 1 WHERE id = :id"
+    )
+    await expect_error(_as_worker_sql(env, statement, id=manifest.id), RAISED)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "disposition"),
+    [
+        # Rows still there.
+        ("SELECT 1", "EXPIRED_UNVERIFIED"),
+        # Rows gone, but a verified disposition for a version never verified.
+        ("DELETE FROM spa.raw_row WHERE manifest_id = :id", "VERIFIED_DELETED"),
+    ],
+)
+async def test_a_version_is_marked_deleted_only_when_it_is(
+    env: Env, prepare: str, disposition: str
+) -> None:
+    manifest = await _staged(env)
+    await env.expire(manifest.id)
+    await env.as_worker(prepare, id=manifest.id)
+    evidence = (
+        "verified_at = staged_at, rows_normalized = rows_staged, rows_rejected = 0, "
+        if disposition == "VERIFIED_DELETED"
+        else ""
+    )
+    statement = (
+        f"UPDATE spa.source_manifest SET {evidence}status = 'RAW_DELETED', "
+        f"raw_disposition = '{disposition}', raw_deleted_at = clock_timestamp(), "
+        "raw_deleted_rows = rows_staged WHERE id = :id"
+    )
+    await expect_error(_as_worker_sql(env, statement, id=manifest.id), RAISED)
+
+
+_ADD_ROW = (
+    "INSERT INTO spa.raw_row (tenant_id, manifest_id, record_number, line_number, fields) "
+    "VALUES (:t, :id, 99, 100, ARRAY['x'])"
+)
+
+
+async def test_a_finished_version_gains_no_rows(env: Env) -> None:
+    manifest = await _staged(env)  # its run has finished
+    await expect_error(_as_worker_sql(env, _ADD_ROW, t=TENANT_A, id=manifest.id), RAISED)
+
+
+async def test_an_expired_or_deleted_version_gains_no_rows(env: Env) -> None:
+    manifest = await _staged(env)
+    await env.expire(manifest.id)
+    await expect_error(_as_worker_sql(env, _ADD_ROW, t=TENANT_A, id=manifest.id), RAISED)
+    await env.sql("DELETE FROM spa.raw_row WHERE manifest_id = :id", id=manifest.id)
+    await env.sql(
+        "UPDATE spa.source_manifest SET status = 'RAW_DELETED', "
+        "raw_disposition = 'EXPIRED_UNVERIFIED', raw_deleted_at = clock_timestamp(), "
+        "raw_deleted_rows = rows_staged WHERE id = :id",
+        id=manifest.id,
+    )
+    await expect_error(_as_worker_sql(env, _ADD_ROW, t=TENANT_A, id=manifest.id), RAISED)
+
+
+async def test_raw_fields_must_be_a_flat_array(env: Env) -> None:
+    manifest = await _staged(env)
+    statement = _ADD_ROW.replace("ARRAY['x']", "ARRAY[ARRAY['x'], ARRAY['y']]")
+    await expect_error(_as_worker_sql(env, statement, t=TENANT_A, id=manifest.id), CHECK)
+
+
+def _parsed_with(value: str) -> Parsed:
+    parsed = parse(FILE_A, HEADER)
+    return Parsed(
+        parsed.encoding,
+        parsed.header_fingerprint,
+        parsed.raw_header_fingerprint,
+        [Record(1, 2, (value,))],
+    )
+
+
+async def test_the_database_bounds_a_raw_field_even_past_the_parser(env: Env) -> None:
+    store = env.store()
+    started = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
+    request = _request(started.run_id, FILE_A)
+    longest = dataclasses.replace(request, parsed=_parsed_with("x" * 2000))
+    with pytest.raises(Exception):  # noqa: B017 - the database's refusal
+        await store.stage(dataclasses.replace(request, parsed=_parsed_with("x" * 2001)))
+    assert await env.manifests() == []
+    staged = await store.stage(longest)
+    assert staged.outcome is Outcome.STAGED_NEW_VERSION
 
 
 async def test_a_period_must_be_the_first_of_a_month(env: Env) -> None:
