@@ -1,8 +1,8 @@
 # CI evidence: payment normalization
 
 These results are copied from the job logs of
-[CI run 46892593175](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46892593175),
-which tested revision `7244879` on GitHub Actions (`ubuntu-24.04`, 2026-12-02). Nothing
+[CI run 46942600280](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46942600280),
+which tested revision `c428d39` on GitHub Actions (`ubuntu-24.04`, 2026-12-02). Nothing
 here is estimated. Later documentation-only commits are covered by their own CI runs.
 
 No CI job contacts Data Mill North: every file is synthetic in the Leeds layout. One
@@ -10,13 +10,13 @@ real month was normalized locally; see the [local evidence](normalize-leeds-2026
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1492 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | 480 tests, each database test as a real login role with a random password per run; 72 of them for normalization, plus new migration and catalog checks |
+| Python tests | 1504 passed, none skipped |
+| Integration (PostgreSQL 16 and Azurite) | 492 tests, each database test as a real login role with a random password per run; 84 of them for normalization, plus new migration and catalog checks |
 | Normalization, unit | 118 tests: the Leeds mapping (every rejection code and its precedence, rounding, bounds, date shapes, names and redaction markers, a generated one-outcome-per-record property), the use case's refusals and lost-commit handling, and the job's wiring |
 | Static checks | Ruff, strict mypy (126 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
 | Web | Lint, type check and build pass |
-| Secret scan | Self-test passes; full history (39 commits), no leaks |
+| Secret scan | Self-test passes; full history (42 commits), no leaks |
 | Image vulnerability gate | No fixable HIGH or CRITICAL findings |
 | Image, informational | 53 HIGH findings in Debian base packages with no fix available; reported, not suppressed |
 | Image smoke | Migrations (through `0005`) apply; the API connects as `spa_app`; outage and recovery; browser checks pass |
@@ -30,6 +30,8 @@ real month was normalized locally; see the [local evidence](normalize-leeds-2026
 - **The database proves it:** outcomes written directly as the worker are refused when
   an ordinal or line is wrong with the right count, a record has two outcomes or none,
   the counts are forged, the month differs, or the version belongs to another tenant;
+  a rejection names only a field its code allows, and a code that needs a field can't
+  leave it empty;
   outcomes never commit without their version's verification, can't be added after it,
   and can't be changed, deleted or truncated.
 - **All or nothing:** an audit failure leaves no payments, no rejections and the version
@@ -38,7 +40,9 @@ real month was normalized locally; see the [local evidence](normalize-leeds-2026
 - **Deadlines and concurrency:** a deadline that passes during the lock wait, the read
   or classification normalizes nothing; two normalizations at once give one result; a
   prune waits for the version and never deletes under it; a lost commit is settled by
-  re-reading the version, including after a prune.
+  re-reading the version, including after a prune; a second worker transaction writing
+  outcomes for the same version waits for the first and is refused once it has
+  verified, with payments and rejections in either order.
 - **Current version:** the latest successful observation decides it, in the order runs
   finished; a file that reverts makes the earlier version current again; a later failure
   changes nothing; an unverified latest version is pending, never an older one.
