@@ -26,7 +26,7 @@ class RunMode(StrEnum):
 
 
 class Job(StrEnum):
-    """Everything that can be started against the outbox."""
+    """Everything that can be started: outbox work, retention and ingestion."""
 
     CONSUME = "consume"
     PUBLISH_SWEEP = "publish_sweep"
@@ -36,11 +36,12 @@ class Job(StrEnum):
     PRUNE = "prune"
     REPLAY = "replay"
     FAIL = "fail"
+    INGEST = "ingest"
 
 
 STARTUP_JOBS = frozenset({Job.MAINTENANCE_REPUBLISH, Job.UKSL_FRESHNESS})
 """The only jobs a startup run may start, in OPEN or RESTORING alike. A restore never
-consumes, leases, replays, fails or prunes until the window is OPEN again."""
+consumes, leases, replays, fails, prunes or ingests until the window is OPEN again."""
 
 
 class WindowClosedError(Exception):

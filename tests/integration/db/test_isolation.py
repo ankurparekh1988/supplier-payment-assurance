@@ -41,6 +41,9 @@ READABLE = {
         "outbox",
         "processed_event",
         "poison_obligation",
+        "import_run",
+        "source_manifest",
+        "raw_row",
     },
 }
 TENANT_ROLES = ["spa_app", "spa_worker", "spa_migrator"]

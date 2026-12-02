@@ -16,7 +16,7 @@ create roles.
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
 | `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change |
-| `spa_worker` | yes | Queue worker and retention | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, and the lock function |
+| `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion tables (import runs, source manifests and raw staging), which no other runtime role can reach |
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
@@ -219,6 +219,43 @@ stateDiagram-v2
   transaction holds (a replay, a failure, a poison marker) are skipped until the next
   run. The migration that adds `terminal_at` refuses to run over existing terminal
   rows rather than guess their age.
+
+## Ingestion and raw staging
+
+Three tenant tables under the same template, reachable by `spa_worker` alone (no API,
+dispatcher or scanner access, and so no auditor access):
+
+| Table | Holds | Key rules |
+| --- | --- | --- |
+| `import_run` | Every attempt to import one source month, what it observed (URL, HTTP status, ETag, Last-Modified, SHA-256) and how it ended: `STAGED_NEW_VERSION`, `SAME_VERSION`, `NOT_MODIFIED` or `FAILED` with a reason code | A run owns its month until its deadline (10 minutes, database time); only after that may another run mark it `abandoned`. A finished run can't be changed (trigger) |
+| `source_manifest` | One row per distinct version of a file: provenance, licence, fingerprints, counts, staging state | Unique per tenant, source, period and SHA-256 (the same bytes are one version) and per version number. Provenance columns can't be updated. `raw_delete_by` is exactly 168 hours after the database-set `staged_at`. Status only moves forward: `STAGED` → `VERIFIED` → `RAW_DELETED`, or `STAGED` → `RAW_DELETED` |
+| `raw_row` | Each record exactly as published, as a text array in header order, with its logical record number and starting line | Composite foreign key to its manifest; at most 64 fields, no NULL elements |
+
+```mermaid
+flowchart LR
+  F[Fetch and parse<br/>no transaction] --> T
+  subgraph T [One staging transaction]
+    L[advisory lock:<br/>tenant, source, month] --> R[lock own run row,<br/>still RUNNING and in time]
+    R --> H{same SHA-256<br/>already a version?}
+    H -- yes --> S[run: SAME_VERSION]
+    H -- no --> N[manifest + every record<br/>+ audit row]
+    N --> V[run: STAGED_NEW_VERSION]
+  end
+```
+
+- **All or nothing.** The manifest, every record, the audit row and the run's outcome
+  commit together; a failure in any insert batch rolls back the whole month. A failure is
+  recorded on the run only after the rollback is known; if the commit's outcome is
+  unknown, the run is re-read and otherwise left for the next run to settle.
+- **Reading staged rows** goes through one store method that locks the manifest first
+  and refuses unless it is `STAGED` and before its deadline, so expired rows are
+  unreadable even if deletion is late.
+- **Retention** (`python -m spa.jobs prune`) deletes a manifest's rows once they are
+  verified or past their deadline, at most 5,000 per transaction and 200 transactions
+  per run, locking the manifest first. The transaction that finds none left marks the
+  manifest `RAW_DELETED` with its disposition (`VERIFIED_DELETED` or
+  `EXPIRED_UNVERIFIED`) and writes one `source.staging_deleted` audit row. Manifests past
+  their deadline that still hold rows are logged as `ingest.staging_overdue`.
 
 ## Audit
 
