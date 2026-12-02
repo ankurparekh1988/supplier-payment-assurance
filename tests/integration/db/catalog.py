@@ -40,6 +40,18 @@ async def relations(connection: AsyncConnection, schemas: list[str]) -> dict[str
     return {name: kind for name, kind in found}
 
 
+async def view_options(connection: AsyncConnection, schemas: list[str]) -> dict[str, list[str]]:
+    """Every view's storage options (``security_invoker=true`` and so on), by name."""
+    found = await _fetch(
+        connection,
+        "SELECT n.nspname || '.' || c.relname, coalesce(c.reloptions, '{}') FROM pg_class AS c "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY(:s) AND c.relkind = 'v'",
+        s=schemas,
+    )
+    return {name: list(options) for name, options in found}
+
+
 async def _rls(connection: AsyncConnection, schemas: list[str]) -> dict[str, tuple[bool, bool]]:
     found = await _fetch(
         connection,
@@ -98,7 +110,8 @@ async def column_grants(
         "JOIN pg_class AS c ON c.oid = att.attrelid "
         "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
         "CROSS JOIN LATERAL aclexplode(att.attacl) AS a "
-        "WHERE n.nspname = ANY(:s) AND a.grantee <> c.relowner",
+        # A dropped column keeps its catalog row (and ACL) under a placeholder name.
+        "WHERE n.nspname = ANY(:s) AND a.grantee <> c.relowner AND NOT att.attisdropped",
         s=schemas,
     )
     result: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
@@ -355,6 +368,18 @@ async def check(
         problems.append(f"{name}: unregistered relation")
     for name in sorted(set(tables) - set(found)):
         problems.append(f"{name}: registered but missing")
+
+    # A view runs with its owner's rights unless it is security_invoker, which would let
+    # it read past the caller's row-level security; every view must be registered as one.
+    options = await view_options(connection, schemas)
+    for name in sorted(options):
+        if name in tables and tables[name].kind != "view":
+            problems.append(f"{name}: a view must be registered as a view")
+        if "security_invoker=true" not in options[name]:
+            problems.append(f"{name}: view must be security_invoker")
+    for name in sorted(set(found) & set(tables)):
+        if tables[name].kind == "view" and found[name] != "v":
+            problems.append(f"{name}: registered as a view but isn't one")
 
     rls = await _rls(connection, schemas)
     actual_policies = await policies(connection, schemas)

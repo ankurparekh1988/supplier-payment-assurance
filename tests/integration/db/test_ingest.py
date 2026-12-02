@@ -661,19 +661,27 @@ async def test_a_deleted_staging_never_comes_back(env: Env) -> None:
         ),
         # Verified without counts.
         (
-            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now() "
-            "WHERE id = :id",
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
+            "normalizer_version = 'leeds-normalizer/1' WHERE id = :id",
             CHECK,
         ),
         # Counts that don't reconcile to the rows staged.
         (
             "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
-            "rows_normalized = 1, rows_rejected = 1 WHERE id = :id",
+            "normalizer_version = 'leeds-normalizer/1', rows_normalized = 1, rows_rejected = 1 "
+            "WHERE id = :id",
             CHECK,
         ),
         # Verified at or after the deadline.
         (
             "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = raw_delete_by, "
+            "normalizer_version = 'leeds-normalizer/1', rows_normalized = rows_staged, "
+            "rows_rejected = 0 WHERE id = :id",
+            CHECK,
+        ),
+        # Verified without the normalizer that did it (SPA-07).
+        (
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
             "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
             CHECK,
         ),
@@ -695,14 +703,14 @@ async def test_a_deleted_staging_never_comes_back(env: Env) -> None:
 )
 async def test_the_schema_refuses_inconsistent_states(env: Env, statement: str, code: str) -> None:
     manifest = await _staged(env)
+    # Constraints only: the guards (which would refuse first) are tested on their own.
     await env.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
+    await env.sql("ALTER TABLE spa.source_manifest DISABLE TRIGGER source_manifest_forward")
     try:
-        await expect_error(
-            lambda: env.sql(statement, id=manifest.id),
-            code,  # as the owner: constraints only
-        )
+        await expect_error(lambda: env.sql(statement, id=manifest.id), code)
     finally:
         await env.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
+        await env.sql("ALTER TABLE spa.source_manifest ENABLE TRIGGER source_manifest_forward")
 
 
 @pytest.mark.parametrize(
@@ -736,13 +744,16 @@ async def test_a_deletion_record_must_be_accurate(env: Env, changes: str, code: 
 
 _VERIFY = (
     "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
-    "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id"
+    "rows_normalized = rows_staged, rows_rejected = 0, "
+    "normalizer_version = 'leeds-normalizer/1' WHERE id = :id"
 )
 
 
 async def test_the_worker_can_verify_a_version_within_its_deadline(env: Env) -> None:
+    # Only through normalization now: a bare status change has no outcomes to prove.
     manifest = await _staged(env)
-    await env.as_worker(_VERIFY, id=manifest.id)
+    await expect_error(_as_worker_sql(env, _VERIFY, id=manifest.id), RAISED)
+    assert (await env.normalizer().run(TENANT_A, manifest.id)).ok
     [after] = await env.manifests()
     assert (after.status, after.rows_normalized, after.rows_rejected) == ("VERIFIED", 5, 0)
 
@@ -760,7 +771,7 @@ async def test_an_expired_version_can_t_be_verified(env: Env) -> None:
 
 async def test_verification_evidence_is_final(env: Env) -> None:
     manifest = await _staged(env)
-    await env.as_worker(_VERIFY, id=manifest.id)
+    assert (await env.normalizer().run(TENANT_A, manifest.id)).ok
     statement = (
         "UPDATE spa.source_manifest SET rows_normalized = 4, rows_rejected = 1 WHERE id = :id"
     )

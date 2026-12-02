@@ -35,13 +35,8 @@ async def _stage(env: Env, rows: int = 12, tenant: Any = TENANT_A) -> Any:
 
 
 async def _verify(env: Env, manifest_id: Any, tenant: Any = TENANT_A) -> None:
-    # As the worker, with its real grants (normalization arrives in SPA-07).
-    await env.as_worker(
-        "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
-        "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
-        tenant,
-        id=manifest_id,
-    )
+    # Through real normalization, as the worker: the only way to VERIFIED (SPA-07).
+    assert (await env.normalizer().run(tenant, manifest_id)).ok
 
 
 def _pruner(env: Env) -> StagingPruner:
@@ -66,7 +61,8 @@ async def test_verified_rows_are_deleted_and_the_manifest_kept(env: Env) -> None
     )
     assert after.verified_at is not None and after.rows_normalized == 12  # kept
     assert await env.rows(manifest.id) == []
-    [_, deleted] = await env.audits(manifest.id)
+    [_, normalized, deleted] = await env.audits(manifest.id)
+    assert (normalized.action, normalized.after_state) == ("source.normalized", "VERIFIED")
     assert (deleted.action, deleted.reason, deleted.before_state, deleted.after_state) == (
         "source.staging_deleted",
         "verified_deleted",

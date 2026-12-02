@@ -56,6 +56,41 @@ and attribution, and the publisher's statement above in its own words.
 - **Leeds card spend** (`Procurement Card` = Yes) is in the same file and is kept as
   published.
 
+## How a Leeds record becomes a payment
+
+Each staged version is normalized once, straight after staging. Every record becomes
+either a payment or a rejection with a code; nothing is dropped, and the counts are
+reconciled to the records staged.
+
+| Leeds column | Payment field | Rule |
+| --- | --- | --- |
+| `Beneficiary Name` | supplier name and status | Trimmed only. Blank → `BLANK`; an exact publisher redaction marker → `REDACTED`; otherwise kept as published (`NAMED`). Blank and redacted payments are still payments, never suppliers |
+| `Amount` | amount | A plain decimal (`-12.50`, `5258.90`; more decimal places are allowed), held exactly and rounded half-to-even to the penny. Negative amounts are credits and are kept |
+| `Payment Date` | payment date | Exactly `DD/MM/YYYY` and a real date. It may fall outside the file's month; it is kept as published |
+| `Category Internal Name` | expense type | Trimmed; kept as published (including a trailing `?` Leeds shows on some values) |
+| `Transaction Number` | reference | Trimmed. Not assumed unique: repeated numbers are separate payments |
+| `Irrecoverable VAT Amount` | VAT, if any | The same amount rule; blank means none. No VAT or gross/net arithmetic is done: Leeds doesn't state its amount basis, so amounts are recorded "as published" |
+| `Procurement Card` | card payment | `Yes` or `No` |
+| `Service Division Label`, `Purpose` | service area, purpose | Trimmed; kept for case context only, not logged or exported |
+
+`Organisation Code`, `Organisation Label`, `Effective Date`, `Organisational Unit`,
+`Detailed Expenditure Code` and `Capital Or Revenue` aren't carried forward; they leave
+with the staged records.
+
+A record is rejected, with the first failure as its code, if it has the wrong number of
+fields, is entirely empty, or has a missing or malformed amount or date, an amount of a
+trillion pounds or more, a card flag other than `Yes`/`No`, or a text field over 500
+characters. A rejection keeps its record and line number and a fingerprint of where it
+came from, never its content.
+
+A beneficiary that looks like a redaction but isn't one of the reviewed markers stops
+the whole version for review, rather than being guessed either way.
+
+**The common £500 view** holds current payments of £500 or more either way (a large
+credit counts). It isn't complete or like-for-like across councils: Leeds publishes all
+transactions, Camden only those over £500, and Kent invoices and credits over £250 net of
+VAT, where Leeds and Camden amounts include irrecoverable VAT.
+
 ## Consequences for the analysis
 
 - Payment types a publisher excludes are out of scope; the service can't detect anything

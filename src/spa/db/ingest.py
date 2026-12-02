@@ -62,11 +62,14 @@ _START = text(
     "VALUES (:id, :tenant_id, :source, :period, :force, "
     f"now() + interval '{RUN_DEADLINE_MINUTES} minutes')"
 )
+# The latest successful observation, by the ordinal runs finish in: one definition,
+# the same view that decides each month's current normalized version.
 _LATEST = text(
-    "SELECT observed_url, observed_etag, manifest_id FROM spa.import_run "
-    "WHERE tenant_id = :tenant_id AND source = :source AND period = :period "
-    "AND outcome IN ('STAGED_NEW_VERSION', 'SAME_VERSION', 'NOT_MODIFIED') "
-    "ORDER BY finished_at DESC, id LIMIT 1"
+    "SELECT r.observed_url, r.observed_etag, r.manifest_id "
+    "FROM spa.month_current_version v JOIN spa.import_run r "
+    "ON r.tenant_id = v.tenant_id AND r.source = v.source AND r.period = v.period "
+    "AND r.observation_seq = v.observation_seq "
+    "WHERE v.tenant_id = :tenant_id AND v.source = :source AND v.period = :period"
 )
 _LOCK_RUN = text(
     "SELECT outcome, source, period, deadline_at FROM spa.import_run "
@@ -109,16 +112,21 @@ _AUDIT = text(
     "object_id, outcome, reason, before_state, after_state) VALUES (:tenant_id, 'SERVICE', "
     ":actor, :action, 'source_manifest', :id, 'SUCCEEDED', :reason, :before, :after)"
 )
+# A success takes the next observation ordinal of its period. The finishing transaction
+# holds the period's advisory lock, so ordinals follow the order runs actually finish in.
 _FINISH = text(
     "UPDATE spa.import_run SET outcome = :outcome, manifest_id = :manifest_id, "
-    "finished_at = now(), observed_url = :url, observed_status = :status, "
+    "observation_seq = (SELECT coalesce(max(observation_seq), 0) + 1 FROM spa.import_run "
+    "WHERE tenant_id = :tenant_id AND source = :source AND period = :period), "
+    "finished_at = clock_timestamp(), observed_url = :url, observed_status = :status, "
     "observed_etag = :etag, observed_last_modified = :last_modified, "
     "observed_sha256 = :sha256 "
     "WHERE tenant_id = :tenant_id AND id = :id AND source = :source AND period = :period "
     "AND outcome = 'RUNNING' AND clock_timestamp() < deadline_at RETURNING id"
 )
 _FAIL = text(
-    "UPDATE spa.import_run SET outcome = 'FAILED', reason = :reason, finished_at = now(), "
+    "UPDATE spa.import_run SET outcome = 'FAILED', reason = :reason, "
+    "finished_at = clock_timestamp(), "
     "observed_url = :url, observed_status = :status "
     "WHERE tenant_id = :tenant_id AND id = :id AND outcome = 'RUNNING' RETURNING id"
 )

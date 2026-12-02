@@ -115,7 +115,10 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
     assert await _take(cluster) == first
 
 
-@pytest.mark.parametrize(("previous", "revision"), [("0001", "0002"), ("0002", "0003")])
+@pytest.mark.parametrize(
+    ("previous", "revision"),
+    [("0001", "0002"), ("0002", "0003"), ("0003", "0004"), ("0004", "0005")],
+)
 async def test_each_revision_downgrades_to_the_previous_shape(
     cluster: Cluster, fresh: str, previous: str, revision: str
 ) -> None:
@@ -181,6 +184,102 @@ async def test_the_runtime_migration_refuses_existing_terminal_rows(
             await admin.commit()
     assert result.returncode == 1
     assert "outbox_terminal_at" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+_RUN_TENANT = "00000000-0000-4000-8000-0000000000f1"
+_SUCCESSFUL_RUN = [
+    f"INSERT INTO spa.tenant (id, status) VALUES ('{_RUN_TENANT}', 'ACTIVE')",
+    "INSERT INTO spa.import_run (id, tenant_id, source, period, force_fetch, deadline_at) "
+    f"VALUES ('00000000-0000-4000-8000-0000000000f2', '{_RUN_TENANT}', 'leeds-spending', "
+    "'2026-09-01', false, now() + interval '10 minutes')",
+    "INSERT INTO spa.source_manifest (id, tenant_id, source, period, version, origin_run_id, "
+    "resource_name, resource_url, effective_url, fetched_at, sha256, byte_size, encoding, "
+    "header_fingerprint, raw_header_fingerprint, adapter_version, licence, "
+    "licence_evidence_url, attribution, publisher_statement, rows_read, rows_staged, "
+    f"raw_delete_by) VALUES ('00000000-0000-4000-8000-0000000000f3', '{_RUN_TENANT}', "
+    "'leeds-spending', '2026-09-01', 1, '00000000-0000-4000-8000-0000000000f2', 'r', "
+    "'https://x', 'https://x', now(), repeat('a', 64), 1, 'utf-8', repeat('b', 64), "
+    "repeat('c', 64), 'leeds/1', 'OGL', 'https://x', 'a', 's', 0, 0, "
+    "now() + interval '168 hours')",
+]
+
+
+async def _clear_runs(admin: AsyncConnection) -> None:
+    await admin.exec_driver_sql("SET session_replication_role = replica")
+    for table in (
+        "spa.payment",
+        "spa.payment_rejection",
+        "spa.normalized_version",
+        "spa.import_run",
+        "spa.source_manifest",
+        "spa.tenant",
+    ):
+        await admin.exec_driver_sql(
+            f"DO $$ BEGIN DELETE FROM {table}; EXCEPTION WHEN undefined_table THEN NULL; END $$"
+        )
+    await admin.exec_driver_sql("SET session_replication_role = origin")
+    await admin.commit()
+
+
+async def test_the_payments_migration_refuses_runs_it_can_t_order(
+    cluster: Cluster, fresh: str
+) -> None:
+    # A successful run from before the ordinal has no provable place in the order.
+    _ok(cluster, "upgrade", "head")
+    _ok(cluster, "downgrade", "0004")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for statement in _SUCCESSFUL_RUN:
+            await admin.exec_driver_sql(statement)
+        await admin.exec_driver_sql(
+            "UPDATE spa.import_run SET outcome = 'STAGED_NEW_VERSION', finished_at = now(), "
+            "manifest_id = '00000000-0000-4000-8000-0000000000f3'"
+        )
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await _clear_runs(admin)
+    assert result.returncode == 1
+    assert "import_run_observation_seq" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+@pytest.mark.parametrize(
+    ("populate", "constraint"),
+    [
+        (
+            "UPDATE spa.import_run SET outcome = 'STAGED_NEW_VERSION', finished_at = now(), "
+            "observation_seq = 1, manifest_id = '00000000-0000-4000-8000-0000000000f3'",
+            "import_run_downgrade_refused",
+        ),
+        (
+            # Written past the guards (replica role) only to prove the refusal.
+            "INSERT INTO spa.payment_rejection (tenant_id, manifest_id, record_number, "
+            f"line_number, code, field, source_fingerprint) VALUES ('{_RUN_TENANT}', "
+            "'00000000-0000-4000-8000-0000000000f3', 1, 2, 'EMPTY_RECORD', NULL, "
+            "repeat('d', 64))",
+            "payment_rejection_downgrade_refused",
+        ),
+    ],
+)
+async def test_a_populated_payments_schema_never_downgrades(
+    cluster: Cluster, fresh: str, populate: str, constraint: str
+) -> None:
+    _ok(cluster, "upgrade", "head")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for statement in _SUCCESSFUL_RUN:
+            await admin.exec_driver_sql(statement)
+        await admin.exec_driver_sql("SET session_replication_role = replica")
+        await admin.exec_driver_sql(populate)
+        await admin.exec_driver_sql("SET session_replication_role = origin")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "downgrade", "0004", database=DATABASE)
+        finally:
+            await _clear_runs(admin)
+    assert result.returncode == 1
+    assert constraint in result.stderr
     _ok(cluster, "upgrade", "head")
 
 

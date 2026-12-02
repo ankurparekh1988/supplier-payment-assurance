@@ -14,10 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.adapters.councils.leeds import SPEC
+from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.app.ingest import Download, IngestFailedError, Ingestor, NotModified, Observation
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
+from spa.app.normalize import Normalizer
 from spa.db import context
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
+from spa.db.normalize import PostgresNormalizeStore
 from tests.integration.db.support import (
     Cluster,
     connect,
@@ -102,6 +105,14 @@ class Env:
             ScriptedSource(list(results)), self.store(), Gate(LocalOpenWindow(), RunMode.NORMAL)
         )
 
+    def normalizer(self, markers: frozenset[str] = frozenset({"REDACTED"})) -> Normalizer:
+        mapping = LeedsMapping(markers)
+        return Normalizer(
+            PostgresNormalizeStore(self.worker),
+            Gate(LocalOpenWindow(), RunMode.NORMAL),
+            {mapping.source: mapping},
+        )
+
     async def sql(self, statement: str, **params: Any) -> list[Any]:
         """Run as the administrator (outside row-level security), committing."""
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
@@ -162,11 +173,18 @@ class Env:
         """Remove every ingestion row (tests share the module database)."""
         await self.sql("DROP TRIGGER IF EXISTS it_fail_audit ON spa.audit_event")
         await self.sql("UPDATE spa.tenant SET status = 'ACTIVE' WHERE id <> :s", s=TENANT_S)
+        async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
+            # Outcomes are immutable by trigger; the test reset alone bypasses that.
+            await admin.execute(text("SET LOCAL session_replication_role = replica"))
+            await admin.execute(text("DELETE FROM spa.payment"))
+            await admin.execute(text("DELETE FROM spa.payment_rejection"))
+            await admin.execute(text("DELETE FROM spa.normalized_version"))
         await self.sql("DELETE FROM spa.raw_row")
         await self.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
         await self.sql(
             "UPDATE spa.import_run SET manifest_id = NULL, outcome = 'FAILED', "
-            "reason = 'abandoned', finished_at = coalesce(finished_at, now())"
+            "reason = 'abandoned', observation_seq = NULL, "
+            "finished_at = coalesce(finished_at, now())"
         )
         await self.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
         await self.sql("DELETE FROM spa.source_manifest")
