@@ -1,9 +1,9 @@
 # CI evidence: council ingestion
 
 These results are copied from the job logs of
-[CI run 46801273980](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46801273980),
-which tested revision `02d5b0b` (the review corrections) on GitHub Actions (`ubuntu-24.04`,
-2026-12-02). The first implementation, `6b42ed9`, passed in
+[CI run 46869055890](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46869055890),
+which tested revision `ade284a` (the last review correction) on GitHub Actions
+(`ubuntu-24.04`, 2026-12-02). The first implementation, `6b42ed9`, passed in
 [run 46784151786](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46784151786). Nothing here
 is estimated. Later documentation-only commits are covered by their own CI runs.
 
@@ -13,13 +13,13 @@ locally; see the [local evidence](ingest-leeds-2026-09.md).
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1289 passed, none skipped |
+| Python tests | 1292 passed, none skipped |
 | Integration (PostgreSQL 16 and Azurite) | 398 tests, each database test as a real login role with a random password per run; 81 of them new for ingestion and staging retention |
-| Ingestion, unit | 165 tests (3 of them the earlier exit-status tests): the Leeds adapter (URL and redirect rules, catalogue checks, bounded and complete responses, retries, pacing, the overall budget, conditional requests), strict decoding and CSV structure, the use case's failure and unknown-commit handling, and the job's arguments and settings |
+| Ingestion, unit | 168 tests (3 of them the earlier exit-status tests): the Leeds adapter (URL and redirect rules, catalogue checks, bounded and complete responses, retries, pacing, the overall budget, conditional requests), strict decoding and CSV structure, the use case's failure and unknown-commit handling, and the job's arguments and settings |
 | Static checks | Ruff, strict mypy (119 source files), 4 of 4 import contracts kept (HTTP client confined to adapters) |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
 | Web | Lint, type check and build pass |
-| Secret scan | Self-test passes; full history (32 commits), no leaks |
+| Secret scan | Self-test passes; full history (34 commits), no leaks |
 | Image vulnerability gate | No fixable HIGH or CRITICAL findings |
 | Image, informational | 53 HIGH findings in Debian base packages with no fix available; reported, not suppressed |
 | Image smoke | Migrations (through `0004`) apply; the API connects as `spa_app`; outage and recovery; browser checks pass |
@@ -48,8 +48,9 @@ locally; see the [local evidence](ingest-leeds-2026-09.md).
   are unreadable from their deadline even before deletion.
 - **Logs:** a planted supplier name never appears, on success or failure.
 - **Validators:** `If-None-Match` goes only to the URL that answered last time, with one
-  well-formed strong tag, never to a redirect target; a 304 from elsewhere or with
-  another tag fails; a result after the fetch budget is refused even if the transport
+  well-formed strong tag, never to a redirect target; a 304 from elsewhere, with
+  another tag, or after any redirect (even A to B to A, or A to A) fails, while a 304
+  after a retry of the conditional request counts; a result after the fetch budget is refused even if the transport
   ignored cancellation; malformed URLs, lengths and retry headers fail safely.
 - **Deadlines after locks:** a run, 304 or read whose deadline passes while it waits for
   a lock is refused (a held lock, a deadline 400 ms ahead, then released); a 304
