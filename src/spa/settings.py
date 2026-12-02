@@ -262,27 +262,36 @@ def _canonical_uuid(value: str | None, name: str) -> UUID:
     return parsed
 
 
-class JobSettings(_DatabaseIdentity):
-    """Settings for the worker, dispatcher and retention jobs.
+class DatabaseJobSettings(_DatabaseIdentity):
+    """Settings for jobs that need only the database: retention and ingestion.
 
-    Each job process connects as its own identity (``spa_worker`` or
-    ``spa_dispatcher``) through ``SPA_DATABASE_URL``; the job checks the identity at
-    startup. Everything here is required: a job never starts half-configured.
+    The job connects as its own identity through ``SPA_DATABASE_URL`` and checks it at
+    startup. No queue or envelope key: these jobs never touch the queue.
+
+    Attributes:
+        window_state (WindowStateSource): Where window state is read from; must be
+            chosen explicitly.
+    """
+
+    window_state: WindowStateSource
+
+
+class JobSettings(DatabaseJobSettings):
+    """Settings for the queue jobs: the worker and the dispatcher.
+
+    Everything here is required: a job never starts half-configured.
 
     Attributes:
         queue_connection (SecretStr): Storage connection string. Never logged.
         queue_work (str): The work queue's name.
         queue_poison (str): The poison queue's name.
         envelope_key (SecretStr): Base64 key, at least 32 bytes. No default.
-        window_state (WindowStateSource): Where window state is read from; must be
-            chosen explicitly.
     """
 
     queue_connection: SecretStr
     queue_work: str = "spa-work"
     queue_poison: str = "spa-poison"
     envelope_key: SecretStr
-    window_state: WindowStateSource
 
     @field_validator("queue_work", "queue_poison")
     @classmethod

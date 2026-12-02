@@ -81,5 +81,21 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Database-only jobs as the worker, run on demand (never started by `up`):
+  #   docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09
+  #   docker compose run --rm jobs prune
+  # Needs SPA_LOCAL_WORKER_PASSWORD in .env. Ingestion fetches from Data Mill North.
+  jobs:
+    image: spa-api:local
+    profiles: ["jobs"]
+    entrypoint: ["python", "-m", "spa.jobs"]
+    environment:
+      SPA_DATABASE_URL: postgresql+asyncpg://spa_worker@db:5432/spa
+      SPA_DATABASE_PASSWORD: ${SPA_LOCAL_WORKER_PASSWORD:-}
+      SPA_WINDOW_STATE: local-open
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:

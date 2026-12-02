@@ -16,7 +16,7 @@ create roles.
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
 | `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change |
-| `spa_worker` | yes | Queue worker and retention | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, and the lock function |
+| `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion tables (import runs, source manifests and raw staging), which no other runtime role can reach |
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
@@ -219,6 +219,65 @@ stateDiagram-v2
   transaction holds (a replay, a failure, a poison marker) are skipped until the next
   run. The migration that adds `terminal_at` refuses to run over existing terminal
   rows rather than guess their age.
+
+## Ingestion and raw staging
+
+Three tenant tables under the same template, reachable by `spa_worker` alone (no API,
+dispatcher or scanner access, and so no auditor access):
+
+| Table | Holds | Key rules |
+| --- | --- | --- |
+| `import_run` | Every attempt to import one source month, what it observed (URL, HTTP status, ETag, Last-Modified, SHA-256) and how it ended: `STAGED_NEW_VERSION`, `SAME_VERSION`, `NOT_MODIFIED` or `FAILED` with a reason code | A run owns its month until its deadline (10 minutes, database time); only after that may another run mark it `abandoned`. A finished run can't be changed (trigger) |
+| `source_manifest` | One row per distinct version of a file: provenance (the listed URL and the URL that answered), licence, fingerprints, counts, staging state | Unique per tenant, source, period and SHA-256 (the same bytes are one version) and per version number. Provenance columns can't be updated. `raw_delete_by` is exactly 168 hours after the database-set `staged_at`. Status only moves forward: `STAGED` → `VERIFIED` → `RAW_DELETED`, or `STAGED` → `RAW_DELETED` as expired. Each state carries exactly its own evidence (below) |
+| `raw_row` | Each record exactly as published, as a text array in header order, with its logical record number and starting line | Composite foreign key to its manifest; a flat array of at most 64 fields, none NULL or longer than 2,000 characters. Rows can be added only while the version's own staging run is running (trigger) |
+
+```mermaid
+flowchart LR
+  F[Fetch and parse<br/>no transaction] --> T
+  subgraph T [One staging transaction]
+    L[advisory lock:<br/>tenant, source, month] --> R[lock own run row; then check<br/>RUNNING, tenant ACTIVE,<br/>deadline by the clock now]
+    R --> H{same SHA-256<br/>already a version?}
+    H -- yes --> S[run: SAME_VERSION]
+    H -- no --> N[manifest + every record<br/>+ audit row]
+    N --> V[run: STAGED_NEW_VERSION]
+  end
+```
+
+- **All or nothing.** The manifest, every record, the audit row and the run's outcome
+  commit together; a failure in any insert batch rolls back the whole month. A failure is
+  recorded on the run only after the rollback is known; if the commit's outcome is
+  unknown, the run is re-read and otherwise left for the next run to settle. A `304`
+  finishes its run in the same kind of transaction, under the same checks.
+- **Deadlines by the clock, after the locks.** `now()` is fixed when a transaction
+  starts, and a lock wait can carry it past a deadline, so run and staging deadlines
+  are checked with `clock_timestamp()` once the locks are held, and again in the
+  statement that finishes the run. The tenant's status is rechecked after the locks;
+  without a lock on the tenant row that narrows a concurrent suspension, it doesn't
+  exclude it.
+- **Reading staged rows** goes through one store method that locks the manifest first,
+  then refuses unless it is `STAGED` and before its deadline by the clock. It returns
+  every row or none: a missing row, or a deadline that passes during the read, refuses.
+  Expired rows are unreadable even if deletion is late.
+- **Each state carries its own evidence.** `STAGED` has no verification; `VERIFIED`
+  needs a verification time inside the staging window and normalized plus rejected
+  counts that add up to the rows staged, and that evidence can't change afterwards. A
+  version can't be verified after its deadline. `RAW_DELETED` needs no rows left, a
+  deletion count equal to the rows staged and a time after verification
+  (`VERIFIED_DELETED`) or at or after the deadline (`EXPIRED_UNVERIFIED`). The database
+  checks the evidence is consistent; it can't prove normalization happened, which
+  normalization's own reconciliation does.
+- **Retention** (`python -m spa.jobs prune`) deletes a manifest's rows once they are
+  verified or past their deadline, at most 5,000 per transaction and 200 transactions
+  per run, locking the manifest first. The transaction that finds none left marks the
+  manifest `RAW_DELETED` with its disposition and writes one `source.staging_deleted`
+  audit row. A manifest that fails (another transaction holding it past the 2-second
+  lock timeout, say) is skipped and retried on the next run; the run carries on with the
+  others and exits non-zero. Manifests past their deadline that still hold rows are
+  logged as `ingest.staging_overdue` and also make the run exit non-zero. The outbox and
+  staging steps of `prune` run independently: one failing never stops the other.
+- **Within the worker's own code.** These rules hold for the worker's store, and the
+  constraints and triggers hold for any statement. The worker login still has direct
+  table grants, so this isn't isolation from a compromised worker process.
 
 ## Audit
 

@@ -31,7 +31,8 @@ exists **today**; everything else on this page is labelled as planned.
 | Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
 | Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
 | Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
-| Council ingestion, duplicate and anomaly detection, sanctions and ownership screening | Planned |
+| Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
+| Normalization, duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
 
@@ -136,13 +137,36 @@ Background jobs run from a checkout against the same stack, each as its own logi
 `uv run python -m spa.jobs consume`, `dispatch` or `prune`. Queue tests need
 `SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
 
+Council ingestion runs in the app container as the worker (set
+`SPA_LOCAL_WORKER_PASSWORD` in `.env`; it fetches from Data Mill North):
+`docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09`.
+
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
 [security model](docs/security-model.md#configuration).
 
+## Scope
+
+- **In scope:** operator-triggered council imports of bounded history (a few months per
+  council), source-specific adapters, provenance, normalization, rejection handling and
+  idempotency; automated sanctions-list refresh with supplier re-screening; review cases
+  decided by people; durable background processing, recovery and retention.
+- **Possible later, not committed:** scheduled council imports, multi-year backfills,
+  resumable imports of very large files, a CSV upload screen, more councils,
+  record-level sanctions deltas, selective re-screening, faster or push-driven sanctions
+  refresh, email/SMS/Teams notifications, automatic model retraining.
+- **Out of scope:** a general web-scraping or ETL platform, automatic schema discovery,
+  a data lake or warehouse, a separate sanctions service, executing payments, and
+  automatic adverse compliance decisions.
+
 ## Limitations
 
 - Nothing is deployed, and no production readiness is claimed.
+- Imported council records can be read from private staging for exactly 168 hours.
+  Deletion follows on the next retention run, in bounded batches; anything still held
+  past its deadline is reported as overdue, and backups keep their own horizon. After
+  that, a version can be re-checked only if the publisher still serves the same bytes; a
+  URL and a hash don't guarantee that.
 - Council data will cover only what each publisher states it publishes
   ([details and sources](docs/data-sources.md)):
 
@@ -163,6 +187,8 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
 - [CI evidence: sign-in and authorization](docs/evidence/ci-spa-04.md)
 - [CI evidence: background work](docs/evidence/ci-spa-05.md)
+- [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
+- [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
 
 ## License
 

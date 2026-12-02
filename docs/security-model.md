@@ -204,6 +204,35 @@ Every `/api/` response carries `Cache-Control: no-store`. Each code has one gene
   before receiving a message and again before taking a lease; while it refuses,
   nothing is received, validated, deleted or leased.
 
+## Council ingestion
+
+- **One outside host, checked on every hop.** The Leeds adapter reads one fixed
+  catalogue URL and downloads only `https://datamillnorth.org/download/2gpp0/<resource>/<file>.csv`.
+  Every URL, including each redirect target, is checked before it's requested: no other
+  host or subdomain, port, user information, query, fragment, IP literal,
+  percent-encoding, backslash or dot segment. Redirects are followed by hand, at most
+  three. The client ignores proxy settings from the environment and carries no cookies.
+  A URL with whitespace, a control or non-ASCII character, or one that doesn't parse,
+  is refused before any request. This is an application rule; network egress controls
+  arrive with deployment.
+- **Validators belong to one representation.** `If-None-Match` is sent only to the
+  exact URL that answered the last successful import, only with one well-formed strong
+  entity tag (never `*`, a list or a weak tag), and never forwarded to a redirect
+  target. A `304` counts only as the answer to a request that actually carried the tag:
+  after any redirect (even one back to the same URL), from any other URL, or carrying a
+  different tag, it fails the run. Both the listed URL and the one that
+  answered are recorded.
+- **The file is untrusted data.** Responses must be complete, unencoded and within
+  bounds (1 MiB catalogue, 32 MiB file, 100,000 records, 64 fields, 2,000 characters a
+  field), and one 120-second budget covers the whole fetch; a result that arrives after
+  it is refused even if the transport ignored cancellation. The publisher and licence
+  in the catalogue must be the ones recorded, or the import fails closed. Decoding is
+  strict and never substitutes characters.
+- **No content in logs.** Runs log identifiers, counts, reason codes and a hash prefix;
+  never a field value, response body or exception message.
+- **Worker only.** The ingestion tables are reachable by `spa_worker` alone, under
+  tenant row-level security.
+
 ## Configuration
 
 Sign-in is off unless all four of these are set. While it's off, every route above returns 503.

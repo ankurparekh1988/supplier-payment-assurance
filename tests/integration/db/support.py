@@ -28,7 +28,14 @@ from spa.db.provision import provision
 ADMIN_URL = os.environ.get("SPA_TEST_DATABASE_URL", "")
 LOGINS = ("spa_migrator", "spa_app", "spa_worker", "spa_scanner", "spa_dispatcher")
 TEST_DATABASES = frozenset(
-    {"spa_rls_it", "spa_migrate_it", "spa_provision_it", "spa_auth_it", "spa_outbox_it"}
+    {
+        "spa_rls_it",
+        "spa_migrate_it",
+        "spa_provision_it",
+        "spa_auth_it",
+        "spa_outbox_it",
+        "spa_ingest_it",
+    }
 )
 _SYSTEM_DATABASES = frozenset({"postgres", "template0", "template1"})
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})

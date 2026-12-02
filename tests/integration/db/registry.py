@@ -99,6 +99,22 @@ _LOCK_QUAL = (
     "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))"
 )
 _RUNTIME = ("spa_app", "spa_worker")
+_RUN_INSERT = "id, tenant_id, source, period, force_fetch, deadline_at"
+_RUN_UPDATE = (
+    "finished_at, outcome, reason, manifest_id, observed_url, observed_status, observed_etag, "
+    "observed_last_modified, observed_sha256"
+)
+_MANIFEST_INSERT = (
+    "id, tenant_id, source, period, version, origin_run_id, resource_name, resource_url, "
+    "effective_url, fetched_at, etag, last_modified, sha256, byte_size, encoding, "
+    "header_fingerprint, raw_header_fingerprint, adapter_version, licence, "
+    "licence_evidence_url, attribution, publisher_statement, rows_read, rows_staged, "
+    "raw_delete_by"
+)
+_MANIFEST_UPDATE = (
+    "status, verified_at, rows_normalized, rows_rejected, raw_disposition, raw_deleted_at, "
+    "raw_deleted_rows"
+)
 _SESSION_KEY = "tenant_id, directory_tid, subject_oid, sid"
 
 
@@ -245,6 +261,58 @@ TABLES: dict[str, Table] = {
         column_grants=frozenset(_columns(_AUDIT_INSERT, _RUNTIME, "INSERT")),
         foreign_keys=frozenset({TENANT_FK}),
     ),
+    # Ingestion (SPA-06): the worker alone. No API, auditor, dispatcher or scanner access.
+    "spa.import_run": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RUN_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_RUN_UPDATE, ("spa_worker",), "UPDATE")
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "manifest_id", "source", "period"),
+                    "spa.source_manifest",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    "spa.source_manifest": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_MANIFEST_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_MANIFEST_UPDATE, ("spa_worker",), "UPDATE")
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "origin_run_id", "source", "period"),
+                    "spa.import_run",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    "spa.raw_row": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", p) for p in ("SELECT", "INSERT", "DELETE")}),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (("tenant_id", "manifest_id"), "spa.source_manifest", ("tenant_id", "id"), "a"),
+            }
+        ),
+    ),
 }
 
 FUNCTIONS: dict[str, Function] = {
@@ -257,6 +325,9 @@ FUNCTIONS: dict[str, Function] = {
     ),
     # Trigger function: runs only from its triggers; nobody needs EXECUTE.
     "spa.reject_audit_change()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_import_run()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_source_manifest()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_raw_row()": Function(owner="spa_migrator", security_definer=False),
 }
 
 CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})
@@ -265,7 +336,8 @@ case). Every other classified table is a dependent of one of these, directly or 
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
-    "spa.payment": "SPA-06 (engagement policy)",
+    # Moved from SPA-06 with the table (R27: a sequencing correction, not a waiver).
+    "spa.payment": "SPA-07 (engagement policy)",
     "spa.fanout_root": "SPA-17 (first UKSL activation)",
     "spa.screening_result": "screening PR (classified)",
     "spa.case": "detection PR (classified)",

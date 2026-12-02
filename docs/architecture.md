@@ -8,8 +8,8 @@ current source of truth for what exists.
 
 Supplier Payment Assurance checks UK public-sector supplier payments at two points:
 
-- **Recovery (after payment, planned):** ingest published council spending files, resolve
-  suppliers, and flag likely duplicates, unmatched credits and anomalies as review cases
+- **Recovery (after payment):** ingest published council spending files (Leeds into
+  private staging: implemented), then, as planned, normalize them, resolve suppliers, and flag likely duplicates, unmatched credits and anomalies as review cases
   with a code-computed *potential* exposure.
 - **Prevention (before payment, planned):** register a simulated invoice, check it against
   history, open invoices and screening, and hold it fail-closed until a different,
@@ -27,8 +27,8 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.db` | Engines, sessions, migrations, query modules | Implemented: readiness probe |
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
-| `spa.adapters` | The only modules that import cloud SDKs | Implemented: Entra token verifier, Storage Queue (tested on Azurite) |
-| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention) | Implemented, run locally; no business handlers yet |
+| `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
+| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion) | Implemented, run locally; no business handlers yet |
 | `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
 
@@ -74,7 +74,7 @@ sequenceDiagram
 | Item | Status |
 | --- | --- |
 | Local stack: PostgreSQL 16 + pgvector, Azurite, API (`docker compose`) | Implemented |
-| Background jobs: `python -m spa.jobs consume`, `dispatch`, `prune`, each as its own database login; exit status 1 when a run fails, 0 when it ran or the window refused it | Implemented, run locally; scheduling arrives with deployment |
+| Background jobs: `python -m spa.jobs consume`, `dispatch`, `prune`, `ingest`, each as its own database login; exit status 1 when a run fails, 0 when it ran or the window refused it. `prune` and `ingest` need no queue settings | Implemented, run locally; scheduling arrives with deployment |
 | CI gates: lint, strict typing, import contracts, integration tests, secret scan with self-test, dependency and image vulnerability gates, browser smoke | Implemented |
 | Azure Container Apps (Consumption) deployment windows, managed identity, cost monitoring | Planned |
 

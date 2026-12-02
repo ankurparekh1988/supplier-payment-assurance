@@ -17,6 +17,10 @@ OUTBOX_A = UUID("40000000-0000-4000-8000-00000000000a")
 OUTBOX_B = UUID("40000000-0000-4000-8000-00000000000b")
 AUDIT_A = UUID("50000000-0000-4000-8000-00000000000a")
 AUDIT_B = UUID("50000000-0000-4000-8000-00000000000b")
+RUN_A = UUID("60000000-0000-4000-8000-00000000000a")
+RUN_B = UUID("60000000-0000-4000-8000-00000000000b")
+MANIFEST_A = UUID("70000000-0000-4000-8000-00000000000a")
+MANIFEST_B = UUID("70000000-0000-4000-8000-00000000000b")
 
 TENANT_TABLES = (
     "engagement",
@@ -26,6 +30,9 @@ TENANT_TABLES = (
     "processed_event",
     "poison_obligation",
     "audit_event",
+    "import_run",
+    "source_manifest",
+    "raw_row",
 )
 
 _ROWS = f"""
@@ -63,6 +70,26 @@ INSERT INTO spa.audit_event (id, tenant_id, actor_kind, actor_pseudonym, action,
      'SUCCEEDED'),
     ('{AUDIT_B}', '{TENANT_B}', 'SERVICE', 'service:daily', 'list.refresh', 'list',
      'SUCCEEDED');
+INSERT INTO spa.import_run (id, tenant_id, source, period, force_fetch, deadline_at) VALUES
+    ('{RUN_A}', '{TENANT_A}', 'leeds-spending', '2026-09-01', true, now() + interval '10 min'),
+    ('{RUN_B}', '{TENANT_B}', 'leeds-spending', '2026-09-01', true, now() + interval '10 min');
+INSERT INTO spa.source_manifest (id, tenant_id, source, period, version, origin_run_id,
+    resource_name, resource_url, effective_url, fetched_at, sha256, byte_size, encoding,
+    header_fingerprint, raw_header_fingerprint, adapter_version, licence, licence_evidence_url,
+    attribution, publisher_statement, rows_read, rows_staged, raw_delete_by)
+SELECT m.id, m.tenant, 'leeds-spending', '2026-09-01', 1, m.run, 'September 2026',
+       'https://example.invalid/a.csv', 'https://example.invalid/a.csv', now(),
+       repeat('a', 64), 10, 'utf-8',
+       repeat('b', 64), repeat('c', 64), 'leeds/1', 'OGL-UK-3.0', 'https://example.invalid',
+       'attribution', 'statement', 1, 1, now() + interval '168 hours'
+  FROM (VALUES ('{MANIFEST_A}'::uuid, '{TENANT_A}'::uuid, '{RUN_A}'::uuid),
+               ('{MANIFEST_B}'::uuid, '{TENANT_B}'::uuid, '{RUN_B}'::uuid)) AS m (id, tenant, run);
+INSERT INTO spa.raw_row (tenant_id, manifest_id, record_number, line_number, fields) VALUES
+    ('{TENANT_A}', '{MANIFEST_A}', 1, 2, ARRAY['a']),
+    ('{TENANT_B}', '{MANIFEST_B}', 1, 2, ARRAY['b']);
+UPDATE spa.import_run SET outcome = 'STAGED_NEW_VERSION', finished_at = now(),
+    manifest_id = CASE id WHEN '{RUN_A}' THEN '{MANIFEST_A}'::uuid ELSE '{MANIFEST_B}'::uuid END
+ WHERE id IN ('{RUN_A}', '{RUN_B}');
 """
 
 
