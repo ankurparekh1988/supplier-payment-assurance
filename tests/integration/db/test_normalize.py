@@ -27,6 +27,7 @@ from spa.app.normalize import (
 from spa.app.normalize import Outcome as Normalized
 from spa.app.staging import StagingPruner
 from spa.db import context
+from spa.db import normalize as db_normalize
 from spa.db.ingest import PostgresIngestStore
 from spa.db.normalize import PostgresNormalizeStore
 from spa.jobs import after_ingest
@@ -398,6 +399,26 @@ async def test_a_deadline_that_passes_while_classifying_normalizes_nothing(
 
 
 # --- Concurrency ---
+
+
+async def test_outcomes_written_over_several_batches_and_chunks_reconcile(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The cap's workload spans several chunks and insert batches; the small fixtures
+    # don't, so force both here and expect exactly the one-batch result.
+    monkeypatch.setattr(db_normalize, "WRITE_BATCH", 2)
+    monkeypatch.setattr(db_normalize, "CLASSIFY_CHUNK", 5)
+    manifest_id = await _stage(env, _mixed())
+    result = await env.normalizer().run(TENANT_A, manifest_id)
+    assert (result.outcome, result.rows_normalized, result.rows_rejected) == (
+        Normalized.NORMALIZED,
+        8,
+        5,
+    )
+    payments, rejections = await _payments(env, manifest_id), await _rejections(env, manifest_id)
+    assert [p.record_number for p in payments] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert [r.record_number for r in rejections] == [9, 10, 11, 12, 13]
+    assert (await env.manifest(manifest_id)).status == "VERIFIED"
 
 
 async def test_two_normalizations_at_once_give_one_result(env: Env) -> None:
