@@ -140,7 +140,9 @@ Background jobs run from a checkout against the same stack, each as its own logi
 
 Council ingestion runs in the app container as the worker (set
 `SPA_LOCAL_WORKER_PASSWORD` in `.env`; it fetches from Data Mill North):
-`docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09`.
+`docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09`. A new
+version is normalized straight after staging; `docker compose run --rm jobs normalize
+--tenant <uuid> --manifest <uuid>` retries one that wasn't.
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
