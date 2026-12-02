@@ -289,7 +289,7 @@ to `VERIFIED` in the same commit.
 | Table or view | Holds | Key rules |
 | --- | --- | --- |
 | `payment` | One accepted record in the common schema: supplier name and status (`NAMED`, `BLANK` or `REDACTED`), Decimal amount, amount basis, payment date, expense type, reference, plus the record and line it came from | Composite foreign key to its version, by tenant, id, source and month. A name only when `NAMED`. The auditor-scoped record class `payment`: forced RLS, the tenant policy and the restrictive engagement policy on `payment_date` |
-| `payment_rejection` | A record that isn't a payment: its record and line, one code (and field) and a provenance fingerprint | Closed code and field pairs. The fingerprint is SHA-256 over tenant, source, month, file hash and record number: which record it was, not what it said. Worker only |
+| `payment_rejection` | A record that isn't a payment: its record and line, one code (and field) and a provenance fingerprint | Closed code and field pairs, which must hold as true: a code that names a field can't leave it empty. The fingerprint is SHA-256 over tenant, source, month, file hash and record number: which record it was, not what it said. Worker only |
 | `normalized_version` | One row per version whose outcomes were written, added by the outcome tables' own insert guard | Its deferred check makes outcomes commit only together with their version's `VERIFIED` |
 | `month_current_version` (view) | Each month's current version and its state | The version of the latest successful observation: `CURRENT` once verified, `PENDING` while staged, `UNAVAILABLE` if it expired unverified. Never an older version instead |
 | `current_payment`, `payment_500` (views) | The current version's payments; those of £500 or more either way | `security_invoker`, so the reader's own row-level security applies. Worker only for now |
@@ -301,6 +301,10 @@ to `VERIFIED` in the same commit.
   staged record counts +1 and an outcome −1, so a missing, extra, doubled or misplaced
   outcome is refused even when the counts add up. The normalizer version is part of the
   verification evidence. Outcomes can't be updated, deleted or truncated.
+- **One writer per version at a time.** Writing outcomes locks the version's row until
+  commit. A second transaction writing outcomes for the same version waits for the first
+  to finish and, once it has verified, is refused, so a verification never runs beside
+  another transaction's uncommitted outcomes.
 - **One transaction, parent first.** The month's advisory lock (the same key as
   ingestion), then the version's row, then its staged rows in batches. The deadline is
   checked by the clock after the locks, after the read, before each write and in the
