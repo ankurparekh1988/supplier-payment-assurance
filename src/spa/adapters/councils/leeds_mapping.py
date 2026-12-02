@@ -34,9 +34,12 @@ from spa.domain.schemas import NormalizedPayment
 
 VERSION: Final = "leeds-normalizer/1"
 
-REDACTION_MARKERS: Final[frozenset[str]] = frozenset()
-"""Exact publisher markers for a withheld beneficiary, after trimming. Pinned only from a
-reviewed inspection of real data (design §13.2); anything else redaction-like fails closed."""
+REDACTION_MARKERS: Final[frozenset[str]] = frozenset(
+    {"REDACTED PERSONAL DATA", "REDACTED COMMERCIAL CONFIDENTIALITY"}
+)
+"""Exact publisher markers for a withheld beneficiary, after trimming: the only two
+redaction-like values in the real September 2026 file (1,621 and 10 records), pinned
+after reviewing them. Anything else redaction-like fails closed."""
 
 MAX_TEXT: Final = 500
 _AMOUNT = re.compile(r"-?[0-9]+(\.[0-9]+)?", re.ASCII)

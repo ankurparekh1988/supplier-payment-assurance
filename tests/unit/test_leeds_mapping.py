@@ -198,9 +198,15 @@ def test_a_redaction_like_name_that_isn_t_a_pinned_marker_stops_for_review(
     assert MAPPING.review_needed([_record(**{"Beneficiary Name": published})]) == 1
 
 
-def test_no_marker_is_pinned_until_reviewed() -> None:
-    with pytest.raises(MappingReviewRequiredError):
-        _map(_record(**{"Beneficiary Name": "REDACTED"}), LeedsMapping())
+def test_only_the_reviewed_leeds_markers_are_pinned() -> None:
+    production = LeedsMapping()
+    for marker in ("REDACTED PERSONAL DATA", " REDACTED COMMERCIAL CONFIDENTIALITY "):
+        outcome = _map(_record(**{"Beneficiary Name": marker}), production)
+        assert isinstance(outcome, Accepted)
+        assert outcome.supplier_status is SupplierStatus.REDACTED
+    for other in ("REDACTED", "Redacted Personal Data", "REDACTED PERSONAL DATA X"):
+        with pytest.raises(MappingReviewRequiredError):
+            _map(_record(**{"Beneficiary Name": other}), production)
 
 
 @pytest.mark.parametrize(
