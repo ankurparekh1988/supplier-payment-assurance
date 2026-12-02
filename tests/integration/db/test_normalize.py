@@ -2,8 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -12,11 +11,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection
 
-from spa.adapters.councils.leeds import HEADER, SPEC
 from spa.adapters.councils.leeds_mapping import LeedsMapping
-from spa.app.ingest import CommitUnknownError, Outcome, Record, StageRequest, parse
+from spa.app.ingest import CommitUnknownError, Outcome, Record
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode, WindowState
 from spa.app.normalize import (
     Normalizer,
@@ -44,6 +41,7 @@ from tests.integration.db.ingest_env import (
     download,
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
+    stage_request,
 )
 from tests.integration.db.support import connect, expect_error, require_database, sqlstate
 
@@ -91,25 +89,6 @@ async def _stage(
     return result.manifest_id
 
 
-def _request(run_id: UUID, body: bytes) -> StageRequest:
-    fetched = download(body)
-    return StageRequest(
-        TENANT_A,
-        run_id,
-        SPEC,
-        SEPTEMBER,
-        fetched.resource_name,
-        fetched.url,
-        fetched.effective_url,
-        fetched.etag,
-        None,
-        fetched.sha256,
-        len(body),
-        fetched.fetched_at,
-        parse(body, HEADER),
-    )
-
-
 async def _payments(env: Env, manifest_id: UUID) -> list[Any]:
     return await env.sql(
         "SELECT * FROM spa.payment WHERE manifest_id = :m ORDER BY record_number", m=manifest_id
@@ -121,20 +100,6 @@ async def _rejections(env: Env, manifest_id: UUID) -> list[Any]:
         "SELECT * FROM spa.payment_rejection WHERE manifest_id = :m ORDER BY record_number",
         m=manifest_id,
     )
-
-
-async def _manifest(env: Env, manifest_id: UUID) -> Any:
-    [manifest] = await env.sql("SELECT * FROM spa.source_manifest WHERE id = :m", m=manifest_id)
-    return manifest
-
-
-@asynccontextmanager
-async def _worker(env: Env, tenant: UUID = TENANT_A) -> AsyncIterator[AsyncConnection]:
-    async with connect(env.cluster, "spa_worker", database=DATABASE) as connection:
-        await connection.begin()
-        await context.apply(connection, context.TenantContext(tenant, context.AuthMode.SERVICE))
-        yield connection
-        await connection.commit()
 
 
 # --- The whole path ---
@@ -155,7 +120,7 @@ async def test_a_month_becomes_payments_and_rejections_exactly_once(env: Env) ->
         "MISSING_VALUE:amount": 1,
         "WRONG_FIELD_COUNT": 1,
     }
-    manifest = await _manifest(env, manifest_id)
+    manifest = await env.manifest(manifest_id)
     assert (manifest.status, manifest.rows_normalized, manifest.rows_rejected) == (
         "VERIFIED",
         8,
@@ -229,7 +194,7 @@ async def test_an_empty_version_is_normalized_with_no_outcomes(env: Env) -> None
         0,
         0,
     )
-    assert (await _manifest(env, manifest_id)).status == "VERIFIED"
+    assert (await env.manifest(manifest_id)).status == "VERIFIED"
 
 
 async def test_normalizing_again_is_a_no_op_before_and_after_the_prune(env: Env) -> None:
@@ -243,7 +208,7 @@ async def test_normalizing_again_is_a_no_op_before_and_after_the_prune(env: Env)
         5,
     )
     assert (await StagingPruner(env.staging(), GATE).run()).verified == 1
-    pruned = await _manifest(env, manifest_id)
+    pruned = await env.manifest(manifest_id)
     assert (pruned.status, pruned.raw_disposition) == ("RAW_DELETED", "VERIFIED_DELETED")
     assert (await normalizer.run(TENANT_A, manifest_id)).outcome is Normalized.ALREADY_NORMALIZED
     assert len(await _payments(env, manifest_id)) == 8  # outcomes outlive the raw rows
@@ -277,18 +242,10 @@ async def test_a_matched_version_still_waiting_is_reported_not_normalized(
 
 async def test_an_audit_failure_rolls_everything_back(env: Env) -> None:
     manifest_id = await _stage(env, _mixed())
-    await env.sql(
-        "CREATE OR REPLACE FUNCTION public.it_fail_audit() RETURNS trigger LANGUAGE plpgsql "
-        "AS $$ BEGIN IF NEW.action = 'source.normalized' THEN RAISE EXCEPTION 'no'; END IF; "
-        "RETURN NEW; END $$"
-    )
-    await env.sql(
-        "CREATE TRIGGER it_fail_audit BEFORE INSERT ON spa.audit_event "
-        "FOR EACH ROW EXECUTE FUNCTION public.it_fail_audit()"
-    )
+    await env.fail_audit("source.normalized")
     result = await env.normalizer().run(TENANT_A, manifest_id)
     assert result.outcome is Normalized.FAILED
-    assert (await _manifest(env, manifest_id)).status == "STAGED"
+    assert (await env.manifest(manifest_id)).status == "STAGED"
     assert await _payments(env, manifest_id) == []
     assert await _rejections(env, manifest_id) == []
     assert await env.sql("SELECT 1 FROM spa.normalized_version") == []
@@ -342,7 +299,7 @@ async def test_an_unreviewed_redaction_like_name_stops_the_version(
     with caplog.at_level(logging.INFO):
         result = await env.normalizer().run(TENANT_A, manifest_id)
     assert result.outcome is Normalized.MAPPING_REVIEW_REQUIRED
-    assert (await _manifest(env, manifest_id)).status == "STAGED"
+    assert (await env.manifest(manifest_id)).status == "STAGED"
     assert await _payments(env, manifest_id) == []
     assert "Personal Data" not in caplog.text and "count=1" in caplog.text
 
@@ -436,7 +393,7 @@ async def test_a_deadline_that_passes_while_classifying_normalizes_nothing(
         await PostgresNormalizeStore(env.worker).normalize(
             TENANT_A, manifest_id, _Slow(env, 0.5, where)
         )
-    assert (await _manifest(env, manifest_id)).status == "STAGED"
+    assert (await env.manifest(manifest_id)).status == "STAGED"
     assert await _payments(env, manifest_id) == []
 
 
@@ -471,7 +428,7 @@ async def test_a_prune_due_during_normalization_waits_and_never_deletes_under_it
     with pytest.raises(VersionExpiredError):
         await task
     assert (pruned.expired, pruned.failed) == (1, 0)
-    after = await _manifest(env, manifest_id)
+    after = await env.manifest(manifest_id)
     assert (after.status, after.raw_disposition) == ("RAW_DELETED", "EXPIRED_UNVERIFIED")
     assert await _payments(env, manifest_id) == []
 
@@ -555,7 +512,7 @@ async def _forge(
     counts: tuple[int, int] | None = None,
     period: date = SEPTEMBER,
 ) -> None:
-    async with _worker(env) as connection:
+    async with env.worker_transaction() as connection:
         for record, line in payments:
             await connection.execute(
                 text(_PAY), {"t": TENANT_A, "m": manifest_id, "p": period, "r": record, "l": line}
@@ -571,7 +528,7 @@ async def _forge(
 async def test_correct_outcomes_written_directly_are_accepted(env: Env) -> None:
     manifest_id = await _stage(env, [row(1), row(2), row(3)])
     await _forge(env, manifest_id, [(1, 2), (2, 3)], [(3, 4)])
-    assert (await _manifest(env, manifest_id)).status == "VERIFIED"
+    assert (await env.manifest(manifest_id)).status == "VERIFIED"
 
 
 @pytest.mark.parametrize(
@@ -604,7 +561,7 @@ async def test_outcomes_never_commit_without_the_verification(env: Env) -> None:
     manifest_id = await _stage(env, [row(1)])
 
     async def unverified() -> None:
-        async with _worker(env) as connection:
+        async with env.worker_transaction() as connection:
             await connection.execute(
                 text(_PAY), {"t": TENANT_A, "m": manifest_id, "p": SEPTEMBER, "r": 1, "l": 2}
             )
@@ -618,7 +575,7 @@ async def test_outcomes_can_t_be_added_to_a_verified_version(env: Env) -> None:
     await env.normalizer().run(TENANT_A, manifest_id)
 
     async def late() -> None:
-        async with _worker(env) as connection:
+        async with env.worker_transaction() as connection:
             await connection.execute(
                 text(_REJECT), {"t": TENANT_A, "m": manifest_id, "r": 3, "l": 4}
             )
@@ -630,23 +587,12 @@ async def test_outcomes_can_t_name_another_tenants_version(env: Env) -> None:
     manifest_id = await _stage(env, [row(1)], tenant=TENANT_B)
 
     async def foreign() -> None:
-        async with _worker(env) as connection:  # as tenant A
+        async with env.worker_transaction() as connection:  # as tenant A
             await connection.execute(
                 text(_PAY), {"t": TENANT_A, "m": manifest_id, "p": SEPTEMBER, "r": 1, "l": 2}
             )
 
     await expect_error(foreign, FK)
-
-
-async def _waits_on_a_lock(env: Env, pid: list[int]) -> None:
-    for _ in range(100):
-        if pid and await env.sql(
-            "SELECT 1 FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'",
-            p=pid[0],
-        ):
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("the second writer never waited")
 
 
 @pytest.mark.parametrize("when", ["before", "after"])  # the first writer's verification
@@ -663,14 +609,15 @@ async def test_a_second_writer_waits_for_the_first_and_is_refused(
     # beside a verification that didn't count it.
     manifest_id = await _stage(env, [row(1), row(2)])
     params = {"t": TENANT_A, "m": manifest_id, "p": SEPTEMBER}
-    pid: list[int] = []
+    backend: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
     async def late() -> None:
-        async with _worker(env) as connection:
-            pid.append((await connection.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+        async with env.worker_transaction() as connection:
+            pid = (await connection.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            backend.set_result(pid)
             await connection.execute(text(second), {**params, "r": 1, "l": 2})
 
-    async with _worker(env) as connection:
+    async with env.worker_transaction() as connection:
         for record in (1, 2):
             await connection.execute(text(first), {**params, "r": record, "l": record + 1})
         counts = (2, 0) if first == _PAY else (0, 2)
@@ -678,12 +625,12 @@ async def test_a_second_writer_waits_for_the_first_and_is_refused(
         if when == "after":
             await connection.execute(text(_VERIFY), verify)
         task = asyncio.ensure_future(late())
-        await _waits_on_a_lock(env, pid)
+        await env.waits_on_a_lock(await asyncio.wait_for(backend, 5))
         if when == "before":
             await connection.execute(text(_VERIFY), verify)
     await expect_error(lambda: task, RAISED, "staged, unexpired")
 
-    after = await _manifest(env, manifest_id)
+    after = await env.manifest(manifest_id)
     payments, rejections = await _payments(env, manifest_id), await _rejections(env, manifest_id)
     assert after.status == "VERIFIED"
     assert (after.rows_normalized, after.rows_rejected) == (len(payments), len(rejections))
@@ -748,7 +695,7 @@ async def test_outcomes_are_immutable(env: Env, statement: str) -> None:
     await env.normalizer().run(TENANT_A, manifest_id)
 
     async def as_worker() -> None:
-        async with _worker(env) as connection:
+        async with env.worker_transaction() as connection:
             await connection.execute(text(statement))
 
     await expect_error(as_worker, DENIED)  # no grant
@@ -792,8 +739,8 @@ async def test_the_order_is_the_order_runs_finish_not_start(env: Env) -> None:
     store = PostgresIngestStore(env.worker)
     first = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
     second = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
-    await store.stage(_request(second.run_id, csv_bytes([row(1), row(2)])))
-    await store.stage(_request(first.run_id, csv_bytes([row(1)])))
+    await store.stage(stage_request(second.run_id, csv_bytes([row(1), row(2)])))
+    await store.stage(stage_request(first.run_id, csv_bytes([row(1)])))
     rows = await env.sql(
         "SELECT id, observation_seq, manifest_id FROM spa.import_run ORDER BY observation_seq"
     )
@@ -905,7 +852,7 @@ async def test_members_see_every_payment_of_their_tenant(dated: Env) -> None:
 
 
 async def test_the_worker_login_sees_them_as_service(dated: Env) -> None:
-    async with _worker(dated) as connection:
+    async with dated.worker_transaction() as connection:
         assert len((await connection.execute(text(_DATES))).all()) == 4
 
 

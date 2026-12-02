@@ -11,7 +11,7 @@ match the staged records one to one, and refuses outcomes without the verificati
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any, Final, TypeVar
 from uuid import UUID, uuid4
 
@@ -37,8 +37,8 @@ from spa.app.normalize import (
     VersionState,
     source_fingerprint,
 )
-from spa.db.ingest import _before, _require_active, _use_tenant, advisory_key
 from spa.db.outbox import bounded
+from spa.db.source_scope import before, lock_period, require_active, use_tenant
 
 NORMALIZE_ACTOR: Final = "service:normalize"
 READ_BATCH: Final = 10_000
@@ -140,7 +140,7 @@ async def _prepare(classifier: Classifier, version: Version, chunk: list[Record]
 async def _write(connection: AsyncConnection, chunk: _Chunk, deadline: datetime) -> None:
     # The clock before each chunk, so a deadline passing mid-way reads as expiry; the
     # insert guard and the verifying statement check it again.
-    if not await _before(connection, deadline):
+    if not await before(connection, deadline):
         raise VersionExpiredError
     for parameters in chunk.payments:
         await connection.execute(_INSERT_PAYMENTS, parameters)
@@ -251,11 +251,11 @@ class PostgresNormalizeStore:
             Recorded: Its state and evidence.
         """
         async with bounded(self._engine) as connection:
-            await _use_tenant(connection, tenant_id)
+            await use_tenant(connection, tenant_id)
             found = (await connection.execute(_FIND, {"t": tenant_id, "id": manifest_id})).first()
             if found is None:
                 return Recorded(VersionState.NOT_FOUND)
-            await self._lock_period(connection, tenant_id, found.source, found.period)
+            await lock_period(connection, tenant_id, found.source, found.period)
             row = (await connection.execute(_SHARE, {"t": tenant_id, "id": manifest_id})).one()
         state = _state(row.status, row.raw_disposition)
         if state in (VersionState.VERIFIED, VersionState.VERIFIED_DELETED):
@@ -288,15 +288,6 @@ class PostgresNormalizeStore:
             raise
         return done
 
-    @staticmethod
-    async def _lock_period(
-        connection: AsyncConnection, tenant_id: UUID, source: str, period: date
-    ) -> None:
-        await connection.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
-            {"key": advisory_key(tenant_id, source, period)},
-        )
-
     async def _normalize(
         self,
         connection: AsyncConnection,
@@ -305,26 +296,26 @@ class PostgresNormalizeStore:
         classifier: Classifier,
     ) -> Verified:
         key = {"t": tenant_id, "id": manifest_id}
-        await _use_tenant(connection, tenant_id)
+        await use_tenant(connection, tenant_id)
         # Source and month are immutable provenance: safe to read before the locks.
         found = (await connection.execute(_FIND, key)).first()
         if found is None:
             raise VersionNotFoundError
-        await self._lock_period(connection, tenant_id, found.source, found.period)
+        await lock_period(connection, tenant_id, found.source, found.period)
         row = (await connection.execute(_LOCK, key)).one()
-        await _require_active(connection, tenant_id)
+        await require_active(connection, tenant_id)
         state = _state(row.status, row.raw_disposition)
         if state in (VersionState.VERIFIED, VersionState.VERIFIED_DELETED):
             return _verified(row)
         if state is VersionState.EXPIRED_UNVERIFIED:
             raise VersionDeletedError
-        if not await _before(connection, row.raw_delete_by):
+        if not await before(connection, row.raw_delete_by):
             raise VersionExpiredError
         version = Version(
             tenant_id, manifest_id, row.source, row.period, row.sha256, row.rows_staged
         )
         records = await self._read(connection, version)
-        if not await _before(connection, row.raw_delete_by):
+        if not await before(connection, row.raw_delete_by):
             raise VersionExpiredError
         normalizer = await classifier.prepare(version, records)
         normalized, rejected = await self._classify_and_write(

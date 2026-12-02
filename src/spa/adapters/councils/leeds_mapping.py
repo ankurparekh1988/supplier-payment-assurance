@@ -14,13 +14,11 @@ withheld and a marker is never silently treated as a name.
 
 import re
 from collections.abc import Sequence
-from datetime import date
-from decimal import Decimal
-from functools import lru_cache
 from typing import Final
 from uuid import UUID
 
 from spa.adapters.councils.leeds import HEADER, SPEC
+from spa.adapters.councils.parsing import ParseError, day_month_year, optional_money, optional_text
 from spa.app.normalize import (
     Accepted,
     Code,
@@ -29,7 +27,6 @@ from spa.app.normalize import (
     Rejected,
     SupplierStatus,
 )
-from spa.domain.money import Money, MoneyError
 from spa.domain.schemas import NormalizedPayment
 
 VERSION: Final = "leeds-normalizer/1"
@@ -41,9 +38,6 @@ REDACTION_MARKERS: Final[frozenset[str]] = frozenset(
 redaction-like values in the real September 2026 file (1,621 and 10 records), pinned
 after reviewing them. Anything else redaction-like fails closed."""
 
-MAX_TEXT: Final = 500
-_AMOUNT = re.compile(r"-?[0-9]+(\.[0-9]+)?", re.ASCII)
-_DATE = re.compile(r"([0-9]{2})/([0-9]{2})/([0-9]{4})", re.ASCII)
 _REDACTION_LIKE = re.compile(r"redact", re.IGNORECASE)
 _CARD: Final = {"Yes": True, "No": False}
 
@@ -59,71 +53,13 @@ _BENEFICIARY = _COLUMN["Beneficiary Name"]
 _CARD_COLUMN = _COLUMN["Procurement Card"]
 
 
-class _RejectError(Exception):
-    def __init__(self, code: Code, field: Field | None = None) -> None:
-        super().__init__(code.value)
-        self.code = code
-        self.field = field
-
-
-def _text(value: str, field: Field) -> str | None:
-    value = value.strip()
-    if not value:
-        return None
-    if len(value) > MAX_TEXT:
-        raise _RejectError(Code.TOO_LONG, field)
-    return value
-
-
-# Pure parses of a trimmed value, memoized: a month repeats few dates and many amounts,
-# and Money and date are immutable. A failure is returned as its code, never cached
-# as an exception. Bounded, so no file can grow them without limit.
-@lru_cache(maxsize=8192)
-def _parse_money(value: str) -> Money | Code | None:
-    if not value:
-        return None
-    if not _AMOUNT.fullmatch(value):
-        return Code.INVALID_FORMAT
-    try:
-        return Money(Decimal(value))
-    except MoneyError:
-        return Code.OUT_OF_RANGE
-
-
-@lru_cache(maxsize=1024)
-def _parse_date(value: str) -> date | Code:
-    if not value:
-        return Code.MISSING_VALUE
-    shape = _DATE.fullmatch(value)
-    if shape is None:
-        return Code.INVALID_FORMAT
-    day, month, year = (int(part) for part in shape.groups())
-    try:
-        return date(year, month, day)
-    except ValueError:
-        return Code.INVALID_FORMAT
-
-
-def _money(value: str, field: Field) -> Money | None:
-    parsed = _parse_money(value.strip())
-    if isinstance(parsed, Code):
-        raise _RejectError(parsed, field)
-    return parsed
-
-
-def _date(value: str) -> date:
-    parsed = _parse_date(value.strip())
-    if isinstance(parsed, Code):
-        raise _RejectError(parsed, Field.PAYMENT_DATE)
-    return parsed
-
-
 def _card(value: str) -> bool:
+    # Leeds publishes the flag on every row, as Yes or No only (checked on the real file).
     value = value.strip()
     if not value:
-        raise _RejectError(Code.MISSING_VALUE, Field.CARD_PAYMENT)
+        raise ParseError(Code.MISSING_VALUE, Field.CARD_PAYMENT)
     if value not in _CARD:
-        raise _RejectError(Code.INVALID_VALUE, Field.CARD_PAYMENT)
+        raise ParseError(Code.INVALID_VALUE, Field.CARD_PAYMENT)
     return _CARD[value]
 
 
@@ -184,7 +120,7 @@ class LeedsMapping:
         """
         try:
             return self._accept(fields, record_number, line_number, tenant_id, manifest_id)
-        except _RejectError as rejected:
+        except ParseError as rejected:
             return Rejected(record_number, line_number, rejected.code, rejected.field)
 
     def _accept(
@@ -196,20 +132,20 @@ class LeedsMapping:
         manifest_id: UUID,
     ) -> Accepted:
         if len(fields) != len(HEADER):
-            raise _RejectError(Code.WRONG_FIELD_COUNT)
+            raise ParseError(Code.WRONG_FIELD_COUNT)
         if not "".join(fields).strip():  # every field empty after trimming
-            raise _RejectError(Code.EMPTY_RECORD)
+            raise ParseError(Code.EMPTY_RECORD)
         # Header order: each carried field is checked where it appears.
-        service_area = _text(fields[_SERVICE_AREA], Field.SERVICE_AREA)
-        expense_type = _text(fields[_EXPENSE_TYPE], Field.EXPENSE_TYPE)
-        purpose = _text(fields[_PURPOSE], Field.PURPOSE)
-        payment_date = _date(fields[_PAYMENT_DATE])
-        reference = _text(fields[_REFERENCE], Field.REFERENCE)
-        vat = _money(fields[_VAT], Field.IRRECOVERABLE_VAT)
-        amount = _money(fields[_AMOUNT_COLUMN], Field.AMOUNT)
+        service_area = optional_text(fields[_SERVICE_AREA], Field.SERVICE_AREA)
+        expense_type = optional_text(fields[_EXPENSE_TYPE], Field.EXPENSE_TYPE)
+        purpose = optional_text(fields[_PURPOSE], Field.PURPOSE)
+        payment_date = day_month_year(fields[_PAYMENT_DATE], Field.PAYMENT_DATE)
+        reference = optional_text(fields[_REFERENCE], Field.REFERENCE)
+        vat = optional_money(fields[_VAT], Field.IRRECOVERABLE_VAT)
+        amount = optional_money(fields[_AMOUNT_COLUMN], Field.AMOUNT)
         if amount is None:
-            raise _RejectError(Code.MISSING_VALUE, Field.AMOUNT)
-        name = _text(fields[_BENEFICIARY], Field.SUPPLIER_NAME)
+            raise ParseError(Code.MISSING_VALUE, Field.AMOUNT)
+        name = optional_text(fields[_BENEFICIARY], Field.SUPPLIER_NAME)
         card = _card(fields[_CARD_COLUMN])
         if name is None:
             status = SupplierStatus.BLANK
