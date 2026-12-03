@@ -144,10 +144,38 @@ def _normalized(name: str) -> str:
     return " ".join(_legal_form(_collapse(text).split(" ")))
 
 
+def _ascii_table() -> dict[int, str | None]:
+    # The general path's per-character steps for code points 0-127, from the same
+    # Unicode categories: apostrophes deleted; punctuation, spaces and controls become
+    # spaces. "&" is replaced before the table applies, as in the general path.
+    table: dict[int, str | None] = {}
+    for point in range(128):
+        char = chr(point)
+        category = unicodedata.category(char)
+        if char in APOSTROPHES:
+            table[point] = None
+        elif char != "&" and (category[0] in "PZ" or category in ("Cc", "Cf")):
+            table[point] = " "
+    return table
+
+
+_ASCII = _ascii_table()
+
+
+def _ascii_normalized(name: str) -> str:
+    # The same result as _normalized for an ASCII name: every ASCII letter is Latin, NFD
+    # leaves ASCII unchanged and there are no combining marks, so only lower-casing,
+    # "&", the table above and the legal-form step remain.
+    text = name.lower().replace("&", " and ").translate(_ASCII)
+    return " ".join(_legal_form([part for part in text.split(" ") if part]))
+
+
 def name_key(name: str) -> NameKey:
     """Return a published spelling's key under ``name-norm/1``.
 
     Pure and deterministic for a given Unicode database (pinned by the fingerprint).
+    ASCII names take a table-driven path with the same result as the general one (proved
+    by a differential test); everything else takes the general path.
 
     Args:
         name (str): The payment's stored supplier name (already trimmed by
@@ -156,7 +184,13 @@ def name_key(name: str) -> NameKey:
     Returns:
         NameKey: The key, or the exclusion that replaces it.
     """
-    if _latin(name):
+    return _key(name, fast=True)
+
+
+def _key(name: str, fast: bool) -> NameKey:
+    if fast and name.isascii():
+        mode, prefix, text = Mode.NORMALIZED, _NORMALIZED, _ascii_normalized(name)
+    elif _latin(name):
         mode, prefix, text = Mode.NORMALIZED, _NORMALIZED, _normalized(name)
     else:
         mode, prefix, text = (

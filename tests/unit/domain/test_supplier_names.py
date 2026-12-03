@@ -3,7 +3,7 @@
 import unicodedata
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from spa.domain import supplier_names
@@ -223,3 +223,72 @@ def test_a_different_unicode_database_refuses(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(unicodedata, "unidata_version", "15.1.0")
     with pytest.raises(RuleNotFrozenError):
         require_frozen()
+
+
+# --- The ASCII path is the general path, faster: differential tests against it ---
+
+
+def same(name: str) -> bool:
+    return supplier_names._key(name, fast=True) == supplier_names._key(name, fast=False)
+
+
+def test_every_one_and_two_character_ascii_string_gets_the_reference_key() -> None:
+    chars = [chr(i) for i in range(128)]
+    assert all(same(a) for a in chars)
+    assert all(same(a + b) for a in chars for b in chars)
+
+
+@given(st.text(alphabet=st.characters(max_codepoint=127), min_size=1, max_size=200))
+@settings(max_examples=3_000)
+def test_generated_ascii_names_get_the_reference_key(name: str) -> None:
+    assert same(name)
+
+
+@given(st.text(min_size=1, max_size=80))
+@settings(max_examples=1_000)
+def test_names_outside_ascii_still_take_the_general_path(name: str) -> None:
+    assert same(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *GOLDEN,
+        "St John's",
+        "St John`s",
+        "O'Brien & Sons Ltd.",
+        "A.B.C.  L.T.D.",
+        "Smith-Jones/Brown (UK) Ltd",
+        "Acme  Public   Limited Company",
+        "Acme L.L.P.",
+        "Acme p.l.c",
+        "limited",
+        "Ltd",
+        "& ",
+        "&&",
+        " \t\nAcme\x0bLtd\x1f ",
+        "\x00\x01\x7f",
+        "...",
+        "---",
+        "'",
+        "''",
+        "`'`",
+        "A+B",
+        "100%",
+        "#1 Ltd",
+        "a" * 998,
+        "a" * 999,
+        "&" * 249,
+        "&" * 250,
+        "Unit 4",
+        "unit 40",
+        "THE WORKS LTD",
+    ],
+)
+def test_targeted_ascii_names_get_the_reference_key(name: str) -> None:
+    assert same(name)
+
+
+def test_the_w1_benchmark_names_get_the_reference_key() -> None:
+    names = [f"Unique Payee {n:06d} " + "Q" * 148 + f" {n % 10}" for n in range(0, 100_000, 7)]
+    assert all(same(n) for n in names)
