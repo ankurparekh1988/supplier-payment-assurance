@@ -10,6 +10,13 @@ Run one of::
                                             # version is normalized, as spa_worker
     python -m spa.jobs normalize --tenant <uuid> --manifest <uuid>
                                             # retry normalizing one staged version
+    python -m spa.jobs resolve --tenant <uuid> [--manifest <uuid> | --limit N]
+                                            # resolve suppliers for one verified version,
+                                            # or the tenant's oldest unresolved (<= 100)
+
+``ingest`` and ``normalize`` resolve suppliers once the version is verified, unless
+``--no-resolve`` is given (used before the name rule is frozen). Resolution is its own
+transactions and its own outcome: it never changes a successful normalization.
 
 Each process holds only its own database identity and checks it at startup, so the
 dispatcher can never run with worker credentials (or the other way round). ``prune``
@@ -22,7 +29,9 @@ outage, an import run that didn't stage, match or confirm its file, or a prune t
 failed a step, skipped a manifest or left staging past its deadline. ``ingest`` reports
 staging and normalization separately and fails if the new version wasn't normalized, or
 if the month's observed version is still waiting for normalization (the log line gives
-the retry command); ``normalize`` fails unless the version is normalized. ``prune`` runs
+the retry command); ``normalize`` fails unless the version is normalized; both also fail
+when supplier resolution doesn't publish (the log line gives ``resolve``'s retry), and
+``resolve`` fails unless every version it was given is published. ``prune`` runs
 its outbox and staging steps independently: one failing never stops the other.
 Individual queue rows that fail and are retried later don't fail the run.
 """
@@ -48,11 +57,14 @@ from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, Versio
 from spa.app.normalize import Outcome as Normalized
 from spa.app.retention import Pruner
 from spa.app.staging import StagingPruner
+from spa.app.suppliers import Outcome as Resolution
+from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
 from spa.db.engine import require_identity, runtime_engine
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
+from spa.db.suppliers import PostgresSupplierStore
 from spa.main import log_to_stderr
 from spa.settings import DatabaseJobSettings, JobSettings
 from spa.worker.consume import consume
@@ -70,6 +82,7 @@ _IDENTITY = {
     "prune": "spa_worker",
     "ingest": "spa_worker",
     "normalize": "spa_worker",
+    "resolve": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
 SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
@@ -116,24 +129,63 @@ def _status(result: NormalizeResult) -> int:
     return 0 if result.ok or result.outcome is Normalized.WINDOW_CLOSED else 1
 
 
-async def after_ingest(normalizer: Normalizer, tenant_id: UUID, result: RunResult) -> int:
-    """Normalize a newly staged version; report one the month still waits on.
+def _resolved(result: ResolveResult, tenant_id: UUID) -> int:
+    if result.ok or result.outcome is Resolution.WINDOW_CLOSED:
+        return 0
+    logger.warning(
+        "suppliers.pending manifest=%s retry: python -m spa.jobs resolve --tenant %s --manifest %s",
+        result.manifest_id,
+        tenant_id,
+        result.manifest_id,
+    )
+    return 1
 
-    Staging and normalization are separate transactions and separate outcomes: a
-    normalization failure never changes the successful import run.
+
+async def resolve(resolver: Resolver | None, tenant_id: UUID, manifest_id: UUID) -> int:
+    """Resolve a verified version's suppliers, unless resolution is switched off.
+
+    Args:
+        resolver (Resolver | None): The use case, or None for ``--no-resolve``.
+        tenant_id (UUID): The tenant.
+        manifest_id (UUID): The verified version.
+
+    Returns:
+        int: 0 if it's published (or skipped, or the window refused it), else 1.
+    """
+    if resolver is None:
+        logger.info("suppliers.skipped manifest=%s reason=no_resolve", manifest_id)
+        return 0
+    return _resolved(await resolver.run(tenant_id, manifest_id), tenant_id)
+
+
+async def after_ingest(
+    normalizer: Normalizer,
+    tenant_id: UUID,
+    result: RunResult,
+    resolver: Resolver | None = None,
+) -> int:
+    """Normalize a newly staged version, then resolve its suppliers; report what waits.
+
+    Staging, normalization and resolution are separate transactions and separate
+    outcomes: a later step failing never changes an earlier step's success.
 
     Args:
         normalizer (Normalizer): The normalization use case.
         tenant_id (UUID): The tenant.
         result (RunResult): How the import run ended.
+        resolver (Resolver | None): Supplier resolution; None to skip it.
 
     Returns:
-        int: The exit status: 0 only if the observed version is normalized.
+        int: The exit status: 0 only if the observed version is normalized and, when
+        resolving, published.
     """
     if not result.ok or result.manifest_id is None:
         return 1
     if result.outcome is Outcome.STAGED_NEW_VERSION:
-        return _status(await normalizer.run(tenant_id, result.manifest_id))
+        normalized = await normalizer.run(tenant_id, result.manifest_id)
+        if not normalized.ok:
+            return _status(normalized)
+        return await resolve(resolver, tenant_id, result.manifest_id)
     # Unchanged or matched: never restaged or renormalized here, only reported.
     recorded = await normalizer.recorded(tenant_id, result.manifest_id)
     if recorded.state is VersionState.STAGED:
@@ -148,7 +200,8 @@ async def after_ingest(normalizer: Normalizer, tenant_id: UUID, result: RunResul
     if recorded.state is VersionState.EXPIRED_UNVERIFIED:
         logger.warning("normalize.unavailable manifest=%s", result.manifest_id)
         return 1
-    return 0
+    # Verified earlier: catch up on a resolution that is still missing (a no-op if not).
+    return await resolve(resolver, tenant_id, result.manifest_id)
 
 
 async def _database_job(args: argparse.Namespace) -> int:
@@ -167,9 +220,29 @@ async def _database_job(args: argparse.Namespace) -> int:
                 return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
 
             return await prune([("outbox", outbox), ("staging", staging)])
+        resolver = Resolver(PostgresSupplierStore(engine), gate)
+        if args.command == "resolve":
+            manifests = (
+                [args.manifest]
+                if args.manifest
+                else await resolver.backlog(args.tenant, args.limit)
+            )
+            status = 0
+            for manifest_id in manifests:
+                status |= await resolve(resolver, args.tenant, manifest_id)
+            logger.info(
+                "suppliers.resources versions=%d peak_rss_kib=%s",
+                len(manifests),
+                _peak_memory_kib() or "-",
+            )
+            return status
+        chained = None if args.no_resolve else resolver
         normalizer = Normalizer(PostgresNormalizeStore(engine), gate, MAPPINGS)
         if args.command == "normalize":
-            status = _status(await normalizer.run(args.tenant, args.manifest))
+            normalized = await normalizer.run(args.tenant, args.manifest)
+            status = _status(normalized)
+            if normalized.ok:
+                status = await resolve(chained, args.tenant, args.manifest)
             logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
             return status
         ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
@@ -181,7 +254,7 @@ async def _database_job(args: argparse.Namespace) -> int:
         except TenantInactiveError:
             logger.error("ingest.refused reason=tenant_inactive")
             return 1
-        status = await after_ingest(normalizer, args.tenant, result)
+        status = await after_ingest(normalizer, args.tenant, result, chained)
         logger.info("ingest.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
         return status
     finally:
@@ -223,7 +296,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest", "normalize"):
+    if args.command in ("prune", "ingest", "normalize", "resolve"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -261,8 +334,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("source", nargs="?", choices=sorted(SOURCES), help="ingest: the council")
     parser.add_argument("--once", action="store_true", help="consume: one batch, then exit")
     parser.add_argument("--startup", action="store_true", help="dispatch: startup mode")
-    parser.add_argument("--tenant", type=_tenant, help="ingest, normalize: the tenant id")
-    parser.add_argument("--manifest", type=_tenant, help="normalize: the version's id")
+    parser.add_argument("--tenant", type=_tenant, help="ingest, normalize, resolve: the tenant")
+    parser.add_argument("--manifest", type=_tenant, help="normalize, resolve: the version's id")
+    parser.add_argument("--limit", type=int, help="resolve: at most this many versions (1-100)")
+    parser.add_argument(
+        "--no-resolve", action="store_true", help="ingest, normalize: don't resolve suppliers"
+    )
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
     args = parser.parse_args(argv)
@@ -270,14 +347,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if ingest and (args.source is None or args.tenant is None or args.period is None):
         parser.error("ingest needs a source, --tenant and --period")
     normalize = args.command == "normalize"
+    resolving = args.command == "resolve"
     if normalize and (args.tenant is None or args.manifest is None or args.source):
         parser.error("normalize needs --tenant and --manifest, and no source")
-    if not normalize and args.manifest:
-        parser.error("--manifest is for normalize only")
+    if resolving and (args.tenant is None or args.source):
+        parser.error("resolve needs --tenant, and no source")
+    if resolving and args.manifest and args.limit is not None:
+        parser.error("resolve takes --manifest or --limit, not both")
+    if args.limit is not None and not (resolving and 1 <= args.limit <= 100):
+        parser.error("--limit is for resolve only, between 1 and 100")
+    if resolving and args.limit is None:
+        args.limit = 24
+    if not (normalize or resolving) and args.manifest:
+        parser.error("--manifest is for normalize and resolve only")
     if not ingest and (args.source or args.period or args.force_fetch):
         parser.error("a source, --period and --force-fetch are for ingest only")
-    if not (ingest or normalize) and args.tenant:
-        parser.error("--tenant is for ingest and normalize only")
+    if not (ingest or normalize or resolving) and args.tenant:
+        parser.error("--tenant is for ingest, normalize and resolve only")
+    if args.no_resolve and not (ingest or normalize):
+        parser.error("--no-resolve is for ingest and normalize only")
     return args
 
 

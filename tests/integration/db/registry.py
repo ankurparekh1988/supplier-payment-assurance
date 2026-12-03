@@ -125,6 +125,17 @@ _PAYMENT_INSERT = (
 _REJECTION_INSERT = (
     "tenant_id, manifest_id, record_number, line_number, code, field, source_fingerprint"
 )
+_SUPPLIER_INSERT = "tenant_id, id, origin_rule_version, origin_key"
+_KEY_INSERT = "tenant_id, rule_version, name_key, supplier_id, exclusion"
+_ALIAS_INSERT = (
+    "tenant_id, rule_version, exact_name, name_key, method, mode, exclusion, "
+    "first_manifest_id, first_record_number"
+)
+_RESOLUTION_INSERT = (
+    "tenant_id, manifest_id, rule_version, rule_fingerprint, named_payments, "
+    "absent_payments, distinct_spellings, resolved_spellings, excluded_spellings, "
+    "exact_only_spellings, resolved_payments, excluded_payments"
+)
 ENGAGEMENT_PAYMENT: Policy = (
     "engagement_scope",
     "RESTRICTIVE",
@@ -374,6 +385,69 @@ TABLES: dict[str, Table] = {
     "spa.month_current_version": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
     "spa.current_payment": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
     "spa.payment_500": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    # Supplier resolution (SPA-08): worker-only, immutable; no application reader yet.
+    "spa.supplier": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_SUPPLIER_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "id", "origin_rule_version", "origin_key"),
+                    "spa.supplier_key",
+                    ("tenant_id", "supplier_id", "rule_version", "name_key"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    "spa.supplier_key": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_KEY_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (("tenant_id", "supplier_id"), "spa.supplier", ("tenant_id", "id"), "a"),
+            }
+        ),
+    ),
+    "spa.supplier_alias": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_ALIAS_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "rule_version", "name_key"),
+                    "spa.supplier_key",
+                    ("tenant_id", "rule_version", "name_key"),
+                    "a",
+                ),
+                (
+                    ("tenant_id", "first_manifest_id", "first_record_number"),
+                    "spa.payment",
+                    ("tenant_id", "manifest_id", "record_number"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    # No foreign key to source_manifest: its guard reads the version without a lock.
+    "spa.supplier_resolution": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_RESOLUTION_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK}),
+    ),
+    "spa.payment_supplier": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    "spa.month_supplier_coverage": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
 }
 
 FUNCTIONS: dict[str, Function] = {
@@ -392,6 +466,9 @@ FUNCTIONS: dict[str, Function] = {
     "spa.guard_outcome()": Function(owner="spa_migrator", security_definer=False),
     "spa.require_verified()": Function(owner="spa_migrator", security_definer=False),
     "spa.reject_outcome_change()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_supplier_alias()": Function(owner="spa_migrator", security_definer=False),
+    "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
 }
 
 CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})

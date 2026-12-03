@@ -241,6 +241,8 @@ class Env:
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
             # Outcomes are immutable by trigger; the test reset alone bypasses that.
             await admin.execute(text("SET LOCAL session_replication_role = replica"))
+            for table in ("supplier_resolution", "supplier_alias", "supplier_key", "supplier"):
+                await admin.execute(text(f"DELETE FROM spa.{table}"))
             await admin.execute(text("DELETE FROM spa.payment"))
             await admin.execute(text("DELETE FROM spa.payment_rejection"))
             await admin.execute(text("DELETE FROM spa.normalized_version"))

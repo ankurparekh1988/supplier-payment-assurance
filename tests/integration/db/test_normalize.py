@@ -706,6 +706,7 @@ async def test_a_rejection_names_exactly_the_fields_its_code_allows(env: Env, co
         "UPDATE spa.payment SET amount = 2",
         "DELETE FROM spa.payment",
         "TRUNCATE spa.payment",
+        "TRUNCATE spa.payment CASCADE",
         "UPDATE spa.payment_rejection SET code = 'TOO_LONG'",
         "DELETE FROM spa.payment_rejection",
         "DELETE FROM spa.normalized_version",
@@ -720,7 +721,10 @@ async def test_outcomes_are_immutable(env: Env, statement: str) -> None:
             await connection.execute(text(statement))
 
     await expect_error(as_worker, DENIED)  # no grant
-    await expect_error(lambda: env.sql(statement), RAISED)  # and the trigger, for the owner
+    # And for the owner: the trigger; a plain TRUNCATE of payments is refused even earlier,
+    # since supplier aliases reference them (SPA-08); CASCADE reaches the triggers.
+    owner = "0A000" if statement == "TRUNCATE spa.payment" else RAISED
+    await expect_error(lambda: env.sql(statement), owner)
 
 
 # --- Which version is current (R31-M03) ---
