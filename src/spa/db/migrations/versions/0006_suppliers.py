@@ -112,6 +112,50 @@ TABLES = [
     )""",
 ]
 
+# The completion recount, in grouped passes over UNION ALL and no join: one pass over the
+# version's named payments with the tenant's aliases, one over those spellings' keys with
+# the tenant's keys. Its cost is linear in those rows whatever the planner believes about
+# them; a join here became a nested loop rescanning aliases per spelling when statistics
+# said the version had one payment (R44-02 class). {t}, {m}, {r}: tenant, version, rule.
+COMPLETION_COUNTS = """WITH spellings AS (
+                SELECT u.name, sum(u.n) AS n, bool_or(u.alias) AS known,
+                       max(u.name_key) AS name_key, max(u.mode) AS mode
+                  FROM (SELECT p.supplier_name COLLATE "C" AS name, 1 AS n, false AS alias,
+                               NULL::text COLLATE "C" AS name_key, NULL::text AS mode
+                          FROM spa.payment p
+                         WHERE p.tenant_id = {t} AND p.manifest_id = {m}
+                           AND p.supplier_status = 'NAMED'
+                        UNION ALL
+                        SELECT a.exact_name, 0, true, a.name_key, a.mode
+                          FROM spa.supplier_alias a
+                         WHERE a.tenant_id = {t} AND a.rule_version = {r}) AS u
+                 GROUP BY u.name HAVING sum(u.n) > 0),
+            keyed AS (
+                SELECT u.name_key, sum(u.n) AS n, sum(u.spellings) AS spellings,
+                       sum(u.exact_only) AS exact_only, bool_or(u.excluded) AS excluded
+                  FROM (SELECT name_key, n, 1 AS spellings,
+                               (mode = 'EXACT_ONLY')::integer AS exact_only, false AS excluded
+                          FROM spellings WHERE name_key IS NOT NULL
+                        UNION ALL
+                        SELECT k.name_key, 0, 0, 0, k.exclusion IS NOT NULL
+                          FROM spa.supplier_key k
+                         WHERE k.tenant_id = {t} AND k.rule_version = {r}) AS u
+                 GROUP BY u.name_key HAVING sum(u.spellings) > 0),
+            resolved AS (
+                SELECT coalesce(sum(spellings) FILTER (WHERE NOT excluded), 0) AS spellings,
+                       coalesce(sum(exact_only) FILTER (WHERE NOT excluded), 0) AS exact_only,
+                       coalesce(sum(n) FILTER (WHERE NOT excluded), 0) AS payments
+                  FROM keyed)
+            SELECT coalesce(bool_and(s.known), true) AS complete,
+                   coalesce(sum(s.n), 0) AS named_payments,
+                   count(*) AS distinct_spellings,
+                   (SELECT spellings FROM resolved) AS resolved_spellings,
+                   count(*) - (SELECT spellings FROM resolved) AS excluded_spellings,
+                   (SELECT exact_only FROM resolved) AS exact_only,
+                   (SELECT payments FROM resolved) AS resolved_payments,
+                   coalesce(sum(s.n), 0) - (SELECT payments FROM resolved) AS excluded_payments
+              FROM spellings s"""
+
 GUARDS = [
     # Statement-level: every inserted alias's first payment is NAMED, of the same tenant,
     # with exactly this spelling. One indexed lookup per row inserted, nothing more.
@@ -182,31 +226,8 @@ GUARDS = [
                     OR (m.status = 'RAW_DELETED' AND m.raw_disposition = 'VERIFIED_DELETED')) THEN
                 RAISE EXCEPTION 'supplier_resolution needs a verified version';
             END IF;
-            WITH named AS (
-                SELECT p.supplier_name COLLATE "C" AS name, count(*) AS n
-                  FROM spa.payment p
-                 WHERE p.tenant_id = NEW.tenant_id AND p.manifest_id = NEW.manifest_id
-                   AND p.supplier_status = 'NAMED'
-                 GROUP BY 1),
-            spelled AS (
-                SELECT named.n, a.exact_name IS NOT NULL AS known, a.mode,
-                       a.name_key IS NULL OR k.exclusion IS NOT NULL AS excluded
-                  FROM named
-                  LEFT JOIN spa.supplier_alias a
-                    ON a.tenant_id = NEW.tenant_id AND a.rule_version = NEW.rule_version
-                   AND a.exact_name = named.name
-                  LEFT JOIN spa.supplier_key k
-                    ON k.tenant_id = a.tenant_id AND k.rule_version = a.rule_version
-                   AND k.name_key = a.name_key)
-            SELECT coalesce(bool_and(known), true) AS complete,
-                   coalesce(sum(n), 0) AS named_payments,
-                   count(*) AS distinct_spellings,
-                   count(*) FILTER (WHERE NOT excluded) AS resolved_spellings,
-                   count(*) FILTER (WHERE excluded) AS excluded_spellings,
-                   count(*) FILTER (WHERE NOT excluded AND mode = 'EXACT_ONLY') AS exact_only,
-                   coalesce(sum(n) FILTER (WHERE NOT excluded), 0) AS resolved_payments,
-                   coalesce(sum(n) FILTER (WHERE excluded), 0) AS excluded_payments
-              INTO c FROM spelled;
+            {counts}
+              INTO c;
             IF NOT c.complete THEN
                 RAISE EXCEPTION 'supplier_resolution: a named payment has no alias';
             END IF;
@@ -221,7 +242,10 @@ GUARDS = [
             END IF;
             RETURN NEW;
         END
-    $$""",
+    $$""".replace(
+        "{counts}",
+        COMPLETION_COUNTS.format(t="NEW.tenant_id", m="NEW.manifest_id", r="NEW.rule_version"),
+    ),
     "REVOKE ALL ON FUNCTION spa.guard_supplier_resolution() FROM PUBLIC",
     "CREATE TRIGGER supplier_alias_provenance AFTER INSERT ON spa.supplier_alias "
     "REFERENCING NEW TABLE AS added FOR EACH STATEMENT "

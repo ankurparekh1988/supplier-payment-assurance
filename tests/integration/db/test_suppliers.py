@@ -1,8 +1,10 @@
 """Supplier resolution against real PostgreSQL, as the real worker login (SPA-08)."""
 
 import asyncio
+import importlib.util
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -532,3 +534,49 @@ async def test_key_and_alias_lookups_probe_their_full_key_even_when_statistics_s
                 plan,
             )
             assert "Filter" not in plan, (table, plan)  # every key column is an index condition
+
+
+def _migration() -> Any:
+    path = Path(__file__).resolve().parents[3] / "src/spa/db/migrations/versions/0006_suppliers.py"
+    spec = importlib.util.spec_from_file_location("spa_migration_0006", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("vacuumed", [True, False], ids=["vacuumed_empty", "dead_rows_empty"])
+async def test_the_completion_recount_has_no_join_to_go_wrong_when_statistics_say_empty(
+    env: Env, vacuumed: bool
+) -> None:
+    # The state the W3 build hit: statistics say this version has about one payment and
+    # the alias table is empty, while thousands of each are there.
+    async with connect(env.cluster, "admin", database=DATABASE) as admin:
+        admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
+        for table in ("payment", "supplier_alias", "supplier_key"):
+            await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
+    names = [f"Recount Supplier {i:05d} Ltd" for i in range(3_000)]
+    manifest = await month(env, names)
+    store = PostgresSupplierStore(env.worker)
+    await store.write(
+        TENANT_A, manifest, RULE_VERSION, [keyed(n, i + 1, 1) for i, n in enumerate(names)]
+    )
+    recount = _migration().COMPLETION_COUNTS.format(t=":t", m=":m", r=":r")
+    async with env.worker_transaction() as worker:
+        plan = "\n".join(
+            row[0]
+            for row in await worker.execute(
+                text(f"EXPLAIN (ANALYZE, BUFFERS) {recount}"),
+                {"t": TENANT_A, "m": manifest, "r": RULE_VERSION},
+            )
+        )
+        [counted] = (
+            await worker.execute(text(recount), {"t": TENANT_A, "m": manifest, "r": RULE_VERSION})
+        ).all()
+    assert "Nested Loop" not in plan, plan
+    assert (counted.complete, counted.named_payments, counted.distinct_spellings) == (
+        True,
+        3_000,
+        3_000,
+    )
+    assert (counted.resolved_spellings, counted.excluded_spellings) == (3_000, 0)

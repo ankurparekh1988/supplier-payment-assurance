@@ -63,11 +63,15 @@ _INSERT_SUPPLIERS = text(
     "SELECT :t, u.s, :rule, u.k FROM unnest(CAST(:ids AS uuid[]), CAST(:keys AS text[])) "
     'AS u (s, k) ORDER BY u.k COLLATE "C"'
 )
+# Two lookups on leading key columns rather than a join, so no plan can rescan one table
+# per row of the other, whatever the statistics say.
 _READ_KEYS = text(
-    "SELECT k.name_key, s.id AS supplier_id, k.exclusion FROM spa.supplier_key k "
-    "LEFT JOIN spa.supplier s ON s.tenant_id = k.tenant_id "
-    "AND s.origin_rule_version = k.rule_version AND s.origin_key = k.name_key "
-    "WHERE k.tenant_id = :t AND k.rule_version = :rule AND k.name_key = ANY(CAST(:keys AS text[]))"
+    "SELECT name_key, exclusion FROM spa.supplier_key "
+    "WHERE tenant_id = :t AND rule_version = :rule AND name_key = ANY(CAST(:keys AS text[]))"
+)
+_READ_SUPPLIERS = text(
+    "SELECT origin_key, id FROM spa.supplier WHERE tenant_id = :t "
+    "AND origin_rule_version = :rule AND origin_key = ANY(CAST(:keys AS text[]))"
 )
 _INSERT_ALIASES = text(
     "INSERT INTO spa.supplier_alias (tenant_id, rule_version, exact_name, name_key, method, "
@@ -141,6 +145,10 @@ async def _matches(
         r.exact_name: r for r in await connection.execute(_READ_ALIASES, {**base, "names": names})
     }
     stored = {r.name_key: r for r in await connection.execute(_READ_KEYS, {**base, "keys": keys})}
+    suppliers = {
+        r.origin_key: r.id
+        for r in await connection.execute(_READ_SUPPLIERS, {**base, "keys": keys})
+    }
     complete = True
     for s in chunk:
         alias = aliases.get(s.name)
@@ -156,7 +164,7 @@ async def _matches(
             complete = False
             continue
         if (key.exclusion == "PLACEHOLDER") != s.placeholder or (
-            key.supplier_id is None
+            s.key not in suppliers
         ) != s.placeholder:
             raise RuleMismatchError
     return complete
