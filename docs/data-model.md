@@ -2,8 +2,9 @@
 
 This page describes the schema foundation that exists today: the database roles, the
 tenant isolation template, the identity tables, sessions and step-up challenges, the
-outbox metadata tables and the audit table. Business tables (payments, suppliers, cases, screening results) arrive with
-their features and use the same template; they're listed at the end as **planned**.
+outbox metadata tables, the audit table, council ingestion and normalized payments.
+Other business tables (suppliers, cases, screening results) arrive with their features
+and use the same template; they're listed at the end as **planned**.
 
 Everything here runs against real PostgreSQL 16 in CI, as the real login roles.
 
@@ -15,8 +16,8 @@ create roles.
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
-| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change |
-| `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion tables (import runs, source manifests and raw staging), which no other runtime role can reach |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change; `payment` (read only, under the engagement policy) |
+| `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion and normalization tables (import runs, source manifests, raw staging, rejections and the current-version views), which no other runtime role can reach |
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
@@ -227,7 +228,7 @@ dispatcher or scanner access, and so no auditor access):
 
 | Table | Holds | Key rules |
 | --- | --- | --- |
-| `import_run` | Every attempt to import one source month, what it observed (URL, HTTP status, ETag, Last-Modified, SHA-256) and how it ended: `STAGED_NEW_VERSION`, `SAME_VERSION`, `NOT_MODIFIED` or `FAILED` with a reason code | A run owns its month until its deadline (10 minutes, database time); only after that may another run mark it `abandoned`. A finished run can't be changed (trigger) |
+| `import_run` | Every attempt to import one source month, what it observed (URL, HTTP status, ETag, Last-Modified, SHA-256) and how it ended: `STAGED_NEW_VERSION`, `SAME_VERSION`, `NOT_MODIFIED` or `FAILED` with a reason code | A run owns its month until its deadline (10 minutes, database time); only after that may another run mark it `abandoned`. A finished run can't be changed (trigger). Each success gets the month's next `observation_seq` (below) |
 | `source_manifest` | One row per distinct version of a file: provenance (the listed URL and the URL that answered), licence, fingerprints, counts, staging state | Unique per tenant, source, period and SHA-256 (the same bytes are one version) and per version number. Provenance columns can't be updated. `raw_delete_by` is exactly 168 hours after the database-set `staged_at`. Status only moves forward: `STAGED` → `VERIFIED` → `RAW_DELETED`, or `STAGED` → `RAW_DELETED` as expired. Each state carries exactly its own evidence (below) |
 | `raw_row` | Each record exactly as published, as a text array in header order, with its logical record number and starting line | Composite foreign key to its manifest; a flat array of at most 64 fields, none NULL or longer than 2,000 characters. Rows can be added only while the version's own staging run is running (trigger) |
 
@@ -279,6 +280,50 @@ flowchart LR
   constraints and triggers hold for any statement. The worker login still has direct
   table grants, so this isn't isolation from a compromised worker process.
 
+## Payments and normalization
+
+Each staged version is normalized once, in its own transaction after staging: every
+staged record becomes exactly one **payment** or one **rejection**, and the version moves
+to `VERIFIED` in the same commit.
+
+| Table or view | Holds | Key rules |
+| --- | --- | --- |
+| `payment` | One accepted record in the common schema: supplier name and status (`NAMED`, `BLANK` or `REDACTED`), Decimal amount, amount basis, payment date, expense type, reference, plus the record and line it came from | Composite foreign key to its version, by tenant, id, source and month. A name only when `NAMED`. The auditor-scoped record class `payment`: forced RLS, the tenant policy and the restrictive engagement policy on `payment_date` |
+| `payment_rejection` | A record that isn't a payment: its record and line, one code (and field) and a provenance fingerprint | Closed code and field pairs, which must hold as true: a code that names a field can't leave it empty. The fingerprint is SHA-256 over tenant, source, month, file hash and record number: which record it was, not what it said. Worker only |
+| `normalized_version` | One row per version whose outcomes were written, added by the outcome tables' own insert guard | Its deferred check makes outcomes commit only together with their version's `VERIFIED` |
+| `month_current_version` (view) | Each month's current version and its state | The version of the latest successful observation: `CURRENT` once verified, `PENDING` while staged, `UNAVAILABLE` if it expired unverified. Never an older version instead |
+| `current_payment`, `payment_500` (views) | The current version's payments; those of £500 or more either way | `security_invoker`, so the reader's own row-level security applies. Worker only for now |
+
+- **The database proves the outcomes.** Payments and rejections can be written only
+  while their version is `STAGED` and before its deadline. Moving it to `VERIFIED`
+  checks, in the same transaction, that the staged records are exactly 1 to N and that
+  every staged record and line has exactly one outcome: one grouped pass in which a
+  staged record counts +1 and an outcome −1, so a missing, extra, doubled or misplaced
+  outcome is refused even when the counts add up. The normalizer version is part of the
+  verification evidence. Outcomes can't be updated, deleted or truncated.
+- **One writer per version at a time.** Writing outcomes locks the version's row until
+  commit. A second transaction writing outcomes for the same version waits for the first
+  to finish and, once it has verified, is refused, so a verification never runs beside
+  another transaction's uncommitted outcomes.
+- **One transaction, parent first.** The month's advisory lock (the same key as
+  ingestion), then the version's row, then its staged rows in batches. The deadline is
+  checked by the clock after the locks, after the read, before each write and in the
+  statement that verifies. Classification runs in a worker thread, overlapping the
+  previous batch's writes. A lost commit is settled by re-reading the version under the
+  same locks: verified (or verified and since deleted) is a success.
+- **Which version is current.** A successful import run takes the month's next
+  `observation_seq` while it holds the month's lock, so the order is the order runs
+  actually finished in, not a timestamp. The same order picks the validator for the next
+  conditional request. A file that reverts to earlier bytes makes that earlier version
+  current again.
+- **The £500 view is sign-aware and incomplete across councils.** It holds current
+  payments of £500 or more either way, so a large credit counts. Councils publish
+  differently (see [data sources](data-sources.md)), so it isn't a like-for-like
+  comparison.
+- **Within the worker's own code**, as for ingestion: the worker login has direct table
+  grants, so these rules protect the worker's own path, not against a compromised
+  worker.
+
 ## Audit
 
 `audit_event` is **logically append-only**:
@@ -328,13 +373,15 @@ with it exactly:
 - a classified table is an approved root, or a dependent with the class-carrying key to
   its registered parent;
 - `SECURITY DEFINER` functions need a `NOLOGIN`, unprivileged owner, a pinned
-  `search_path`, and exactly the registered `EXECUTE` grants.
+  `search_path`, and exactly the registered `EXECUTE` grants;
+- every view is registered as one, is `security_invoker` and has exactly its registered
+  grants.
 
 Each check is also run against a deliberately broken schema to prove it fires.
 
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-council payments (auditor scope); the shared sanctions list root; screening
+the shared sanctions list root; screening
 results, cases and their dependants (classified); documents, with the scanner's
 constrained functions.

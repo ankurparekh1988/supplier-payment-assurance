@@ -229,9 +229,16 @@ Every `/api/` response carries `Cache-Control: no-store`. Each code has one gene
   in the catalogue must be the ones recorded, or the import fails closed. Decoding is
   strict and never substitutes characters.
 - **No content in logs.** Runs log identifiers, counts, reason codes and a hash prefix;
-  never a field value, response body or exception message.
-- **Worker only.** The ingestion tables are reachable by `spa_worker` alone, under
-  tenant row-level security.
+  never a field value, response body or exception message. Normalization logs counts per
+  rejection code; a rejection stores a provenance fingerprint (which record of which
+  file), never the record's content, and the fingerprint isn't logged either.
+- **Worker only.** The ingestion and normalization tables, including rejections and the
+  current-version views, are reachable by `spa_worker` alone, under tenant row-level
+  security.
+- **Payments are auditor-scoped.** `spa_app` can read the `payment` table, and nothing
+  else of this pipeline, under forced tenant RLS and the restrictive engagement policy:
+  an auditor sees only payments dated inside their engagement period, and only if the
+  engagement covers payments. Writes are the worker's.
 
 ## Configuration
 

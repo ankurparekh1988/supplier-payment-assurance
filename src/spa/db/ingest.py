@@ -15,11 +15,10 @@ lock on the tenant row that narrows a concurrent suspension but doesn't exclude 
 # SQL here is assembled from module constants only, never from input; values are bound.
 # ruff: noqa: S608
 
-import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date
 from typing import Final, TypeVar
 from uuid import UUID, uuid4
 
@@ -42,8 +41,8 @@ from spa.app.ingest import (
     TenantInactiveError,
 )
 from spa.app.staging import Disposition, StagingUnavailableError, Step
-from spa.db import context
 from spa.db.outbox import bounded
+from spa.db.source_scope import before, lock_period, require_active, use_tenant
 
 INGEST_ACTOR: Final = "service:ingest"
 RUN_DEADLINE_MINUTES: Final = 10
@@ -51,7 +50,6 @@ RUN_DEADLINE_MINUTES: Final = 10
 INSERT_BATCH: Final = 1_000
 """Rows per insert statement inside the staging transaction (not a checkpoint)."""
 
-_TENANT_ACTIVE = text("SELECT status = 'ACTIVE' FROM spa.tenant WHERE id = :tenant_id")
 _ABANDON = text(
     "UPDATE spa.import_run SET outcome = 'FAILED', reason = 'abandoned', finished_at = now() "
     "WHERE tenant_id = :tenant_id AND source = :source AND period = :period "
@@ -62,17 +60,19 @@ _START = text(
     "VALUES (:id, :tenant_id, :source, :period, :force, "
     f"now() + interval '{RUN_DEADLINE_MINUTES} minutes')"
 )
+# The latest successful observation, by the ordinal runs finish in: one definition,
+# the same view that decides each month's current normalized version.
 _LATEST = text(
-    "SELECT observed_url, observed_etag, manifest_id FROM spa.import_run "
-    "WHERE tenant_id = :tenant_id AND source = :source AND period = :period "
-    "AND outcome IN ('STAGED_NEW_VERSION', 'SAME_VERSION', 'NOT_MODIFIED') "
-    "ORDER BY finished_at DESC, id LIMIT 1"
+    "SELECT r.observed_url, r.observed_etag, r.manifest_id "
+    "FROM spa.month_current_version v JOIN spa.import_run r "
+    "ON r.tenant_id = v.tenant_id AND r.source = v.source AND r.period = v.period "
+    "AND r.observation_seq = v.observation_seq "
+    "WHERE v.tenant_id = :tenant_id AND v.source = :source AND v.period = :period"
 )
 _LOCK_RUN = text(
     "SELECT outcome, source, period, deadline_at FROM spa.import_run "
     "WHERE tenant_id = :tenant_id AND id = :id FOR UPDATE"
 )
-_BEFORE = text("SELECT clock_timestamp() < :at")
 _SAME = text(
     "SELECT id, version FROM spa.source_manifest "
     "WHERE tenant_id = :tenant_id AND source = :source AND period = :period "
@@ -109,16 +109,21 @@ _AUDIT = text(
     "object_id, outcome, reason, before_state, after_state) VALUES (:tenant_id, 'SERVICE', "
     ":actor, :action, 'source_manifest', :id, 'SUCCEEDED', :reason, :before, :after)"
 )
+# A success takes the next observation ordinal of its period. The finishing transaction
+# holds the period's advisory lock, so ordinals follow the order runs actually finish in.
 _FINISH = text(
     "UPDATE spa.import_run SET outcome = :outcome, manifest_id = :manifest_id, "
-    "finished_at = now(), observed_url = :url, observed_status = :status, "
+    "observation_seq = (SELECT coalesce(max(observation_seq), 0) + 1 FROM spa.import_run "
+    "WHERE tenant_id = :tenant_id AND source = :source AND period = :period), "
+    "finished_at = clock_timestamp(), observed_url = :url, observed_status = :status, "
     "observed_etag = :etag, observed_last_modified = :last_modified, "
     "observed_sha256 = :sha256 "
     "WHERE tenant_id = :tenant_id AND id = :id AND source = :source AND period = :period "
     "AND outcome = 'RUNNING' AND clock_timestamp() < deadline_at RETURNING id"
 )
 _FAIL = text(
-    "UPDATE spa.import_run SET outcome = 'FAILED', reason = :reason, finished_at = now(), "
+    "UPDATE spa.import_run SET outcome = 'FAILED', reason = :reason, "
+    "finished_at = clock_timestamp(), "
     "observed_url = :url, observed_status = :status "
     "WHERE tenant_id = :tenant_id AND id = :id AND outcome = 'RUNNING' RETURNING id"
 )
@@ -169,42 +174,6 @@ _READ_ROWS = text(
 )
 
 
-def advisory_key(tenant_id: UUID, source: str, period: date) -> int:
-    """Return a stable 64-bit lock key for one tenant, source and period.
-
-    Length-prefixed parts, so no two different triples share an encoding. A hash
-    collision would only serialize two unrelated runs; the constraints still decide.
-
-    Args:
-        tenant_id (UUID): The tenant.
-        source (str): The source key.
-        period (date): The period.
-
-    Returns:
-        int: A signed 64-bit key for ``pg_advisory_xact_lock``.
-    """
-    digest = hashlib.sha256()
-    for part in (str(tenant_id), source, period.isoformat()):
-        encoded = part.encode("utf-8")
-        digest.update(len(encoded).to_bytes(4, "big") + encoded)
-    return int.from_bytes(digest.digest()[:8], "big", signed=True)
-
-
-async def _use_tenant(connection: AsyncConnection, tenant_id: UUID) -> None:
-    await context.apply(connection, context.TenantContext(tenant_id, context.AuthMode.SERVICE))
-
-
-async def _require_active(connection: AsyncConnection, tenant_id: UUID) -> None:
-    active = (await connection.execute(_TENANT_ACTIVE, {"tenant_id": tenant_id})).scalar()
-    if not active:
-        raise TenantInactiveError
-
-
-async def _before(connection: AsyncConnection, at: datetime) -> bool:
-    # The database's wall clock now, not the transaction's start time.
-    return bool((await connection.execute(_BEFORE, {"at": at})).scalar_one())
-
-
 async def _own_run(
     connection: AsyncConnection, tenant_id: UUID, run_id: UUID, source: str, period: date
 ) -> None:
@@ -215,11 +184,8 @@ async def _own_run(
         TenantInactiveError: The tenant isn't ACTIVE.
         RunExpiredError: The run's deadline has passed, by the clock after the locks.
     """
-    await _use_tenant(connection, tenant_id)
-    await connection.execute(
-        text("SELECT pg_advisory_xact_lock(:key)"),
-        {"key": advisory_key(tenant_id, source, period)},
-    )
+    await use_tenant(connection, tenant_id)
+    await lock_period(connection, tenant_id, source, period)
     run = (
         await connection.execute(_LOCK_RUN, {"tenant_id": tenant_id, "id": run_id})
     ).one_or_none()
@@ -227,8 +193,8 @@ async def _own_run(
         raise RunNotOwnedError
     if run.outcome != Outcome.RUNNING.value:
         raise RunNotOwnedError
-    await _require_active(connection, tenant_id)
-    if not await _before(connection, run.deadline_at):
+    await require_active(connection, tenant_id)
+    if not await before(connection, run.deadline_at):
         raise RunExpiredError
 
 
@@ -266,8 +232,8 @@ class PostgresIngestStore:
         run_id = uuid4()
         params = {"tenant_id": tenant_id, "source": source, "period": period}
         async with bounded(self._engine) as connection:
-            await _use_tenant(connection, tenant_id)
-            await _require_active(connection, tenant_id)
+            await use_tenant(connection, tenant_id)
+            await require_active(connection, tenant_id)
             await connection.execute(_ABANDON, params)
             await connection.execute(_START, {**params, "id": run_id, "force": force})
             row = (await connection.execute(_LATEST, params)).one_or_none()
@@ -459,7 +425,7 @@ class PostgresIngestStore:
             bool: True if this call finished the run.
         """
         async with bounded(self._engine) as connection:
-            await _use_tenant(connection, tenant_id)
+            await use_tenant(connection, tenant_id)
             finished = await connection.execute(
                 _FAIL,
                 {
@@ -483,7 +449,7 @@ class PostgresIngestStore:
             RunState: Its outcome, manifest and failure reason.
         """
         async with bounded(self._engine) as connection:
-            await _use_tenant(connection, tenant_id)
+            await use_tenant(connection, tenant_id)
             row = (await connection.execute(_OUTCOME, {"tenant_id": tenant_id, "id": run_id})).one()
         reason = Reason(row.reason) if row.reason is not None else None
         return RunState(Outcome(row.outcome), row.manifest_id, reason)
@@ -527,7 +493,7 @@ class PostgresStagingTransaction:
         Returns:
             list[UUID]: Verified manifests, and staged ones past their deadline.
         """
-        await _use_tenant(self._connection, tenant_id)
+        await use_tenant(self._connection, tenant_id)
         found = await self._connection.execute(_DUE, {"tenant_id": tenant_id, "limit": limit})
         return list(found.scalars())
 
@@ -542,14 +508,14 @@ class PostgresStagingTransaction:
         Returns:
             Step: Rows deleted, and the disposition if the manifest was completed.
         """
-        await _use_tenant(self._connection, tenant_id)
+        await use_tenant(self._connection, tenant_id)
         params = {"tenant_id": tenant_id, "id": manifest_id}
         manifest = (await self._connection.execute(_LOCK_MANIFEST, params)).one_or_none()
         if manifest is None:
             return Step(0, None)
         if manifest.status == "VERIFIED":
             disposition = Disposition.VERIFIED_DELETED
-        elif manifest.status == "STAGED" and not await _before(
+        elif manifest.status == "STAGED" and not await before(
             self._connection, manifest.raw_delete_by
         ):
             disposition = Disposition.EXPIRED_UNVERIFIED
@@ -585,7 +551,7 @@ class PostgresStagingTransaction:
         """
         total = 0
         for tenant_id in await self.tenants():
-            await _use_tenant(self._connection, tenant_id)
+            await use_tenant(self._connection, tenant_id)
             total += (await self._connection.execute(_OVERDUE)).scalar_one()
         return total
 
@@ -608,19 +574,19 @@ class PostgresStagingTransaction:
             StagingUnavailableError: If the manifest is missing, expired, verified,
                 deleted or incomplete.
         """
-        await _use_tenant(self._connection, tenant_id)
+        await use_tenant(self._connection, tenant_id)
         params = {"tenant_id": tenant_id, "id": manifest_id}
         manifest = (await self._connection.execute(_LOCK_FOR_READ, params)).one_or_none()
         if manifest is None or manifest.status != "STAGED":
             raise StagingUnavailableError
-        if not await _before(self._connection, manifest.raw_delete_by):
+        if not await before(self._connection, manifest.raw_delete_by):
             raise StagingUnavailableError
         found = await self._connection.execute(_READ_ROWS, params)
         rows = [Record(r.record_number, r.line_number, tuple(r.fields)) for r in found]
         complete = len(rows) == manifest.rows_staged and all(
             row.record_number == number for number, row in enumerate(rows, start=1)
         )
-        if not complete or not await _before(self._connection, manifest.raw_delete_by):
+        if not complete or not await before(self._connection, manifest.raw_delete_by):
             raise StagingUnavailableError
         return rows
 

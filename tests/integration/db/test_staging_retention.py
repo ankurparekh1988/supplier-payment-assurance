@@ -39,22 +39,12 @@ async def _stage(env: Env, rows: int = 12, tenant: Any = TENANT_A) -> Any:
 
 
 async def _verify(env: Env, manifest_id: Any, tenant: Any = TENANT_A) -> None:
-    # As the worker, with its real grants (normalization arrives in SPA-07).
-    await env.as_worker(
-        "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
-        "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
-        tenant,
-        id=manifest_id,
-    )
+    # Through real normalization, as the worker: the only way to VERIFIED (SPA-07).
+    assert (await env.normalizer().run(tenant, manifest_id)).ok
 
 
 def _pruner(env: Env) -> StagingPruner:
     return StagingPruner(env.staging(), Gate(LocalOpenWindow(), RunMode.NORMAL))
-
-
-async def _manifest(env: Env, manifest_id: Any) -> Any:
-    [row] = await env.sql("SELECT * FROM spa.source_manifest WHERE id = :id", id=manifest_id)
-    return row
 
 
 async def test_verified_rows_are_deleted_and_the_manifest_kept(env: Env) -> None:
@@ -62,7 +52,7 @@ async def test_verified_rows_are_deleted_and_the_manifest_kept(env: Env) -> None
     await _verify(env, manifest.id)
     result = await _pruner(env).run()
     assert (result.rows, result.verified, result.expired) == (12, 1, 0)
-    after = await _manifest(env, manifest.id)
+    after = await env.manifest(manifest.id)
     assert (after.status, after.raw_disposition, after.raw_deleted_rows) == (
         "RAW_DELETED",
         "VERIFIED_DELETED",
@@ -70,7 +60,8 @@ async def test_verified_rows_are_deleted_and_the_manifest_kept(env: Env) -> None
     )
     assert after.verified_at is not None and after.rows_normalized == 12  # kept
     assert await env.rows(manifest.id) == []
-    [_, deleted] = await env.audits(manifest.id)
+    [_, normalized, deleted] = await env.audits(manifest.id)
+    assert (normalized.action, normalized.after_state) == ("source.normalized", "VERIFIED")
     assert (deleted.action, deleted.reason, deleted.before_state, deleted.after_state) == (
         "source.staging_deleted",
         "verified_deleted",
@@ -84,7 +75,7 @@ async def test_expired_unverified_rows_are_deleted_as_such(env: Env) -> None:
     await env.expire(manifest.id)
     result = await _pruner(env).run()
     assert (result.verified, result.expired, result.overdue) == (0, 1, 0)
-    after = await _manifest(env, manifest.id)
+    after = await env.manifest(manifest.id)
     assert (after.raw_disposition, after.verified_at, after.rows_normalized) == (
         "EXPIRED_UNVERIFIED",
         None,
@@ -97,7 +88,7 @@ async def test_unverified_rows_within_their_deadline_are_kept(env: Env) -> None:
     manifest = await _stage(env)
     result = await _pruner(env).run()
     assert result.rows == 0 and len(await env.rows(manifest.id)) == 12
-    assert (await _manifest(env, manifest.id)).status == "STAGED"
+    assert (await env.manifest(manifest.id)).status == "STAGED"
 
 
 async def test_deletion_is_bounded_resumable_and_completes_once(
@@ -109,7 +100,7 @@ async def test_deletion_is_bounded_resumable_and_completes_once(
     await env.expire(manifest.id)
     first = await _pruner(env).run()
     assert (first.rows, first.expired, first.overdue) == (10, 0, 1)  # not complete yet
-    assert (await _manifest(env, manifest.id)).status == "STAGED"
+    assert (await env.manifest(manifest.id)).status == "STAGED"
     assert len(await env.rows(manifest.id)) == 2
     assert [a.action for a in await env.audits(manifest.id)] == ["source.version_staged"]
     second = await _pruner(env).run()
@@ -174,25 +165,17 @@ async def test_an_empty_version_is_verified_and_completed(env: Env) -> None:
     assert (result.outcome, result.rows) == (Outcome.STAGED_NEW_VERSION, 0)
     await _verify(env, result.manifest_id)
     assert (await _pruner(env).run()).verified == 1
-    after = await _manifest(env, result.manifest_id)
+    after = await env.manifest(result.manifest_id)
     assert (after.raw_disposition, after.raw_deleted_rows) == ("VERIFIED_DELETED", 0)
 
 
 async def test_an_audit_failure_rolls_back_the_completing_batch(env: Env) -> None:
     manifest = await _stage(env)
     await env.expire(manifest.id)
-    await env.sql(
-        "CREATE OR REPLACE FUNCTION public.it_fail_audit() RETURNS trigger LANGUAGE plpgsql "
-        "AS $$ BEGIN IF NEW.action = TG_ARGV[0] THEN RAISE EXCEPTION 'it'; END IF; "
-        "RETURN NEW; END $$"
-    )
-    await env.sql(
-        "CREATE TRIGGER it_fail_audit BEFORE INSERT ON spa.audit_event FOR EACH ROW "
-        "EXECUTE FUNCTION public.it_fail_audit('source.staging_deleted')"
-    )
+    await env.fail_audit("source.staging_deleted")
     failed = await _pruner(env).run()
     assert (failed.failed, failed.expired, failed.overdue, failed.ok) == (1, 0, 1, False)
-    assert (await _manifest(env, manifest.id)).status == "STAGED"
+    assert (await env.manifest(manifest.id)).status == "STAGED"
     assert len(await env.rows(manifest.id)) == 12  # the batch rolled back with it
     await env.sql("DROP TRIGGER it_fail_audit ON spa.audit_event")
     assert (await _pruner(env).run()).expired == 1
@@ -204,8 +187,8 @@ async def test_each_tenant_is_pruned_under_its_own_context(env: Env) -> None:
     await env.expire(a.id)
     result = await _pruner(env).run()
     assert result.expired == 1
-    assert (await _manifest(env, a.id)).status == "RAW_DELETED"
-    assert (await _manifest(env, b.id)).status == "STAGED"
+    assert (await env.manifest(a.id)).status == "RAW_DELETED"
+    assert (await env.manifest(b.id)).status == "STAGED"
 
 
 async def test_a_deleted_version_is_never_restaged(env: Env) -> None:
@@ -215,7 +198,7 @@ async def test_a_deleted_version_is_never_restaged(env: Env) -> None:
     again = await env.ingestor(download(month(12))).run(TENANT_A, SEPTEMBER)
     assert (again.outcome, again.manifest_id) == (Outcome.SAME_VERSION, manifest.id)
     assert await env.rows(manifest.id) == []
-    assert (await _manifest(env, manifest.id)).status == "RAW_DELETED"
+    assert (await env.manifest(manifest.id)).status == "RAW_DELETED"
 
 
 async def test_prune_never_runs_while_the_window_is_not_open(env: Env) -> None:
@@ -243,7 +226,7 @@ async def test_a_manifest_held_by_a_reader_is_skipped_and_the_rest_are_pruned(
         result = await _pruner(env).run()  # the 2 s lock timeout on the held one only
     assert (result.failed, result.expired, result.overdue, result.ok) == (1, 1, 1, False)
     assert len(await env.rows(held.id)) == 12  # nothing deleted under the reader
-    assert (await _manifest(env, other.id)).status == "RAW_DELETED"
+    assert (await env.manifest(other.id)).status == "RAW_DELETED"
     again = await _pruner(env).run()
     assert (again.expired, again.overdue, again.ok) == (1, 0, True)
 

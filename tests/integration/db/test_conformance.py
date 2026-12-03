@@ -38,7 +38,9 @@ async def test_registry_is_not_vacuous(cluster: Cluster) -> None:
     async with connect(cluster, "spa_migrator") as connection:
         found = await catalog.relations(connection, SCHEMAS)
     tenant_tables = {n for n, t in TABLES.items() if t.kind == "tenant"}
-    assert len(tenant_tables) == 12 and tenant_tables <= set(found)
+    assert len(tenant_tables) == 15 and tenant_tables <= set(found)
+    views = {n for n, t in TABLES.items() if t.kind == "view"}
+    assert len(views) == 3 and views <= set(found)
     assert not set(FUTURE) & set(found), "a planned table exists: register it"
     assert not set(FUTURE) & set(TABLES)
 
@@ -259,6 +261,15 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"CREATE FUNCTION {BAD}.leaky() RETURNS integer LANGUAGE sql SECURITY DEFINER "
         "AS 'SELECT 1'",
         f"GRANT EXECUTE ON FUNCTION {BAD}.leaky() TO PUBLIC",
+        # Views: one that runs as its owner, one with an unregistered reader, one unregistered.
+        f"CREATE VIEW {BAD}.definer_view AS SELECT id FROM {BAD}.no_tenant",
+        f"CREATE VIEW {BAD}.wide_view WITH (security_invoker = true) AS "
+        f"SELECT id FROM {BAD}.no_tenant",
+        f"GRANT SELECT ON {BAD}.wide_view TO spa_app",
+        f"CREATE VIEW {BAD}.stray_view WITH (security_invoker = true) AS "
+        f"SELECT id FROM {BAD}.no_tenant",
+        f"CREATE VIEW {BAD}.not_a_view_spec WITH (security_invoker = true) AS "
+        f"SELECT id FROM {BAD}.no_tenant",
     ]
     async with connect(cluster, "spa_migrator") as migrator, migrator.begin():
         for statement in statements:
@@ -291,6 +302,10 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
                 f"{BAD}.self_classed": _classified_spec("root"),
                 f"{BAD}.loose_child": _classified_spec("dependent", f"{BAD}.approved_root"),
                 f"{BAD}.missing": _GOOD_TENANT,
+                f"{BAD}.definer_view": Table("view"),
+                f"{BAD}.wide_view": Table("view"),
+                f"{BAD}.not_a_view_spec": _GOOD_TENANT,
+                f"{BAD}.stray": Table("view"),
             },
             function_registry={
                 f"{BAD}.leaky()": Function(owner="spa_auth_owner", security_definer=True),
@@ -323,7 +338,11 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"{BAD}.loose_child: no key carrying tenant_id and restricted_class to {BAD}.approved_root",
         f"{BAD}.owned_elsewhere: owned by spa_app, not spa_migrator",
         f"{BAD}.public_grant: privilege granted WITH GRANT OPTION",
-        f"{BAD}.stray: unregistered relation",
+        f"{BAD}.stray_view: unregistered relation",
+        f"{BAD}.definer_view: view must be security_invoker",
+        f"{BAD}.wide_view: table grants differ from the registry",
+        f"{BAD}.not_a_view_spec: a view must be registered as a view",
+        f"{BAD}.stray: registered as a view but isn't one",
         f"{BAD}.missing: registered but missing",
         f"{BAD}.leaky(): PUBLIC may execute it",
         f"{BAD}.leaky(): search_path is not pinned as registered",

@@ -87,7 +87,7 @@ SELECT m.id, m.tenant, 'leeds-spending', '2026-09-01', 1, m.run, 'September 2026
 INSERT INTO spa.raw_row (tenant_id, manifest_id, record_number, line_number, fields) VALUES
     ('{TENANT_A}', '{MANIFEST_A}', 1, 2, ARRAY['a']),
     ('{TENANT_B}', '{MANIFEST_B}', 1, 2, ARRAY['b']);
-UPDATE spa.import_run SET outcome = 'STAGED_NEW_VERSION', finished_at = now(),
+UPDATE spa.import_run SET outcome = 'STAGED_NEW_VERSION', finished_at = now(), observation_seq = 1,
     manifest_id = CASE id WHEN '{RUN_A}' THEN '{MANIFEST_A}'::uuid ELSE '{MANIFEST_B}'::uuid END
  WHERE id IN ('{RUN_A}', '{RUN_B}');
 """

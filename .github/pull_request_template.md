@@ -12,4 +12,5 @@
 - [ ] **README impact:** <sections and assets updated | not needed because …>
 - [ ] Status labels accurate (implemented / tested / deployed / planned); no mock or estimated evidence; nothing sensitive or private
 - [ ] Docstrings and comments accurate, concise and updated with the code (or not applicable)
+- [ ] **Performance:** <not applicable because … | before/after measurements on the same workload, and any accepted trade-off>
 - [ ] Delivery risks and deviations from plan identified, with mitigations (or none found)

@@ -33,12 +33,14 @@ class Table:
     """Expected shape of one relation.
 
     ``kind``: ``tenant`` (tenant_id, forced RLS), ``shared`` (configuration read through
-    column grants) or ``system`` (no runtime access at all). A classified table is either
-    an approved ``root``, which sets its own class, or a ``dependent`` that must inherit
-    its class from ``class_parent`` through a composite key.
+    column grants), ``system`` (no runtime access at all) or ``view`` (a
+    ``security_invoker`` view: its readers' own row-level security applies underneath).
+    A classified table is either an approved ``root``, which sets its own class, or a
+    ``dependent`` that must inherit its class from ``class_parent`` through a composite
+    key.
     """
 
-    kind: Literal["tenant", "shared", "system"]
+    kind: Literal["tenant", "shared", "system", "view"]
     policies: frozenset[Policy] = frozenset()
     grants: frozenset[tuple[str, str]] = frozenset()
     column_grants: frozenset[tuple[str, str, str]] = frozenset()
@@ -102,7 +104,7 @@ _RUNTIME = ("spa_app", "spa_worker")
 _RUN_INSERT = "id, tenant_id, source, period, force_fetch, deadline_at"
 _RUN_UPDATE = (
     "finished_at, outcome, reason, manifest_id, observed_url, observed_status, observed_etag, "
-    "observed_last_modified, observed_sha256"
+    "observed_last_modified, observed_sha256, observation_seq"
 )
 _MANIFEST_INSERT = (
     "id, tenant_id, source, period, version, origin_run_id, resource_name, resource_url, "
@@ -113,7 +115,35 @@ _MANIFEST_INSERT = (
 )
 _MANIFEST_UPDATE = (
     "status, verified_at, rows_normalized, rows_rejected, raw_disposition, raw_deleted_at, "
-    "raw_deleted_rows"
+    "raw_deleted_rows, normalizer_version"
+)
+_PAYMENT_INSERT = (
+    "id, tenant_id, manifest_id, source, period, record_number, line_number, supplier_status, "
+    "supplier_name, amount, amount_basis, payment_date, expense_type, reference, "
+    "irrecoverable_vat, card_payment, service_area, purpose"
+)
+_REJECTION_INSERT = (
+    "tenant_id, manifest_id, record_number, line_number, code, field, source_fingerprint"
+)
+ENGAGEMENT_PAYMENT: Policy = (
+    "engagement_scope",
+    "RESTRICTIVE",
+    ("public",),
+    "ALL",
+    "((current_setting('app.auth_mode'::text, true) = ANY (ARRAY['member'::text, 'ser"
+    "vice'::text])) OR ((current_setting('app.auth_mode'::text, true) = 'auditor'::te"
+    "xt) AND (NULLIF(current_setting('app.engagement_id'::text, true), ''::text) IS N"
+    "OT NULL) AND ((payment_date >= (NULLIF(current_setting('app.eng_from'::text, tru"
+    "e), ''::text))::date) AND (payment_date <= (NULLIF(current_setting('app.eng_to':"
+    ":text, true), ''::text))::date)) AND ('payment'::text = ANY (string_to_array(NUL"
+    "LIF(current_setting('app.eng_classes'::text, true), ''::text), ','::text)))))",
+    None,
+)
+_MANIFEST_FK: ForeignKey = (
+    ("tenant_id", "manifest_id"),
+    "spa.source_manifest",
+    ("tenant_id", "id"),
+    "a",
 )
 _SESSION_KEY = "tenant_id, directory_tid, subject_oid, sid"
 
@@ -306,13 +336,44 @@ TABLES: dict[str, Table] = {
         "tenant",
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", p) for p in ("SELECT", "INSERT", "DELETE")}),
+        foreign_keys=frozenset({TENANT_FK, _MANIFEST_FK}),
+    ),
+    # Normalization (SPA-07). Payments are the auditor-scoped record class: the app reads
+    # the base table under the engagement policy; everything else is the worker's.
+    "spa.payment": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, ENGAGEMENT_PAYMENT}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_PAYMENT_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset(
             {
                 TENANT_FK,
-                (("tenant_id", "manifest_id"), "spa.source_manifest", ("tenant_id", "id"), "a"),
+                (
+                    ("tenant_id", "manifest_id", "source", "period"),
+                    "spa.source_manifest",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
             }
         ),
     ),
+    "spa.payment_rejection": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_REJECTION_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK, _MANIFEST_FK}),
+    ),
+    "spa.normalized_version": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_worker", "INSERT")}),
+        foreign_keys=frozenset({TENANT_FK, _MANIFEST_FK}),
+    ),
+    # Worker-only for now; an application reader needs its own reviewed boundary (R31).
+    "spa.month_current_version": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    "spa.current_payment": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    "spa.payment_500": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
 }
 
 FUNCTIONS: dict[str, Function] = {
@@ -328,6 +389,9 @@ FUNCTIONS: dict[str, Function] = {
     "spa.guard_import_run()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_source_manifest()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_raw_row()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_outcome()": Function(owner="spa_migrator", security_definer=False),
+    "spa.require_verified()": Function(owner="spa_migrator", security_definer=False),
+    "spa.reject_outcome_change()": Function(owner="spa_migrator", security_definer=False),
 }
 
 CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})
@@ -336,8 +400,6 @@ case). Every other classified table is a dependent of one of these, directly or 
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
-    # Moved from SPA-06 with the table (R27: a sequencing correction, not a waiver).
-    "spa.payment": "SPA-07 (engagement policy)",
     "spa.fanout_root": "SPA-17 (first UKSL activation)",
     "spa.screening_result": "screening PR (classified)",
     "spa.case": "detection PR (classified)",

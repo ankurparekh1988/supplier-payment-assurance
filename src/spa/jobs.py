@@ -6,7 +6,10 @@ Run one of::
     python -m spa.jobs dispatch [--startup] # sweep and poison publication, as spa_dispatcher
     python -m spa.jobs prune                # outbox and raw staging retention, as spa_worker
     python -m spa.jobs ingest leeds --tenant <uuid> --period YYYY-MM [--force-fetch]
-                                            # one council month into staging, as spa_worker
+                                            # one council month into staging, then a new
+                                            # version is normalized, as spa_worker
+    python -m spa.jobs normalize --tenant <uuid> --manifest <uuid>
+                                            # retry normalizing one staged version
 
 Each process holds only its own database identity and checks it at startup, so the
 dispatcher can never run with worker credentials (or the other way round). ``prune``
@@ -16,7 +19,10 @@ Exit status, for the scheduler: 0 when the job ran, including when there was not
 to do or the window refused it (logged as ``outbox.closed`` or ``ingest.closed``); 1
 when it failed: an error, a dispatcher sweep or poison step that failed, a queue
 outage, an import run that didn't stage, match or confirm its file, or a prune that
-failed a step, skipped a manifest or left staging past its deadline. ``prune`` runs
+failed a step, skipped a manifest or left staging past its deadline. ``ingest`` reports
+staging and normalization separately and fails if the new version wasn't normalized, or
+if the month's observed version is still waiting for normalization (the log line gives
+the retry command); ``normalize`` fails unless the version is normalized. ``prune`` runs
 its outbox and staging steps independently: one failing never stops the other.
 Individual queue rows that fail and are retried later don't fail the run.
 """
@@ -33,15 +39,19 @@ from types import MappingProxyType
 from uuid import UUID
 
 from spa.adapters.councils.leeds import LeedsSource
+from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.storage_queue import open_queue
 from spa.app.dispatch import Dispatcher
-from spa.app.ingest import Ingestor, Source, TenantInactiveError
+from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
+from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
+from spa.app.normalize import Outcome as Normalized
 from spa.app.retention import Pruner
 from spa.app.staging import StagingPruner
 from spa.app.tasks import Consumer, Handler, Timings
 from spa.db.engine import require_identity, runtime_engine
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
+from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.main import log_to_stderr
 from spa.settings import DatabaseJobSettings, JobSettings
@@ -59,10 +69,13 @@ _IDENTITY = {
     "consume": "spa_worker",
     "prune": "spa_worker",
     "ingest": "spa_worker",
+    "normalize": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
 SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
 """Council adapters by name. Kent waits for K1; Camden for its own work item."""
+MAPPINGS: Mapping[str, SourceMapping] = MappingProxyType({"leeds-spending": LeedsMapping()})
+"""Normalization mappings by source key."""
 
 
 def _peak_memory_kib() -> int | None:
@@ -98,6 +111,46 @@ async def prune(steps: Sequence[tuple[str, Callable[[], Awaitable[bool]]]]) -> i
     return status
 
 
+def _status(result: NormalizeResult) -> int:
+    # The window refusing is not a failure (the same rule as every other job).
+    return 0 if result.ok or result.outcome is Normalized.WINDOW_CLOSED else 1
+
+
+async def after_ingest(normalizer: Normalizer, tenant_id: UUID, result: RunResult) -> int:
+    """Normalize a newly staged version; report one the month still waits on.
+
+    Staging and normalization are separate transactions and separate outcomes: a
+    normalization failure never changes the successful import run.
+
+    Args:
+        normalizer (Normalizer): The normalization use case.
+        tenant_id (UUID): The tenant.
+        result (RunResult): How the import run ended.
+
+    Returns:
+        int: The exit status: 0 only if the observed version is normalized.
+    """
+    if not result.ok or result.manifest_id is None:
+        return 1
+    if result.outcome is Outcome.STAGED_NEW_VERSION:
+        return _status(await normalizer.run(tenant_id, result.manifest_id))
+    # Unchanged or matched: never restaged or renormalized here, only reported.
+    recorded = await normalizer.recorded(tenant_id, result.manifest_id)
+    if recorded.state is VersionState.STAGED:
+        logger.warning(
+            "normalize.pending manifest=%s retry: python -m spa.jobs normalize "
+            "--tenant %s --manifest %s",
+            result.manifest_id,
+            tenant_id,
+            result.manifest_id,
+        )
+        return 1
+    if recorded.state is VersionState.EXPIRED_UNVERIFIED:
+        logger.warning("normalize.unavailable manifest=%s", result.manifest_id)
+        return 1
+    return 0
+
+
 async def _database_job(args: argparse.Namespace) -> int:
     settings = DatabaseJobSettings()
     gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
@@ -114,6 +167,11 @@ async def _database_job(args: argparse.Namespace) -> int:
                 return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
 
             return await prune([("outbox", outbox), ("staging", staging)])
+        normalizer = Normalizer(PostgresNormalizeStore(engine), gate, MAPPINGS)
+        if args.command == "normalize":
+            status = _status(await normalizer.run(args.tenant, args.manifest))
+            logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
+            return status
         ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
         try:
             result = await ingestor.run(args.tenant, args.period, args.force_fetch)
@@ -123,8 +181,9 @@ async def _database_job(args: argparse.Namespace) -> int:
         except TenantInactiveError:
             logger.error("ingest.refused reason=tenant_inactive")
             return 1
+        status = await after_ingest(normalizer, args.tenant, result)
         logger.info("ingest.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
-        return 0 if result.ok else 1
+        return status
     finally:
         await engine.dispose()
 
@@ -164,7 +223,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest"):
+    if args.command in ("prune", "ingest", "normalize"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -202,15 +261,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("source", nargs="?", choices=sorted(SOURCES), help="ingest: the council")
     parser.add_argument("--once", action="store_true", help="consume: one batch, then exit")
     parser.add_argument("--startup", action="store_true", help="dispatch: startup mode")
-    parser.add_argument("--tenant", type=_tenant, help="ingest: the tenant id")
+    parser.add_argument("--tenant", type=_tenant, help="ingest, normalize: the tenant id")
+    parser.add_argument("--manifest", type=_tenant, help="normalize: the version's id")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
     args = parser.parse_args(argv)
     ingest = args.command == "ingest"
     if ingest and (args.source is None or args.tenant is None or args.period is None):
         parser.error("ingest needs a source, --tenant and --period")
-    if not ingest and (args.source or args.tenant or args.period or args.force_fetch):
-        parser.error("a source, --tenant, --period and --force-fetch are for ingest only")
+    normalize = args.command == "normalize"
+    if normalize and (args.tenant is None or args.manifest is None or args.source):
+        parser.error("normalize needs --tenant and --manifest, and no source")
+    if not normalize and args.manifest:
+        parser.error("--manifest is for normalize only")
+    if not ingest and (args.source or args.period or args.force_fetch):
+        parser.error("a source, --period and --force-fetch are for ingest only")
+    if not (ingest or normalize) and args.tenant:
+        parser.error("--tenant is for ingest and normalize only")
     return args
 
 

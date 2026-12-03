@@ -5,7 +5,6 @@ import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
 from typing import Any
 from uuid import uuid4
 
@@ -29,9 +28,9 @@ from spa.app.ingest import (
     parse,
 )
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
-from spa.db import context
-from spa.db.ingest import PostgresIngestStore, advisory_key
+from spa.db.ingest import PostgresIngestStore
 from spa.db.outbox import bounded
+from spa.db.source_scope import advisory_key
 from tests.ingest_fixtures import MARKER, csv_bytes, month, row
 from tests.integration.db.ingest_env import (
     AUGUST,
@@ -46,6 +45,7 @@ from tests.integration.db.ingest_env import (
     download,
     ingest_db,  # noqa: F401 - fixture
     ingest_env,  # noqa: F401 - fixture
+    stage_request,
 )
 from tests.integration.db.support import connect, expect_error, require_database
 
@@ -245,7 +245,7 @@ async def test_a_live_run_is_never_abandoned(env: Env) -> None:
     a = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
     b = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
     assert (await env.run_row(a.run_id)).outcome == "RUNNING"
-    staged = await store.stage(_request(a.run_id, FILE_A))
+    staged = await store.stage(stage_request(a.run_id, FILE_A))
     assert staged.outcome is Outcome.STAGED_NEW_VERSION
     assert (await env.run_row(b.run_id)).outcome == "RUNNING"
 
@@ -415,7 +415,7 @@ async def test_a_deadline_that_passes_during_the_lock_wait_finishes_nothing(
         await holder.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
         await _deadline_in(env, started.run_id, 400)
         task: asyncio.Future[Any] = asyncio.ensure_future(
-            store.stage(_request(started.run_id, FILE_B))
+            store.stage(stage_request(started.run_id, FILE_B))
             if finish == "stage"
             else store.not_modified(TENANT_A, started.run_id, SPEC.source, SEPTEMBER, seen)
         )
@@ -440,25 +440,6 @@ async def test_a_failure_never_overwrites_a_success(env: Env) -> None:
     recorded = await env.store().fail(TENANT_A, result.run_id, Reason.DATABASE_ERROR, None, None)
     assert recorded is False
     assert (await env.run_row(result.run_id)).outcome == "STAGED_NEW_VERSION"
-
-
-def _request(run_id: Any, body: bytes) -> StageRequest:
-    fetched = download(body)
-    return StageRequest(
-        TENANT_A,
-        run_id,
-        SPEC,
-        SEPTEMBER,
-        fetched.resource_name,
-        fetched.url,
-        fetched.effective_url,
-        fetched.etag,
-        None,
-        fetched.sha256,
-        len(body),
-        fetched.fetched_at,
-        parse(body, HEADER),
-    )
 
 
 # --- Concurrency (R27-M03) ---
@@ -489,7 +470,7 @@ async def test_staging_waits_for_a_holder_of_the_period_lock(env: Env) -> None:
     async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
         await holder.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
         with pytest.raises(Exception) as caught:  # the 2 s lock timeout, then rollback
-            await store.stage(_request(started.run_id, FILE_A))
+            await store.stage(stage_request(started.run_id, FILE_A))
         assert not isinstance(caught.value, CommitUnknownError)
     assert await env.manifests() == []
 
@@ -504,20 +485,8 @@ def test_the_advisory_key_is_stable_and_length_prefixed() -> None:
 # --- Atomicity and unknown commits (R27-M03) ---
 
 
-async def _fail_audit(env: Env, action: str) -> None:
-    await env.sql(
-        "CREATE OR REPLACE FUNCTION public.it_fail_audit() RETURNS trigger LANGUAGE plpgsql "
-        "AS $$ BEGIN IF NEW.action = TG_ARGV[0] THEN RAISE EXCEPTION 'it'; END IF; "
-        "RETURN NEW; END $$"
-    )
-    await env.sql(
-        "CREATE TRIGGER it_fail_audit BEFORE INSERT ON spa.audit_event FOR EACH ROW "
-        f"EXECUTE FUNCTION public.it_fail_audit('{action}')"
-    )
-
-
 async def test_an_audit_failure_rolls_back_the_whole_version(env: Env) -> None:
-    await _fail_audit(env, "source.version_staged")
+    await env.fail_audit("source.version_staged")
     result = await env.ingestor(download(FILE_A)).run(TENANT_A, SEPTEMBER)
     assert result.reason is Reason.DATABASE_ERROR
     assert await env.manifests() == []
@@ -574,22 +543,12 @@ async def test_a_full_month_stages_well_within_the_deadline(env: Env) -> None:
 async def test_logs_never_carry_field_values(env: Env, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     await env.ingestor(download(FILE_A)).run(TENANT_A, SEPTEMBER)
-    await _fail_audit(env, "source.version_staged")
+    await env.fail_audit("source.version_staged")
     await env.ingestor(download(FILE_B)).run(TENANT_A, SEPTEMBER)
     assert "ingest.finished" in caplog.text and MARKER not in caplog.text
 
 
 # --- The database contract (R27-M04) ---
-
-
-@asynccontextmanager
-async def _as_worker(env: Env, tenant: Any = TENANT_A) -> Any:
-    async with (
-        connect(env.cluster, "spa_worker", database=DATABASE) as connection,
-        connection.begin(),
-    ):
-        await context.apply(connection, context.TenantContext(tenant, context.AuthMode.SERVICE))
-        yield connection
 
 
 async def _staged(env: Env) -> Any:
@@ -600,7 +559,7 @@ async def _staged(env: Env) -> Any:
 
 def _as_worker_sql(env: Env, statement: str, **params: Any) -> Callable[[], Awaitable[None]]:
     async def attempt() -> None:
-        async with _as_worker(env) as connection:
+        async with env.worker_transaction() as connection:
             await connection.execute(text(statement), params)
 
     return attempt
@@ -661,19 +620,27 @@ async def test_a_deleted_staging_never_comes_back(env: Env) -> None:
         ),
         # Verified without counts.
         (
-            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now() "
-            "WHERE id = :id",
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
+            "normalizer_version = 'leeds-normalizer/1' WHERE id = :id",
             CHECK,
         ),
         # Counts that don't reconcile to the rows staged.
         (
             "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
-            "rows_normalized = 1, rows_rejected = 1 WHERE id = :id",
+            "normalizer_version = 'leeds-normalizer/1', rows_normalized = 1, rows_rejected = 1 "
+            "WHERE id = :id",
             CHECK,
         ),
         # Verified at or after the deadline.
         (
             "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = raw_delete_by, "
+            "normalizer_version = 'leeds-normalizer/1', rows_normalized = rows_staged, "
+            "rows_rejected = 0 WHERE id = :id",
+            CHECK,
+        ),
+        # Verified without the normalizer that did it (SPA-07).
+        (
+            "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = now(), "
             "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id",
             CHECK,
         ),
@@ -695,14 +662,14 @@ async def test_a_deleted_staging_never_comes_back(env: Env) -> None:
 )
 async def test_the_schema_refuses_inconsistent_states(env: Env, statement: str, code: str) -> None:
     manifest = await _staged(env)
+    # Constraints only: the guards (which would refuse first) are tested on their own.
     await env.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
+    await env.sql("ALTER TABLE spa.source_manifest DISABLE TRIGGER source_manifest_forward")
     try:
-        await expect_error(
-            lambda: env.sql(statement, id=manifest.id),
-            code,  # as the owner: constraints only
-        )
+        await expect_error(lambda: env.sql(statement, id=manifest.id), code)
     finally:
         await env.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
+        await env.sql("ALTER TABLE spa.source_manifest ENABLE TRIGGER source_manifest_forward")
 
 
 @pytest.mark.parametrize(
@@ -736,13 +703,16 @@ async def test_a_deletion_record_must_be_accurate(env: Env, changes: str, code: 
 
 _VERIFY = (
     "UPDATE spa.source_manifest SET status = 'VERIFIED', verified_at = clock_timestamp(), "
-    "rows_normalized = rows_staged, rows_rejected = 0 WHERE id = :id"
+    "rows_normalized = rows_staged, rows_rejected = 0, "
+    "normalizer_version = 'leeds-normalizer/1' WHERE id = :id"
 )
 
 
 async def test_the_worker_can_verify_a_version_within_its_deadline(env: Env) -> None:
+    # Only through normalization now: a bare status change has no outcomes to prove.
     manifest = await _staged(env)
-    await env.as_worker(_VERIFY, id=manifest.id)
+    await expect_error(_as_worker_sql(env, _VERIFY, id=manifest.id), RAISED)
+    assert (await env.normalizer().run(TENANT_A, manifest.id)).ok
     [after] = await env.manifests()
     assert (after.status, after.rows_normalized, after.rows_rejected) == ("VERIFIED", 5, 0)
 
@@ -760,7 +730,7 @@ async def test_an_expired_version_can_t_be_verified(env: Env) -> None:
 
 async def test_verification_evidence_is_final(env: Env) -> None:
     manifest = await _staged(env)
-    await env.as_worker(_VERIFY, id=manifest.id)
+    assert (await env.normalizer().run(TENANT_A, manifest.id)).ok
     statement = (
         "UPDATE spa.source_manifest SET rows_normalized = 4, rows_rejected = 1 WHERE id = :id"
     )
@@ -839,7 +809,7 @@ def _parsed_with(value: str) -> Parsed:
 async def test_the_database_bounds_a_raw_field_even_past_the_parser(env: Env) -> None:
     store = env.store()
     started = await store.start(TENANT_A, "leeds-spending", SEPTEMBER, True)
-    request = _request(started.run_id, FILE_A)
+    request = stage_request(started.run_id, FILE_A)
     longest = dataclasses.replace(request, parsed=_parsed_with("x" * 2000))
     with pytest.raises(Exception):  # noqa: B017 - the database's refusal
         await store.stage(dataclasses.replace(request, parsed=_parsed_with("x" * 2001)))
@@ -858,7 +828,7 @@ async def test_a_period_must_be_the_first_of_a_month(env: Env) -> None:
 
 async def test_another_tenant_s_staging_is_invisible(env: Env) -> None:
     await _staged(env)
-    async with _as_worker(env, TENANT_B) as connection:
+    async with env.worker_transaction(TENANT_B) as connection:
         for table in ("import_run", "source_manifest", "raw_row"):
             found = await connection.execute(text(f"SELECT 1 FROM spa.{table}"))
             assert found.all() == [], table

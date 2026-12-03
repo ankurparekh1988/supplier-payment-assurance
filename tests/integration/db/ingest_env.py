@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -10,14 +11,25 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from spa.adapters.councils.leeds import SPEC
-from spa.app.ingest import Download, IngestFailedError, Ingestor, NotModified, Observation
+from spa.adapters.councils.leeds import HEADER, SPEC
+from spa.adapters.councils.leeds_mapping import LeedsMapping
+from spa.app.ingest import (
+    Download,
+    IngestFailedError,
+    Ingestor,
+    NotModified,
+    Observation,
+    StageRequest,
+    parse,
+)
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
+from spa.app.normalize import Normalizer
 from spa.db import context
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
+from spa.db.normalize import PostgresNormalizeStore
 from tests.integration.db.support import (
     Cluster,
     connect,
@@ -70,6 +82,26 @@ def download(
     )
 
 
+def stage_request(run_id: UUID, body: bytes) -> StageRequest:
+    """Build tenant A's September staging request for a started run, as the use case would."""
+    fetched = download(body)
+    return StageRequest(
+        TENANT_A,
+        run_id,
+        SPEC,
+        SEPTEMBER,
+        fetched.resource_name,
+        fetched.url,
+        fetched.effective_url,
+        fetched.etag,
+        None,
+        fetched.sha256,
+        len(body),
+        fetched.fetched_at,
+        parse(body, HEADER),
+    )
+
+
 @dataclass
 class ScriptedSource:
     """Returns prepared results in order; records what it was offered."""
@@ -102,20 +134,60 @@ class Env:
             ScriptedSource(list(results)), self.store(), Gate(LocalOpenWindow(), RunMode.NORMAL)
         )
 
+    def normalizer(self, markers: frozenset[str] = frozenset({"REDACTED"})) -> Normalizer:
+        mapping = LeedsMapping(markers)
+        return Normalizer(
+            PostgresNormalizeStore(self.worker),
+            Gate(LocalOpenWindow(), RunMode.NORMAL),
+            {mapping.source: mapping},
+        )
+
     async def sql(self, statement: str, **params: Any) -> list[Any]:
         """Run as the administrator (outside row-level security), committing."""
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
             result = await admin.execute(text(statement), params)
             return list(result) if result.returns_rows else []
 
-    async def as_worker(self, statement: str, tenant: UUID = TENANT_A, **params: Any) -> None:
-        """Run as the real worker login under the tenant's context, committing."""
+    @asynccontextmanager
+    async def worker_transaction(self, tenant: UUID = TENANT_A) -> AsyncIterator[AsyncConnection]:
+        """Open one transaction as the real worker login under the tenant's context.
+
+        It commits when the block ends and rolls back if the block raises.
+        """
         async with (
             connect(self.cluster, "spa_worker", database=DATABASE) as connection,
             connection.begin(),
         ):
             await context.apply(connection, context.TenantContext(tenant, context.AuthMode.SERVICE))
+            yield connection
+
+    async def as_worker(self, statement: str, tenant: UUID = TENANT_A, **params: Any) -> None:
+        """Run as the real worker login under the tenant's context, committing."""
+        async with self.worker_transaction(tenant) as connection:
             await connection.execute(text(statement), params)
+
+    async def waits_on_a_lock(self, pid: int) -> None:
+        """Return once this backend is waiting for a lock (polled, at most 5 s)."""
+        for _ in range(100):
+            if await self.sql(
+                "SELECT 1 FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'",
+                p=pid,
+            ):
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"backend {pid} never waited for a lock")
+
+    async def fail_audit(self, action: str) -> None:
+        """Make every audit row with this action fail to insert, until :meth:`clear`."""
+        await self.sql(
+            "CREATE OR REPLACE FUNCTION public.it_fail_audit() RETURNS trigger LANGUAGE plpgsql "
+            "AS $$ BEGIN IF NEW.action = TG_ARGV[0] THEN RAISE EXCEPTION 'it'; END IF; "
+            "RETURN NEW; END $$"
+        )
+        await self.sql(
+            "CREATE TRIGGER it_fail_audit BEFORE INSERT ON spa.audit_event FOR EACH ROW "
+            f"EXECUTE FUNCTION public.it_fail_audit('{action}')"
+        )
 
     async def a_lock_waiter(self) -> None:
         """Return once some backend is waiting for a lock (polled, at most 2 s)."""
@@ -137,6 +209,10 @@ class Env:
             "WHERE manifest_id = :m ORDER BY record_number",
             m=manifest_id,
         )
+
+    async def manifest(self, manifest_id: UUID | None) -> Any:
+        [row] = await self.sql("SELECT * FROM spa.source_manifest WHERE id = :id", id=manifest_id)
+        return row
 
     async def run_row(self, run_id: UUID | None) -> Any:
         [row] = await self.sql("SELECT * FROM spa.import_run WHERE id = :id", id=run_id)
@@ -162,11 +238,18 @@ class Env:
         """Remove every ingestion row (tests share the module database)."""
         await self.sql("DROP TRIGGER IF EXISTS it_fail_audit ON spa.audit_event")
         await self.sql("UPDATE spa.tenant SET status = 'ACTIVE' WHERE id <> :s", s=TENANT_S)
+        async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
+            # Outcomes are immutable by trigger; the test reset alone bypasses that.
+            await admin.execute(text("SET LOCAL session_replication_role = replica"))
+            await admin.execute(text("DELETE FROM spa.payment"))
+            await admin.execute(text("DELETE FROM spa.payment_rejection"))
+            await admin.execute(text("DELETE FROM spa.normalized_version"))
         await self.sql("DELETE FROM spa.raw_row")
         await self.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
         await self.sql(
             "UPDATE spa.import_run SET manifest_id = NULL, outcome = 'FAILED', "
-            "reason = 'abandoned', finished_at = coalesce(finished_at, now())"
+            "reason = 'abandoned', observation_seq = NULL, "
+            "finished_at = coalesce(finished_at, now())"
         )
         await self.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
         await self.sql("DELETE FROM spa.source_manifest")
