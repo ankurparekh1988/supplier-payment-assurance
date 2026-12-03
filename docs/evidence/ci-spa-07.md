@@ -1,8 +1,8 @@
 # CI evidence: payment normalization
 
 These results are copied from the job logs of
-[CI run 46942600280](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/46942600280),
-which tested revision `c428d39` on GitHub Actions (`ubuntu-24.04`, 2026-12-02). Nothing
+[CI run 47025777588](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47025777588),
+which tested revision `7056534` on GitHub Actions (`ubuntu-24.04`, 2026-12-03). Nothing
 here is estimated. Later documentation-only commits are covered by their own CI runs.
 
 No CI job contacts Data Mill North: every file is synthetic in the Leeds layout. One
@@ -10,13 +10,13 @@ real month was normalized locally; see the [local evidence](normalize-leeds-2026
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1504 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | 492 tests, each database test as a real login role with a random password per run; 84 of them for normalization, plus new migration and catalog checks |
-| Normalization, unit | 118 tests: the Leeds mapping (every rejection code and its precedence, rounding, bounds, date shapes, names and redaction markers, a generated one-outcome-per-record property), the use case's refusals and lost-commit handling, and the job's wiring |
-| Static checks | Ruff, strict mypy (126 source files), 4 of 4 import contracts kept |
+| Python tests | 1542 passed, none skipped |
+| Integration (PostgreSQL 16 and Azurite) | 494 tests, each database test as a real login role with a random password per run; 85 of them for normalization, plus new migration and catalog checks |
+| Normalization, unit | 118 tests: the Leeds mapping (every rejection code and its precedence, rounding, bounds, date shapes, names and redaction markers, a generated one-outcome-per-record property), the use case's refusals and lost-commit handling, and the job's wiring; plus 36 for the shared council parsing |
+| Static checks | Ruff, strict mypy (129 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
 | Web | Lint, type check and build pass |
-| Secret scan | Self-test passes; full history (42 commits), no leaks |
+| Secret scan | Self-test passes; full history (47 commits), no leaks |
 | Image vulnerability gate | No fixable HIGH or CRITICAL findings |
 | Image, informational | 53 HIGH findings in Debian base packages with no fix available; reported, not suppressed |
 | Image smoke | Migrations (through `0005`) apply; the API connects as `spa_app`; outage and recovery; browser checks pass |

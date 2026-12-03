@@ -90,20 +90,31 @@ observation ordinals 1, 2 and 3. The first run gave the same outcomes for every 
 
 ## Synthetic timings at the record cap
 
-Synthetic files on the same machine, through the same code, timing the whole
-normalization transaction including its commit (three runs each). The files are the
-worst case for the cap: long text fields up to the 32 MiB file limit, every amount
-distinct, 10% rejected for the amount's format and 4% for the date's shape.
+The whole normalization transaction, including its commit, timed on synthetic files
+built as the worst case for the cap: long text fields up to the 32 MiB file limit, every
+amount distinct, 10% rejected for the amount's format and 4% for the date's shape.
 
-| Records | File | Normalization (three runs) | Slowest |
-| --- | --- | --- | --- |
-| 20,000 | 6.5 MB | 1.15, 1.24, 1.27 s | 1.27 s |
-| 35,000 | 11.3 MB | 2.00, 2.00, 2.21 s | 2.21 s |
-| 100,000 | 32.4 MB | 5.69, 5.63, 5.99 s | 5.99 s |
+**Method:** a fixed, alternating sequence of 36 runs, done once with nothing re-run. Each
+run starts from a fresh copy of one of two prepared databases:
+- **empty:** no history;
+- **populated:** twelve earlier months for each of two tenants, ingested, normalized and
+  pruned through the real code.
 
-Measured on the corrected schema. Before the correction the same files took 5.42, 5.59
-and 5.93 s at the cap. The 10-second transaction deadline and the 2-second statement and
-lock limits are unchanged. At the cap the slowest run is just under 6 seconds, so about
-4 seconds of the deadline is left as headroom; most of the time goes on writing the
-payment rows.
+Each run is a fresh process, and every run's outcome was checked. The table compares
+the code before and after the batched outcome writes in this change.
+
+| Records | File | Before, slowest of 6 | After, slowest of 6 | After, mean |
+| --- | --- | --- | --- | --- |
+| 20,000 | 6.5 MB | 1.47 s | 1.43 s | 1.34 s |
+| 35,000 | 11.3 MB | 2.32 s | 2.34 s | 2.24 s |
+| 100,000 | 32.4 MB | 6.56 s | 6.12 s | 6.06 s |
+
+**The 6-second target at the cap was missed:** 4 of the 6 runs at 100,000 records went over it, and the
+slowest took 6.12 s. The change is still taken: it was faster in all six paired runs at the cap (by
+0.06–0.50 s, 4% on average), and every result was identical. The 6-second target stays.
+
+The two databases gave much the same times (means at the cap within 0.14 s). The
+10-second transaction deadline, the 2-second statement and lock limits and the record and
+file caps are unchanged. At the cap about 3.9 seconds of the deadline is left as
+headroom; most of the time goes on writing the payment rows.
 These are local figures on one machine, not a hosted measurement.
