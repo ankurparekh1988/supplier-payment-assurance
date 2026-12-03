@@ -19,6 +19,7 @@ from spa.domain.supplier_names import RULE_VERSION, fingerprint
 from tests.ingest_fixtures import csv_bytes, row
 from tests.integration.db.ingest_env import (
     AUGUST,
+    DATABASE,
     SEPTEMBER,
     TENANT_A,
     TENANT_B,
@@ -27,7 +28,7 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
-from tests.integration.db.support import require_database
+from tests.integration.db.support import connect, require_database
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -353,6 +354,37 @@ async def test_a_key_without_an_alias_and_a_supplier_without_its_key_never_commi
     assert await counts(env) == (0, 0, 0, 0)
 
 
+async def test_a_key_needs_its_supplier_and_an_excluded_key_never_has_one(env: Env) -> None:
+    manifest = await month(env, ["Acme Ltd"])
+    key = (
+        "INSERT INTO spa.supplier_key (tenant_id, rule_version, name_key, exclusion) "
+        "VALUES (:t, 'name-norm/1', 'n:acme ltd', :x)"
+    )
+    alias = (
+        "INSERT INTO spa.supplier_alias (tenant_id, rule_version, exact_name, name_key, method, "
+        "mode, first_manifest_id, first_record_number) VALUES (:t, 'name-norm/1', 'Acme Ltd', "
+        "'n:acme ltd', 'NEW_KEY', 'NORMALIZED', :m, 1)"
+    )
+    supplier = (
+        "INSERT INTO spa.supplier (tenant_id, id, origin_rule_version, origin_key) "
+        "VALUES (:t, :s, 'name-norm/1', 'n:acme ltd')"
+    )
+    # A resolving key with an alias but no supplier: refused at commit.
+    with pytest.raises(DBAPIError) as caught:
+        async with env.worker_transaction() as worker:
+            await worker.execute(text(key), {"t": TENANT_A, "x": None})
+            await worker.execute(text(alias), {"t": TENANT_A, "m": manifest})
+    assert "with its supplier" in str(caught.value)
+    # An excluded key given a supplier: refused at once.
+    with pytest.raises(DBAPIError) as caught:
+        async with env.worker_transaction() as worker:
+            await worker.execute(text(key), {"t": TENANT_A, "x": "PLACEHOLDER"})
+            await worker.execute(text(alias), {"t": TENANT_A, "m": manifest})
+            await worker.execute(text(supplier), {"t": TENANT_A, "s": uuid4()})
+    assert "excluded key has no supplier" in str(caught.value)
+    assert await counts(env) == (0, 0, 0, 0)
+
+
 async def test_completion_is_refused_for_unverified_versions_and_forged_counts(
     env: Env,
 ) -> None:
@@ -419,3 +451,84 @@ async def test_an_open_resolution_write_never_blocks_the_pruner_lock(env: Env) -
             )
             assert locked.scalar_one() == 1
         await writer.rollback()
+
+
+# --- Plans under adverse statistics: every per-row lookup is a full-key probe (R42-C05) ---
+
+PROBES = {
+    # The alias -> key foreign key's check.
+    "supplier_key": (
+        "SELECT 1 FROM ONLY spa.supplier_key x WHERE tenant_id OPERATOR(pg_catalog.=) $1 "
+        "AND rule_version OPERATOR(pg_catalog.=) $2 AND name_key OPERATOR(pg_catalog.=) $3 "
+        "FOR KEY SHARE OF x",
+        "(uuid, text, text)",
+        "supplier_key_pkey",
+    ),
+    # The alias -> payment foreign key's check (payment's own keys, from SPA-07).
+    "payment": (
+        "SELECT 1 FROM ONLY spa.payment x WHERE tenant_id OPERATOR(pg_catalog.=) $1 "
+        "AND manifest_id OPERATOR(pg_catalog.=) $2 "
+        "AND record_number OPERATOR(pg_catalog.=) $3 FOR KEY SHARE OF x",
+        "(uuid, uuid, integer)",
+        "payment_tenant_id_manifest_id_record_number_key",
+    ),
+    # The deferred key-needs-supplier check.
+    "supplier": (
+        "SELECT 1 FROM spa.supplier s WHERE s.tenant_id = $1 AND s.origin_rule_version = $2 "
+        "AND s.origin_key = $3",
+        "(uuid, text, text)",
+        "supplier_tenant_id_origin_rule_version_origin_key_key",
+    ),
+    # The deferred key-needs-alias check.
+    "supplier_alias": (
+        "SELECT 1 FROM spa.supplier_alias a WHERE a.tenant_id = $1 AND a.rule_version = $2 "
+        "AND a.name_key = $3",
+        "(uuid, text, text)",
+        "supplier_alias_key",
+    ),
+}
+
+
+async def _plans(env: Env, statement: str, types: str, args: str) -> list[str]:
+    plans = []
+    async with connect(env.cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.exec_driver_sql(f"PREPARE probe {types} AS {statement}")
+        for _ in range(7):  # five custom plans, then the generic one if PostgreSQL prefers it
+            rows = await admin.exec_driver_sql(f"EXPLAIN EXECUTE probe({args})")
+            plans.append("\n".join(r[0] for r in rows))
+        await admin.rollback()
+    return plans
+
+
+@pytest.mark.parametrize("vacuumed", [True, False], ids=["vacuumed_empty", "dead_rows_empty"])
+async def test_key_and_alias_lookups_probe_their_full_key_even_when_statistics_say_empty(
+    env: Env, vacuumed: bool
+) -> None:
+    # Statistics that say "empty" (as after a migration, or after rows were deleted), then
+    # real rows: with and without the empty pages vacuumed away.
+    async with connect(env.cluster, "admin", database=DATABASE) as admin:
+        admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
+        for table in ("supplier_key", "supplier", "supplier_alias", "payment"):
+            await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
+    names = [f"Probe Supplier {i:05d} Ltd" for i in range(3_000)]
+    manifest = await month(env, names)
+    store = PostgresSupplierStore(env.worker)
+    spellings = [keyed(n, i + 1, 1) for i, n in enumerate(names)]
+    await store.write(TENANT_A, manifest, RULE_VERSION, spellings)
+    [stats] = await env.sql(
+        "SELECT reltuples FROM pg_class WHERE oid = 'spa.supplier_key'::regclass"
+    )
+    assert stats.reltuples <= 0  # still believed empty: the adverse case
+    for table, (statement, types, index) in PROBES.items():
+        if table == "payment":
+            args = f"'{TENANT_A}', '{manifest}', 1500"
+        else:
+            args = f"'{TENANT_A}', 'name-norm/1', 'n:probe supplier 01500 ltd'"
+        for plan in await _plans(env, statement, types, args):
+            assert (
+                f"Index Scan using {index}" in plan or f"Index Only Scan using {index}" in plan
+            ), (
+                table,
+                plan,
+            )
+            assert "Filter" not in plan, (table, plan)  # every key column is an index condition

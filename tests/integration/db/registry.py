@@ -126,7 +126,7 @@ _REJECTION_INSERT = (
     "tenant_id, manifest_id, record_number, line_number, code, field, source_fingerprint"
 )
 _SUPPLIER_INSERT = "tenant_id, id, origin_rule_version, origin_key"
-_KEY_INSERT = "tenant_id, rule_version, name_key, supplier_id, exclusion"
+_KEY_INSERT = "tenant_id, rule_version, name_key, exclusion"
 _ALIAS_INSERT = (
     "tenant_id, rule_version, exact_name, name_key, method, mode, exclusion, "
     "first_manifest_id, first_record_number"
@@ -395,9 +395,9 @@ TABLES: dict[str, Table] = {
             {
                 TENANT_FK,
                 (
-                    ("tenant_id", "id", "origin_rule_version", "origin_key"),
+                    ("tenant_id", "origin_rule_version", "origin_key"),
                     "spa.supplier_key",
-                    ("tenant_id", "supplier_id", "rule_version", "name_key"),
+                    ("tenant_id", "rule_version", "name_key"),
                     "a",
                 ),
             }
@@ -408,12 +408,7 @@ TABLES: dict[str, Table] = {
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", "SELECT")}),
         column_grants=frozenset(_columns(_KEY_INSERT, ("spa_worker",), "INSERT")),
-        foreign_keys=frozenset(
-            {
-                TENANT_FK,
-                (("tenant_id", "supplier_id"), "spa.supplier", ("tenant_id", "id"), "a"),
-            }
-        ),
+        foreign_keys=frozenset({TENANT_FK}),
     ),
     "spa.supplier_alias": Table(
         "tenant",
@@ -468,6 +463,7 @@ FUNCTIONS: dict[str, Function] = {
     "spa.reject_outcome_change()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
 }
 

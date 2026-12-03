@@ -34,35 +34,32 @@ KEY = 'text COLLATE "C"'
 COUNT = "integer NOT NULL CHECK ({0} >= 0)"
 
 TABLES = [
+    # A key has exactly one index, its primary key, so a per-row key lookup (the alias
+    # foreign key, the deferred checks) can only be a full-key probe, whatever the
+    # statistics say. With extra indexes that also held (tenant_id, rule_version), an
+    # empty-looking table led the planner to scan them for every row (R42-C05).
+    f"""CREATE TABLE spa.supplier_key (
+        tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
+        rule_version text NOT NULL {RULE.format("rule_version")},
+        name_key {KEY} NOT NULL
+            CHECK (name_key ~ '^[nx]:' AND octet_length(name_key) BETWEEN 3 AND 1000),
+        exclusion text CHECK (exclusion = 'PLACEHOLDER'),
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (tenant_id, rule_version, name_key)
+    )""",
+    # A supplier is the grouping of exactly one key: it names that key, and no other
+    # supplier can. A deferred check gives every non-excluded key its supplier.
     f"""CREATE TABLE spa.supplier (
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
         id uuid NOT NULL,
         origin_rule_version text NOT NULL {RULE.format("origin_rule_version")},
         origin_key {KEY} NOT NULL,
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-        PRIMARY KEY (tenant_id, id)
+        PRIMARY KEY (tenant_id, id),
+        UNIQUE (tenant_id, origin_rule_version, origin_key),
+        FOREIGN KEY (tenant_id, origin_rule_version, origin_key)
+            REFERENCES spa.supplier_key (tenant_id, rule_version, name_key)
     )""",
-    f"""CREATE TABLE spa.supplier_key (
-        tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
-        rule_version text NOT NULL {RULE.format("rule_version")},
-        name_key {KEY} NOT NULL
-            CHECK (name_key ~ '^[nx]:' AND octet_length(name_key) BETWEEN 3 AND 1000),
-        supplier_id uuid,
-        exclusion text CHECK (exclusion = 'PLACEHOLDER'),
-        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-        PRIMARY KEY (tenant_id, rule_version, name_key),
-        -- One key per supplier at this rule version; the supplier names it back.
-        UNIQUE (tenant_id, rule_version, supplier_id),
-        UNIQUE (tenant_id, supplier_id, rule_version, name_key),
-        FOREIGN KEY (tenant_id, supplier_id) REFERENCES spa.supplier (tenant_id, id)
-            DEFERRABLE INITIALLY DEFERRED,
-        -- Both sides are IS tests: never UNKNOWN, so a NULL can't pass vacuously.
-        CHECK ((supplier_id IS NULL) = (exclusion IS NOT NULL))
-    )""",
-    # Each supplier must be the one its origin key points to: no orphan supplier commits.
-    "ALTER TABLE spa.supplier ADD CONSTRAINT supplier_origin FOREIGN KEY "
-    "(tenant_id, id, origin_rule_version, origin_key) REFERENCES spa.supplier_key "
-    "(tenant_id, supplier_id, rule_version, name_key) DEFERRABLE INITIALLY DEFERRED",
     f"""CREATE TABLE spa.supplier_alias (
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
         rule_version text NOT NULL {RULE.format("rule_version")},
@@ -74,7 +71,9 @@ TABLES = [
         first_manifest_id uuid NOT NULL,
         first_record_number integer NOT NULL CHECK (first_record_number BETWEEN 1 AND 100000),
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-        PRIMARY KEY (tenant_id, rule_version, exact_name),
+        -- Led by exact_name, and the key index by name_key, so each lookup has exactly one
+        -- index whose leading columns it fixes (see supplier_key).
+        PRIMARY KEY (exact_name, tenant_id, rule_version),
         FOREIGN KEY (tenant_id, rule_version, name_key)
             REFERENCES spa.supplier_key (tenant_id, rule_version, name_key),
         -- The first payment seen with this spelling: committed, so its version verified.
@@ -89,7 +88,7 @@ TABLES = [
         CHECK ((mode = 'EXACT_ONLY') = (name_key IS NOT NULL AND left(name_key, 2) = 'x:'))
     )""",
     # Backs the deferred key-needs-alias check (one probe per new key at commit).
-    "CREATE INDEX supplier_alias_key ON spa.supplier_alias (tenant_id, rule_version, name_key) "
+    "CREATE INDEX supplier_alias_key ON spa.supplier_alias (name_key, tenant_id, rule_version) "
     "WHERE name_key IS NOT NULL",
     f"""CREATE TABLE spa.supplier_resolution (
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
@@ -133,7 +132,7 @@ GUARDS = [
     $$""",
     "REVOKE ALL ON FUNCTION spa.guard_supplier_alias() FROM PUBLIC",
     # Deferred, per key: a key commits only with an alias that uses it (no fabricated or
-    # orphan key, excluded or not). One probe of supplier_alias_key per key.
+    # orphan key), and, unless excluded, with its supplier. One full-key probe each.
     """CREATE FUNCTION spa.require_key_alias() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
@@ -143,10 +142,31 @@ GUARDS = [
                    AND a.name_key = NEW.name_key) THEN
                 RAISE EXCEPTION 'supplier_key commits only with an alias that uses it';
             END IF;
+            IF NEW.exclusion IS NULL AND NOT EXISTS (
+                SELECT 1 FROM spa.supplier s
+                 WHERE s.tenant_id = NEW.tenant_id AND s.origin_rule_version = NEW.rule_version
+                   AND s.origin_key = NEW.name_key) THEN
+                RAISE EXCEPTION 'supplier_key commits only with its supplier';
+            END IF;
             RETURN NULL;
         END
     $$""",
     "REVOKE ALL ON FUNCTION spa.require_key_alias() FROM PUBLIC",
+    # Statement-level: an excluded key never has a supplier.
+    """CREATE FUNCTION spa.guard_supplier() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM added s JOIN spa.supplier_key k
+                    ON k.tenant_id = s.tenant_id AND k.rule_version = s.origin_rule_version
+                   AND k.name_key = s.origin_key
+                 WHERE k.exclusion IS NOT NULL) THEN
+                RAISE EXCEPTION 'an excluded key has no supplier';
+            END IF;
+            RETURN NULL;
+        END
+    $$""",
+    "REVOKE ALL ON FUNCTION spa.guard_supplier() FROM PUBLIC",
     # The completion record: the version is verified (read without a lock: final, and no
     # runtime role deletes a manifest), every named payment has an alias, and every
     # count is recomputed here in one grouped pass and must match.
@@ -206,6 +226,8 @@ GUARDS = [
     "CREATE TRIGGER supplier_alias_provenance AFTER INSERT ON spa.supplier_alias "
     "REFERENCING NEW TABLE AS added FOR EACH STATEMENT "
     "EXECUTE FUNCTION spa.guard_supplier_alias()",
+    "CREATE TRIGGER supplier_not_excluded AFTER INSERT ON spa.supplier "
+    "REFERENCING NEW TABLE AS added FOR EACH STATEMENT EXECUTE FUNCTION spa.guard_supplier()",
     "CREATE CONSTRAINT TRIGGER supplier_key_has_alias AFTER INSERT ON spa.supplier_key "
     "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION spa.require_key_alias()",
     "CREATE TRIGGER supplier_resolution_complete BEFORE INSERT ON spa.supplier_resolution "
@@ -238,7 +260,7 @@ VIEWS = [
                CASE WHEN p.supplier_status = 'NAMED' AND r.manifest_id IS NOT NULL
                     THEN coalesce(a.exclusion, k.exclusion) END AS exclusion,
                CASE WHEN p.supplier_status = 'NAMED' AND r.manifest_id IS NOT NULL
-                    THEN k.supplier_id END AS supplier_id,
+                    THEN s.id END AS supplier_id,
                r.rule_version
           FROM spa.current_payment p
           LEFT JOIN spa.supplier_resolution r
@@ -250,7 +272,10 @@ VIEWS = [
            AND a.exact_name = p.supplier_name COLLATE "C"
           LEFT JOIN spa.supplier_key k
             ON k.tenant_id = a.tenant_id AND k.rule_version = a.rule_version
-           AND k.name_key = a.name_key""",
+           AND k.name_key = a.name_key
+          LEFT JOIN spa.supplier s
+            ON s.tenant_id = k.tenant_id AND s.origin_rule_version = k.rule_version
+           AND s.origin_key = k.name_key""",
     # Per month: is the current version's supplier resolution published? SPA-09 reads
     # this to pin coverage; PENDING and UNAVAILABLE months are gaps, never "no match".
     """CREATE VIEW spa.month_supplier_coverage WITH (security_invoker = true) AS
@@ -264,7 +289,7 @@ VIEWS = [
 
 INSERTS = {
     "supplier": "tenant_id, id, origin_rule_version, origin_key",
-    "supplier_key": "tenant_id, rule_version, name_key, supplier_id, exclusion",
+    "supplier_key": "tenant_id, rule_version, name_key, exclusion",
     "supplier_alias": (
         "tenant_id, rule_version, exact_name, name_key, method, mode, exclusion, "
         "first_manifest_id, first_record_number"
@@ -312,10 +337,10 @@ def downgrade() -> None:
             "DROP VIEW spa.payment_supplier",
             "DROP TABLE spa.supplier_resolution",
             "DROP TABLE spa.supplier_alias",
-            "ALTER TABLE spa.supplier DROP CONSTRAINT supplier_origin",
-            "DROP TABLE spa.supplier_key",
             "DROP TABLE spa.supplier",
+            "DROP TABLE spa.supplier_key",
             "DROP FUNCTION spa.guard_supplier_resolution()",
+            "DROP FUNCTION spa.guard_supplier()",
             "DROP FUNCTION spa.require_key_alias()",
             "DROP FUNCTION spa.guard_supplier_alias()",
         ]

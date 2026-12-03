@@ -53,10 +53,10 @@ _ABSENT = text(
     "WHERE tenant_id = :t AND manifest_id = :id AND supplier_status <> 'NAMED'"
 )
 _INSERT_KEYS = text(
-    "INSERT INTO spa.supplier_key (tenant_id, rule_version, name_key, supplier_id, exclusion) "
-    "SELECT :t, :rule, u.k, u.s, u.x FROM unnest(CAST(:keys AS text[]), CAST(:ids AS uuid[]), "
-    'CAST(:exclusions AS text[])) AS u (k, s, x) ORDER BY u.k COLLATE "C" '
-    "ON CONFLICT (tenant_id, rule_version, name_key) DO NOTHING RETURNING name_key, supplier_id"
+    "INSERT INTO spa.supplier_key (tenant_id, rule_version, name_key, exclusion) "
+    "SELECT :t, :rule, u.k, u.x FROM unnest(CAST(:keys AS text[]), "
+    'CAST(:exclusions AS text[])) AS u (k, x) ORDER BY u.k COLLATE "C" '
+    "ON CONFLICT (tenant_id, rule_version, name_key) DO NOTHING RETURNING name_key, exclusion"
 )
 _INSERT_SUPPLIERS = text(
     "INSERT INTO spa.supplier (tenant_id, id, origin_rule_version, origin_key) "
@@ -64,8 +64,10 @@ _INSERT_SUPPLIERS = text(
     'AS u (s, k) ORDER BY u.k COLLATE "C"'
 )
 _READ_KEYS = text(
-    "SELECT name_key, supplier_id, exclusion FROM spa.supplier_key "
-    "WHERE tenant_id = :t AND rule_version = :rule AND name_key = ANY(CAST(:keys AS text[]))"
+    "SELECT k.name_key, s.id AS supplier_id, k.exclusion FROM spa.supplier_key k "
+    "LEFT JOIN spa.supplier s ON s.tenant_id = k.tenant_id "
+    "AND s.origin_rule_version = k.rule_version AND s.origin_key = k.name_key "
+    "WHERE k.tenant_id = :t AND k.rule_version = :rule AND k.name_key = ANY(CAST(:keys AS text[]))"
 )
 _INSERT_ALIASES = text(
     "INSERT INTO spa.supplier_alias (tenant_id, rule_version, exact_name, name_key, method, "
@@ -74,7 +76,7 @@ _INSERT_ALIASES = text(
     "FROM unnest(CAST(:names AS text[]), CAST(:keys AS text[]), CAST(:methods AS text[]), "
     "CAST(:modes AS text[]), CAST(:exclusions AS text[]), CAST(:records AS integer[])) "
     'AS u (n, k, method, mode, x, r) ORDER BY u.n COLLATE "C" '
-    "ON CONFLICT (tenant_id, rule_version, exact_name) DO NOTHING"
+    "ON CONFLICT (exact_name, tenant_id, rule_version) DO NOTHING"
 )
 _READ_ALIASES = text(
     "SELECT exact_name, name_key, mode, exclusion FROM spa.supplier_alias "
@@ -348,24 +350,22 @@ class PostgresSupplierStore:
             if s.key is not None:
                 wanted[s.key] = s.placeholder
         keys = sorted(wanted)
-        ids = [None if wanted[k] else uuid4() for k in keys]
         created = {
-            r.name_key: r.supplier_id
+            r.name_key: r.exclusion
             for r in await connection.execute(
                 _INSERT_KEYS,
                 {
                     **base,
                     "keys": keys,
-                    "ids": ids,
                     "exclusions": ["PLACEHOLDER" if wanted[k] else None for k in keys],
                 },
             )
         }
-        new = sorted((k, s) for k, s in created.items() if s is not None)
+        # One supplier per key this transaction created, unless the key is excluded.
+        new = sorted(k for k, exclusion in created.items() if exclusion is None)
         if new:
             await connection.execute(
-                _INSERT_SUPPLIERS,
-                {**base, "ids": [s for _, s in new], "keys": [k for k, _ in new]},
+                _INSERT_SUPPLIERS, {**base, "ids": [uuid4() for _ in new], "keys": new}
             )
         ordered = sorted(chunk, key=lambda s: s.name)
         inserted = await connection.execute(

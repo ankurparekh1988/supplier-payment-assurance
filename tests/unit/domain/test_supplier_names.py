@@ -220,6 +220,6 @@ def test_any_change_to_the_policy_refuses_before_writing(
 
 
 def test_a_different_unicode_database_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(supplier_names.unicodedata, "unidata_version", "15.1.0")
+    monkeypatch.setattr(unicodedata, "unidata_version", "15.1.0")
     with pytest.raises(RuleNotFrozenError):
         require_frozen()
