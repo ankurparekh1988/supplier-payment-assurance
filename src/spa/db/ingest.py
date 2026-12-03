@@ -146,10 +146,14 @@ _LOCK_MANIFEST = text(
     "SELECT status, rows_staged, raw_delete_by FROM spa.source_manifest "
     "WHERE tenant_id = :tenant_id AND id = :id FOR UPDATE"
 )
+# The lowest ``batch`` record numbers, as one key range: the bound is computed once and
+# the delete is an index range scan. An IN (... LIMIT) join could re-run the selection
+# per row when statistics underestimate a newly staged manifest (33 s for 20,000 rows).
 _DELETE_BATCH = text(
     "DELETE FROM spa.raw_row WHERE tenant_id = :tenant_id AND manifest_id = :id "
-    "AND record_number IN (SELECT record_number FROM spa.raw_row "
-    "WHERE tenant_id = :tenant_id AND manifest_id = :id ORDER BY record_number LIMIT :batch)"
+    "AND record_number <= (SELECT max(record_number) FROM (SELECT record_number "
+    "FROM spa.raw_row WHERE tenant_id = :tenant_id AND manifest_id = :id "
+    "ORDER BY record_number LIMIT :batch) AS batch)"
 )
 _ANY_LEFT = text(
     "SELECT EXISTS (SELECT 1 FROM spa.raw_row WHERE tenant_id = :tenant_id AND manifest_id = :id)"
