@@ -43,11 +43,14 @@ never dropped: ``acme ltd`` and ``acme llp`` stay two keys."""
 
 PLACEHOLDERS: Final[frozenset[str]] = frozenset()
 """Normalized keys that stand for no particular payee (e.g. "various"): excluded, so they
-never pool unrelated payees. Empty until the reviewed list is approved and frozen."""
+never pool unrelated payees. Approved empty for ``name-norm/1`` after discovery (R43)."""
 
-EXPECTED_FINGERPRINT: Final[str | None] = None
-"""The approved rule's fingerprint. None until the rule is frozen: nothing may write
-resolution records under an unfrozen rule (see :func:`require_frozen`)."""
+EXPECTED_FINGERPRINT: Final[str | None] = (
+    "bdb70b4621066e11574ad03db140f836838d82a4f9309c8b233cc3e222d0d403"
+)
+"""The approved, frozen rule's fingerprint (owner, R43, 2026-12-03: empty placeholder
+list, Unicode 15.0.0). Nothing writes resolution records unless the running rule matches
+(see :func:`require_frozen`); any change needs a new rule version and a new approval."""
 
 _NORMALIZED = "n:"
 _EXACT_ONLY = "x:"

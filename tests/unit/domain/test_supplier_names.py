@@ -167,3 +167,59 @@ def test_an_unfrozen_or_different_rule_refuses() -> None:
     with pytest.raises(RuleNotFrozenError):
         require_frozen("0" * 64)
     assert require_frozen(fingerprint()) == fingerprint()
+
+
+# --- Frozen behaviour: exact keys, so a changed step can't pass unnoticed ---
+
+GOLDEN = {
+    "Acme Ltd": "n:acme ltd",
+    "ACME  LIMITED ": "n:acme ltd",
+    "Acme L.T.D.": "n:acme ltd",
+    "Acme Public Limited Company": "n:acme plc",
+    "Acme Limited Liability Partnership": "n:acme llp",
+    "Smith & Sons": "n:smith and sons",
+    "St John's Ambulance": "n:st johns ambulance",
+    "Caf\u00e9 Nero": "n:cafe nero",
+    "\u0130stanbul Foods": "n:istanbul foods",
+    "Sainsburys S/Mkts": "n:sainsburys s mkts",
+    "A+B Ltd": "n:a+b ltd",
+    "A\u00b2 Ltd": "n:a\u00b2 ltd",
+    "Stra\u00dfe Ltd": "n:stra\u00dfe ltd",
+    "The Works (North) Ltd": "n:the works north ltd",
+    "\uff21cme": "x:\uff21cme",
+    "Unit 4": "n:unit 4",
+}
+
+
+@pytest.mark.parametrize(("name", "expected"), sorted(GOLDEN.items()))
+def test_frozen_keys_are_exactly_these(name: str, expected: str) -> None:
+    assert name_key(name).key == expected
+
+
+def test_the_running_rule_is_the_frozen_one() -> None:
+    assert not supplier_names.PLACEHOLDERS
+    assert fingerprint() == supplier_names.EXPECTED_FINGERPRINT
+    assert require_frozen() == supplier_names.EXPECTED_FINGERPRINT
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("PLACEHOLDERS", frozenset({"n:various"})),
+        ("MAX_KEY_BYTES", 999),
+        ("LEGAL_FORMS", ()),
+        ("APOSTROPHES", frozenset("'")),
+    ],
+)
+def test_any_change_to_the_policy_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch, change: tuple[str, object]
+) -> None:
+    monkeypatch.setattr(supplier_names, change[0], change[1])
+    with pytest.raises(RuleNotFrozenError):
+        require_frozen()
+
+
+def test_a_different_unicode_database_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supplier_names.unicodedata, "unidata_version", "15.1.0")
+    with pytest.raises(RuleNotFrozenError):
+        require_frozen()
