@@ -273,7 +273,9 @@ def _immutable(name: str) -> list[str]:
 
 VIEWS = [
     # One row per current payment. A named payment shows a supplier only once its exact
-    # version is published complete; until then it's PENDING with no supplier.
+    # version is published complete; until then it's PENDING with no supplier. Read one
+    # pinned version at a time (owner contract, R49): a whole tenant in one statement is
+    # one alias probe per payment and exceeds the statement limit at volume.
     """CREATE VIEW spa.payment_supplier WITH (security_invoker = true) AS
         SELECT p.tenant_id, p.id AS payment_id, p.manifest_id, p.source, p.period,
                p.record_number, p.supplier_status,
@@ -300,6 +302,10 @@ VIEWS = [
           LEFT JOIN spa.supplier s
             ON s.tenant_id = k.tenant_id AND s.origin_rule_version = k.rule_version
            AND s.origin_key = k.name_key""",
+    "COMMENT ON VIEW spa.payment_supplier IS 'Read with an explicit tenant and one pinned "
+    "current manifest; take coverage from month_supplier_coverage. Not for unbounded "
+    "whole-tenant reads in one statement. Per-version reads do not limit detection to "
+    "one month: cross-month comparison combines pinned versions.'",
     # Per month: is the current version's supplier resolution published? SPA-09 reads
     # this to pin coverage; PENDING and UNAVAILABLE months are gaps, never "no match".
     """CREATE VIEW spa.month_supplier_coverage WITH (security_invoker = true) AS

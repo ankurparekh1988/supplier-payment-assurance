@@ -425,6 +425,13 @@ async def test_every_supplier_table_is_immutable(env: Env) -> None:
             assert "is immutable" in str(caught.value)
 
 
+async def test_the_view_states_its_version_scoped_access_contract(env: Env) -> None:
+    # Owner contract (R49): one tenant and one pinned manifest per read, never a whole tenant.
+    [(comment,)] = await env.sql("SELECT obj_description('spa.payment_supplier'::regclass)")
+    assert "one pinned current manifest" in comment
+    assert "Not for unbounded whole-tenant reads" in comment
+
+
 async def test_an_open_resolution_write_never_blocks_the_pruner_lock(env: Env) -> None:
     manifest = await month(env, ["Acme Ltd"])
     spelling = keyed("Acme Ltd", 1, 1)
