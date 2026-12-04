@@ -393,6 +393,92 @@ never an edit.
 - **Within the worker's own code**, as for payments: these rules protect the worker's
   path, not against a compromised worker.
 
+## Duplicate candidates
+
+Detection pairs payments that may be duplicates. A candidate is a lead for review, never
+a finding. Each run covers one **target version**: one tenant, source, month and current
+manifest. It records the pairs whose **later** payment belongs to that version, so every
+pair has exactly one owner.
+
+**The rule, `dup/1`.** Each rule pairs a payment with its nearest earlier match, in the
+order payment date, month, record number, payment id. An identical pair found by two
+rules is recorded once, under the first:
+
+| Rule | Pairs | Window |
+| --- | --- | --- |
+| `SAME_SUPPLIER_REFERENCE` | Same supplier and amount, equal reference | 92 days |
+| `SAME_SUPPLIER_NEAR_REFERENCE` | Same supplier and amount, references that differ only in formatting (case, spacing, punctuation, symbols, control and format characters) or by one swap of two adjacent characters, neither a digit | 92 days |
+| `SAME_SUPPLIER_WINDOW` | Same supplier and amount, **£500.00 or more** | 14 days |
+| `NEAR_ALIAS_WINDOW` | Different suppliers whose name keys are one edit apart, same amount | 14 days |
+
+- **References.** Each source declares what its reference means. Leeds publishes a
+  per-line transaction number, so the two reference rules don't run on Leeds; its pairs
+  say `LINE_ID`, or `MISSING` when a reference is absent. A source without a declared
+  policy is refused.
+- **Near aliases.** No digit may be part of the edit ("unit 1" against "unit 2"), keys
+  need 8 characters after their branch prefix, and a change in a legal form ("ltd"
+  against "llp") never counts. No supplier is merged: the rule only records a candidate.
+- **The £500 scope.** `SAME_SUPPLIER_WINDOW` pairs under £500 aren't flagged. Each run
+  counts them, with their gross later-copy amount; that is not an exposure figure, and
+  it doesn't say those pairs aren't duplicates.
+- **Severity** is a ranking only: `HIGH` for the reference rules, `MEDIUM` for near
+  aliases and for same-supplier pairs of £5,000 or more whose references don't differ,
+  otherwise `LOW`. Same-day timing and expense type are recorded on the pair but don't
+  change its severity.
+
+**Credits.** For every target payment, detection counts the credits that could reverse
+it: same supplier, the exact negative amount, dated on the day or up to 31 days after.
+A pair is suppressed (`SUPPRESSED_REVERSAL`) only when its later payment's credit is
+`MATCHED`. That means:
+- exactly one credit matches that payment, and that credit matches no other payment;
+- every month that could hold a competitor was read and resolved.
+A credit is therefore spent at most once. A contested, incomplete or ambiguous credit
+never suppresses a pair: it is recorded as an evidence gap. Rows with no resolved
+supplier are never matched.
+
+**Calendar and scope.** Detection works on payment dates, not publication months. Leeds
+dates a payment up to 92 days before the month that publishes it, and never after. A
+run therefore reads every month that can hold a payment dated within 123 days of the
+target month: at most 11 versions, derived from these bounds, not assumed. Each is read
+one version at a time, with an explicit tenant and manifest, and its two reads must give
+exactly the same payment ids. Months that are absent, pending, unavailable or unresolved
+are gaps, listed on the run and marked on nearby pairs. Payments dated outside the bound
+are kept and marked `UNALIGNED_DATE`.
+
+| Table or view | Holds | Key rules |
+| --- | --- | --- |
+| `duplicate_run` | One run: target, rule fingerprint, source policy, snapshot and evidence digests, counts | Unique per target, rule and exact input snapshot. Only approved source policies can be stored |
+| `duplicate_run_slot` | Every month of the run's scope with its state, version and supplier rule; absent months too | Exactly the derived scope, checked at publication |
+| `duplicate_flag` | One pair: rule, both payments, versions and suppliers, amount, day gap, relations, the later payment's credit status, gap markers, severity | Every attribute the database can derive from the payments is checked on insert. A fixed `STANDARD` evidence class |
+| `duplicate_reversal` | A target payment's credit evidence: status, strong and possible counts, the matched credit | A matched credit is unique per run and must be the same supplier and exact negative amount, inside the window |
+| `duplicate_run_seal` | The publication: the evidence digest and counts | See below |
+| `duplicate_current_run`, `duplicate_current_flag` (views) | The run whose whole snapshot equals the current state, and its pairs | No row once any month in scope changes: a stale run is never served |
+
+- **Publication.** One transaction takes every month's period lock in order (the locks
+  ingestion and normalization take), rechecks the snapshot, writes the run and its
+  evidence, then inserts the seal. The seal is refused unless:
+  - the months are exactly the scope and still current;
+  - the snapshot digest, every stored count and the evidence digest recompute from the
+    stored rows;
+  - every pair's credit status agrees with its payment's credit row.
+  The seal writes the run's one audit event. No run can commit without its seal, empty
+  runs included, and nothing can be added to a sealed run, in the same transaction or
+  any later one.
+- **What the database doesn't recompute.** Counts of things that aren't stored (pairs
+  under £500, references too long to check for a swap, payments with no credit) come from
+  detection. They're covered by the evidence digest and by an independent test oracle.
+  The completeness of the pair set, and the choice of each nearest match, are proved the
+  same way.
+- **Re-detection.** Same inputs give the same run, and nothing is written twice. A new
+  version anywhere in scope makes the run stale; it stays in the tables as history, and
+  the target is detected again. Resolving a version re-detects the targets whose scope
+  holds it.
+- **Refusals** are distinct outcomes, never "no duplicates": not ready, unsupported
+  source, scope exceeded, capacity exceeded, candidate overflow, stale pins, mismatch and
+  unknown. Nothing is retried automatically.
+- **Migration:** `0006` to `0007` and back gives the identical catalog. A downgrade is
+  refused if any duplicate row exists.
+
 ## Audit
 
 `audit_event` is **logically append-only**:
@@ -452,5 +538,6 @@ Each check is also run against a deliberately broken schema to prove it fires.
 
 Added by later increments, each with a registry entry and the same template:
 the shared sanctions list root; screening
-results, cases and their dependants (classified); documents, with the scanner's
+results, cases and their dependants (classified; a case will link duplicate evidence by
+tenant- and class-qualified keys); documents, with the scanner's
 constrained functions.

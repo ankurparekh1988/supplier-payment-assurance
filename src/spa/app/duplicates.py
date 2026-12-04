@@ -552,3 +552,38 @@ async def backlog(
 
 def _next_month(period: date) -> date:
     return date(period.year + period.month // 12, period.month % 12 + 1, 1)
+
+
+async def affected(
+    detector: Detector, store: DuplicateStore, tenant_id: UUID, manifest_id: UUID
+) -> list[DetectResult]:
+    """Detect the targets whose read scope holds a newly resolved version.
+
+    Bounded fan-out: only targets of the same source whose derived scope contains the
+    version's period, and only those without a current run (at most ``V_max``).
+
+    Args:
+        detector (Detector): The use case.
+        store (DuplicateStore): Its store.
+        tenant_id (UUID): The tenant.
+        manifest_id (UUID): The version just resolved.
+
+    Returns:
+        list[DetectResult]: One per target attempted, stopping at the first failure that
+        isn't a deterministic refusal.
+    """
+    source, period = await store.target(tenant_id, manifest_id)
+    policy = dup.POLICIES.get(source)
+    if policy is None:
+        return []
+    earliest = date(period.year - 2, period.month, 1)
+    candidates = await store.backlog(tenant_id, [source], earliest, BACKLOG_MAX)
+    results: list[DetectResult] = []
+    for target, target_period in candidates:
+        if period not in dup.scope(policy, target_period):
+            continue
+        result = await detector.run(tenant_id, target)
+        results.append(result)
+        if not (result.ok or result.outcome in DETERMINISTIC):
+            break
+    return results

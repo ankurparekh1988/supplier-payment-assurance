@@ -34,7 +34,8 @@ exists **today**; everything else on this page is labelled as planned.
 | Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
 | Normalization: every staged record becomes exactly one payment (exact GBP, credits and blank or redacted names kept) or one coded rejection, reconciled by the database in the same transaction; a sign-aware £500 view ([how a record becomes a payment](docs/data-sources.md#how-a-leeds-record-becomes-a-payment)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month normalized locally, matching an independent count of the file ([evidence](docs/evidence/normalize-leeds-2026-09.md)) |
 | Supplier resolution: named payments grouped into tenant-local suppliers by a frozen, versioned name rule (case, punctuation, diacritics and legal-form spellings unified; legal forms kept apart); blank and redacted payments never resolved; immutable rows, published per version only when the database's own recount matches ([how suppliers are kept](docs/data-model.md#suppliers)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data; two real months resolved locally in two tenants, matching an independent recount ([evidence](docs/evidence/resolve-leeds-2026-08-09.md)) |
-| Duplicate and anomaly detection, sanctions and ownership screening | Planned |
+| Duplicate candidates: same-supplier and near-alias pairs within a frozen, versioned rule, found across months by payment date; a credit suppresses a pair only when it matches uniquely and every month that could hold a competitor was read; immutable run-scoped evidence published by a database-checked seal ([how candidates are kept](docs/data-model.md#duplicate-candidates)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data and an independent brute-force oracle; not yet run on real council data |
+| Anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
 
@@ -146,7 +147,10 @@ version is normalized straight after staging, then its suppliers are resolved;
 `docker compose run --rm jobs normalize --tenant <uuid> --manifest <uuid>` retries a
 version that wasn't normalized, and `docker compose run --rm jobs resolve --tenant <uuid>
 --manifest <uuid>` one whose suppliers weren't resolved (`--limit N` instead resolves
-the tenant's oldest unresolved versions).
+the tenant's oldest unresolved versions). Once a version is resolved, the duplicate runs
+whose months it can affect are detected again; `docker compose run --rm jobs detect
+--tenant <uuid>` detects the oldest current versions without a current run
+(`--manifest <uuid>` for one, `--from-period YYYY-MM` to resume after a refusal).
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
@@ -184,6 +188,11 @@ off by default (its routes return 503); the settings that turn it on are in the
   | Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
 
   So the common £500 view isn't complete or like-for-like across councils.
+- Duplicate candidates are leads, not findings, and there are no labelled duplicates to
+  measure precision or recall against. Same-supplier pairs under £500 are counted, not
+  flagged. Leeds references identify single lines, so the reference rules don't run on
+  Leeds data. A month's candidates stay incomplete until the later months that can hold
+  its partners and credits are published.
 
 ## Documentation
 

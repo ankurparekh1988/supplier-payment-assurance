@@ -2,9 +2,13 @@
 
 import asyncio
 import dataclasses
-from collections.abc import Awaitable, Callable, Sequence
+import importlib.util
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -21,11 +25,13 @@ from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Resolver
 from spa.db import duplicates as store
 from spa.db.duplicates import PostgresDuplicateStore
+from spa.db.source_scope import use_tenant
 from spa.db.suppliers import PostgresSupplierStore
 from spa.domain import duplicates as dup
 from spa.domain.supplier_names import fingerprint as name_fingerprint
 from tests.ingest_fixtures import csv_bytes, row
 from tests.integration.db.ingest_env import (
+    DATABASE,
     SEPTEMBER,
     TENANT_A,
     Env,
@@ -33,7 +39,7 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
-from tests.integration.db.support import require_database
+from tests.integration.db.support import connect, require_database
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -508,3 +514,152 @@ async def test_the_backlog_continues_past_refusals_and_reports_where_to_resume(e
     assert after == date(2026, 10, 1)
     results, _ = await backlog(tight, store_, TENANT_A, after, 10)
     assert results == []  # moved past the permanent refusal by the operator's cursor
+
+
+# --- Adverse statistics on the write path (R54-M05, R56-I04) ---
+# Statistics are taken while the tables are empty (dead rows or vacuumed) and kept, with
+# autovacuum off. Then a real publication must succeed under the ordinary limits, and the
+# native foreign keys' probes and the guards' row checks, executed with forced custom and
+# generic plans as their real roles, must read a bounded number of rows: never the tenant's
+# payments once per inserted row (the R51-01 family). Tested PostgreSQL 16 behaviour.
+
+ADVERSE = ("payment", "supplier", "supplier_alias", "supplier_key", "duplicate_run",
+           "duplicate_run_slot", "duplicate_flag", "duplicate_reversal")  # fmt: skip
+PAIRS = 1_500  # rule-3 pairs in the target month
+HISTORY = 3_000  # an earlier month's payments the checks must not scan per row
+PROBED = ("payment", "supplier_alias", "supplier", "supplier_key")
+
+
+@asynccontextmanager
+async def adverse_statistics(env: Env, vacuumed: bool) -> AsyncIterator[None]:
+    async with connect(env.cluster, "admin", database=DATABASE) as admin:
+        admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
+        for table in ADVERSE:
+            await admin.exec_driver_sql(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
+            await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
+        try:
+            yield
+        finally:
+            for table in ADVERSE:
+                await admin.exec_driver_sql(f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
+
+
+def _migration() -> Any:
+    path = Path(__file__).resolve().parents[3] / "src/spa/db/migrations/versions/0007_duplicates.py"
+    spec = importlib.util.spec_from_file_location("spa_migration_0007", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from _nodes(child)
+
+
+def _read(scan: dict[str, Any]) -> int:
+    per_loop = scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0)
+    return int(per_loop * scan["Actual Loops"])
+
+
+async def _executed(env: Env, role: str, statement: str, types: str, args: str) -> dict[str, Any]:
+    plans = {}
+    for mode in ("force_custom_plan", "force_generic_plan"):
+        async with connect(env.cluster, role, database=DATABASE) as connection, connection.begin():
+            if role == "spa_worker":
+                await use_tenant(connection, TENANT_A)
+            await connection.exec_driver_sql(f"SET LOCAL plan_cache_mode = {mode}")
+            await connection.exec_driver_sql(f"PREPARE probe {types} AS {statement}")
+            [[explained]] = await connection.exec_driver_sql(
+                f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE probe({args})"
+            )
+            await connection.rollback()
+        document = explained if isinstance(explained, list) else json.loads(explained)
+        plans[mode] = document[0]["Plan"]
+    return plans
+
+
+@pytest.mark.parametrize("vacuumed", [True, False], ids=["vacuumed_empty", "dead_rows_empty"])
+async def test_publication_writes_stay_bounded_on_stale_statistics(
+    env: Env, vacuumed: bool
+) -> None:
+    async with adverse_statistics(env, vacuumed):
+        await _bounded_writes(env)
+
+
+async def _bounded_writes(env: Env) -> None:
+    history = [line(i + 1, f"History Supplier {i:05d} Ltd", "700.00", "10/08/2026")
+               for i in range(HISTORY)]  # fmt: skip
+    await published_month(env, history, period=AUGUST)
+    target = []
+    for i in range(PAIRS):
+        name = f"Pair Supplier {i:05d} Ltd"
+        target += [line(2 * i + 1, name, "900.00", "02/09/2026"),
+                   line(2 * i + 2, name, "900.00", "03/09/2026")]  # fmt: skip
+    target += [line(2 * PAIRS + i + 1, f"Pair Supplier {i:05d} Ltd", "-900.00", "05/09/2026")
+               for i in range(200)]  # fmt: skip
+    september = await published_month(env, target)
+    [stats] = await env.sql(
+        "SELECT reltuples FROM pg_class WHERE oid = 'spa.duplicate_flag'::regclass"
+    )
+    assert stats.reltuples <= 0  # still believed empty: the adverse case
+    # The real publication, ordinary limits (2 s statement and lock, 10 s transaction).
+    result = await detector(env).run(TENANT_A, september)
+    assert result.outcome is Outcome.DETECTED, result
+    assert (result.flags, result.reversal_rows) == (PAIRS, 400)
+    assert result.lock_hold is not None and result.lock_hold < 2.0, result.lock_hold
+    run = result.run_id
+    module = _migration()
+    checks = {
+        "flag guard": (module.FLAG_CHECK, "duplicate_flag f", "f"),
+        "reversal guard": (module.REVERSAL_CHECK, "duplicate_reversal v", "v"),
+    }
+    for name, (check, table, alias_) in checks.items():
+        statement = check.replace(
+            f"FROM added {alias_}",
+            f"FROM (SELECT * FROM spa.{table.split()[0]} "
+            f"WHERE tenant_id = $1 AND run_id = $2) {alias_}",
+        )
+        for mode, plan in (
+            await _executed(env, "spa_worker", statement, "(uuid, uuid)", f"'{TENANT_A}', '{run}'")
+        ).items():
+            rows = PAIRS if name == "flag guard" else 400
+            for scan in (n for n in _nodes(plan) if n.get("Relation Name")):
+                where = (name, mode, scan["Relation Name"], scan.get("Index Name"))
+                # At most a few rows per checked row; never the tenant's history per row.
+                assert _read(scan) <= 4 * rows + HISTORY, where
+                if scan["Relation Name"] in (
+                    "payment",
+                    "supplier_alias",
+                    "supplier",
+                    "supplier_key",
+                ):
+                    assert scan["Node Type"] in ("Index Scan", "Index Only Scan"), where
+                    assert (
+                        scan["Actual Rows"] <= 1 and scan.get("Rows Removed by Filter", 0) == 0
+                    ), where
+    # The native foreign keys' checks, as the owner runs them: one full-key probe each.
+    probes = {
+        name: (
+            f"SELECT 1 FROM ONLY spa.{name} x WHERE tenant_id OPERATOR(pg_catalog.=) $1 "
+            "AND id OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x",
+            "(uuid, uuid)",
+            f"{name}_pkey",
+        )
+        for name in ("payment", "supplier")
+    }
+    [flag] = await env.sql(
+        "SELECT later_payment_id, later_supplier_id FROM spa.duplicate_flag "
+        "WHERE run_id = :r LIMIT 1",
+        r=run,
+    )
+    for name, (statement, types, index) in probes.items():
+        key = flag.later_payment_id if name == "payment" else flag.later_supplier_id
+        for mode, plan in (
+            await _executed(env, "admin", statement, types, f"'{TENANT_A}', '{key}'")
+        ).items():
+            [scan] = [n for n in _nodes(plan) if n.get("Relation Name")]
+            got = (scan["Index Name"], scan["Actual Loops"], scan["Actual Rows"])
+            assert got == (index, 1, 1), (name, mode, scan)

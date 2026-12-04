@@ -303,6 +303,61 @@ _STALE_SLOT = """(coalesce(cur.state, 'ABSENT') IS DISTINCT FROM {d}.state
                 OR (CASE WHEN cur.state = 'CURRENT_RESOLVED' THEN curx.rule_fingerprint END)
                    IS DISTINCT FROM {d}.rule_fingerprint)"""
 
+# The guards' row checks, by statement over the inserted rows (``added``); kept as values
+# so the adverse-plan tests execute exactly these queries.
+FLAG_CHECK = f"""                SELECT 1 FROM added f
+                  JOIN spa.duplicate_run r ON r.tenant_id = f.tenant_id AND r.id = f.run_id
+                  {_payment("e", "f.earlier_payment_id", "f.tenant_id")}
+                  {_payment("l", "f.later_payment_id", "f.tenant_id")}
+                  {_slot("ed", "e", "r.source")}
+                  {_supplier("es", "e", "f.tenant_id")}
+                  {_supplier("ls", "l", "f.tenant_id")}
+                 WHERE e.id IS NULL OR l.id IS NULL
+                    OR l.manifest_id <> r.manifest_id OR f.later_manifest_id <> l.manifest_id
+                    OR f.earlier_manifest_id <> e.manifest_id
+                    OR ed.state IS DISTINCT FROM 'CURRENT_RESOLVED'
+                    OR ed.manifest_id IS DISTINCT FROM e.manifest_id
+                    OR e.amount <> f.amount OR l.amount <> f.amount
+                    OR f.day_gap <> l.payment_date - e.payment_date
+                    OR NOT (ROW(e.payment_date, e.period, e.record_number,
+                                e.id::text COLLATE "C")
+                            < ROW(l.payment_date, l.period, l.record_number,
+                                  l.id::text COLLATE "C"))
+                    OR es.id IS DISTINCT FROM f.earlier_supplier_id
+                    OR ls.id IS DISTINCT FROM f.later_supplier_id
+                    OR f.pair_key <> encode(sha256(spa.dup_field('dup/1') || spa.dup_field(f.rule)
+                        || spa.dup_field(e.id::text) || spa.dup_field(l.id::text)), 'hex')
+                    OR f.unaligned <> NOT ({_aligned("e")} AND {_aligned("l")})
+                    OR f.expense_relation <> CASE
+                        WHEN e.expense_type IS NULL OR l.expense_type IS NULL THEN 'MISSING'
+                        WHEN e.expense_type = l.expense_type THEN 'EQUAL' ELSE 'DIFFERENT' END
+                    OR (r.reference_semantics = 'LINE_ID' AND (
+                        f.rule IN ('SAME_SUPPLIER_REFERENCE', 'SAME_SUPPLIER_NEAR_REFERENCE')
+                        OR f.reference_relation <> CASE WHEN e.reference IS NULL
+                            OR l.reference IS NULL THEN 'MISSING' ELSE 'LINE_ID' END))
+                    OR (r.reference_semantics = 'SHARED_KEY'
+                        AND f.reference_relation = 'LINE_ID')"""
+REVERSAL_CHECK = f"""                SELECT 1 FROM added v
+                  JOIN spa.duplicate_run r ON r.tenant_id = v.tenant_id AND r.id = v.run_id
+                  {_payment("p", "v.payment_id", "v.tenant_id")}
+                  {_payment("c", "v.credit_payment_id", "v.tenant_id")}
+                  {_slot("cd", "c", "r.source")}
+                  {_supplier("ps", "p", "v.tenant_id")}
+                  {_supplier("cs", "c", "v.tenant_id")}
+                 WHERE p.id IS NULL OR p.manifest_id <> r.manifest_id OR p.amount <= 0
+                    OR ps.id IS NULL
+                    OR (v.credit_payment_id IS NOT NULL AND (
+                        c.id IS NULL OR c.amount <> -p.amount
+                        OR c.payment_date < p.payment_date
+                        OR c.payment_date > p.payment_date + 31
+                        OR cs.id IS DISTINCT FROM ps.id
+                        OR cd.state IS DISTINCT FROM 'CURRENT_RESOLVED'
+                        OR cd.manifest_id IS DISTINCT FROM c.manifest_id
+                        OR NOT {_aligned("c")} OR NOT {_aligned("p")}
+                        OR (r.reference_semantics = 'SHARED_KEY'
+                            AND (p.reference IS NULL OR c.reference IS DISTINCT FROM p.reference))
+                    ))"""
+
 GUARDS = [
     FIELD,
     "REVOKE ALL ON FUNCTION spa.dup_field(text) FROM PUBLIC",
@@ -340,38 +395,7 @@ GUARDS = [
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
             IF EXISTS (
-                SELECT 1 FROM added f
-                  JOIN spa.duplicate_run r ON r.tenant_id = f.tenant_id AND r.id = f.run_id
-                  {_payment("e", "f.earlier_payment_id", "f.tenant_id")}
-                  {_payment("l", "f.later_payment_id", "f.tenant_id")}
-                  {_slot("ed", "e", "r.source")}
-                  {_supplier("es", "e", "f.tenant_id")}
-                  {_supplier("ls", "l", "f.tenant_id")}
-                 WHERE e.id IS NULL OR l.id IS NULL
-                    OR l.manifest_id <> r.manifest_id OR f.later_manifest_id <> l.manifest_id
-                    OR f.earlier_manifest_id <> e.manifest_id
-                    OR ed.state IS DISTINCT FROM 'CURRENT_RESOLVED'
-                    OR ed.manifest_id IS DISTINCT FROM e.manifest_id
-                    OR e.amount <> f.amount OR l.amount <> f.amount
-                    OR f.day_gap <> l.payment_date - e.payment_date
-                    OR NOT (ROW(e.payment_date, e.period, e.record_number,
-                                e.id::text COLLATE "C")
-                            < ROW(l.payment_date, l.period, l.record_number,
-                                  l.id::text COLLATE "C"))
-                    OR es.id IS DISTINCT FROM f.earlier_supplier_id
-                    OR ls.id IS DISTINCT FROM f.later_supplier_id
-                    OR f.pair_key <> encode(sha256(spa.dup_field('dup/1') || spa.dup_field(f.rule)
-                        || spa.dup_field(e.id::text) || spa.dup_field(l.id::text)), 'hex')
-                    OR f.unaligned <> NOT ({_aligned("e")} AND {_aligned("l")})
-                    OR f.expense_relation <> CASE
-                        WHEN e.expense_type IS NULL OR l.expense_type IS NULL THEN 'MISSING'
-                        WHEN e.expense_type = l.expense_type THEN 'EQUAL' ELSE 'DIFFERENT' END
-                    OR (r.reference_semantics = 'LINE_ID' AND (
-                        f.rule IN ('SAME_SUPPLIER_REFERENCE', 'SAME_SUPPLIER_NEAR_REFERENCE')
-                        OR f.reference_relation <> CASE WHEN e.reference IS NULL
-                            OR l.reference IS NULL THEN 'MISSING' ELSE 'LINE_ID' END))
-                    OR (r.reference_semantics = 'SHARED_KEY'
-                        AND f.reference_relation = 'LINE_ID')) THEN
+{FLAG_CHECK}) THEN
                 RAISE EXCEPTION 'duplicate_flag doesn''t match its payments';
             END IF;
             RETURN NULL;
@@ -385,26 +409,7 @@ GUARDS = [
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
             IF EXISTS (
-                SELECT 1 FROM added v
-                  JOIN spa.duplicate_run r ON r.tenant_id = v.tenant_id AND r.id = v.run_id
-                  {_payment("p", "v.payment_id", "v.tenant_id")}
-                  {_payment("c", "v.credit_payment_id", "v.tenant_id")}
-                  {_slot("cd", "c", "r.source")}
-                  {_supplier("ps", "p", "v.tenant_id")}
-                  {_supplier("cs", "c", "v.tenant_id")}
-                 WHERE p.id IS NULL OR p.manifest_id <> r.manifest_id OR p.amount <= 0
-                    OR ps.id IS NULL
-                    OR (v.credit_payment_id IS NOT NULL AND (
-                        c.id IS NULL OR c.amount <> -p.amount
-                        OR c.payment_date < p.payment_date
-                        OR c.payment_date > p.payment_date + 31
-                        OR cs.id IS DISTINCT FROM ps.id
-                        OR cd.state IS DISTINCT FROM 'CURRENT_RESOLVED'
-                        OR cd.manifest_id IS DISTINCT FROM c.manifest_id
-                        OR NOT {_aligned("c")} OR NOT {_aligned("p")}
-                        OR (r.reference_semantics = 'SHARED_KEY'
-                            AND (p.reference IS NULL OR c.reference IS DISTINCT FROM p.reference))
-                    ))) THEN
+{REVERSAL_CHECK}) THEN
                 RAISE EXCEPTION 'duplicate_reversal doesn''t match its payments';
             END IF;
             RETURN NULL;
