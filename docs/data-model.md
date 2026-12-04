@@ -2,8 +2,8 @@
 
 This page describes the schema foundation that exists today: the database roles, the
 tenant isolation template, the identity tables, sessions and step-up challenges, the
-outbox metadata tables, the audit table, council ingestion and normalized payments.
-Other business tables (suppliers, cases, screening results) arrive with their features
+outbox metadata tables, the audit table, council ingestion, normalized payments and
+suppliers. Other business tables (cases, screening results) arrive with their features
 and use the same template; they're listed at the end as **planned**.
 
 Everything here runs against real PostgreSQL 16 in CI, as the real login roles.
@@ -323,6 +323,66 @@ to `VERIFIED` in the same commit.
 - **Within the worker's own code**, as for ingestion: the worker login has direct table
   grants, so these rules protect the worker's own path, not against a compromised
   worker.
+
+## Suppliers
+
+Supplier resolution groups a verified version's named payments into **suppliers**. A
+supplier is a provisional name grouping within one tenant, not a verified legal entity:
+two companies can share a name. Blank and redacted payments are never resolved.
+
+**The name rule, `name-norm/1`.** Each published spelling gets a key that unifies only
+differences that don't change a name:
+- case and spacing;
+- punctuation and a fixed set of apostrophes;
+- Latin diacritics;
+- `&` against "and";
+- legal-form spellings, so "Limited", "Ltd" and "L.T.D." match.
+
+Everything else stays apart, including the legal form itself, so "Acme Ltd" and
+"Acme LLP" are two suppliers. A name with any non-Latin letter is kept exact, with only
+its spacing collapsed, because removing marks can change a word in other scripts. A
+name with no letter or digit, or a key too long to index, gets no key and is excluded
+with that reason.
+
+The rule is frozen by a fingerprint of its steps, its lists and the Unicode version.
+Nothing is written unless the running rule matches. Any change is a new rule version,
+never an edit.
+
+| Table or view | Holds | Key rules |
+| --- | --- | --- |
+| `supplier_key` | One normalized key per tenant and rule version | Its primary key is its only index. It commits only with an alias that uses it and, unless excluded, with its supplier (a deferred check) |
+| `supplier` | One supplier per key: a random id and the key it came from | Unique per key. An excluded key can't have one |
+| `supplier_alias` | Each exact published spelling, with its key (or why it has none), how it was resolved (`NEW_KEY`, `JOINED_KEY` or `NO_KEY`), and the first payment seen with it | That payment must exist, be `NAMED`, belong to the same tenant and carry exactly this spelling |
+| `supplier_resolution` | One completion record per resolved version: rule version and fingerprint, and its counts | Insertable only for a verified version. Every named payment must have an alias, and every count is recomputed by the database and must match |
+| `payment_supplier` (view) | Each current payment with its resolution state (`RESOLVED`, `EXCLUDED`, `PENDING` or `NOT_APPLICABLE`) and supplier | A supplier appears only once its version's completion record exists. Until then a named payment is `PENDING` |
+| `month_supplier_coverage` (view) | Each month's current version and whether it's resolved | A month that's pending, unavailable or unresolved is a gap, never "no match" |
+
+- **Immutable and tenant-scoped.** Every supplier row is insert-only: updates, deletes
+  and truncation are refused, even for the owner. Each table has forced RLS and the
+  tenant policy. Only the worker reads or writes them, and the views are
+  `security_invoker`.
+- **Short transactions, then publication.** Payments aren't changed. A version's keys,
+  suppliers and aliases are written in chunks of 5,000 spellings, each its own
+  transaction. Each chunk is idempotent, so a crash between chunks leaves only correct
+  partial work. A final transaction writes the completion record and its audit row.
+  Resolving a published version again writes nothing (`ALREADY_RESOLVED`). A commit
+  whose outcome is lost is reconciled once against everything it should have written;
+  anything less stops for an explicit retry.
+- **Linear under any statistics.** The completion recount runs as grouped passes with no
+  join, and each key lookup can only use the full primary key. So costs stay linear
+  even when the planner thinks a table is empty.
+- **Read one version at a time.** Readers of `payment_supplier` name the tenant and one
+  current version (`WHERE tenant_id = … AND manifest_id = …`), and take coverage from
+  `month_supplier_coverage`. At 100,000 payments that read takes about half a second
+  ([timings](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)).
+  A single statement over a tenant's whole history doesn't fit the 2-second statement
+  limit at that volume. Per-version reads don't limit detection to one month: a
+  cross-month comparison combines pinned versions. The view's comment states the same
+  rule. The database doesn't enforce it: each reader's code review and tests check it.
+- **Migration:** `0005` to `0006` and back gives the identical catalog. A downgrade is
+  refused if any supplier row exists.
+- **Within the worker's own code**, as for payments: these rules protect the worker's
+  path, not against a compromised worker.
 
 ## Audit
 

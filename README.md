@@ -33,6 +33,7 @@ exists **today**; everything else on this page is labelled as planned.
 | Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
 | Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
 | Normalization: every staged record becomes exactly one payment (exact GBP, credits and blank or redacted names kept) or one coded rejection, reconciled by the database in the same transaction; a sign-aware £500 view ([how a record becomes a payment](docs/data-sources.md#how-a-leeds-record-becomes-a-payment)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month normalized locally, matching an independent count of the file ([evidence](docs/evidence/normalize-leeds-2026-09.md)) |
+| Supplier resolution: named payments grouped into tenant-local suppliers by a frozen, versioned name rule (case, punctuation, diacritics and legal-form spellings unified; legal forms kept apart); blank and redacted payments never resolved; immutable rows, published per version only when the database's own recount matches ([how suppliers are kept](docs/data-model.md#suppliers)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data; two real months resolved locally in two tenants, matching an independent recount ([evidence](docs/evidence/resolve-leeds-2026-08-09.md)) |
 | Duplicate and anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -141,8 +142,11 @@ Background jobs run from a checkout against the same stack, each as its own logi
 Council ingestion runs in the app container as the worker (set
 `SPA_LOCAL_WORKER_PASSWORD` in `.env`; it fetches from Data Mill North):
 `docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09`. A new
-version is normalized straight after staging; `docker compose run --rm jobs normalize
---tenant <uuid> --manifest <uuid>` retries one that wasn't.
+version is normalized straight after staging, then its suppliers are resolved;
+`docker compose run --rm jobs normalize --tenant <uuid> --manifest <uuid>` retries a
+version that wasn't normalized, and `docker compose run --rm jobs resolve --tenant <uuid>
+--manifest <uuid>` one whose suppliers weren't resolved (`--limit N` instead resolves
+the tenant's oldest unresolved versions).
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
@@ -194,8 +198,10 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [CI evidence: background work](docs/evidence/ci-spa-05.md)
 - [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
 - [CI evidence: payment normalization](docs/evidence/ci-spa-07.md)
+- [CI evidence: supplier resolution](docs/evidence/ci-spa-08.md)
 - [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
 - [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
+- [Local evidence: two real Leeds months resolved into suppliers](docs/evidence/resolve-leeds-2026-08-09.md)
 
 ## License
 

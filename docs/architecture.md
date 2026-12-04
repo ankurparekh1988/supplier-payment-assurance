@@ -8,9 +8,10 @@ current source of truth for what exists.
 
 Supplier Payment Assurance checks UK public-sector supplier payments at two points:
 
-- **Recovery (after payment):** ingest published council spending files (Leeds into
-  private staging: implemented), then, as planned, normalize them, resolve suppliers, and flag likely duplicates, unmatched credits and anomalies as review cases
-  with a code-computed *potential* exposure.
+- **Recovery (after payment):** ingest published council spending files into private
+  staging, normalize them into payments, and resolve their suppliers (all implemented for
+  Leeds), then, as planned, flag likely duplicates, unmatched credits and anomalies as
+  review cases with a code-computed *potential* exposure.
 - **Prevention (before payment, planned):** register a simulated invoice, check it against
   history, open invoices and screening, and hold it fail-closed until a different,
   authorized person releases or rejects it.
@@ -28,7 +29,7 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
-| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion) | Implemented, run locally; no business handlers yet |
+| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution) | Implemented, run locally; no business handlers yet |
 | `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
 
