@@ -12,6 +12,8 @@ and every count matches. Until then the version's payments read as PENDING.
 
 Nothing is retried automatically. A commit whose outcome is lost is reconciled once,
 against everything it should have written; anything less stops for an explicit retry.
+A version reads as resolved only when its committed completion record is read back and
+carries this rule's fingerprint (and, after a write, the expected counts).
 Logs carry counts and identifiers only, never a name, a key or a hash of either.
 """
 
@@ -146,6 +148,19 @@ class Counts:
 
 
 @dataclass(frozen=True, slots=True)
+class Completion:
+    """A committed completion record, as read back.
+
+    Attributes:
+        fingerprint (str): The rule fingerprint it was published under.
+        counts (Counts): Its counts.
+    """
+
+    fingerprint: str
+    counts: Counts
+
+
+@dataclass(frozen=True, slots=True)
 class Written:
     """One chunk's per-attempt telemetry; None when a lost commit was reconciled.
 
@@ -183,8 +198,8 @@ class SupplierStore(Protocol):
         """Insert the completion record and its audit row; False if one already existed."""
         ...
 
-    async def completed(self, tenant_id: UUID, manifest_id: UUID, rule: str) -> Counts | None:
-        """The committed completion record's counts, if any."""
+    async def completed(self, tenant_id: UUID, manifest_id: UUID, rule: str) -> Completion | None:
+        """The committed completion record, if any."""
         ...
 
     async def backlog(self, tenant_id: UUID, rule: str, limit: int) -> list[UUID]:
@@ -337,7 +352,10 @@ class Resolver:
         except Exception as exc:
             return self._done(ResolveResult(manifest_id, _refused(exc)))
         if names.resolved:
-            done = await self._store.completed(tenant_id, manifest_id, self._rule)
+            try:
+                done = await self._published(tenant_id, manifest_id, fingerprint, None)
+            except Exception as exc:
+                return self._done(ResolveResult(manifest_id, _refused(exc)))
             return self._done(ResolveResult(manifest_id, Outcome.ALREADY_RESOLVED, done))
         spellings = await asyncio.to_thread(
             lambda: tuple(keyed(s.name, s.first_record, s.payments) for s in names.spellings)
@@ -408,19 +426,31 @@ class Resolver:
         self, tenant_id: UUID, manifest_id: UUID, fingerprint: str, expected: Counts
     ) -> bool:
         try:
-            return await self._store.complete(
+            published = await self._store.complete(
                 tenant_id, manifest_id, self._rule, fingerprint, expected
             )
         except CommitUnknownError:
-            try:
-                found = await self._store.completed(tenant_id, manifest_id, self._rule)
-            except Exception:
-                raise ReconcileFailedError from None
-            if found is None:
-                raise ReconcileFailedError from None
-            if found != expected:
-                raise RuleMismatchError from None
+            await self._published(tenant_id, manifest_id, fingerprint, expected)
             return True
+        if not published:
+            # Another run published first: its record must be the one this run would write.
+            await self._published(tenant_id, manifest_id, fingerprint, expected)
+        return published
+
+    async def _published(
+        self, tenant_id: UUID, manifest_id: UUID, fingerprint: str, expected: Counts | None
+    ) -> Counts:
+        # One fresh read of the committed record; missing or unreadable is never success.
+        try:
+            found = await self._store.completed(tenant_id, manifest_id, self._rule)
+        except Exception as exc:
+            logger.warning("suppliers.readback_failed error=%s", type(exc).__name__)
+            raise ReconcileFailedError from None
+        if found is None:
+            raise ReconcileFailedError
+        if found.fingerprint != fingerprint or (expected is not None and found.counts != expected):
+            raise RuleMismatchError
+        return found.counts
 
     @staticmethod
     def _done(result: ResolveResult) -> ResolveResult:

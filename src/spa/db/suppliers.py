@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.app.suppliers import (
+    Completion,
     Counts,
     Named,
     RuleMismatchError,
@@ -37,8 +38,9 @@ _VERSION = text(
     "SELECT status, raw_disposition FROM spa.source_manifest WHERE tenant_id = :t AND id = :id"
 )
 _DONE = text(
-    "SELECT named_payments, absent_payments, distinct_spellings, resolved_spellings, "
-    "excluded_spellings, exact_only_spellings, resolved_payments, excluded_payments "
+    "SELECT rule_fingerprint, named_payments, absent_payments, distinct_spellings, "
+    "resolved_spellings, excluded_spellings, exact_only_spellings, resolved_payments, "
+    "excluded_payments "
     "FROM spa.supplier_resolution WHERE tenant_id = :t AND manifest_id = :id "
     "AND rule_version = :rule"
 )
@@ -63,8 +65,8 @@ _INSERT_SUPPLIERS = text(
     "SELECT :t, u.s, :rule, u.k FROM unnest(CAST(:ids AS uuid[]), CAST(:keys AS text[])) "
     'AS u (s, k) ORDER BY u.k COLLATE "C"'
 )
-# Two lookups on leading key columns rather than a join, so no plan can rescan one table
-# per row of the other, whatever the statistics say.
+# Two lookups on leading key columns rather than a join, so no plan rescans one table per
+# row of the other (a join did, under stale statistics).
 _READ_KEYS = text(
     "SELECT name_key, exclusion FROM spa.supplier_key "
     "WHERE tenant_id = :t AND rule_version = :rule AND name_key = ANY(CAST(:keys AS text[]))"
@@ -290,8 +292,8 @@ class PostgresSupplierStore:
 
         return await self._atomic(work)
 
-    async def completed(self, tenant_id: UUID, manifest_id: UUID, rule: str) -> Counts | None:
-        """Return the committed completion record's counts, if any.
+    async def completed(self, tenant_id: UUID, manifest_id: UUID, rule: str) -> Completion | None:
+        """Return the committed completion record, if any.
 
         Args:
             tenant_id (UUID): The tenant.
@@ -299,14 +301,14 @@ class PostgresSupplierStore:
             rule (str): The rule version.
 
         Returns:
-            Counts | None: The counts, or None when not published.
+            Completion | None: Its fingerprint and counts, or None when not published.
         """
         async with bounded(self._engine) as connection:
             await use_tenant(connection, tenant_id)
             row = (
                 await connection.execute(_DONE, {"t": tenant_id, "id": manifest_id, "rule": rule})
             ).first()
-        return None if row is None else _counts(row)
+        return None if row is None else Completion(row.rule_fingerprint, _counts(row))
 
     async def backlog(self, tenant_id: UUID, rule: str, limit: int) -> list[UUID]:
         """Return verified versions without a completion record, oldest first.

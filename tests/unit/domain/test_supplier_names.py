@@ -289,6 +289,7 @@ def test_targeted_ascii_names_get_the_reference_key(name: str) -> None:
     assert same(name)
 
 
-def test_the_w1_benchmark_names_get_the_reference_key() -> None:
+def test_a_sample_of_the_w1_benchmark_names_gets_the_reference_key() -> None:
+    # Every seventh of W1's 100,000 names (14,286), not all of them.
     names = [f"Unique Payee {n:06d} " + "Q" * 148 + f" {n % 10}" for n in range(0, 100_000, 7)]
     assert all(same(n) for n in names)

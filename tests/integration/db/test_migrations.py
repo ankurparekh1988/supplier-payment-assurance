@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.domain.supplier_names import EXPECTED_FINGERPRINT
 from tests.integration.db import catalog
 from tests.integration.db.registry import SCHEMAS
 from tests.integration.db.support import (
@@ -317,7 +318,7 @@ _MANIFEST = "00000000-0000-4000-8000-0000000000f3"
             "rule_fingerprint, named_payments, absent_payments, distinct_spellings, "
             "resolved_spellings, excluded_spellings, exact_only_spellings, resolved_payments, "
             f"excluded_payments) VALUES ('{_RUN_TENANT}', '{_MANIFEST}', 'name-norm/1', "
-            "repeat('e', 64), 0, 0, 0, 0, 0, 0, 0, 0)",
+            f"'{EXPECTED_FINGERPRINT}', 0, 0, 0, 0, 0, 0, 0, 0)",
         ),
     ],
 )

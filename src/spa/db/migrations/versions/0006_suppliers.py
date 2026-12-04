@@ -30,14 +30,18 @@ branch_labels = None
 depends_on = None
 
 RULE = "CHECK ({0} = 'name-norm/1')"
+# name-norm/1 is frozen: a completion can only carry its fingerprint. Another rule or
+# fingerprint is another rule version, so another migration.
+FINGERPRINT = "bdb70b4621066e11574ad03db140f836838d82a4f9309c8b233cc3e222d0d403"
 KEY = 'text COLLATE "C"'
 COUNT = "integer NOT NULL CHECK ({0} >= 0)"
 
 TABLES = [
-    # A key has exactly one index, its primary key, so a per-row key lookup (the alias
-    # foreign key, the deferred checks) can only be a full-key probe, whatever the
-    # statistics say. With extra indexes that also held (tenant_id, rule_version), an
-    # empty-looking table led the planner to scan them for every row (R42-C05).
+    # A key has exactly one index, its primary key, so the per-row key lookups (the alias
+    # foreign key, the deferred checks) have only that index to use; tests check they
+    # probe the full key under adverse statistics. With extra indexes that also held
+    # (tenant_id, rule_version), an empty-looking table led the planner to scan them for
+    # every row (R42-C05).
     f"""CREATE TABLE spa.supplier_key (
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
         rule_version text NOT NULL {RULE.format("rule_version")},
@@ -94,7 +98,7 @@ TABLES = [
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
         manifest_id uuid NOT NULL,
         rule_version text NOT NULL {RULE.format("rule_version")},
-        rule_fingerprint text NOT NULL CHECK (rule_fingerprint ~ '^[0-9a-f]{{64}}$'),
+        rule_fingerprint text NOT NULL CHECK (rule_fingerprint = '{FINGERPRINT}'),
         resolved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
         named_payments {COUNT.format("named_payments")},
         absent_payments {COUNT.format("absent_payments")},
@@ -114,9 +118,9 @@ TABLES = [
 
 # The completion recount, in grouped passes over UNION ALL and no join: one pass over the
 # version's named payments with the tenant's aliases, one over those spellings' keys with
-# the tenant's keys. Its cost is linear in those rows whatever the planner believes about
-# them; a join here became a nested loop rescanning aliases per spelling when statistics
-# said the version had one payment (R44-02 class). {t}, {m}, {r}: tenant, version, rule.
+# the tenant's keys, with no join for a plan to turn into a per-row rescan. A join here
+# became a nested loop rescanning aliases per spelling when statistics said the version
+# had one payment (R44-02 class). {t}, {m}, {r}: tenant, version, rule.
 COMPLETION_COUNTS = """WITH spellings AS (
                 SELECT u.name, sum(u.n) AS n, bool_or(u.alias) AS known,
                        max(u.name_key) AS name_key, max(u.mode) AS mode
@@ -276,6 +280,10 @@ VIEWS = [
     # version is published complete; until then it's PENDING with no supplier. Read one
     # pinned version at a time (owner contract, R49): a whole tenant in one statement is
     # one alias probe per payment and exceeds the statement limit at volume.
+    # Each supplier lookup is a LATERAL subquery with LIMIT 1 (every lookup is unique, so
+    # the limit changes no result). The planner can't flatten it into a join, so each is a
+    # probe parameterized by the payment's full key. As plain joins, statistics taken
+    # with only dead rows left the planner scanning the tenant's rows per payment (R50).
     """CREATE VIEW spa.payment_supplier WITH (security_invoker = true) AS
         SELECT p.tenant_id, p.id AS payment_id, p.manifest_id, p.source, p.period,
                p.record_number, p.supplier_status,
@@ -292,16 +300,22 @@ VIEWS = [
           LEFT JOIN spa.supplier_resolution r
             ON r.tenant_id = p.tenant_id AND r.manifest_id = p.manifest_id
            AND r.rule_version = 'name-norm/1'
-          LEFT JOIN spa.supplier_alias a
-            ON p.supplier_status = 'NAMED' AND r.manifest_id IS NOT NULL
-           AND a.tenant_id = p.tenant_id AND a.rule_version = r.rule_version
-           AND a.exact_name = p.supplier_name COLLATE "C"
-          LEFT JOIN spa.supplier_key k
-            ON k.tenant_id = a.tenant_id AND k.rule_version = a.rule_version
-           AND k.name_key = a.name_key
-          LEFT JOIN spa.supplier s
-            ON s.tenant_id = k.tenant_id AND s.origin_rule_version = k.rule_version
-           AND s.origin_key = k.name_key""",
+          LEFT JOIN LATERAL (
+                SELECT a.name_key, a.exclusion FROM spa.supplier_alias a
+                 WHERE p.supplier_status = 'NAMED' AND r.manifest_id IS NOT NULL
+                   AND a.tenant_id = p.tenant_id AND a.rule_version = r.rule_version
+                   AND a.exact_name = p.supplier_name COLLATE "C"
+                 LIMIT 1) a ON true
+          LEFT JOIN LATERAL (
+                SELECT k.name_key, k.exclusion FROM spa.supplier_key k
+                 WHERE k.tenant_id = p.tenant_id AND k.rule_version = r.rule_version
+                   AND k.name_key = a.name_key
+                 LIMIT 1) k ON true
+          LEFT JOIN LATERAL (
+                SELECT s.id FROM spa.supplier s
+                 WHERE s.tenant_id = p.tenant_id AND s.origin_rule_version = r.rule_version
+                   AND s.origin_key = k.name_key
+                 LIMIT 1) s ON true""",
     "COMMENT ON VIEW spa.payment_supplier IS 'Read with an explicit tenant and one pinned "
     "current manifest; take coverage from month_supplier_coverage. Not for unbounded "
     "whole-tenant reads in one statement. Per-version reads do not limit detection to "
