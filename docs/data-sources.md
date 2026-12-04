@@ -96,6 +96,9 @@ VAT, where Leeds and Camden amounts include irrecoverable VAT.
 - Payment types a publisher excludes are out of scope; the service can't detect anything
   in them.
 - Redacted supplier names are never treated as a supplier.
+- A supplier is a grouping of published name spellings within one tenant, not a verified
+  legal entity: two organisations with the same name share a supplier, and one
+  organisation published under two genuinely different names stays two.
 - Where a publisher shows original payments without later corrections, a corrected
   payment can resemble a duplicate. Such flags are labelled accordingly and stay review
   candidates; nothing is decided automatically.

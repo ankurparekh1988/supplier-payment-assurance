@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.domain.supplier_names import EXPECTED_FINGERPRINT
 from tests.integration.db import catalog
 from tests.integration.db.registry import SCHEMAS
 from tests.integration.db.support import (
@@ -117,7 +118,7 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
 
 @pytest.mark.parametrize(
     ("previous", "revision"),
-    [("0001", "0002"), ("0002", "0003"), ("0003", "0004"), ("0004", "0005")],
+    [("0001", "0002"), ("0002", "0003"), ("0003", "0004"), ("0004", "0005"), ("0005", "0006")],
 )
 async def test_each_revision_downgrades_to_the_previous_shape(
     cluster: Cluster, fresh: str, previous: str, revision: str
@@ -208,6 +209,10 @@ _SUCCESSFUL_RUN = [
 async def _clear_runs(admin: AsyncConnection) -> None:
     await admin.exec_driver_sql("SET session_replication_role = replica")
     for table in (
+        "spa.supplier_resolution",
+        "spa.supplier_alias",
+        "spa.supplier",
+        "spa.supplier_key",
         "spa.payment",
         "spa.payment_rejection",
         "spa.normalized_version",
@@ -280,6 +285,62 @@ async def test_a_populated_payments_schema_never_downgrades(
             await _clear_runs(admin)
     assert result.returncode == 1
     assert constraint in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+_MANIFEST = "00000000-0000-4000-8000-0000000000f3"
+
+
+@pytest.mark.parametrize(
+    ("table", "populate"),
+    [
+        (
+            "supplier_key",
+            "INSERT INTO spa.supplier_key (tenant_id, rule_version, name_key) "
+            f"VALUES ('{_RUN_TENANT}', 'name-norm/1', 'n:kept')",
+        ),
+        (
+            "supplier",
+            "INSERT INTO spa.supplier (tenant_id, id, origin_rule_version, origin_key) "
+            f"VALUES ('{_RUN_TENANT}', '00000000-0000-4000-8000-0000000000f4', "
+            "'name-norm/1', 'n:kept')",
+        ),
+        (
+            "supplier_alias",
+            "INSERT INTO spa.supplier_alias (tenant_id, rule_version, exact_name, name_key, "
+            "method, mode, first_manifest_id, first_record_number) VALUES "
+            f"('{_RUN_TENANT}', 'name-norm/1', 'Kept', 'n:kept', 'NEW_KEY', 'NORMALIZED', "
+            f"'{_MANIFEST}', 1)",
+        ),
+        (
+            "supplier_resolution",
+            "INSERT INTO spa.supplier_resolution (tenant_id, manifest_id, rule_version, "
+            "rule_fingerprint, named_payments, absent_payments, distinct_spellings, "
+            "resolved_spellings, excluded_spellings, exact_only_spellings, resolved_payments, "
+            f"excluded_payments) VALUES ('{_RUN_TENANT}', '{_MANIFEST}', 'name-norm/1', "
+            f"'{EXPECTED_FINGERPRINT}', 0, 0, 0, 0, 0, 0, 0, 0)",
+        ),
+    ],
+)
+async def test_a_populated_supplier_schema_never_downgrades(
+    cluster: Cluster, fresh: str, table: str, populate: str
+) -> None:
+    # One row in any supplier table keeps 0006, so resolved data is never dropped.
+    _ok(cluster, "upgrade", "head")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for statement in _SUCCESSFUL_RUN:
+            await admin.exec_driver_sql(statement)
+        # Written past the guards (replica role) only to prove the refusal.
+        await admin.exec_driver_sql("SET session_replication_role = replica")
+        await admin.exec_driver_sql(populate)
+        await admin.exec_driver_sql("SET session_replication_role = origin")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "downgrade", "0005", database=DATABASE)
+        finally:
+            await _clear_runs(admin)
+    assert result.returncode == 1
+    assert f"{table}_downgrade_refused" in result.stderr
     _ok(cluster, "upgrade", "head")
 
 
