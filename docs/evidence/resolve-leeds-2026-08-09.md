@@ -144,10 +144,30 @@ writes, about 11 s of SQL across 20 short transactions, are unchanged: reaching 
 would need a large write-path change. The target for one worst-case version was then set
 at 20 seconds, and the other targets stayed at 2 seconds.
 
-**Reading payments with their suppliers:** a read of `payment_supplier` for one tenant
-and one version of 100,000 payments took 0.46–0.55 s in the database, and 0.59–0.66 s
-including fetching every row. One statement over the populated tenant's whole history
-(25 months) exceeded the 2-second statement limit, so readers
-take one version at a time (see the [data model](../data-model.md#suppliers)).
+**Reading payments with their suppliers:** one tenant and one version of 100,000
+payments, read through `payment_supplier` as the worker under the 2-second limit, at
+revision `b2af623`:
+
+| Version | Distinct names | Database (`EXPLAIN ANALYZE`) | Plain read, fetching every row |
+| --- | --- | --- | --- |
+| Worst case | 100,000 | 1.38 s | 1.32 s |
+| Populated tenant (24 months of history) | 5,000 | 0.25 s | 0.33 s |
+
+`EXPLAIN ANALYZE` adds its own timing overhead, so the plain read can be the faster
+figure. Each read returned exactly the expected supplier for every payment, and another tenant
+saw none of them. The view looks up each payment's alias, key and supplier one at a
+time. That keeps a read linear when table statistics are stale, but it costs more on
+the worst case: before that change, with fresh statistics, the same read took
+0.46–0.55 s. One statement over the populated tenant's whole history (25 months)
+exceeded the 2-second statement limit, so readers take one version at a time (see the
+[data model](../data-model.md#suppliers)).
+
+**Known limitation:** if `payment` statistics are stale in a particular way (gathered
+while the table held only rows from a rolled-back write), writing a chunk of a version
+can read the tenant's payments once per name and exceed the 2-second statement limit.
+The chunk then rolls back, the version stays `PENDING`, and the job exits with an
+error; once the statistics are refreshed, an explicit retry completes it. The measured
+workloads above don't hit this state. It isn't fixed yet, and it's due to be fixed
+before any hosted deployment.
 
 These are local figures on one machine, not a hosted measurement.

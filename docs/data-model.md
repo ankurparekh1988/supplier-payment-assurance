@@ -373,11 +373,16 @@ never an edit.
 - **Built for stale statistics.** The completion recount runs as grouped passes with no
   join, and each key table's primary key is its only index. Tests check, as the worker
   with custom and generic plans, that key lookups probe the full key and the recount
-  reads each row once while the planner thinks the tables are empty. That is tested
-  behaviour on PostgreSQL 16, not a planner guarantee.
+  reads each row once while the planner thinks the tables are empty, and the view looks
+  up each supplier table on its full key. That is tested behaviour on PostgreSQL 16, not
+  a planner guarantee. **One known gap:** with stale `payment` statistics, a chunk's
+  lookups of its payments can exceed the statement limit; the chunk rolls back and the
+  version stays `PENDING` until an explicit retry
+  ([details](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)).
 - **Read one version at a time.** Readers of `payment_supplier` name the tenant and one
   current version (`WHERE tenant_id = … AND manifest_id = …`), and take coverage from
-  `month_supplier_coverage`. At 100,000 payments that read takes about half a second
+  `month_supplier_coverage`. At 100,000 payments that read takes 0.25–1.4 s locally,
+  depending on how many distinct names the version has
   ([timings](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)).
   A single statement over a tenant's whole history doesn't fit the 2-second statement
   limit at that volume. Per-version reads don't limit detection to one month: a
