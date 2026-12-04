@@ -353,7 +353,7 @@ never an edit.
 | `supplier_key` | One normalized key per tenant and rule version | Its primary key is its only index. It commits only with an alias that uses it and, unless excluded, with its supplier (a deferred check) |
 | `supplier` | One supplier per key: a random id and the key it came from | Unique per key. An excluded key can't have one |
 | `supplier_alias` | Each exact published spelling, with its key (or why it has none), how it was resolved (`NEW_KEY`, `JOINED_KEY` or `NO_KEY`), and the first payment seen with it | That payment must exist, be `NAMED`, belong to the same tenant and carry exactly this spelling |
-| `supplier_resolution` | One completion record per resolved version: rule version and fingerprint, and its counts | Insertable only for a verified version. Every named payment must have an alias, and every count is recomputed by the database and must match |
+| `supplier_resolution` | One completion record per resolved version: rule version and fingerprint, and its counts | Insertable only for a verified version, and only with the frozen rule's exact fingerprint. Every named payment must have an alias, and every count is recomputed by the database and must match |
 | `payment_supplier` (view) | Each current payment with its resolution state (`RESOLVED`, `EXCLUDED`, `PENDING` or `NOT_APPLICABLE`) and supplier | A supplier appears only once its version's completion record exists. Until then a named payment is `PENDING` |
 | `month_supplier_coverage` (view) | Each month's current version and whether it's resolved | A month that's pending, unavailable or unresolved is a gap, never "no match" |
 
@@ -365,12 +365,16 @@ never an edit.
   suppliers and aliases are written in chunks of 5,000 spellings, each its own
   transaction. Each chunk is idempotent, so a crash between chunks leaves only correct
   partial work. A final transaction writes the completion record and its audit row.
-  Resolving a published version again writes nothing (`ALREADY_RESOLVED`). A commit
-  whose outcome is lost is reconciled once against everything it should have written;
-  anything less stops for an explicit retry.
-- **Linear under any statistics.** The completion recount runs as grouped passes with no
-  join, and each key lookup can only use the full primary key. So costs stay linear
-  even when the planner thinks a table is empty.
+  Resolving a published version again writes nothing (`ALREADY_RESOLVED`), once its
+  completion record is read back with the running rule's fingerprint. A commit whose
+  outcome is lost, or a completion another run published first, is reconciled once
+  against the record this run would have written; anything less stops for an explicit
+  retry.
+- **Built for stale statistics.** The completion recount runs as grouped passes with no
+  join, and each key table's primary key is its only index. Tests check, as the worker
+  with custom and generic plans, that key lookups probe the full key and the recount
+  reads each row once while the planner thinks the tables are empty. That is tested
+  behaviour on PostgreSQL 16, not a planner guarantee.
 - **Read one version at a time.** Readers of `payment_supplier` name the tenant and one
   current version (`WHERE tenant_id = … AND manifest_id = …`), and take coverage from
   `month_supplier_coverage`. At 100,000 payments that read takes about half a second
