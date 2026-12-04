@@ -355,6 +355,48 @@ class Detector:
     async def _run(
         self, tenant_id: UUID, manifest_id: UUID, fingerprint: str, began: float
     ) -> DetectResult:
+        prepared = await self.prepare(tenant_id, manifest_id, fingerprint)
+        if isinstance(prepared, DetectResult):
+            return prepared
+        evidence = prepared
+        slots, detection = evidence.slots, evidence.detection
+        await self._gate.check(Job.INGEST)
+        try:
+            lock_hold = await self._store.publish(tenant_id, evidence)
+            created = lock_hold is not None
+        except CommitUnknownError:
+            lock_hold, created = None, True  # the readback decides
+        found = await self._readback(tenant_id, evidence)
+        return DetectResult(
+            manifest_id,
+            Outcome.DETECTED if created else Outcome.ALREADY_DETECTED,
+            found.run_id,
+            _complete(slots, detection),
+            len(detection.flags),
+            sum(1 for f in detection.flags if f.reversal is dup.Reversal.MATCHED),
+            len(detection.reversals),
+            work=detection.work,
+            seconds=time.perf_counter() - began,
+            lock_hold=lock_hold,
+        )
+
+    async def prepare(
+        self, tenant_id: UUID, manifest_id: UUID, fingerprint: str
+    ) -> Evidence | DetectResult:
+        """Snapshot, read and compute one target's run without publishing it.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            manifest_id (UUID): The target version.
+            fingerprint (str): The frozen rule's fingerprint.
+
+        Returns:
+            Evidence | DetectResult: What publication would write, or the refusal (or
+            the existing run) that stops before any computation.
+
+        Raises:
+            dup.CapExceededError: A cap was exceeded.
+        """
         source, period = await self._store.target(tenant_id, manifest_id)
         policy = self._policies.get(source)
         if policy is None:
@@ -383,29 +425,10 @@ class Detector:
         detection = await asyncio.to_thread(dup.detect, target, slots, rows, keys, caps)
         run_counts = counts(slots, detection)
         digest = evidence_digest(tenant_id, target, fingerprint, snapshot, run_counts, detection)
-        evidence = Evidence(
+        return Evidence(
             uuid4(), target, fingerprint, caps.fingerprint(), slots, snapshot, run_counts,
             digest, detection,
         )  # fmt: skip
-        await self._gate.check(Job.INGEST)
-        try:
-            lock_hold = await self._store.publish(tenant_id, evidence)
-            created = lock_hold is not None
-        except CommitUnknownError:
-            lock_hold, created = None, True  # the readback decides
-        found = await self._readback(tenant_id, evidence)
-        return DetectResult(
-            manifest_id,
-            Outcome.DETECTED if created else Outcome.ALREADY_DETECTED,
-            found.run_id,
-            _complete(slots, detection),
-            len(detection.flags),
-            sum(1 for f in detection.flags if f.reversal is dup.Reversal.MATCHED),
-            len(detection.reversals),
-            work=detection.work,
-            seconds=time.perf_counter() - began,
-            lock_hold=lock_hold,
-        )
 
     async def _read(
         self, tenant_id: UUID, manifest_id: UUID, slots: Sequence[dup.Slot]

@@ -377,6 +377,24 @@ async def _atomic[T](engine: AsyncEngine, work: Callable[[AsyncConnection], Awai
 
 
 async def _write(connection: AsyncConnection, tenant_id: UUID, evidence: Evidence) -> bool:
+    if not await insert_run(connection, tenant_id, evidence):
+        return False
+    await insert_evidence(connection, tenant_id, evidence)
+    await seal(connection, tenant_id, evidence)
+    return True
+
+
+async def insert_run(connection: AsyncConnection, tenant_id: UUID, evidence: Evidence) -> bool:
+    """Insert the run row; False when a run with its identity already exists.
+
+    Args:
+        connection (AsyncConnection): The publication transaction.
+        tenant_id (UUID): The tenant.
+        evidence (Evidence): The run.
+
+    Returns:
+        bool: True if inserted.
+    """
     target = evidence.target
     policy = target.policy
     run: dict[str, Any] = {
@@ -388,8 +406,18 @@ async def _write(connection: AsyncConnection, tenant_id: UUID, evidence: Evidenc
         "snapshot": evidence.snapshot_digest, "evidence": evidence.evidence_digest,
         **dict(zip(COUNTS, evidence.counts, strict=True)),
     }  # fmt: skip
-    if (await connection.execute(_INSERT_RUN, run)).first() is None:
-        return False
+    return (await connection.execute(_INSERT_RUN, run)).first() is not None
+
+
+async def insert_evidence(connection: AsyncConnection, tenant_id: UUID, evidence: Evidence) -> None:
+    """Insert the run's slots, reversal rows and flags, in bounded batches.
+
+    Args:
+        connection (AsyncConnection): The publication transaction.
+        tenant_id (UUID): The tenant.
+        evidence (Evidence): The run.
+    """
+    policy = evidence.target.policy
     base = {"t": tenant_id, "run": evidence.run_id}
     slots = evidence.slots
     await connection.execute(
@@ -423,13 +451,24 @@ async def _write(connection: AsyncConnection, tenant_id: UUID, evidence: Evidenc
         values = [dup.flag_values(f) for f in flags[start : start + BATCH]]
         columns = {f"c{i}": [v[i] for v in values] for i in range(len(_FLAG_COLUMNS))}
         await connection.execute(_INSERT_FLAGS, {**base, **columns})
+
+
+async def seal(connection: AsyncConnection, tenant_id: UUID, evidence: Evidence) -> None:
+    """Insert the seal: the database proves the run and writes its audit event.
+
+    Args:
+        connection (AsyncConnection): The publication transaction.
+        tenant_id (UUID): The tenant.
+        evidence (Evidence): The run.
+    """
+    base = {"t": tenant_id, "run": evidence.run_id}
+    detection = evidence.detection
     await connection.execute(
         _SEAL,
         {
             **base,
             "evidence": evidence.evidence_digest,
-            "flags": len(flags),
-            "reversal_rows": len(reversals),
+            "flags": len(detection.flags),
+            "reversal_rows": len(detection.reversals),
         },
     )
-    return True

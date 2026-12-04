@@ -1,17 +1,25 @@
 """Duplicate detection against real PostgreSQL, as the real worker login (SPA-09)."""
 
-from collections.abc import Sequence
+import asyncio
+import dataclasses
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
+from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.adapters.councils.leeds import HEADER
-from spa.app.duplicates import Detector, Outcome
+from spa.app.duplicates import Detector, Evidence, Outcome, backlog
+from spa.app.ingest import CommitUnknownError
 from spa.app.ingest import Outcome as Staged
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Resolver
+from spa.db import duplicates as store
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.suppliers import PostgresSupplierStore
 from spa.domain import duplicates as dup
@@ -108,3 +116,395 @@ async def test_a_month_publishes_one_sealed_run_with_its_candidates_and_one_audi
         "SELECT run_id FROM spa.duplicate_current_run WHERE manifest_id = :m", m=manifest
     )
     assert [c.run_id for c in current] == [result.run_id]
+
+
+# --- Publication integrity: the seal (R56-I01), as the real worker ---
+
+
+async def prepared(env: Env, manifest: UUID) -> Evidence:
+    evidence = await detector(env).prepare(TENANT_A, manifest, dup.fingerprint())
+    assert isinstance(evidence, Evidence), evidence
+    return evidence
+
+
+async def two_pairs(env: Env) -> UUID:
+    return await published_month(
+        env,
+        [
+            line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+            line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+            line(3, "Acme Widgets Ltd", "-1250.00", "06/09/2026"),
+            line(4, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
+            line(5, "Beta Gadgets Ltd", "900.00", "04/09/2026"),
+        ],
+    )
+
+
+async def refusal(env: Env, work: Callable[[AsyncConnection], Awaitable[object]]) -> str:
+    with pytest.raises(DBAPIError) as caught:
+        async with env.worker_transaction() as worker:
+            await work(worker)
+    return str(caught.value.orig)
+
+
+def forged(evidence: Evidence, **changes: Any) -> Evidence:
+    return dataclasses.replace(evidence, run_id=uuid4(), **changes)
+
+
+async def test_no_row_of_any_kind_joins_a_sealed_run_empty_or_not(env: Env) -> None:
+    manifest = await two_pairs(env)
+    sealed = await prepared(env, manifest)
+    assert sealed.detection.flags and sealed.detection.reversals
+    flag = sealed.detection.flags[0]
+    # A target payment with no reversal row of its own (no credit for the 900.00 pair).
+    no_credit = next(f.later for f in sealed.detection.flags if f.later.amount == Decimal("900.00"))
+    none = dataclasses.replace(sealed.detection, flags=[], reversals=[])
+    late_flag = dataclasses.replace(
+        sealed,
+        slots=(),
+        detection=dataclasses.replace(none, flags=[dataclasses.replace(flag, pair_key="0" * 64)]),
+    )
+    late_reversal = dataclasses.replace(
+        sealed,
+        slots=(),
+        detection=dataclasses.replace(
+            sealed.detection,
+            flags=[],
+            reversals=[dataclasses.replace(sealed.detection.reversals[0], payment=no_credit)],
+        ),
+    )
+    late_slot = dataclasses.replace(
+        sealed,
+        slots=(dup.Slot(date(2030, 1, 1), dup.SlotState.ABSENT),),
+        detection=dataclasses.replace(sealed.detection, flags=[], reversals=[]),
+    )
+    # Within the publishing transaction: rows after its own seal are refused.
+    message = await refusal(env, lambda w: _publish_then(w, sealed, late_slot))
+    assert "sealed" in message
+    async with env.worker_transaction() as worker:
+        await store.insert_run(worker, TENANT_A, sealed)
+        await store.insert_evidence(worker, TENANT_A, sealed)
+        await store.seal(worker, TENANT_A, sealed)
+    for late in (late_flag, late_reversal, late_slot):
+        message = await refusal(env, lambda w, e=late: store.insert_evidence(w, TENANT_A, e))
+        assert "sealed" in message, message
+
+
+async def _publish_then(worker: AsyncConnection, evidence: Evidence, late: Evidence) -> None:
+    await store.insert_run(worker, TENANT_A, evidence)
+    await store.insert_evidence(worker, TENANT_A, evidence)
+    await store.seal(worker, TENANT_A, evidence)
+    await store.insert_evidence(worker, TENANT_A, dataclasses.replace(late, run_id=evidence.run_id))
+
+
+async def test_a_run_never_commits_unsealed_even_empty_or_forced_immediate(env: Env) -> None:
+    manifest = await published_month(env, [line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026")])
+    evidence = await prepared(env, manifest)
+    assert not evidence.detection.flags  # an empty run
+    message = await refusal(env, lambda w: store.insert_run(w, TENANT_A, evidence))
+    assert "commits only with its seal" in message
+
+    async def immediate(worker: AsyncConnection) -> None:
+        await worker.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+        await store.insert_run(worker, TENANT_A, evidence)
+        await store.insert_evidence(worker, TENANT_A, evidence)
+        await store.seal(worker, TENANT_A, evidence)
+
+    assert "commits only with its seal" in await refusal(env, immediate)
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+
+
+async def test_a_premature_or_forged_seal_is_refused(env: Env) -> None:
+    manifest = await two_pairs(env)
+    evidence = await prepared(env, manifest)
+
+    async def early(worker: AsyncConnection) -> None:
+        # The slots, then the seal before any flag or reversal row.
+        await store.insert_run(worker, TENANT_A, evidence)
+        none = dataclasses.replace(evidence.detection, flags=[], reversals=[])
+        await store.insert_evidence(worker, TENANT_A, dataclasses.replace(evidence, detection=none))
+        await store.seal(worker, TENANT_A, evidence)
+
+    assert "counts don't match" in await refusal(env, early)
+    wrong = dataclasses.replace(evidence, evidence_digest="f" * 64)
+    assert "evidence digest" in await refusal(env, lambda w: _publish(w, wrong))
+    counts_ = list(evidence.counts)
+    counts_[dup.COUNTS.index("below_floor_pairs")] = 7  # an application count, forged
+    assert "evidence digest" in await refusal(
+        env, lambda w: _publish(w, dataclasses.replace(evidence, counts=tuple(counts_)))
+    )
+    snapshot = dataclasses.replace(evidence, snapshot_digest="e" * 64)
+    assert "snapshot digest" in await refusal(env, lambda w: _publish(w, snapshot))
+    stale = list(evidence.slots)
+    stale[0] = dup.Slot(stale[0].period, dup.SlotState.PENDING, uuid4())
+    message = await refusal(
+        env, lambda w: _publish(w, dataclasses.replace(evidence, slots=tuple(stale)))
+    )
+    assert "not present" in message or "snapshot" in message or "foreign key" in message
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+
+
+async def _publish(worker: AsyncConnection, evidence: Evidence) -> None:
+    await store.insert_run(worker, TENANT_A, evidence)
+    await store.insert_evidence(worker, TENANT_A, evidence)
+    await store.seal(worker, TENANT_A, evidence)
+
+
+async def test_a_concurrent_writer_cant_add_to_an_unsealed_or_a_sealed_run(env: Env) -> None:
+    manifest = await two_pairs(env)
+    evidence = await prepared(env, manifest)
+    other = dataclasses.replace(
+        evidence,
+        slots=(dup.Slot(date(2030, 1, 1), dup.SlotState.ABSENT),),
+        detection=dataclasses.replace(evidence.detection, flags=[], reversals=[]),
+    )
+    async with env.worker_transaction() as publisher:
+        await _publish(publisher, evidence)
+        # Not yet committed: invisible to another transaction, so its rows have no run.
+        message = await refusal(env, lambda w: store.insert_evidence(w, TENANT_A, other))
+        assert "foreign key" in message
+    message = await refusal(env, lambda w: store.insert_evidence(w, TENANT_A, other))
+    assert "sealed" in message
+
+
+async def test_an_audit_failure_publishes_nothing_and_a_rerun_publishes(env: Env) -> None:
+    manifest = await two_pairs(env)
+    await env.fail_audit("duplicate.detected")
+    assert (await detector(env).run(TENANT_A, manifest)).outcome is Outcome.FAILED
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+    await env.sql("DROP TRIGGER it_fail_audit ON spa.audit_event")
+    assert (await detector(env).run(TENANT_A, manifest)).outcome is Outcome.DETECTED
+
+
+async def test_flag_and_reversal_rows_must_match_their_payments(env: Env) -> None:
+    manifest = await two_pairs(env)
+    evidence = await prepared(env, manifest)
+    flag = evidence.detection.flags[0]
+    other = evidence.detection.flags[1]
+    bad_flags = [
+        dataclasses.replace(flag, day_gap=flag.day_gap + 1),
+        dataclasses.replace(flag, later=dataclasses.replace(flag.later, amount=Decimal("1.00"))),
+        dataclasses.replace(
+            flag, earlier=dataclasses.replace(flag.earlier, supplier=other.earlier.supplier)
+        ),
+        dataclasses.replace(flag, pair_key="a" * 64),
+        dataclasses.replace(flag, expense_relation="DIFFERENT"),
+        dataclasses.replace(flag, reference_relation="EQUAL"),
+        dataclasses.replace(flag, rule=dup.Rule.SAME_SUPPLIER_REFERENCE),
+    ]
+    for bad in bad_flags:
+        ev = forged(
+            evidence, detection=dataclasses.replace(evidence.detection, flags=[bad], reversals=[])
+        )
+        message = await refusal(env, lambda w, e=ev: _publish(w, e))
+        assert "doesn't match its payments" in message or "violates check" in message, bad
+    rev = evidence.detection.reversals[0]
+    bad_reversal = dataclasses.replace(
+        rev, status=dup.Reversal.MATCHED, strong=1, possible=0, credit_id=other.later.id
+    )  # a positive, not its credit
+    ev = forged(
+        evidence,
+        detection=dataclasses.replace(evidence.detection, flags=[], reversals=[bad_reversal]),
+    )
+    assert "doesn't match its payments" in await refusal(env, lambda w: _publish(w, ev))
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+
+
+async def test_every_duplicate_table_is_immutable_and_the_app_role_has_no_access(env: Env) -> None:
+    manifest = await two_pairs(env)
+    assert (await detector(env).run(TENANT_A, manifest)).ok
+    for table in (
+        "duplicate_run",
+        "duplicate_run_slot",
+        "duplicate_flag",
+        "duplicate_reversal",
+        "duplicate_run_seal",
+    ):
+        with pytest.raises(DBAPIError):
+            await env.sql(f"DELETE FROM spa.{table}")
+    grants = await env.sql(
+        "SELECT table_name FROM information_schema.role_table_grants "
+        "WHERE grantee = 'spa_app' AND table_name LIKE 'duplicate%'"
+    )
+    assert grants == []
+
+
+# --- Currency, concurrency and the calendar (R54-M02/M04, R55-C04) ---
+
+AUGUST = date(2026, 8, 1)
+
+
+async def current_run(env: Env, manifest: UUID) -> list[UUID]:
+    rows = await env.sql(
+        "SELECT run_id FROM spa.duplicate_current_run WHERE manifest_id = :m", m=manifest
+    )
+    return [r.run_id for r in rows]
+
+
+async def test_the_cross_month_pair_is_found_once_by_its_later_payments_month(env: Env) -> None:
+    august = await published_month(
+        env, [line(1, "Acme Widgets Ltd", "1250.00", "31/08/2026")], period=AUGUST
+    )
+    september = await published_month(env, [line(1, "Acme Widgets Ltd", "1250.00", "01/09/2026")])
+    aug = await detector(env).run(TENANT_A, august)
+    sep = await detector(env).run(TENANT_A, september)
+    assert aug.ok and sep.ok
+    assert aug.flags == 0  # its payment is the earlier end: owned by September
+    assert sep.run_id is not None
+    [flag] = await flags(env, sep.run_id)
+    assert (flag.rule, flag.day_gap) == ("SAME_SUPPLIER_WINDOW", 1)
+
+
+async def test_a_misaligned_earlier_payment_published_later_is_found_by_the_right_owner(
+    env: Env,
+) -> None:
+    # September's file holds a payment dated 31 July; August's holds 1 August: August owns it.
+    august = await published_month(
+        env, [line(1, "Acme Widgets Ltd", "1250.00", "01/08/2026")], period=AUGUST
+    )
+    await published_month(env, [line(1, "Acme Widgets Ltd", "1250.00", "31/07/2026")])
+    result = await detector(env).run(TENANT_A, august)
+    assert result.ok and result.run_id is not None
+    [flag] = await flags(env, result.run_id)
+    assert flag.day_gap == 1
+
+
+async def test_a_new_version_in_scope_makes_the_run_stale_and_redetection_replaces_it(
+    env: Env,
+) -> None:
+    september = await two_pairs(env)
+    first = await detector(env).run(TENANT_A, september)
+    assert await current_run(env, september) == [first.run_id]
+    await published_month(
+        env, [line(1, "Acme Widgets Ltd", "1250.00", "30/08/2026")], period=AUGUST
+    )
+    assert await current_run(env, september) == []  # stale, never served as current
+    second = await detector(env).run(TENANT_A, september)
+    assert second.outcome is Outcome.DETECTED and second.run_id != first.run_id
+    assert await current_run(env, september) == [second.run_id]
+    kept = await env.sql("SELECT count(*) AS n FROM spa.duplicate_run")
+    assert kept[0].n == 2  # history is immutable and kept
+
+
+async def test_a_gap_month_resolving_after_publication_makes_the_run_stale(env: Env) -> None:
+    september = await two_pairs(env)
+    result = await env.ingestor(
+        download(csv_bytes([line(1, "Acme Widgets Ltd", "1250.00", "30/08/2026")]))
+    ).run(TENANT_A, AUGUST)
+    assert result.manifest_id is not None
+    assert (await env.normalizer().run(TENANT_A, result.manifest_id)).ok  # unresolved: a gap
+    run = await detector(env).run(TENANT_A, september)
+    assert run.ok and run.complete is False
+    resolver = Resolver(PostgresSupplierStore(env.worker), GATE, name_fingerprint())
+    assert (await resolver.run(TENANT_A, result.manifest_id)).ok
+    assert await current_run(env, september) == []
+    again = await detector(env).run(TENANT_A, september)
+    assert again.outcome is Outcome.DETECTED and again.run_id != run.run_id
+
+
+async def test_a_to_b_to_a_reuses_the_historical_run_for_a(env: Env) -> None:
+    lines_a = [
+        line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+        line(2, "Acme Widgets Ltd", "1250.00", "03/09/2026"),
+    ]
+    a = await published_month(env, lines_a)
+    run_a = await detector(env).run(TENANT_A, a)
+    b = await published_month(env, [line(1, "Beta Gadgets Ltd", "900.00", "02/09/2026")])
+    assert await current_run(env, a) == []
+    assert (await detector(env).run(TENANT_A, b)).ok
+    back = await env.ingestor(download(csv_bytes(lines_a))).run(TENANT_A, SEPTEMBER)
+    assert back.outcome is Staged.SAME_VERSION
+    assert await current_run(env, a) == [run_a.run_id]
+    assert await current_run(env, b) == []
+    again = await detector(env).run(TENANT_A, a)
+    assert (again.outcome, again.run_id) == (Outcome.ALREADY_DETECTED, run_a.run_id)
+
+
+async def test_a_version_change_before_publication_is_stale_pins_and_writes_nothing(
+    env: Env,
+) -> None:
+    september = await two_pairs(env)
+    store_ = PostgresDuplicateStore(env.worker)
+    real = store_.keys
+
+    async def meanwhile(*args: Any) -> Any:
+        await published_month(env, [line(1, "Acme Widgets Ltd", "1250.00", "30/08/2026")],
+                              period=AUGUST)  # fmt: skip
+        return await real(*args)
+
+    store_.keys = meanwhile  # type: ignore[method-assign]
+    result = await Detector(store_, GATE, dup.fingerprint()).run(TENANT_A, september)
+    assert result.outcome is Outcome.STALE_PINS
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+
+
+async def test_two_detections_of_one_target_at_once_publish_once_with_one_audit(env: Env) -> None:
+    september = await two_pairs(env)
+    results = await asyncio.gather(
+        detector(env).run(TENANT_A, september), detector(env).run(TENANT_A, september)
+    )
+    assert sorted(r.outcome.value for r in results) == ["ALREADY_DETECTED", "DETECTED"]
+    assert results[0].run_id == results[1].run_id
+    audits = await env.sql(
+        "SELECT 1 FROM spa.audit_event WHERE action = 'duplicate.detected' AND object_id = :r",
+        r=results[0].run_id,
+    )
+    assert len(audits) == 1
+
+
+async def test_a_lost_commit_is_read_back_and_one_that_never_committed_is_unknown(
+    env: Env,
+) -> None:
+    september = await two_pairs(env)
+    store_ = PostgresDuplicateStore(env.worker)
+    real = store_.publish
+
+    async def lost(*args: Any) -> Any:
+        await real(*args)
+        raise CommitUnknownError
+
+    async def never(*args: Any) -> Any:
+        raise CommitUnknownError
+
+    store_.publish = never  # type: ignore[method-assign]
+    assert (await Detector(store_, GATE, dup.fingerprint()).run(TENANT_A, september)).outcome is (
+        Outcome.UNKNOWN
+    )
+    store_.publish = lost  # type: ignore[method-assign]
+    result = await Detector(store_, GATE, dup.fingerprint()).run(TENANT_A, september)
+    assert result.outcome is Outcome.DETECTED and result.run_id is not None
+
+
+async def test_refusals_are_distinct_outcomes_and_write_nothing(env: Env) -> None:
+    september = await two_pairs(env)
+    assert (await detector(env, dup.Caps(flags=1)).run(TENANT_A, september)).outcome is (
+        Outcome.CAPACITY_EXCEEDED
+    )
+    unfrozen = Detector(PostgresDuplicateStore(env.worker), GATE, "0" * 64)
+    assert (await unfrozen.run(TENANT_A, september)).outcome is Outcome.RULE_NOT_FROZEN
+    unsupported = Detector(PostgresDuplicateStore(env.worker), GATE, dup.fingerprint(), policies={})
+    assert (await unsupported.run(TENANT_A, september)).outcome is Outcome.UNSUPPORTED_SOURCE
+    assert (await detector(env).run(TENANT_A, uuid4())).outcome is Outcome.NOT_FOUND
+    pending = await env.ingestor(
+        download(csv_bytes([line(1, "Acme Widgets Ltd", "1.00", "02/08/2026")]))
+    ).run(TENANT_A, AUGUST)
+    assert pending.manifest_id is not None
+    assert (await detector(env).run(TENANT_A, pending.manifest_id)).outcome is Outcome.NOT_READY
+    assert await env.sql("SELECT 1 FROM spa.duplicate_run") == []
+
+
+async def test_the_backlog_continues_past_refusals_and_reports_where_to_resume(env: Env) -> None:
+    august = await published_month(
+        env, [line(1, "Acme Widgets Ltd", "1250.00", "02/08/2026")], period=AUGUST
+    )
+    september = await two_pairs(env)
+    store_ = PostgresDuplicateStore(env.worker)
+    tight = Detector(store_, GATE, dup.fingerprint(), dup.Caps(flags=1))
+    results, after = await backlog(tight, store_, TENANT_A, None, 10)
+    assert [(r.manifest_id, r.outcome) for r in results] == [
+        (august, Outcome.DETECTED),
+        (september, Outcome.CAPACITY_EXCEEDED),
+    ]
+    assert after == date(2026, 10, 1)
+    results, _ = await backlog(tight, store_, TENANT_A, after, 10)
+    assert results == []  # moved past the permanent refusal by the operator's cursor

@@ -544,8 +544,10 @@ GUARDS = [
         END
     $$""",
     "REVOKE ALL ON FUNCTION spa.require_duplicate_seal() FROM PUBLIC",
+    # Named to fire before the table's other statement guards (same-event triggers run
+    # in name order), so a sealed run refuses every later row for that reason first.
     *(
-        f"CREATE TRIGGER {t}_unsealed AFTER INSERT ON spa.{t} REFERENCING NEW TABLE AS added "
+        f"CREATE TRIGGER {t}_0_unsealed AFTER INSERT ON spa.{t} REFERENCING NEW TABLE AS added "
         "FOR EACH STATEMENT EXECUTE FUNCTION spa.guard_duplicate_unsealed()"
         for t in ("duplicate_run_slot", "duplicate_flag", "duplicate_reversal")
     ),
