@@ -598,7 +598,10 @@ FUNCTIONS: dict[str, Function] = {
     "spa.require_duplicate_seal()": Function(owner="spa_migrator", security_definer=False),
     # Pure encoding helper for the seal's digests; EXECUTE revoked from PUBLIC.
     "spa.dup_field(text)": Function(
-        owner="spa_migrator", security_definer=False, search_path="pg_catalog"
+        owner="spa_migrator",
+        security_definer=False,
+        search_path="pg_catalog",
+        execute=("spa_worker",),
     ),
 }
 

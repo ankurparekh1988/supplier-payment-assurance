@@ -60,8 +60,11 @@ REMOVED: Final = frozenset(
 of the C classes: private-use and unassigned code points are kept (R56-I03)."""
 LEGAL: Final = frozenset(form for _, form in LEGAL_FORMS)
 
-EXPECTED_FINGERPRINT: Final[str | None] = None
-"""The approved rule's fingerprint, pinned once the specification is frozen."""
+EXPECTED_FINGERPRINT: Final[str | None] = (
+    "70e26b24f2075df52d912899adf0b0b2c90c9ab1d453ec8176a1c30058a70259"
+)
+"""The frozen ``dup/1`` (design §14-§15, accepted R56, Unicode 15.0.0). Nothing publishes
+unless the running rule matches; any change is a new rule version and a new approval."""
 
 
 class Semantics(StrEnum):
@@ -743,6 +746,14 @@ FLAG_FIELDS: Final = (
     "reference_relation", "expense_relation", "reversal_status", "credit_payment_id",
     "gap_boundary", "unaligned", "severity", "disposition",
 )  # fmt: skip
+COUNTS: Final = (
+    "slots", "gap_slots", "flags", "rule1_flags", "rule2_flags", "rule3_flags", "rule4_flags",
+    "suppressed", "reversal_rows", "matched", "contested", "ambiguous", "incomplete_rows",
+    "eligible", "below_floor_pairs", "below_floor_amount", "swap_not_checked", "unaligned",
+    "gap_payments", "reversal_none", "reversal_incomplete_unseen",
+)  # fmt: skip
+"""A run's counts in stored column order: database-recounted, then application-computed
+(from ``eligible`` on: over rows that aren't stored, covered by the evidence digest)."""
 REVERSAL_FIELDS: Final = (
     "payment_id", "status", "strong_count", "possible_count", "credit_payment_id",
 )  # fmt: skip

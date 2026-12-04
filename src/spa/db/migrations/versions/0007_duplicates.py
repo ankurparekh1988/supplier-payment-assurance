@@ -306,6 +306,8 @@ _STALE_SLOT = """(coalesce(cur.state, 'ABSENT') IS DISTINCT FROM {d}.state
 GUARDS = [
     FIELD,
     "REVOKE ALL ON FUNCTION spa.dup_field(text) FROM PUBLIC",
+    # The guards run as the inserting worker, so it alone may call the pure encoder.
+    "GRANT EXECUTE ON FUNCTION spa.dup_field(text) TO spa_worker",
     # Every child row needs its committed-or-own run (the foreign key) and no seal yet.
     # A fresh statement reads the seal, so a seal committed meanwhile is seen.
     """CREATE FUNCTION spa.guard_duplicate_unsealed() RETURNS trigger
