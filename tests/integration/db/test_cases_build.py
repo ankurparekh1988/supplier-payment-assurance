@@ -3,7 +3,7 @@
 import pytest
 
 from spa.app.cases import BuildOutcome
-from tests.integration.db.case_env import builder, cases, line, published
+from tests.integration.db.case_env import builder, cases, covered_world, line, published
 from tests.integration.db.ingest_env import (
     TENANT_A,
     Env,
@@ -43,3 +43,22 @@ async def test_a_first_build_seals_one_case_with_its_projection_and_audits(env: 
     again = await builder(env).run(TENANT_A)
     assert again.outcome is BuildOutcome.ALREADY_BUILT
     assert len(await cases(env)) == 1
+
+
+async def test_covered_evidence_reaches_review_and_reruns_change_nothing(env: Env) -> None:
+    await covered_world(env, THREE_COPIES)
+    result = await builder(env).run(TENANT_A)
+    assert result.outcome is BuildOutcome.SEALED, result
+    [case] = await cases(env)
+    assert (case.status, list(case.reasons), str(case.exposure)) == (
+        "REVIEW_REQUIRED",
+        [],
+        "2500.00",
+    )
+    [state] = await env.sql(
+        "SELECT generation, aggregate, components, gap_targets FROM spa.case_build b "
+        "JOIN spa.case_build_seal s ON s.build_id = b.id WHERE b.id = :b",
+        b=result.build_id,
+    )
+    assert (str(state.aggregate), state.components, state.gap_targets) == ("2500.00", 1, 0)
+    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.ALREADY_BUILT

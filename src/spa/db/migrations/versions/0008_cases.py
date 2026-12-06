@@ -694,14 +694,14 @@ GUARDS = [
                 RAISE EXCEPTION 'review_case change refused';
             END IF;
             IF NEW.superseded_by IS DISTINCT FROM OLD.superseded_by THEN
-                -- Set once, to an active case of the same family (the FK checks family).
+                -- Set once, to an active (open, unsuperseded) case of the same family.
                 IF OLD.superseded_by IS NOT NULL OR NEW.status <> 'SUPERSEDED'
                    OR NEW.revision_no <> OLD.revision_no
                    OR NOT EXISTS (SELECT 1 FROM spa.review_case t
                                    WHERE t.tenant_id = NEW.tenant_id
                                      AND t.id = NEW.superseded_by
-                                     AND t.superseded_by IS NULL
-                                     AND t.status NOT IN {TERMINAL}) THEN
+                                     AND t.status IN ('REVIEW_REQUIRED',
+                                                      'INCOMPLETE')) THEN
                     RAISE EXCEPTION 'superseded_by refused';
                 END IF;
                 RETURN NEW;
