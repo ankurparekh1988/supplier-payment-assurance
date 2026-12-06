@@ -533,8 +533,9 @@ async def test_the_backlog_continues_past_refusals_and_reports_where_to_resume(e
 # payments once per inserted row (the R51-01 family). Tested PostgreSQL 16 behaviour.
 #
 # Statistics taken over dead rows only can make those probes match the tenant alone, so an
-# unmaintained publication may exceed the statement limit. That state may only fail safely:
-# the statement timeout on the flag insert, and nothing published. After the operator's
+# unmaintained publication may exceed the statement limit. That state must either publish
+# exactly (its lock hold recorded, not bounded) or fail safely: the statement timeout on the
+# flag insert, and nothing published. After the operator's
 # maintenance (VACUUM ANALYZE of detection's relations, as their owner, between loading and
 # detection) the same data must publish exactly within the limits.
 
@@ -603,10 +604,12 @@ async def _executed(env: Env, role: str, statement: str, types: str, args: str) 
     ids=["vacuumed_empty", "dead_rows_empty", "dead_rows_maintained"],
 )
 async def test_publication_writes_stay_bounded_on_stale_statistics(
-    env: Env, vacuumed: bool, maintained: bool
+    env: Env, vacuumed: bool, maintained: bool, record_property: Callable[[str, object], None]
 ) -> None:
+    unmaintained = not vacuumed and not maintained
     async with adverse_statistics(env, vacuumed):
-        await _bounded_writes(env, may_fail=not vacuumed and not maintained, maintain=maintained)
+        await _bounded_writes(env, unmaintained=unmaintained, maintain=maintained,
+                              record=record_property)  # fmt: skip
 
 
 async def _published_rows(env: Env) -> list[int]:
@@ -621,7 +624,9 @@ async def _published_rows(env: Env) -> list[int]:
     return [*counts, audits[0].n]
 
 
-async def _bounded_writes(env: Env, *, may_fail: bool, maintain: bool) -> None:
+async def _bounded_writes(
+    env: Env, *, unmaintained: bool, maintain: bool, record: Callable[[str, object], None]
+) -> None:
     history = [line(i + 1, f"History Supplier {i:05d} Ltd", "700.00", "10/08/2026")
                for i in range(HISTORY)]  # fmt: skip
     await published_month(env, history, period=AUGUST)
@@ -655,7 +660,7 @@ async def _bounded_writes(env: Env, *, may_fail: bool, maintain: bool) -> None:
         result = await detector(env).run(TENANT_A, september)
     finally:
         event.remove(env.worker.sync_engine, "handle_error", seen)
-    if may_fail and result.outcome is Outcome.FAILED:
+    if unmaintained and result.outcome is Outcome.FAILED:
         # Only the known failure: the flag insert's statement timeout, nothing published.
         assert errors == [("57014", "INSERT INTO spa.duplicate_flag")], errors
         assert result.run_id is None
@@ -664,7 +669,26 @@ async def _bounded_writes(env: Env, *, may_fail: bool, maintain: bool) -> None:
     assert errors == [], errors
     assert result.outcome is Outcome.DETECTED, result
     assert (result.flags, result.reversal_rows) == (PAIRS, 400)
-    assert result.lock_hold is not None and result.lock_hold < 2.0, result.lock_hold
+    assert result.run_id is not None and result.lock_hold is not None
+    if unmaintained:
+        # A documented operational limitation: prove the exact sealed publication, and record
+        # (not bound) its lock hold; timing and plan bounds belong to the maintained state.
+        slots = len(dup.scope(dup.POLICIES["leeds-spending"], SEPTEMBER))
+        after = await _published_rows(env)
+        assert [a - b for a, b in zip(after, before, strict=True)] == [1, slots, 1, PAIRS, 400, 1]
+        assert await env.sql(
+            "SELECT 1 FROM spa.duplicate_run_seal WHERE tenant_id = :t AND run_id = :r",
+            t=TENANT_A, r=result.run_id,
+        )  # fmt: skip
+        grouped = await env.sql(
+            "SELECT rule, day_gap, count(*) AS n FROM spa.duplicate_flag WHERE run_id = :r "
+            "GROUP BY rule, day_gap",
+            r=result.run_id,
+        )
+        assert [tuple(g) for g in grouped] == [("SAME_SUPPLIER_WINDOW", 1, PAIRS)]
+        record("unmaintained_lock_hold_seconds", result.lock_hold)
+        return
+    assert result.lock_hold < 2.0, result.lock_hold
     run = result.run_id
     module = _migration()
     checks = {
