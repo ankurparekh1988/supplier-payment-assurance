@@ -391,6 +391,7 @@ class Component:
     Attributes:
         family (Family): The family.
         anchor (UUID): The earliest member in canonical order: the original.
+        anchor_order (tuple[date, date, int, str]): The anchor's canonical order.
         members (frozenset[UUID]): Every member.
         flags (tuple[FlagIn, ...]): Its flags, sorted by pair key.
         amount (Decimal): The one amount every flag shares.
@@ -399,6 +400,7 @@ class Component:
 
     family: Family
     anchor: UUID
+    anchor_order: tuple[date, date, int, str]
     members: frozenset[UUID]
     flags: tuple[FlagIn, ...]
     amount: Decimal
@@ -514,11 +516,12 @@ def components(flags: Sequence[FlagIn], payments: Mapping[UUID, PaymentIn]) -> l
         anchor = min(ids, key=lambda i: payments[i].row.order)
         out.append(
             Component(
-                root[0], anchor, frozenset(ids), tuple(own), amounts.pop(),
+                root[0], anchor, payments[anchor].row.order, frozenset(ids), tuple(own),
+                amounts.pop(),
                 any(f.candidate for f in own),
             )
         )  # fmt: skip
-    out.sort(key=lambda c: (c.family.value, payments[c.anchor].row.order))
+    out.sort(key=lambda c: (c.family.value, c.anchor_order))
     return out
 
 
