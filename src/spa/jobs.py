@@ -16,6 +16,8 @@ Run one of::
     python -m spa.jobs detect --tenant <uuid> [--manifest <uuid> | --from-period YYYY-MM]
                               [--limit N]   # duplicate candidates for one current version,
                                             # or the oldest without a current run (<= 100)
+    python -m spa.jobs cases --tenant <uuid>
+                                            # build the tenant's duplicate review cases
 
 ``ingest`` and ``normalize`` resolve suppliers once the version is verified, unless
 ``--no-resolve`` is given (used before the name rule is frozen). Resolution is its own
@@ -24,6 +26,9 @@ version is resolved, the duplicate runs whose read scope holds it are re-detecte
 fan-out), unless ``--no-detect`` is given; detection never changes a resolution.
 ``detect`` runs each target at most once, moves past deterministic refusals, stops at any
 other failure and logs the ``--from-period`` that resumes after the last one attempted.
+Once detection has run, the tenant's review cases are rebuilt once (``cases``), unless
+``--no-cases`` is given; the build never changes detection. Another build in progress is
+not a failure; any other build that doesn't seal is.
 
 Each process holds only its own database identity and checks it at startup, so the
 dispatcher can never run with worker credentials (or the other way round). ``prune``
@@ -54,9 +59,12 @@ from datetime import date
 from types import MappingProxyType
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncEngine
+
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.storage_queue import open_queue
+from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
 from spa.app.duplicates import Outcome as Detection
@@ -69,6 +77,7 @@ from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
+from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import require_identity, runtime_engine
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
@@ -94,6 +103,7 @@ _IDENTITY = {
     "normalize": "spa_worker",
     "resolve": "spa_worker",
     "detect": "spa_worker",
+    "cases": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
 SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
@@ -162,6 +172,38 @@ def _detected(result: DetectResult, tenant_id: UUID) -> int:
         result.outcome.value,
         tenant_id,
         result.manifest_id,
+    )
+    return 1
+
+
+_BUILT_OK = frozenset(
+    {
+        BuildOutcome.SEALED,
+        BuildOutcome.ALREADY_BUILT,
+        BuildOutcome.BUILD_IN_PROGRESS,
+        BuildOutcome.WINDOW_CLOSED,
+    }
+)
+
+
+def built(result: BuildResult, tenant_id: UUID) -> int:
+    """Return a case build's exit status, logging the retry when it didn't seal.
+
+    Args:
+        result (BuildResult): The build's outcome.
+        tenant_id (UUID): The tenant.
+
+    Returns:
+        int: 0 when sealed, already built, in progress elsewhere or refused by the window;
+            otherwise 1.
+    """
+    if result.outcome in _BUILT_OK:
+        return 0
+    logger.warning(
+        "cases.not_sealed outcome=%s reason=%s retry: python -m spa.jobs cases --tenant %s",
+        result.outcome.value,
+        result.reason or "-",
+        tenant_id,
     )
     return 1
 
@@ -267,58 +309,67 @@ async def _database_job(args: argparse.Namespace) -> int:
                 return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
 
             return await prune([("outbox", outbox), ("staging", staging)])
-        resolver = Resolver(PostgresSupplierStore(engine), gate)
-        duplicates = PostgresDuplicateStore(engine)
-        detector = None if args.no_detect else Detector(duplicates, gate)
-
-        async def resolve_then_detect(chained: Resolver | None, manifest_id: UUID) -> int:
-            status = await resolve(chained, args.tenant, manifest_id)
-            if status or chained is None:
-                return status
-            return await detect_affected(detector, duplicates, args.tenant, manifest_id)
-
-        if args.command == "detect":
-            return await _detect(args, Detector(duplicates, gate), duplicates)
-        if args.command == "resolve":
-            manifests = (
-                [args.manifest]
-                if args.manifest
-                else await resolver.backlog(args.tenant, args.limit)
-            )
-            status = 0
-            for manifest_id in manifests:
-                status |= await resolve_then_detect(resolver, manifest_id)
-            logger.info(
-                "suppliers.resources versions=%d peak_rss_kib=%s",
-                len(manifests),
-                _peak_memory_kib() or "-",
-            )
-            return status
-        chained = None if args.no_resolve else resolver
-        normalizer = Normalizer(PostgresNormalizeStore(engine), gate, MAPPINGS)
-        if args.command == "normalize":
-            normalized = await normalizer.run(args.tenant, args.manifest)
-            status = _status(normalized)
-            if normalized.ok:
-                status = await resolve_then_detect(chained, args.manifest)
-            logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
-            return status
-        ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
-        try:
-            result = await ingestor.run(args.tenant, args.period, args.force_fetch)
-        except WindowClosedError as exc:
-            logger.info("ingest.closed: %s", exc)
-            return 0
-        except TenantInactiveError:
-            logger.error("ingest.refused reason=tenant_inactive")
-            return 1
-        status = await after_ingest(normalizer, args.tenant, result, chained)
-        if status == 0 and chained is not None and result.manifest_id is not None:
-            status = await detect_affected(detector, duplicates, args.tenant, result.manifest_id)
-        logger.info("ingest.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
+        builder = CaseBuilder(PostgresCaseStore(engine), gate)
+        if args.command == "cases":
+            return built(await builder.run(args.tenant), args.tenant)
+        status = await _detecting_job(args, engine, gate)
+        if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
+            status = built(await builder.run(args.tenant), args.tenant)
         return status
     finally:
         await engine.dispose()
+
+
+async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
+    # ingest, normalize, resolve and detect: each may run detection.
+    resolver = Resolver(PostgresSupplierStore(engine), gate)
+    duplicates = PostgresDuplicateStore(engine)
+    detector = None if args.no_detect else Detector(duplicates, gate)
+
+    async def resolve_then_detect(chained: Resolver | None, manifest_id: UUID) -> int:
+        status = await resolve(chained, args.tenant, manifest_id)
+        if status or chained is None:
+            return status
+        return await detect_affected(detector, duplicates, args.tenant, manifest_id)
+
+    if args.command == "detect":
+        return await _detect(args, Detector(duplicates, gate), duplicates)
+    if args.command == "resolve":
+        manifests = (
+            [args.manifest] if args.manifest else await resolver.backlog(args.tenant, args.limit)
+        )
+        status = 0
+        for manifest_id in manifests:
+            status |= await resolve_then_detect(resolver, manifest_id)
+        logger.info(
+            "suppliers.resources versions=%d peak_rss_kib=%s",
+            len(manifests),
+            _peak_memory_kib() or "-",
+        )
+        return status
+    chained = None if args.no_resolve else resolver
+    normalizer = Normalizer(PostgresNormalizeStore(engine), gate, MAPPINGS)
+    if args.command == "normalize":
+        normalized = await normalizer.run(args.tenant, args.manifest)
+        status = _status(normalized)
+        if normalized.ok:
+            status = await resolve_then_detect(chained, args.manifest)
+        logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
+        return status
+    ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
+    try:
+        result = await ingestor.run(args.tenant, args.period, args.force_fetch)
+    except WindowClosedError as exc:
+        logger.info("ingest.closed: %s", exc)
+        return 0
+    except TenantInactiveError:
+        logger.error("ingest.refused reason=tenant_inactive")
+        return 1
+    status = await after_ingest(normalizer, args.tenant, result, chained)
+    if status == 0 and chained is not None and result.manifest_id is not None:
+        status = await detect_affected(detector, duplicates, args.tenant, result.manifest_id)
+    logger.info("ingest.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
+    return status
 
 
 async def _detect(
@@ -376,7 +427,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest", "normalize", "resolve", "detect"):
+    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -423,6 +474,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--no-detect", action="store_true", help="ingest, normalize, resolve: don't detect"
     )
+    parser.add_argument(
+        "--no-cases", action="store_true", help="ingest, normalize, resolve, detect: no case build"
+    )
     parser.add_argument("--from-period", type=_month, help="detect: resume from this month")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
@@ -450,12 +504,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--manifest is for normalize, resolve and detect only")
     if not ingest and (args.source or args.period or args.force_fetch):
         parser.error("a source, --period and --force-fetch are for ingest only")
-    if not (ingest or normalize or batch) and args.tenant:
-        parser.error("--tenant is for ingest, normalize, resolve and detect only")
+    if not (ingest or normalize or batch or args.command == "cases") and args.tenant:
+        parser.error("--tenant is for ingest, normalize, resolve, detect and cases only")
     if args.no_resolve and not (ingest or normalize):
         parser.error("--no-resolve is for ingest and normalize only")
     if args.no_detect and not (ingest or normalize or resolving):
         parser.error("--no-detect is for ingest, normalize and resolve only")
+    if args.no_cases and not (ingest or normalize or batch):
+        parser.error("--no-cases is for ingest, normalize, resolve and detect only")
+    if args.command == "cases" and (
+        args.tenant is None or args.manifest or args.limit is not None or args.source
+    ):
+        parser.error("cases needs --tenant only")
     return args
 
 
