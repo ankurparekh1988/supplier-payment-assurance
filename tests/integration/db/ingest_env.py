@@ -242,6 +242,10 @@ class Env:
             # Outcomes are immutable by trigger; the test reset alone bypasses that.
             await admin.execute(text("SET LOCAL session_replication_role = replica"))
             for table in (
+                "review_decision", "case_build_seal", "case_build_batch",
+                "case_build_supersede", "case_link", "case_build_case", "case_payment",
+                "case_flag", "case_revision_seal", "case_revision", "review_case",
+                "case_build_batch_plan", "case_build_target", "case_build",
                 "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
                 "duplicate_run_slot", "duplicate_run",
                 "supplier_resolution", "supplier_alias", "supplier_key", "supplier",

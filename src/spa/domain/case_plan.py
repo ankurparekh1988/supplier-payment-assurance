@@ -319,12 +319,22 @@ def case_state_digest(open_cases: Sequence[OpenCase]) -> str:
     Returns:
         str: SHA-256, hex, over sorted (id, status, version, revision, absorber).
     """
-    rows = sorted(open_cases, key=lambda o: str(o.case_id))
-    return _hex(
-        _f(o.case_id) + _f(o.status.value) + _f(o.version) + _f(o.revision_no)
-        + _f(o.superseded_by)
-        for o in rows
-    )  # fmt: skip
+    return case_state_digest_rows(
+        (o.case_id, o.status.value, o.version, o.revision_no, o.superseded_by) for o in open_cases
+    )
+
+
+def case_state_digest_rows(rows: Iterable[tuple[UUID, str, int, int, UUID | None]]) -> str:
+    """Return the case-state digest from raw (id, status, version, revision, absorber) rows.
+
+    Args:
+        rows (Iterable[tuple[UUID, str, int, int, UUID | None]]): One per open case.
+
+    Returns:
+        str: SHA-256, hex; equal to ``case_state_digest`` over the same cases.
+    """
+    ordered = sorted(rows, key=lambda r: str(r[0]))
+    return _hex(_f(i) + _f(st) + _f(v) + _f(rev) + _f(by) for i, st, v, rev, by in ordered)
 
 
 def items_digest(kind: str, items: Sequence[Projection | Supersession]) -> str:
