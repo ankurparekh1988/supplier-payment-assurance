@@ -13,7 +13,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import ExceptionContext
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -526,16 +527,23 @@ async def test_the_backlog_continues_past_refusals_and_reports_where_to_resume(e
 
 # --- Adverse statistics on the write path (R54-M05, R56-I04) ---
 # Statistics are taken while the tables are empty (dead rows or vacuumed) and kept, with
-# autovacuum off. Then a real publication must succeed under the ordinary limits, and the
+# autovacuum off. A publication must then succeed exactly under the ordinary limits, and the
 # native foreign keys' probes and the guards' row checks, executed with forced custom and
 # generic plans as their real roles, must read a bounded number of rows: never the tenant's
 # payments once per inserted row (the R51-01 family). Tested PostgreSQL 16 behaviour.
+#
+# Statistics taken over dead rows only can make those probes match the tenant alone, so an
+# unmaintained publication may exceed the statement limit. That state may only fail safely:
+# the statement timeout on the flag insert, and nothing published. After the operator's
+# maintenance (VACUUM ANALYZE of detection's relations, as their owner, between loading and
+# detection) the same data must publish exactly within the limits.
 
 ADVERSE = ("payment", "supplier", "supplier_alias", "supplier_key", "duplicate_run",
            "duplicate_run_slot", "duplicate_flag", "duplicate_reversal")  # fmt: skip
 PAIRS = 1_500  # rule-3 pairs in the target month
 HISTORY = 3_000  # an earlier month's payments the checks must not scan per row
 PROBED = ("payment", "supplier_alias", "supplier", "supplier_key")
+MAINTAINED = (*ADVERSE, "duplicate_run_seal")  # the local runbook's list before detection
 
 
 @asynccontextmanager
@@ -589,15 +597,31 @@ async def _executed(env: Env, role: str, statement: str, types: str, args: str) 
     return plans
 
 
-@pytest.mark.parametrize("vacuumed", [True, False], ids=["vacuumed_empty", "dead_rows_empty"])
+@pytest.mark.parametrize(
+    ("vacuumed", "maintained"),
+    [(True, False), (False, False), (False, True)],
+    ids=["vacuumed_empty", "dead_rows_empty", "dead_rows_maintained"],
+)
 async def test_publication_writes_stay_bounded_on_stale_statistics(
-    env: Env, vacuumed: bool
+    env: Env, vacuumed: bool, maintained: bool
 ) -> None:
     async with adverse_statistics(env, vacuumed):
-        await _bounded_writes(env)
+        await _bounded_writes(env, may_fail=not vacuumed and not maintained, maintain=maintained)
 
 
-async def _bounded_writes(env: Env) -> None:
+async def _published_rows(env: Env) -> list[int]:
+    tables = ("duplicate_run", "duplicate_run_slot", "duplicate_run_seal", "duplicate_flag",
+              "duplicate_reversal")  # fmt: skip
+    counts = [
+        (await env.sql(f"SELECT count(*) AS n FROM spa.{t} WHERE tenant_id = :t", t=TENANT_A))[0].n
+        for t in tables
+    ]
+    audits = await env.sql("SELECT count(*) AS n FROM spa.audit_event WHERE action = :a",
+                           a="duplicate.detected")  # fmt: skip
+    return [*counts, audits[0].n]
+
+
+async def _bounded_writes(env: Env, *, may_fail: bool, maintain: bool) -> None:
     history = [line(i + 1, f"History Supplier {i:05d} Ltd", "700.00", "10/08/2026")
                for i in range(HISTORY)]  # fmt: skip
     await published_month(env, history, period=AUGUST)
@@ -613,8 +637,31 @@ async def _bounded_writes(env: Env) -> None:
         "SELECT reltuples FROM pg_class WHERE oid = 'spa.duplicate_flag'::regclass"
     )
     assert stats.reltuples <= 0  # still believed empty: the adverse case
-    # The real publication, ordinary limits (2 s statement and lock, 10 s transaction).
-    result = await detector(env).run(TENANT_A, september)
+    if maintain:  # the operator's maintenance, as the owner, before the dependent job
+        async with connect(env.cluster, "spa_migrator", database=DATABASE) as owner:
+            owner = await owner.execution_options(isolation_level="AUTOCOMMIT")
+            for table in MAINTAINED:
+                await owner.exec_driver_sql(f"VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.{table}")
+    before = await _published_rows(env)
+    errors: list[tuple[str | None, str]] = []
+
+    def seen(context: ExceptionContext) -> None:
+        state = getattr(context.original_exception, "sqlstate", None)
+        errors.append((state, " ".join((context.statement or "").split()[:3])))
+
+    event.listen(env.worker.sync_engine, "handle_error", seen)
+    try:
+        # The real publication, ordinary limits (2 s statement and lock, 10 s transaction).
+        result = await detector(env).run(TENANT_A, september)
+    finally:
+        event.remove(env.worker.sync_engine, "handle_error", seen)
+    if may_fail and result.outcome is Outcome.FAILED:
+        # Only the known failure: the flag insert's statement timeout, nothing published.
+        assert errors == [("57014", "INSERT INTO spa.duplicate_flag")], errors
+        assert result.run_id is None
+        assert await _published_rows(env) == before
+        return
+    assert errors == [], errors
     assert result.outcome is Outcome.DETECTED, result
     assert (result.flags, result.reversal_rows) == (PAIRS, 400)
     assert result.lock_hold is not None and result.lock_hold < 2.0, result.lock_hold

@@ -464,6 +464,14 @@ are kept and marked `UNALIGNED_DATE`.
   The seal writes the run's one audit event. No run can commit without its seal, empty
   runs included, and nothing can be added to a sealed run, in the same transaction or
   any later one.
+- **Stale statistics.** If `payment` and `supplier` were analyzed while they held only
+  dead rows, the foreign-key and guard checks on a publication's pair rows can match the
+  tenant alone and exceed the statement limit. The publication then rolls back and nothing
+  is published; tests check that. Under the supported local operation (one job at a
+  time), a `VACUUM (ANALYZE)` of detection's tables by their owner between loading and
+  detection is a verified workaround: tests check that the same data then publishes
+  exactly within the limits. It isn't a permanent fix; the planner can still choose these
+  probes, and correcting that is open work before any hosted operation.
 - **What the database doesn't recompute.** Counts of things that aren't stored (pairs
   under £500, references too long to check for a swap, payments with no credit) come from
   detection. They're covered by the evidence digest and by an independent test oracle.
