@@ -99,7 +99,7 @@ TABLES = [
         CHECK ((source, reference_semantics, a_back, a_fwd, back_days, fwd_days)
                = ('leeds-spending', 'LINE_ID', 92, 0, 123, 123)),
         CHECK (flags = rule1_flags + rule2_flags + rule3_flags + rule4_flags),
-        CHECK (suppressed = matched AND suppressed <= flags),
+        CHECK (suppressed <= flags),  -- per pair; matched counts payments (§15.2)
         CHECK (reversal_rows = matched + contested + ambiguous + incomplete_rows),
         CHECK (gap_slots < slots)
     )""",

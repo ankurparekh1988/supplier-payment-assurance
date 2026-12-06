@@ -75,6 +75,36 @@ def detector(env: Env, caps: dup.Caps | None = None) -> Detector:
     return Detector(PostgresDuplicateStore(env.worker), GATE, dup.fingerprint(), caps)
 
 
+async def stored(env: Env, run: UUID) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], Any]:
+    """A run's stored pairs and credit rows by payment (name, date), and its counts."""
+    pairs = await env.sql(
+        "SELECT f.rule, e.supplier_name, e.payment_date, l.supplier_name, l.payment_date, "
+        "f.reversal_status, f.disposition FROM spa.duplicate_flag f "
+        "JOIN spa.payment e ON e.tenant_id = f.tenant_id AND e.id = f.earlier_payment_id "
+        "JOIN spa.payment l ON l.tenant_id = f.tenant_id AND l.id = f.later_payment_id "
+        "WHERE f.run_id = :r ORDER BY 1, 2, 3, 4, 5",
+        r=run,
+    )
+    credits = await env.sql(
+        "SELECT p.supplier_name, p.payment_date, v.status, c.payment_date AS credit_date "
+        "FROM spa.duplicate_reversal v "
+        "JOIN spa.payment p ON p.tenant_id = v.tenant_id AND p.id = v.payment_id "
+        "LEFT JOIN spa.payment c ON c.tenant_id = v.tenant_id AND c.id = v.credit_payment_id "
+        "WHERE v.run_id = :r ORDER BY 1, 2",
+        r=run,
+    )
+    [counts] = await env.sql(
+        "SELECT r.flags, r.suppressed, r.matched, r.reversal_rows, "
+        "(SELECT count(*) FROM spa.duplicate_run_seal s "
+        " WHERE s.tenant_id = r.tenant_id AND s.run_id = r.id) AS seals, "
+        "(SELECT count(*) FROM spa.audit_event a "
+        " WHERE a.action = 'duplicate.detected' AND a.object_id = r.id) AS audits "
+        "FROM spa.duplicate_run r WHERE r.id = :r",
+        r=run,
+    )
+    return [tuple(p) for p in pairs], [tuple(c) for c in credits], counts
+
+
 async def flags(env: Env, run: UUID) -> list[Any]:
     return await env.sql(
         "SELECT rule, day_gap, amount, reversal_status, disposition, severity, gap_boundary "
@@ -525,6 +555,88 @@ async def test_the_backlog_continues_past_refusals_and_reports_where_to_resume(e
     assert results == []  # moved past the permanent refusal by the operator's cursor
 
 
+# --- Matched credits under full coverage (design §15.2) ---
+# A credit is MATCHED only when every month that could hold a competitor is resolved:
+# August to January for a September payment. The run counts pairs it suppresses and
+# payments whose credit matched separately; neither implies the other.
+
+OCTOBER = date(2026, 10, 1)
+
+
+async def covered_september(
+    env: Env, september: Sequence[list[str]], october: Sequence[list[str]] = ()
+) -> UUID:
+    """Publish September with every month its credits depend on resolved."""
+    months = (AUGUST, OCTOBER, date(2026, 11, 1), date(2026, 12, 1), date(2027, 1, 1))
+    for i, period in enumerate(months):
+        filler = line(90 + i, "Filler Services Ltd", f"{11 + i}.00", period.strftime("15/%m/%Y"))
+        await published_month(env, [filler, *(october if period == OCTOBER else [])], period)
+    return await published_month(env, september)
+
+
+async def detected_once(env: Env, september: UUID) -> UUID:
+    result = await detector(env).run(TENANT_A, september)
+    assert result.outcome is Outcome.DETECTED and result.run_id is not None, result
+    again = await detector(env).run(TENANT_A, september)
+    assert (again.outcome, again.run_id) == (Outcome.ALREADY_DETECTED, result.run_id)
+    return result.run_id
+
+
+ACME, ACMEZ = "Acme Widgets Ltd", "Acme Widgetz Ltd"
+
+
+def day(d: int, m: int = 9) -> date:
+    return date(2026, m, d)
+
+
+async def test_a_matched_credit_without_any_pair_publishes(env: Env) -> None:
+    september = await covered_september(
+        env, [line(1, ACME, "5000.00", "02/09/2026"), line(2, ACME, "-5000.00", "03/09/2026")]
+    )
+    pairs, credits, counts = await stored(env, await detected_once(env, september))
+    assert pairs == []
+    assert credits == [(ACME, day(2), "MATCHED", day(3))]
+    assert tuple(counts) == (0, 0, 1, 1, 1, 1)
+
+
+async def test_a_credit_matched_to_the_original_leaves_its_duplicate_a_candidate(
+    env: Env,
+) -> None:
+    september = await covered_september(
+        env,
+        [
+            line(1, ACME, "5000.00", "02/09/2026"),
+            line(2, ACME, "5000.00", "03/09/2026"),
+            line(3, ACME, "-5000.00", "02/09/2026"),  # before the copy: reverses only the original
+        ],
+    )
+    pairs, credits, counts = await stored(env, await detected_once(env, september))
+    assert pairs == [("SAME_SUPPLIER_WINDOW", ACME, day(2), ACME, day(3), "NONE", "CANDIDATE")]
+    assert credits == [(ACME, day(2), "MATCHED", day(2))]
+    assert tuple(counts) == (1, 0, 1, 1, 1, 1)
+
+
+async def test_two_pairs_suppressed_through_one_matched_later_payment(env: Env) -> None:
+    september = await covered_september(
+        env,
+        [
+            line(1, ACME, "5000.00", "02/09/2026"),
+            line(2, ACMEZ, "5000.00", "10/09/2026"),  # a near alias of the same name
+            line(3, ACME, "5000.00", "16/09/2026"),
+        ],
+        # 18 days after the later copy and 32 after the first: it can reverse only the later.
+        october=[line(1, ACME, "-5000.00", "04/10/2026")],
+    )
+    pairs, credits, counts = await stored(env, await detected_once(env, september))
+    assert pairs == [
+        ("NEAR_ALIAS_WINDOW", ACME, day(2), ACMEZ, day(10), "NONE", "CANDIDATE"),
+        ("NEAR_ALIAS_WINDOW", ACMEZ, day(10), ACME, day(16), "MATCHED", "SUPPRESSED_REVERSAL"),
+        ("SAME_SUPPLIER_WINDOW", ACME, day(2), ACME, day(16), "MATCHED", "SUPPRESSED_REVERSAL"),
+    ]
+    assert credits == [(ACME, day(16), "MATCHED", day(4, 10))]
+    assert tuple(counts) == (3, 2, 1, 1, 1, 1)
+
+
 # --- Adverse statistics on the write path (R54-M05, R56-I04) ---
 # Statistics are taken while the tables are empty (dead rows or vacuumed) and kept, with
 # autovacuum off. A publication must then succeed exactly under the ordinary limits, and the
@@ -680,12 +792,18 @@ async def _bounded_writes(
             "SELECT 1 FROM spa.duplicate_run_seal WHERE tenant_id = :t AND run_id = :r",
             t=TENANT_A, r=result.run_id,
         )  # fmt: skip
-        grouped = await env.sql(
-            "SELECT rule, day_gap, count(*) AS n FROM spa.duplicate_flag WHERE run_id = :r "
-            "GROUP BY rule, day_gap",
-            r=result.run_id,
+        pairs, credits, counts = await stored(env, result.run_id)
+        names = [f"Pair Supplier {i:05d} Ltd" for i in range(PAIRS)]
+        assert pairs == [
+            ("SAME_SUPPLIER_WINDOW", n, day(2), n, day(3), "CONTESTED", "CANDIDATE")
+            if i < 200
+            else ("SAME_SUPPLIER_WINDOW", n, day(2), n, day(3), "INCOMPLETE", "CANDIDATE")
+            for i, n in enumerate(names)
+        ]
+        assert credits == sorted(
+            (n, d, "CONTESTED", None) for n in names[:200] for d in (day(2), day(3))
         )
-        assert [tuple(g) for g in grouped] == [("SAME_SUPPLIER_WINDOW", 1, PAIRS)]
+        assert tuple(counts) == (PAIRS, 0, 0, 400, 1, 1)  # one seal, its own one audit
         record("unmaintained_lock_hold_seconds", result.lock_hold)
         return
     assert result.lock_hold < 2.0, result.lock_hold
