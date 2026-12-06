@@ -1020,14 +1020,21 @@ def _reference_rules(
     forms = {r.id: ref_format(r.reference) for r in with_ref}
     usable = [r for r in with_ref if forms[r.id] is not None]
     by_form = _partition(usable, lambda r: (r.supplier, r.amount, forms[r.id]))
+    # Rule 2 pairs each payment with its one nearest earlier match, whether that match is
+    # equal after formatting or one swap apart: collect both kinds, then add the nearer.
+    nearest: dict[UUID, Row] = {}
+
+    def consider(p: Row, q: Row | None) -> None:
+        if q is not None and (p.id not in nearest or q.order > nearest[p.id].order):
+            nearest[p.id] = q
+
     for part in by_form.values():
         # The latest occurrence of each of the two most recent distinct exact texts: the
         # nearest earlier member with a different text is one of them (R56-I03).
         recent: list[Row] = []
         for p in part.rows:
             if p.manifest_id == target.manifest_id:
-                other = next((q for q in recent if q.reference != p.reference), None)
-                add(Rule.SAME_SUPPLIER_NEAR_REFERENCE, other, p)
+                consider(p, next((q for q in recent if q.reference != p.reference), None))
             recent = [p, *[q for q in recent if q.reference != p.reference][:1]]
     for p in usable:
         if p.manifest_id != target.manifest_id:
@@ -1035,14 +1042,11 @@ def _reference_rules(
         form = forms[p.id] or ""
         if len(form) > L_SWAP:
             agg.swap_not_checked += 1
-            continue
-        nearest: Row | None = None
-        for variant in swaps(form):
-            found_part = by_form.get((p.supplier, p.amount, variant))
-            q = found_part.before(p) if found_part is not None else None
-            if q is not None and (nearest is None or q.order > nearest.order):
-                nearest = q
-        add(Rule.SAME_SUPPLIER_NEAR_REFERENCE, nearest, p)
+        else:
+            for variant in swaps(form):
+                found_part = by_form.get((p.supplier, p.amount, variant))
+                consider(p, found_part.before(p) if found_part is not None else None)
+        add(Rule.SAME_SUPPLIER_NEAR_REFERENCE, nearest.get(p.id), p)
 
 
 def _alias_rule(

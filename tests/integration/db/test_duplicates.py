@@ -192,7 +192,11 @@ async def test_no_row_of_any_kind_joins_a_sealed_run_empty_or_not(env: Env) -> N
         await store.insert_evidence(worker, TENANT_A, sealed)
         await store.seal(worker, TENANT_A, sealed)
     for late in (late_flag, late_reversal, late_slot):
-        message = await refusal(env, lambda w, e=late: store.insert_evidence(w, TENANT_A, e))
+
+        async def insert(w: AsyncConnection, e: Evidence = late) -> None:
+            await store.insert_evidence(w, TENANT_A, e)
+
+        message = await refusal(env, insert)
         assert "sealed" in message, message
 
 
@@ -302,7 +306,11 @@ async def test_flag_and_reversal_rows_must_match_their_payments(env: Env) -> Non
         ev = forged(
             evidence, detection=dataclasses.replace(evidence.detection, flags=[bad], reversals=[])
         )
-        message = await refusal(env, lambda w, e=ev: _publish(w, e))
+
+        async def publish(w: AsyncConnection, e: Evidence = ev) -> None:
+            await _publish(w, e)
+
+        message = await refusal(env, publish)
         assert "doesn't match its payments" in message or "violates check" in message, bad
     rev = evidence.detection.reversals[0]
     bad_reversal = dataclasses.replace(
@@ -433,10 +441,10 @@ async def test_a_version_change_before_publication_is_stale_pins_and_writes_noth
     store_ = PostgresDuplicateStore(env.worker)
     real = store_.keys
 
-    async def meanwhile(*args: Any) -> Any:
+    async def meanwhile(tenant_id: UUID, suppliers: Sequence[UUID]) -> dict[UUID, str]:
         await published_month(env, [line(1, "Acme Widgets Ltd", "1250.00", "30/08/2026")],
                               period=AUGUST)  # fmt: skip
-        return await real(*args)
+        return await real(tenant_id, suppliers)
 
     store_.keys = meanwhile  # type: ignore[method-assign]
     result = await Detector(store_, GATE, dup.fingerprint()).run(TENANT_A, september)
@@ -465,11 +473,11 @@ async def test_a_lost_commit_is_read_back_and_one_that_never_committed_is_unknow
     store_ = PostgresDuplicateStore(env.worker)
     real = store_.publish
 
-    async def lost(*args: Any) -> Any:
-        await real(*args)
+    async def lost(tenant_id: UUID, evidence: Evidence) -> float | None:
+        await real(tenant_id, evidence)
         raise CommitUnknownError
 
-    async def never(*args: Any) -> Any:
+    async def never(tenant_id: UUID, evidence: Evidence) -> float | None:
         raise CommitUnknownError
 
     store_.publish = never  # type: ignore[method-assign]

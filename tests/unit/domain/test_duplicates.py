@@ -1,5 +1,6 @@
 """``dup/1``: reference forms, near matching, scope, reversals, caps, and the oracle."""
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import date, timedelta
 from decimal import Decimal
@@ -120,6 +121,23 @@ def test_an_equal_exact_reference_never_hides_an_earlier_format_variant() -> Non
     assert (first.id, third.id, Rule.SAME_SUPPLIER_NEAR_REFERENCE) in got
     assert (second.id, third.id, Rule.SAME_SUPPLIER_REFERENCE) in got
     assert (first.id, second.id, Rule.SAME_SUPPLIER_NEAR_REFERENCE) in got
+
+
+@pytest.mark.parametrize("swap_is_nearer", [True, False])
+def test_rule_2_pairs_only_the_nearest_of_a_format_match_and_a_swap(swap_is_nearer: bool) -> None:
+    # Found by the oracle property test: each kind of near match used to add its own pair.
+    july = date(2026, 7, 1)
+    same_form = pay(july, "900.00", ref="AB12", period=july)
+    swapped = pay(july, "900.00", ref="BA12", period=july)
+    if not swap_is_nearer:  # canonical order: date, period, record
+        same_form, swapped = (dataclasses.replace(same_form, record=swapped.record),
+                              dataclasses.replace(swapped, record=same_form.record))  # fmt: skip
+    later = pay(SEPT, "900.00", ref="AB-12")
+    nearer = swapped if swap_is_nearer else same_form
+    got = pairs(run([same_form, swapped, later], policy=SHARED))
+    assert {p for p in got if p[1] == later.id} == {
+        (nearer.id, later.id, Rule.SAME_SUPPLIER_NEAR_REFERENCE)
+    }
 
 
 def test_two_forms_one_swap_from_a_shared_third_are_not_near() -> None:
