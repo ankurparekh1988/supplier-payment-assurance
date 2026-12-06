@@ -311,6 +311,19 @@ def test_no_credit_with_full_coverage_is_none_and_without_it_incomplete() -> Non
     assert run([p], missing=[date(2026, 12, 1)]).aggregates.reversal_incomplete_unseen == 1
 
 
+def test_unrelated_credits_neither_suppress_nor_change_a_pair() -> None:
+    a, b = pay(date(2026, 9, 2), "5000.00"), pay(date(2026, 9, 8), "5000.00")
+    unrelated = [
+        pay(date(2026, 9, 9), "-5000.00", supplier=SUP_B),  # another supplier
+        pay(date(2026, 9, 9), "-4999.99"),  # another amount
+        pay(date(2026, 10, 10), "-5000.00", period=date(2026, 10, 1)),  # 32 days after b
+    ]
+    detection = run([a, b, *unrelated])
+    assert pairs(detection) == pairs(run([a, b]))
+    assert status(detection, b) is Reversal.NONE
+    assert {f.disposition for f in detection.flags} == {"CANDIDATE"}
+
+
 def test_dense_contested_credits_cost_window_counts_not_relations() -> None:
     positives = [pay(SEPT + timedelta(i % 20), "100.00") for i in range(1500)]
     credits = [pay(SEPT + timedelta(i % 20), "-100.00") for i in range(1500)]
