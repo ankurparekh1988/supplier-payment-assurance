@@ -215,6 +215,7 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
 - [CI evidence: payment normalization](docs/evidence/ci-spa-07.md)
 - [CI evidence: supplier resolution](docs/evidence/ci-spa-08.md)
+- [CI evidence: duplicate candidates](docs/evidence/ci-spa-09.md)
 - [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
 - [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
 - [Local evidence: two real Leeds months resolved into suppliers](docs/evidence/resolve-leeds-2026-08-09.md)
