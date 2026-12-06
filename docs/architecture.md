@@ -20,6 +20,18 @@ Supplier Payment Assurance checks UK public-sector supplier payments at two poin
 Out of scope: moving money, making legal or sanctions determinations, multi-agent
 systems, agent memory across runs, and any claim of production certification.
 
+- **In scope:** operator-triggered council imports of bounded history (a few months per
+  council), source-specific adapters, provenance, normalization, rejection handling and
+  idempotency; automated sanctions-list refresh with supplier re-screening; review cases
+  decided by people; durable background processing, recovery and retention.
+- **Possible later, not committed:** scheduled council imports, multi-year backfills,
+  resumable imports of very large files, a CSV upload screen, more councils,
+  record-level sanctions deltas, selective re-screening, faster or push-driven sanctions
+  refresh, email/SMS/Teams notifications, automatic model retraining.
+- **Also out of scope:** a general web-scraping or ETL platform, automatic schema
+  discovery, a data lake or warehouse, a separate sanctions service, executing payments,
+  and automatic adverse compliance decisions.
+
 ## Components
 
 | Component | Responsibility | Status |

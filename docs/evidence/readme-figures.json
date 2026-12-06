@@ -5,12 +5,19 @@
       "value": "1.1 M",
       "label": "payments read by one",
       "label2": "duplicate detection",
-      "detail": "synthetic; 11 versions, 38.0 s",
-      "shown_as": {"1.1": "1,100,000"},
+      "detail": "synthetic; 11 monthly versions",
+      "shown_as": {
+        "1.1": "1,100,000"
+      },
       "evidence": [
-        ["detect-full-size-local.md", "11 published versions of 100,000 payments each (1.1 million rows)"],
-        ["detect-full-size-local.md", "| Detection, whole job | 38.0 s |"],
-        ["detect-full-size-local.md", "1,100,000; 494,330; 4,900"]
+        [
+          "detect-full-size-local.md",
+          "11 published versions of 100,000 payments each (1.1 million rows)"
+        ],
+        [
+          "detect-full-size-local.md",
+          "1,100,000; 494,330; 4,900"
+        ]
       ]
     },
     {
@@ -19,8 +26,14 @@
       "label2": "found exactly",
       "detail": "synthetic; 494,330 comparisons",
       "evidence": [
-        ["detect-full-size-local.md", "exactly the 4,900 planted pairs, each matched by identity"],
-        ["detect-full-size-local.md", "1,100,000; 494,330; 4,900"]
+        [
+          "detect-full-size-local.md",
+          "exactly the 4,900 planted pairs, each matched by identity"
+        ],
+        [
+          "detect-full-size-local.md",
+          "1,100,000; 494,330; 4,900"
+        ]
       ]
     },
     {
@@ -29,28 +42,30 @@
       "label2": "normalized, 0 rejected",
       "detail": "total matches the file exactly",
       "evidence": [
-        ["normalize-leeds-2026-09.md", "| Outcome | `NORMALIZED`: 19,043 payments, 0 rejections"],
-        ["normalize-leeds-2026-09.md", "| Total | £60,916,492.39 | £60,916,492.39"]
+        [
+          "normalize-leeds-2026-09.md",
+          "| Outcome | `NORMALIZED`: 19,043 payments, 0 rejections"
+        ],
+        [
+          "normalize-leeds-2026-09.md",
+          "| Total | £60,916,492.39 | £60,916,492.39"
+        ]
       ]
     },
     {
-      "value": "1,803",
-      "label": "automated tests",
-      "label2": "on every pull request",
-      "detail": "560 on PostgreSQL and Azurite",
+      "value": "2.1 M",
+      "label": "rows ingested, normalized",
+      "label2": "and resolved in 688.5 s",
+      "detail": "synthetic; through the real jobs",
       "evidence": [
-        ["ci-spa-09.md", "| Python tests | 1803 passed, none skipped |"],
-        ["ci-spa-09.md", "| Integration (PostgreSQL 16 and Azurite) | 560 tests"]
-      ]
-    },
-    {
-      "value": "0",
-      "label": "rows of the other tenant",
-      "label2": "seen by the worker login",
-      "detail": "checked from both tenants",
-      "evidence": [
-        ["resolve-leeds-2026-08-09.md", "or suppliers returns 0 rows, while B's own August version returns all 21,637 payments."],
-        ["resolve-leeds-2026-08-09.md", "The reverse gives the same result."]
+        [
+          "detect-full-size-local.md",
+          "all 21 versions (2.1 million rows) were ingested, normalized and resolved in"
+        ],
+        [
+          "detect-full-size-local.md",
+          "  688.5 s."
+        ]
       ]
     }
   ],
@@ -62,42 +77,165 @@
     "stages": [
       {
         "stage": "Stage a version",
-        "values": [0.747, 3.1],
-        "notes": ["", ""],
+        "values": [
+          0.747,
+          3.1
+        ],
+        "notes": [
+          "",
+          ""
+        ],
         "evidence": [
-          [["ingest-leeds-2026-09.md", "747 ms; 827 ms in run 1"]],
-          [["ingest-leeds-2026-09.md", "(30.2 MB) in 2.6 to 3.1 s"]]
+          [
+            [
+              "ingest-leeds-2026-09.md",
+              "747 ms; 827 ms in run 1"
+            ]
+          ],
+          [
+            [
+              "ingest-leeds-2026-09.md",
+              "(30.2 MB) in 2.6 to 3.1 s"
+            ]
+          ]
         ]
       },
       {
         "stage": "Normalize it",
-        "values": [0.913, 6.12],
-        "notes": ["", ""],
+        "values": [
+          0.913,
+          6.12
+        ],
+        "notes": [
+          "",
+          ""
+        ],
         "evidence": [
-          [["normalize-leeds-2026-09.md", "913 ms, from the locks to the commit"]],
-          [["normalize-leeds-2026-09.md", "| 100,000 | 32.4 MB | 6.56 s | 6.12 s |"]]
+          [
+            [
+              "normalize-leeds-2026-09.md",
+              "913 ms, from the locks to the commit"
+            ]
+          ],
+          [
+            [
+              "normalize-leeds-2026-09.md",
+              "| 100,000 | 32.4 MB | 6.56 s | 6.12 s |"
+            ]
+          ]
         ]
       },
       {
         "stage": "Resolve its suppliers",
-        "values": [0.489, 0.82],
-        "notes": ["", "typical: 5,000 new suppliers"],
+        "values": [
+          0.489,
+          0.82
+        ],
+        "notes": [
+          "",
+          "typical: 5,000 new suppliers"
+        ],
         "evidence": [
-          [["resolve-leeds-2026-08-09.md", "| Tenant A, September | `RESOLVED` | 2,647 | 2,683 | 1 | 489 ms |"]],
-          [["resolve-leeds-2026-08-09.md", "| Typical | 100,000 | 5,000 new | No suppliers |"],
-           ["resolve-leeds-2026-08-09.md", "| Typical | 0.82 s |"]]
+          [
+            [
+              "resolve-leeds-2026-08-09.md",
+              "| Tenant A, September | `RESOLVED` | 2,647 | 2,683 | 1 | 489 ms |"
+            ]
+          ],
+          [
+            [
+              "resolve-leeds-2026-08-09.md",
+              "| Typical | 100,000 | 5,000 new | No suppliers |"
+            ],
+            [
+              "resolve-leeds-2026-08-09.md",
+              "| Typical | 0.82 s |"
+            ]
+          ]
         ]
       }
     ]
   },
   "tests": [
-    {"increment": "Service shell", "tests": 57, "evidence": [["ci-spa-01.md", "| Python tests | 57 passed"]]},
-    {"increment": "Database", "tests": 537, "evidence": [["ci-spa-03.md", "| Python tests | 537 passed"]]},
-    {"increment": "Sign-in", "tests": 812, "evidence": [["ci-spa-04.md", "| Python tests | 812 passed"]]},
-    {"increment": "Background work", "tests": 1038, "evidence": [["ci-spa-05.md", "| Python tests | 1038 passed"]]},
-    {"increment": "Ingestion", "tests": 1292, "evidence": [["ci-spa-06.md", "| Python tests | 1292 passed"]]},
-    {"increment": "Normalization", "tests": 1542, "evidence": [["ci-spa-07.md", "| Python tests | 1542 passed"]]},
-    {"increment": "Suppliers", "tests": 1740, "evidence": [["ci-spa-08.md", "| Python tests | 1740 passed"]]},
-    {"increment": "Duplicates", "tests": 1803, "evidence": [["ci-spa-09.md", "| Python tests | 1803 passed"]]}
+    {
+      "increment": "Service shell",
+      "tests": 57,
+      "evidence": [
+        [
+          "ci-spa-01.md",
+          "| Python tests | 57 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Database",
+      "tests": 537,
+      "evidence": [
+        [
+          "ci-spa-03.md",
+          "| Python tests | 537 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Sign-in",
+      "tests": 812,
+      "evidence": [
+        [
+          "ci-spa-04.md",
+          "| Python tests | 812 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Background work",
+      "tests": 1038,
+      "evidence": [
+        [
+          "ci-spa-05.md",
+          "| Python tests | 1038 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Ingestion",
+      "tests": 1292,
+      "evidence": [
+        [
+          "ci-spa-06.md",
+          "| Python tests | 1292 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Normalization",
+      "tests": 1542,
+      "evidence": [
+        [
+          "ci-spa-07.md",
+          "| Python tests | 1542 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Suppliers",
+      "tests": 1740,
+      "evidence": [
+        [
+          "ci-spa-08.md",
+          "| Python tests | 1740 passed"
+        ]
+      ]
+    },
+    {
+      "increment": "Duplicates",
+      "tests": 1803,
+      "evidence": [
+        [
+          "ci-spa-09.md",
+          "| Python tests | 1803 passed"
+        ]
+      ]
+    }
   ]
 }

@@ -14,24 +14,48 @@ payments by supplier, and finds likely duplicate payments across months. Each ru
 findings are stored as immutable evidence the database itself has checked.
 
 It works on **historical published data only** (Leeds City Council spending today);
-there is no live payment system behind it. *Brackenford Assurance* is a fictional
-company used for naming; Leeds, Kent and Camden are data sources, not customers or
-endorsers.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/stats-dark.svg">
-  <img alt="On synthetic full-size data, 1.1 million payments read by one duplicate detection across 11 versions in 38.0 s, and 4,900 planted duplicate pairs found exactly with 494,330 comparisons; 19,043 real Leeds payments normalized with 0 rejected and a total that matches the file exactly; 1,803 automated tests on every pull request, 560 of them on PostgreSQL 16 and Azurite; 0 rows of the other tenant seen by the worker login, checked from both tenants" src="docs/media/stats-light.svg">
-</picture>
+there is no live payment system behind it, and it never executes payments or makes
+compliance decisions on its own. *Brackenford Assurance* is a fictional company used for
+naming; Leeds, Kent and Camden are data sources, not customers or endorsers.
 
 - **Built so far:** council ingestion, normalization, supplier resolution and cross-month
   duplicate detection, with tenant isolation, sign-in and background work underneath.
 - **Correct before fast:** money is exact decimal, every count the database can derive
   from the stored rows is recounted by it, and a run either publishes complete, sealed
   evidence or nothing.
-- **Measured, not assumed:** each stage is timed on a real Leeds month and at its size
-  limit, and the limits are written down with what happens beyond them.
+- **Measured, not assumed:** ingestion, normalization and supplier resolution are timed
+  on a real Leeds month and on synthetic files at the design cap; duplicate detection is
+  timed on synthetic data at the design cap. Every limit is written down with what
+  happens beyond it.
 - **Technology:** Python 3.12, FastAPI, PostgreSQL 16 with forced row-level security,
   Azure Storage Queues (Azurite locally), React, Docker and GitHub Actions.
+
+## Solution architecture
+
+```mermaid
+flowchart LR
+  UI[React UI] --> API[FastAPI API]
+  MCP["Read-only MCP clients<br/>(planned)"] --> API
+  API --> UC[Use cases and authorization]
+  UC --> PG[(PostgreSQL 16<br/>row-level security)]
+  UC -- outbox --> Q[[Storage Queue]]
+  Q --> W[Background workers]
+  J[Jobs: ingest, normalize,<br/>resolve, detect, prune] --> PG
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (planned)"]
+  W --> CH["Companies House<br/>(planned)"]
+  W --> UKSL["UK Sanctions List<br/>(planned)"]
+  classDef planned stroke-dasharray: 5 5
+  class MCP,AI,CH,UKSL planned
+```
+
+Components marked planned (drawn dashed) don't exist yet; everything else is
+implemented. One modular monolith: the API, the jobs and the workers share a domain
+layer with no I/O, and only adapters talk to outside services. Every request resolves a
+tenant from the signed-in user's server-side membership, and the database enforces the
+same boundary again with forced row-level security. Jobs run as their own unprivileged
+logins. Model output will never decide anything: the planned agent reads only through
+fixed query templates, and every number it cites is recomputed from registered evidence.
+[Architecture overview](docs/architecture.md) and [decision records](docs/adr/).
 
 ## How it works
 
@@ -69,7 +93,7 @@ flowchart LR
 
 Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
-## Status
+## Implementation status
 
 | Capability | Status |
 | --- | --- |
@@ -79,16 +103,22 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Sign-in and authorization: Entra tokens, tenant from live membership, idle sessions with step-up, role permissions ([security model](docs/security-model.md)) | **Implemented** (locally signed tokens in CI; verified once against a real Entra sign-in) |
 | Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
-| Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured at full size on synthetic data, not yet run on real months |
+| Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
 | Review cases with potential exposure | **Next** |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
 | Azure deployment | Planned; nothing is deployed |
 
-## Performance
+## Performance and scalability
 
-All figures below are recorded measurements on one laptop (local PostgreSQL 16 in
-Docker), from the evidence pages linked under each one. They show cost and correctness
-at real and maximum historical sizes; they aren't hosted throughput.
+Every figure here is a recorded measurement on one laptop (local PostgreSQL 16 in
+Docker), from the evidence pages linked below. Real Leeds data and synthetic files at
+the design cap are labelled apart. The figures show cost and correctness at real and
+synthetic design-cap sizes; they aren't hosted throughput.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/stats-dark.svg">
+  <img alt="On synthetic design-cap data, 1.1 million payments read by one duplicate detection across 11 monthly versions, and 4,900 planted duplicate pairs found exactly with 494,330 comparisons; 19,043 real Leeds payments normalized with 0 rejected and a total that matches the file exactly; on synthetic data, 2.1 million rows ingested, normalized and resolved through the real jobs in 688.5 s" src="docs/media/stats-light.svg">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/stage-timings-dark.svg">
@@ -103,33 +133,30 @@ at real and maximum historical sizes; they aren't hosted throughput.
   [resolution](docs/evidence/resolve-leeds-2026-08-09.md).
 - **Synthetic files at the 100,000-record design cap**, about five times a real Leeds
   month, keep every transaction inside the 10-second deadline. Normalization's slowest
-  run, 6.12 s, misses its own 6-second target; that target is kept and the miss is
-  recorded. The 0.82 s resolution is the typical cap workload, 5,000 new suppliers; the
-  worst case, 100,000 names that are all new, takes 15.58 s in short transactions.
+  run, 6.12 s, misses its own 6-second target (see
+  [limitations](#limitations-and-trade-offs)). The 0.82 s resolution is the typical cap
+  workload, 5,000 new suppliers; the worst case, 100,000 names that are all new, takes
+  15.58 s in short transactions.
 - The real month was staged with the first implementation; batched inserts since then
   stage 20,000 synthetic records in under 0.6 s.
 
-**Duplicate detection at full size** reads the most one run can: 11 monthly versions of
-100,000 payments. The data is synthetic, with 4,900 planted duplicate pairs and a second
-tenant of 1 million rows ([evidence](docs/evidence/detect-full-size-local.md)).
+**Duplicate detection at the design cap** reads the most one run can: 11 monthly versions
+of 100,000 synthetic payments, with 4,900 planted duplicate pairs and a second tenant of
+1 million rows ([evidence](docs/evidence/detect-full-size-local.md)).
 
 | Measure | Result |
 | --- | ---: |
 | Whole detection job | 38.0 s |
 | Reading the 11 versions | 24.5 s |
-| Exact comparisons; flags published | 494,330; 4,900, every one a planted pair |
 | Publication, one transaction | 2.02 s |
 | Period locks held by publication (objective under 2.0 s) | **2.002 s**, see [limitations](#limitations-and-trade-offs) |
 | Peak worker memory | 1.21 GiB |
 
-Detection's in-memory matching has a 120-second computation budget; that bounds the
-computation only, not the whole job, which also reads and publishes.
+Detection's in-memory matching has a 120-second computation budget, which bounds the
+computation only, not the whole job. After the data was built, the retention job deleted
+the 2.1 million staged rows in three bounded runs of 5.3, 4.9 and 2.2 s.
 
-Building that data through the real jobs (2.1 million rows ingested, normalized and
-resolved) took 688.5 s, and the retention job then deleted the staged rows in three
-bounded runs of 5.3, 4.9 and 2.2 s.
-
-## Engineering that's easy to miss
+## Engineering highlights and design decisions
 
 - **The database checks the work, not just the code.** Normalization, supplier resolution
   and duplicate publication each end with the database recounting what was written and
@@ -143,27 +170,20 @@ bounded runs of 5.3, 4.9 and 2.2 s.
   snapshot it read; when any month in its scope changes, it stops being served as
   current and the next run replaces it, with the old one kept as history.
 - **Idempotent effects, reconciled commits.** A lost commit is read back and confirmed
-  against what it would have written, never replayed blindly. Two runs of the
-  same work at once publish once, with one audit row. Repeat imports of the same bytes
-  stage nothing.
+  against what it would have written, never replayed blindly. Two runs of the same work
+  at once publish once, with one audit row. Repeat imports of the same bytes stage
+  nothing.
 - **Supplier keys are deterministic.** The same spelling always gives the same key under
   a fingerprinted rule, a fast path for plain-ASCII names is tested to give exactly the
   general path's keys, and every completion is checked against a recount taken straight
   from the payments.
-- **Background work is fenced, not trusted.** A queue message only names a signed
-  database row; each write repeats the lease owner and generation, so a worker that
-  stalled and lost its lease can't commit over its successor.
-- **Sign-in fails closed.** Only this API's access tokens pass, a session starts only
-  from a fresh, nonce-bound sign-in, and unavailable signing keys give 503, never a false
-  401.
 - **An independent oracle.** Duplicate detection is checked against a brute-force
   implementation of the written rule on generated data. It found a real defect before
   review: one reference rule was flagging two earlier payments where the rule allows only
   the nearest.
-- **Tenant isolation as each real login.** Every database test connects as the role that
-  really runs the code. A registry of every table, policy, grant and function is
-  compared with the live catalog, and each check is shown to fail on a deliberately
-  broken schema.
+- **Background work is fenced, not trusted.** A queue message only names a signed
+  database row; each write repeats the lease owner and generation, so a worker that
+  stalled and lost its lease can't commit over its successor.
 - **Plans tested under stale statistics.** The write paths are executed with forced
   custom and generic plans while the planner believes the tables are empty, and must
   read a bounded number of rows per inserted row (one known gap is listed under
@@ -172,60 +192,7 @@ bounded runs of 5.3, 4.9 and 2.2 s.
   unsupported source each give a distinct result that writes nothing. Nothing is
   silently truncated, and no limit is relaxed to make a run pass.
 
-## Quality and security
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
-  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803" src="docs/media/test-growth-light.svg">
-</picture>
-
-Every pull request runs the same gates
-([latest results](docs/evidence/ci-spa-09.md)):
-
-- **Tests:** unit and architecture tests, plus 560 integration tests on PostgreSQL 16 and
-  the Azurite queue emulator together, each as a real login with a fresh random password. A
-  skipped test fails the run.
-- **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
-  cloud SDKs inside adapters.
-- **Migrations:** each upgrades, downgrades and upgrades again to an identical catalog,
-  and refuses to downgrade over data it would lose.
-- **Supply chain and secrets:** dependency audits for Python and the web app, a secret
-  scan of the full history (with a self-test that plants and detects a credential), and
-  an image gate that fails on any fixable HIGH or CRITICAL finding.
-- **Smoke:** the built image migrates a fresh database, connects as the unprivileged app
-  role, and survives a database outage and recovery in browser checks.
-
-The charts on this page are drawn from the evidence by
-[`scripts/readme_charts.py`](scripts/readme_charts.py), which refuses any figure it
-can't find quoted in its evidence page.
-
-## Architecture
-
-```mermaid
-flowchart LR
-  UI[React UI] --> API[FastAPI API]
-  MCP["Read-only MCP clients<br/>(planned)"] --> API
-  API --> UC[Use cases and authorization]
-  UC --> PG[(PostgreSQL 16<br/>row-level security)]
-  UC -- outbox --> Q[[Storage Queue]]
-  Q --> W[Background workers]
-  J[Jobs: ingest, normalize,<br/>resolve, detect, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (planned)"]
-  W --> CH["Companies House<br/>(planned)"]
-  W --> UKSL["UK Sanctions List<br/>(planned)"]
-  classDef planned stroke-dasharray: 5 5
-  class MCP,AI,CH,UKSL planned
-```
-
-Components marked planned (drawn dashed) don't exist yet; everything else is
-implemented. Every request resolves a tenant from the signed-in
-user's server-side membership, and the database enforces the same boundary again with
-forced row-level security. Jobs run as their own unprivileged logins. Model output will
-never decide anything: the planned agent reads only through fixed query templates, and
-every number it cites is recomputed from registered evidence.
-[Architecture overview](docs/architecture.md) and [decision records](docs/adr/).
-
-## Security model
+## Security and quality
 
 Token validation, membership-based tenant selection, the permission matrix and the
 database layer are implemented today; separation-of-duties rules arrive with the
@@ -252,108 +219,70 @@ flowchart TB
   A -->|every metered call| L
 ```
 
-## Running it locally
+- **Tenant isolation as each real login.** Every database test connects as the role that
+  really runs the code. A registry of every table, policy, grant and function is
+  compared with the live catalog, and each check is shown to fail on a deliberately
+  broken schema. With the same two real months loaded in two tenants, the worker login
+  saw 0 rows of the other tenant, checked from both sides
+  ([evidence](docs/evidence/resolve-leeds-2026-08-09.md#tenants-stay-apart)).
+- **Sign-in fails closed.** Only this API's access tokens pass, a session starts only
+  from a fresh, nonce-bound sign-in, and unavailable signing keys give 503, never a false
+  401.
 
-Prerequisites: Docker, [uv](https://docs.astral.sh/uv/), and Node 22.12 or later for UI
-development (see `web/.nvmrc`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
+  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803" src="docs/media/test-growth-light.svg">
+</picture>
 
-```bash
-cp .env.example .env              # then choose the three passwords it lists
-docker compose up --build         # PostgreSQL, role setup, migrations, then the API
-uv sync --locked                  # Python environment from the lockfile
-uv run --locked pytest            # unit and architecture tests
-```
+Every pull request runs the same gates
+([latest results](docs/evidence/ci-spa-09.md)):
 
-The stack provisions the database roles and runs migrations as one-shot services before
-the API starts, on new and existing volumes alike; the API connects as the unprivileged
-`spa_app`. Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of
-a **disposable**, local PostgreSQL 16 cluster and `SPA_TEST_CLUSTER_DISPOSABLE=1` confirms
-it: the suite creates its own databases and resets role passwords. It checks the opt-in
-and a loopback host before connecting, refuses URL query parameters (they can redirect
-the connection), and refuses a cluster that holds anything else.
-Optional local hooks: `uv run --locked pre-commit install`.
+- **Tests:** unit and architecture tests, plus 560 integration tests on PostgreSQL 16 and
+  the Azurite queue emulator together, each as a real login with a fresh random
+  password. A skipped test fails the run.
+- **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
+  cloud SDKs inside adapters.
+- **Migrations:** each upgrades, downgrades and upgrades again to an identical catalog,
+  and refuses to downgrade over data it would lose.
+- **Supply chain and secrets:** dependency audits for Python and the web app, a secret
+  scan of the full history (with a self-test that plants and detects a credential), and
+  an image gate that fails on any fixable HIGH or CRITICAL finding.
+- **Smoke:** the built image migrates a fresh database, connects as the unprivileged app
+  role, and survives a database outage and recovery in browser checks.
 
-Background jobs run from a checkout against the same stack, each as its own login
-(set the optional worker and dispatcher passwords in `.env`, then
-`SPA_DATABASE_URL`, `SPA_QUEUE_CONNECTION=UseDevelopmentStorage=true`,
-`SPA_ENVELOPE_KEY` and `SPA_WINDOW_STATE=local-open`):
-`uv run python -m spa.jobs consume`, `dispatch` or `prune`. Queue tests need
-`SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
-
-Council data is processed one job at a time, each as the worker login (set
-`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). Run each
-step only after the previous one succeeded, and stop at the first failure. Between
-dependent steps, the table owner refreshes the statistics of the tables the next step
-reads and writes:
-
-```bash
-set -e
-maintain() {  # VACUUM (ANALYZE) as the table owner, one table at a time
-  for t in "$@"; do
-    docker compose exec -T db psql -v ON_ERROR_STOP=1 -U spa_migrator -d spa \
-      -c "VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.$t"
-  done
-}
-docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09 --no-resolve
-maintain payment supplier supplier_key supplier_alias
-docker compose run --rm jobs resolve --tenant <uuid> --manifest <uuid> --no-detect
-maintain payment supplier supplier_key supplier_alias duplicate_run duplicate_run_slot \
-  duplicate_flag duplicate_reversal duplicate_run_seal
-docker compose run --rm jobs detect --tenant <uuid> --manifest <uuid>
-```
-
-Ingestion stages and normalizes the month; `--no-resolve` and `--no-detect` stop the jobs
-chaining into the next step, so each step runs after its maintenance. To retry a version
-that wasn't normalized, maintain `payment`, then run `normalize --tenant <uuid> --manifest
-<uuid> --no-resolve`. `resolve --limit N` resolves the tenant's oldest unresolved
-versions, and `detect --tenant <uuid>` detects the oldest current versions without a
-current run (`--from-period YYYY-MM` resumes after a refusal). Without the flags, one job
-chains every step with no maintenance between them.
-
-Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
-off by default (its routes return 503); the settings that turn it on are in the
-[security model](docs/security-model.md#configuration).
-
-## Scope
-
-- **In scope:** operator-triggered council imports of bounded history (a few months per
-  council), source-specific adapters, provenance, normalization, rejection handling and
-  idempotency; automated sanctions-list refresh with supplier re-screening; review cases
-  decided by people; durable background processing, recovery and retention.
-- **Possible later, not committed:** scheduled council imports, multi-year backfills,
-  resumable imports of very large files, a CSV upload screen, more councils,
-  record-level sanctions deltas, selective re-screening, faster or push-driven sanctions
-  refresh, email/SMS/Teams notifications, automatic model retraining.
-- **Out of scope:** a general web-scraping or ETL platform, automatic schema discovery,
-  a data lake or warehouse, a separate sanctions service, executing payments, and
-  automatic adverse compliance decisions.
+The charts on this page are drawn from the evidence by
+[`scripts/readme_charts.py`](scripts/readme_charts.py), which refuses a figure unless
+every number it shows appears in its quoted evidence.
 
 ## Limitations and trade-offs
 
 - **Historical data only.** There's no live payment system and no live data volume, so
   the size limits (100,000 records per file, 11 months per detection, 10,000 flags per
   run and the rest) are declared design assumptions, each with a safe refusal beyond it,
-  not capacities proven under load ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)).
-  Nothing is deployed, and no production readiness is claimed.
-- **One job at a time, locally.** At full size, publishing a month's duplicate candidates
-  held its period locks for 2.002 s, just over the 2.0-second objective. An import or
-  normalization of the same months at that moment could time out and roll back safely.
-  The objective and every timeout stay as they are; publication time and lock contention
-  will be measured again on the hosted configuration before any concurrent operation.
+  not capacities proven under load
+  ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)). Nothing
+  is deployed, and no production readiness is claimed.
+- **One job at a time, locally.** At the design cap, publishing a month's duplicate
+  candidates held its period locks for 2.002 s, just over the 2.0-second objective. An
+  import or normalization of the same months at that moment could time out and roll
+  back safely. The objective and every timeout stay as they are; publication time and
+  lock contention will be measured again on the hosted configuration before any
+  concurrent operation.
 - **Stale statistics need maintenance.** If `payment` and `supplier` are analyzed while
   they hold only dead rows, a write's key checks can scan the tenant instead of probing
   one row and exceed the 2-second statement limit. The write then rolls back with nothing
-  partial. A `VACUUM (ANALYZE)` between loading and detection is a verified workaround
-  for the one-job-at-a-time local operation; the permanent fix is due before hosting
+  partial. Maintenance between dependent steps (see
+  [getting started](#getting-started)) is a verified workaround for the one-job-at-a-time
+  local operation; the permanent fix is due before hosting
   ([details](docs/data-model.md#duplicate-candidates)).
 - **Missed targets are recorded, not hidden.** Normalizing a 100,000-record file takes up
-  to 6.12 s against a 6-second target; resolving 100,000 all-new names takes 15.6 s
-  against 20 s, after its first measurement of 27.9 s missed an earlier 6-second target.
+  to 6.12 s against a 6-second target, which is kept; resolving 100,000 all-new names
+  takes 15.58 s against 20 s, after its first measurement of 27.9 s missed an earlier
+  6-second target.
 - **Staging is short-lived by design.** Imported council records can be read from private
   staging for up to 168 hours, and are deleted earlier once their normalization is
-  verified; deletion runs in bounded batches, and anything held past its deadline is
-  reported as overdue. After that, a version can be re-checked only
-  if the publisher still serves the same bytes.
+  verified; anything held past its deadline is reported as overdue. After that, a
+  version can be re-checked only if the publisher still serves the same bytes.
 - **Councils publish different things** ([details and sources](docs/data-sources.md)):
 
   | Council | Publisher's statement |
@@ -369,9 +298,77 @@ off by default (its routes return 503); the settings that turn it on are in the
   Leeds data. A month's candidates stay incomplete until the later months that can hold
   its partners and credits are published.
 
+## Getting started
+
+Prerequisites: Docker, [uv](https://docs.astral.sh/uv/), and Node 22.12 or later for UI
+development (see `web/.nvmrc`).
+
+```bash
+cp .env.example .env              # then choose the three passwords it lists
+docker compose up --build         # PostgreSQL, role setup, migrations, then the API
+uv sync --locked                  # Python environment from the lockfile
+uv run --locked pytest            # unit and architecture tests
+```
+
+The stack provisions the database roles and runs migrations as one-shot services before
+the API starts, on new and existing volumes alike; the API connects as the unprivileged
+`spa_app`. Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
+Sign-in is off by default (its routes return 503); the settings that turn it on are in
+the [security model](docs/security-model.md#configuration).
+
+Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of a
+**disposable**, local PostgreSQL 16 cluster and `SPA_TEST_CLUSTER_DISPOSABLE=1` confirms
+it: the suite creates its own databases and resets role passwords. It checks the opt-in
+and a loopback host before connecting, refuses URL query parameters (they can redirect
+the connection), and refuses a cluster that holds anything else. Queue tests need
+`SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
+Optional local hooks: `uv run --locked pre-commit install`.
+
+Background jobs run from a checkout against the same stack, each as its own login
+(set the optional worker and dispatcher passwords in `.env`, then
+`SPA_DATABASE_URL`, `SPA_QUEUE_CONNECTION=UseDevelopmentStorage=true`,
+`SPA_ENVELOPE_KEY` and `SPA_WINDOW_STATE=local-open`):
+`uv run python -m spa.jobs consume`, `dispatch` or `prune`.
+
+**Council data** is processed one job at a time, each as the worker login (set
+`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). Between
+dependent steps the table owner refreshes the statistics of the tables the next step
+reads and writes. The commands below illustrate that sequence:
+
+```bash
+set -e                     # stop at the first failure
+TENANT=00000000-0000-0000-0000-000000000000    # your tenant's id
+maintain() {               # VACUUM (ANALYZE) as the table owner, one table at a time
+  for t in "$@"; do
+    docker compose exec -T db psql -v ON_ERROR_STOP=1 -U spa_migrator -d spa \
+      -c "VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.$t"
+  done
+}
+maintain payment           # an existing database: ingestion also normalizes
+docker compose run --rm jobs ingest leeds --tenant "$TENANT" --period 2026-09 --no-resolve
+MANIFEST=00000000-0000-0000-0000-000000000000  # the version's id, from the ingest log
+maintain payment supplier supplier_key supplier_alias
+docker compose run --rm jobs resolve --tenant "$TENANT" --manifest "$MANIFEST" --no-detect
+maintain payment supplier supplier_key supplier_alias duplicate_run duplicate_run_slot \
+  duplicate_flag duplicate_reversal duplicate_run_seal
+docker compose run --rm jobs detect --tenant "$TENANT" --manifest "$MANIFEST"
+```
+
+These commands show the order, not a complete operating procedure. A safe run also
+confirms it's pointed at the intended database, checks that each maintenance step
+finished within its time bound before the next job starts, keeps the maintenance and
+worker identities separate, and stops on any failure. Ingestion stages and normalizes the
+month; `--no-resolve` and `--no-detect` stop the jobs chaining into the next step.
+To retry a version that wasn't normalized, maintain `payment` and run `normalize --tenant
+"$TENANT" --manifest "$MANIFEST" --no-resolve`. `resolve --limit N` resolves the tenant's
+oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest current
+versions without a current run (`--from-period YYYY-MM` resumes after a refusal).
+Without the flags, one job chains every step with no maintenance between them.
+
 ## Documentation
 
-- [Architecture overview](docs/architecture.md) and [decision records](docs/adr/)
+- [Architecture overview and scope](docs/architecture.md) and
+  [decision records](docs/adr/)
 - [Domain contracts](docs/domain-contracts.md)
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
@@ -380,7 +377,7 @@ off by default (its routes return 503); the settings that turn it on are in the
   [ingestion](docs/evidence/ingest-leeds-2026-09.md),
   [normalization](docs/evidence/normalize-leeds-2026-09.md),
   [supplier resolution](docs/evidence/resolve-leeds-2026-08-09.md);
-  at full size: [duplicate detection](docs/evidence/detect-full-size-local.md)
+  at the design cap: [duplicate detection](docs/evidence/detect-full-size-local.md)
 - CI evidence per increment:
   [database](docs/evidence/ci-spa-03.md),
   [sign-in](docs/evidence/ci-spa-04.md),
