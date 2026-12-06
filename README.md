@@ -20,13 +20,14 @@ endorsers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/stats-dark.svg">
-  <img alt="1.1 million payments read by one duplicate detection across 11 monthly versions in 38.0 s; 4,900 planted duplicate pairs found exactly with 494,330 exact comparisons; 19,043 real Leeds payments normalized with 0 rejected and a total that matches the file exactly; 1,803 automated tests on every pull request, 560 of them on real PostgreSQL 16; 0 rows visible across tenants as each login, with the same files loaded in two tenants" src="docs/media/stats-light.svg">
+  <img alt="On synthetic full-size data, 1.1 million payments read by one duplicate detection across 11 versions in 38.0 s, and 4,900 planted duplicate pairs found exactly with 494,330 comparisons; 19,043 real Leeds payments normalized with 0 rejected and a total that matches the file exactly; 1,803 automated tests on every pull request, 560 of them on PostgreSQL 16 and Azurite; 0 rows of the other tenant seen by the worker login, checked from both tenants" src="docs/media/stats-light.svg">
 </picture>
 
 - **Built so far:** council ingestion, normalization, supplier resolution and cross-month
   duplicate detection, with tenant isolation, sign-in and background work underneath.
-- **Correct before fast:** money is exact decimal, every published count is recounted by
-  the database, and a run either publishes complete, sealed evidence or nothing.
+- **Correct before fast:** money is exact decimal, every count the database can derive
+  from the stored rows is recounted by it, and a run either publishes complete, sealed
+  evidence or nothing.
 - **Measured, not assumed:** each stage is timed on a real Leeds month and at its size
   limit, and the limits are written down with what happens beyond them.
 - **Technology:** Python 3.12, FastAPI, PostgreSQL 16 with forced row-level security,
@@ -36,12 +37,12 @@ endorsers.
 
 ```mermaid
 flowchart LR
-  F["Council file<br/>(monthly CSV)"] -->|"conditional fetch,<br/>SHA-256 manifest"| S["Private staging<br/>readable for 168 h"]
+  F["Council file<br/>(monthly CSV)"] -->|"conditional fetch,<br/>SHA-256 manifest"| S["Private staging<br/>readable up to 168 h"]
   S --> N["Normalize<br/>one payment or one<br/>coded rejection per record"]
   N --> R["Resolve suppliers<br/>frozen, versioned<br/>name rule"]
   R --> D["Detect duplicates<br/>up to 11 months read,<br/>rule dup/1"]
   D --> E[("Sealed run evidence<br/>immutable")]
-  S -.->|"after 168 h"| P["Retention prune<br/>bounded batches"]
+  S -.->|"once verified,<br/>or at 168 h"| P["Retention prune<br/>bounded batches"]
   E -.-> C["Review cases<br/>(next)"]
   classDef next stroke-dasharray: 5 5
   class C next
@@ -49,8 +50,9 @@ flowchart LR
 
 1. **Ingest.** An operator imports one council month. The file's bytes, hash, licence and
    the publisher's own coverage statement are recorded on a manifest; a repeat download
-   with the same bytes is recognised and stages nothing. Staged rows can be read for
-   exactly 168 hours, then a retention job deletes them in bounded batches.
+   with the same bytes is recognised and stages nothing. Staged rows can be read for at
+   most 168 hours; a retention job deletes them in bounded batches, earlier once the
+   version's normalization is verified.
 2. **Normalize.** Every staged record becomes exactly one payment (exact GBP, credits and
    redacted names kept as published) or one coded rejection. The database checks the
    counts in the same transaction, so a version is never half-normalized.
@@ -60,9 +62,10 @@ flowchart LR
    other rule writes nothing.
 4. **Detect duplicates.** Each month's payments are compared with every month that could
    hold an earlier copy or a credit, by payment date rather than by file. Pairs are
-   same-supplier or near-alias matches inside a frozen rule; a credit cancels a pair only
-   when it matches one payment uniquely and every month that could hold a competitor has
-   been read. Candidates are leads for review, never findings.
+   same-supplier or near-alias matches inside a frozen rule. A credit suppresses only the
+   pairs whose later payment it matches, and only when that match is unique both ways and
+   every month that could hold a competitor has been read. Candidates are leads for
+   review, never findings.
 
 Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
@@ -89,18 +92,20 @@ at real and maximum historical sizes; they aren't hosted throughput.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/stage-timings-dark.svg">
-  <img alt="Seconds per month version. Staging: real Leeds month 0.75 s, synthetic 100,000-record file 3.1 s. Normalization: 0.91 s and 6.12 s. Supplier resolution: 0.49 s and 0.82 s" src="docs/media/stage-timings-light.svg">
+  <img alt="Seconds per month version, real Leeds month (19,043 records) then synthetic design-cap file (100,000 records, slowest run). Staging: 0.75 s and 3.1 s. Normalization: 0.91 s and 6.12 s. Supplier resolution: 0.49 s and 0.82 s, the typical cap workload with 5,000 new suppliers" src="docs/media/stage-timings-light.svg">
 </picture>
 
-- **One real month** (Leeds, September 2026, 19,043 records) stages, normalizes and
-  resolves in about two seconds in total. Peak job memory stays near 160 MiB.
+- **One real month** (Leeds, September 2026, 19,043 records): the three steps were timed
+  separately, and their times add up to about two seconds; it wasn't one end-to-end run.
+  Peak job memory stays near 160 MiB.
   [Ingestion](docs/evidence/ingest-leeds-2026-09.md),
   [normalization](docs/evidence/normalize-leeds-2026-09.md),
   [resolution](docs/evidence/resolve-leeds-2026-08-09.md).
-- **At the 100,000-record cap**, about five times a real Leeds month, every step stays
-  inside the 10-second transaction deadline. Normalization's slowest run, 6.12 s, misses
-  its own 6-second target; that target is kept and the miss is recorded. Resolving
-  100,000 names that are all new takes 15.6 s, in short transactions.
+- **Synthetic files at the 100,000-record design cap**, about five times a real Leeds
+  month, keep every transaction inside the 10-second deadline. Normalization's slowest
+  run, 6.12 s, misses its own 6-second target; that target is kept and the miss is
+  recorded. The 0.82 s resolution is the typical cap workload, 5,000 new suppliers; the
+  worst case, 100,000 names that are all new, takes 15.58 s in short transactions.
 - The real month was staged with the first implementation; batched inserts since then
   stage 20,000 synthetic records in under 0.6 s.
 
@@ -110,12 +115,15 @@ tenant of 1 million rows ([evidence](docs/evidence/detect-full-size-local.md)).
 
 | Measure | Result |
 | --- | ---: |
-| Whole detection job (deadline 120 s) | 38.0 s |
+| Whole detection job | 38.0 s |
 | Reading the 11 versions | 24.5 s |
 | Exact comparisons; flags published | 494,330; 4,900, every one a planted pair |
 | Publication, one transaction | 2.02 s |
 | Period locks held by publication (objective under 2.0 s) | **2.002 s**, see [limitations](#limitations-and-trade-offs) |
 | Peak worker memory | 1.21 GiB |
+
+Detection's in-memory matching has a 120-second computation budget; that bounds the
+computation only, not the whole job, which also reads and publishes.
 
 Building that data through the real jobs (2.1 million rows ingested, normalized and
 resolved) took 688.5 s, and the retention job then deleted the staged rows in three
@@ -126,13 +134,16 @@ bounded runs of 5.3, 4.9 and 2.2 s.
 - **The database checks the work, not just the code.** Normalization, supplier resolution
   and duplicate publication each end with the database recounting what was written and
   refusing the commit if any count, digest or slot set differs. A duplicate run can't
-  commit without its seal, and nothing can be added to a sealed run.
+  commit without its seal, and nothing can be added to a sealed run. Totals the database
+  can't derive from stored rows (pairs under £500, references too long to check) are
+  computed by detection, labelled as such, and covered by the evidence digest and the
+  oracle.
 - **Evidence is immutable and pinned.** Supplier and duplicate rows are insert-only:
   updates and deletes are refused even for the table owner. A run records the exact
   snapshot it read; when any month in its scope changes, it stops being served as
   current and the next run replaces it, with the old one kept as history.
-- **Exactly once, without trusting the network.** A lost commit is read back and
-  confirmed against what it would have written, never replayed blindly. Two runs of the
+- **Idempotent effects, reconciled commits.** A lost commit is read back and confirmed
+  against what it would have written, never replayed blindly. Two runs of the
   same work at once publish once, with one audit row. Repeat imports of the same bytes
   stage nothing.
 - **Supplier keys are deterministic.** The same spelling always gives the same key under
@@ -172,7 +183,7 @@ Every pull request runs the same gates
 ([latest results](docs/evidence/ci-spa-09.md)):
 
 - **Tests:** unit and architecture tests, plus 560 integration tests on PostgreSQL 16 and
-  the Azurite queue emulator, each as a real login with a fresh random password. A
+  the Azurite queue emulator together, each as a real login with a fresh random password. A
   skipped test fails the run.
 - **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
   cloud SDKs inside adapters.
@@ -193,20 +204,21 @@ can't find quoted in its evidence page.
 ```mermaid
 flowchart LR
   UI[React UI] --> API[FastAPI API]
-  MCP[Read-only MCP clients] --> API
+  MCP["Read-only MCP clients<br/>(planned)"] --> API
   API --> UC[Use cases and authorization]
   UC --> PG[(PostgreSQL 16<br/>row-level security)]
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, prune] --> PG
-  W --> AI[Azure OpenAI and AI services<br/>via a spend ledger]
-  W --> CH[Companies House]
-  W --> UKSL[UK Sanctions List]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (planned)"]
+  W --> CH["Companies House<br/>(planned)"]
+  W --> UKSL["UK Sanctions List<br/>(planned)"]
   classDef planned stroke-dasharray: 5 5
   class MCP,AI,CH,UKSL planned
 ```
 
-Dashed components are planned. Every request resolves a tenant from the signed-in
+Components marked planned (drawn dashed) don't exist yet; everything else is
+implemented. Every request resolves a tenant from the signed-in
 user's server-side membership, and the database enforces the same boundary again with
 forced row-level security. Jobs run as their own unprivileged logins. Model output will
 never decide anything: the planned agent reads only through fixed query templates, and
@@ -268,17 +280,35 @@ Background jobs run from a checkout against the same stack, each as its own logi
 `uv run python -m spa.jobs consume`, `dispatch` or `prune`. Queue tests need
 `SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
 
-Council ingestion runs in the app container as the worker (set
-`SPA_LOCAL_WORKER_PASSWORD` in `.env`; it fetches from Data Mill North):
-`docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09`. A new
-version is normalized straight after staging, then its suppliers are resolved;
-`docker compose run --rm jobs normalize --tenant <uuid> --manifest <uuid>` retries a
-version that wasn't normalized, and `docker compose run --rm jobs resolve --tenant <uuid>
---manifest <uuid>` one whose suppliers weren't resolved (`--limit N` instead resolves
-the tenant's oldest unresolved versions). Once a version is resolved, the duplicate runs
-whose months it can affect are detected again; `docker compose run --rm jobs detect
---tenant <uuid>` detects the oldest current versions without a current run
-(`--manifest <uuid>` for one, `--from-period YYYY-MM` to resume after a refusal).
+Council data is processed one job at a time, each as the worker login (set
+`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). Run each
+step only after the previous one succeeded, and stop at the first failure. Between
+dependent steps, the table owner refreshes the statistics of the tables the next step
+reads and writes:
+
+```bash
+set -e
+maintain() {  # VACUUM (ANALYZE) as the table owner, one table at a time
+  for t in "$@"; do
+    docker compose exec -T db psql -v ON_ERROR_STOP=1 -U spa_migrator -d spa \
+      -c "VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.$t"
+  done
+}
+docker compose run --rm jobs ingest leeds --tenant <uuid> --period 2026-09 --no-resolve
+maintain payment supplier supplier_key supplier_alias
+docker compose run --rm jobs resolve --tenant <uuid> --manifest <uuid> --no-detect
+maintain payment supplier supplier_key supplier_alias duplicate_run duplicate_run_slot \
+  duplicate_flag duplicate_reversal duplicate_run_seal
+docker compose run --rm jobs detect --tenant <uuid> --manifest <uuid>
+```
+
+Ingestion stages and normalizes the month; `--no-resolve` and `--no-detect` stop the jobs
+chaining into the next step, so each step runs after its maintenance. To retry a version
+that wasn't normalized, maintain `payment`, then run `normalize --tenant <uuid> --manifest
+<uuid> --no-resolve`. `resolve --limit N` resolves the tenant's oldest unresolved
+versions, and `detect --tenant <uuid>` detects the oldest current versions without a
+current run (`--from-period YYYY-MM` resumes after a refusal). Without the flags, one job
+chains every step with no maintenance between them.
 
 Open <http://127.0.0.1:8000> for the status page and `/docs` for the API. Sign-in is
 off by default (its routes return 503); the settings that turn it on are in the
@@ -320,8 +350,9 @@ off by default (its routes return 503); the settings that turn it on are in the
   to 6.12 s against a 6-second target; resolving 100,000 all-new names takes 15.6 s
   against 20 s, after its first measurement of 27.9 s missed an earlier 6-second target.
 - **Staging is short-lived by design.** Imported council records can be read from private
-  staging for exactly 168 hours; deletion follows in bounded batches, and anything held
-  past its deadline is reported as overdue. After that, a version can be re-checked only
+  staging for up to 168 hours, and are deleted earlier once their normalization is
+  verified; deletion runs in bounded batches, and anything held past its deadline is
+  reported as overdue. After that, a version can be re-checked only
   if the publisher still serves the same bytes.
 - **Councils publish different things** ([details and sources](docs/data-sources.md)):
 

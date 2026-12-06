@@ -1,16 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 156" width="100%" role="img" aria-label="1.1 M payments read by one duplicate detection (11 monthly versions, 38.0 s); 4,900 planted duplicate pairs found exactly (494,330 exact comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on real PostgreSQL 16); 0 rows visible across tenants, as each login (same files loaded in two tenants)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
-<title>1.1 M payments read by one duplicate detection (11 monthly versions, 38.0 s); 4,900 planted duplicate pairs found exactly (494,330 exact comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on real PostgreSQL 16); 0 rows visible across tenants, as each login (same files loaded in two tenants)</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 156" width="100%" role="img" aria-label="1.1 M payments read by one duplicate detection (synthetic; 11 versions, 38.0 s); 4,900 planted duplicate pairs found exactly (synthetic; 494,330 comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on PostgreSQL and Azurite); 0 rows of the other tenant seen by the worker login (checked from both tenants)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>1.1 M payments read by one duplicate detection (synthetic; 11 versions, 38.0 s); 4,900 planted duplicate pairs found exactly (synthetic; 494,330 comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on PostgreSQL and Azurite); 0 rows of the other tenant seen by the worker login (checked from both tenants)</title>
 <rect width="1000" height="156" rx="8" fill="#ffffff"/>
 <rect x="12" y="12" width="185.6" height="132" rx="6" fill="#f6f8fa"/>
 <text x="28" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">1.1 M</text>
 <text x="28" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">payments read by one</text>
 <text x="28" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">duplicate detection</text>
-<text x="28" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">11 monthly versions, 38.0 s</text>
+<text x="28" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">synthetic; 11 versions, 38.0 s</text>
 <rect x="209.6" y="12" width="185.6" height="132" rx="6" fill="#f6f8fa"/>
 <text x="225.6" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">4,900</text>
 <text x="225.6" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">planted duplicate pairs</text>
 <text x="225.6" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">found exactly</text>
-<text x="225.6" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">494,330 exact comparisons</text>
+<text x="225.6" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">synthetic; 494,330 comparisons</text>
 <rect x="407.2" y="12" width="185.6" height="132" rx="6" fill="#f6f8fa"/>
 <text x="423.2" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">19,043</text>
 <text x="423.2" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">real Leeds payments</text>
@@ -20,10 +20,10 @@
 <text x="620.8" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">1,803</text>
 <text x="620.8" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">automated tests</text>
 <text x="620.8" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">on every pull request</text>
-<text x="620.8" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">560 on real PostgreSQL 16</text>
+<text x="620.8" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">560 on PostgreSQL and Azurite</text>
 <rect x="802.4" y="12" width="185.6" height="132" rx="6" fill="#f6f8fa"/>
 <text x="818.4" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">0</text>
-<text x="818.4" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">rows visible across</text>
-<text x="818.4" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">tenants, as each login</text>
-<text x="818.4" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">same files loaded in two tenants</text>
+<text x="818.4" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">rows of the other tenant</text>
+<text x="818.4" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">seen by the worker login</text>
+<text x="818.4" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">checked from both tenants</text>
 </svg>

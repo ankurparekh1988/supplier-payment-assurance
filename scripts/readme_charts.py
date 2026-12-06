@@ -2,13 +2,15 @@
 
 Usage: ``python -I scripts/readme_charts.py [--check]``
 
-Reads ``docs/evidence/readme-figures.json``. Every figure there quotes its evidence page,
-and a figure whose quote isn't found in that page is refused. Writes light and dark SVGs
+Reads ``docs/evidence/readme-figures.json``. Every figure there quotes its evidence page;
+a quote that isn't verbatim in its page, or a number shown that no quote contains, is
+refused. Writes light and dark SVGs
 to ``docs/media/``. With ``--check`` it writes nothing and exits 1 if any chart differs
 from what the evidence produces.
 """
 
 import json
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -33,24 +35,65 @@ THEMES: dict[str, dict[str, str]] = {
 Theme = dict[str, str]
 
 
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_DURATION = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(ms|s)\b")
+Evidence = list[list[str]]
+
+
+def _quotes(evidence: Evidence, problems: list[str]) -> str:
+    """Return the figure's quotes joined, noting any not found verbatim in its page."""
+    for source, quote in evidence:
+        if quote not in (EVIDENCE / source).read_text(encoding="utf-8"):
+            problems.append(f"{source}: quote not found: {quote!r}")
+    return "\n".join(quote for _, quote in evidence)
+
+
+def _numbers(s: str) -> set[float]:
+    return {float(n.replace(",", "")) for n in _NUMBER.findall(s)}
+
+
+def _shown(shown: str, quotes: str, aliases: dict[str, str], problems: list[str]) -> None:
+    """Every number a chart shows must equal a number its quotes contain."""
+    found = _numbers(quotes)
+    for n in _NUMBER.findall(shown):
+        want = float(aliases.get(n, n).replace(",", ""))
+        if want not in found:
+            problems.append(f"{shown!r}: {n} isn't in its evidence")
+
+
 def load() -> dict[str, Any]:
-    """Read the figures and refuse any whose quote isn't in its evidence page.
+    """Read the figures and refuse any the evidence doesn't substantiate.
+
+    Each quote must appear verbatim in its page, and every number shown (a tile's
+    value, labels and detail; a bar's seconds and note; a column's count) must equal a
+    number in that figure's quotes. A duration matches in seconds or milliseconds.
 
     Returns:
         dict[str, Any]: The figures.
     """
     figures: dict[str, Any] = json.loads(FIGURES.read_text(encoding="utf-8"))
-    pairs = [(s["source"], s["quote"]) for s in figures["stats"]]
+    problems: list[str] = []
+    for tile in figures["stats"]:
+        quotes = _quotes(tile["evidence"], problems)
+        for field in ("value", "label", "label2", "detail"):
+            _shown(tile[field], quotes, tile.get("shown_as", {}), problems)
     for stage in figures["stage_timings"]["stages"]:
-        pairs += list(zip(stage["sources"], stage["quotes"], strict=True))
-    pairs += [(t["source"], t["quote"]) for t in figures["tests"]]
-    missing = [
-        f"{source}: {quote!r}"
-        for source, quote in pairs
-        if quote not in (EVIDENCE / source).read_text(encoding="utf-8")
-    ]
-    if missing:
-        raise SystemExit("figures not found in their evidence:\n" + "\n".join(missing))
+        for value, note, evidence in zip(
+            stage["values"], stage["notes"], stage["evidence"], strict=True
+        ):
+            quotes = _quotes(evidence, problems)
+            durations = {
+                float(n.replace(",", "")) / (1000 if unit == "ms" else 1)
+                for n, unit in _DURATION.findall(quotes)
+            }
+            if value not in durations:
+                problems.append(f"{stage['stage']}: {value} s isn't in its evidence")
+            _shown(note, quotes, {}, problems)
+    for column in figures["tests"]:
+        if float(column["tests"]) not in _numbers(_quotes(column["evidence"], problems)):
+            problems.append(f"{column['increment']}: {column['tests']} isn't in its evidence")
+    if problems:
+        raise SystemExit("figures not substantiated by their evidence:\n" + "\n".join(problems))
     return figures
 
 
@@ -150,7 +193,8 @@ def stage_timings(f: dict[str, Any], t: Theme) -> str:
         for i, v in enumerate(stage["values"]):
             tip = f"{stage['stage']}, {st['series'][i]}: {seconds(v)}"
             body.append(bar(left, y, x(v) - left, bh, t[f"s{i + 1}"], tip, up=False))
-            body.append(text(x(v) + 6, y + 13.5, seconds(v), t, size=12))
+            label = seconds(v) + (f" ({stage['notes'][i]})" if stage["notes"][i] else "")
+            body.append(text(x(v) + 6, y + 13.5, label, t, size=12))
             y += bh + inner
         y += group - inner
     title = "Seconds per month version, for each step, local PostgreSQL 16. " + "; ".join(

@@ -28,7 +28,7 @@ production capacity.
 
 | Measure | Value |
 | --- | ---: |
-| Detection, whole job | 38.0 s (deadline 120 s) |
+| Detection, whole job | 38.0 s |
 | Reading the 11 versions | 24.5 s |
 | Publication, one transaction | 2.02 s |
 | Period locks held by publication | **2.002 s** (objective: under 2.0 s) |
@@ -105,5 +105,5 @@ is well inside them.
 | Credit rows per run | 20,000 | Design margin | `CAPACITY_EXCEEDED`, nothing published |
 | Rows read | 1,100,000 | 11 versions × 100,000 | `CAPACITY_EXCEEDED`, nothing published |
 | Verifications; variants; variant characters; alias edges; credit probes | 1,000,000; 5,000,000; 200,000,000; 100,000; 3,000,000 | Design margins | Refused, nothing published |
-| Detection compute deadline | 120 s | Design margin | Refused, nothing published |
+| Detection computation budget (the in-memory matching, not the whole job) | 120 s | Design margin | Refused, nothing published |
 | Transaction, statement and lock limits | 10 s, 2 s, 2 s | Existing product limits | Unchanged |
