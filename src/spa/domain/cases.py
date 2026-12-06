@@ -16,9 +16,10 @@ Everything here is pure and deterministic.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import (
     Context,
     Decimal,
@@ -29,10 +30,12 @@ from decimal import (
 )
 from enum import StrEnum
 from typing import Final
+from uuid import UUID
 
 from spa.domain import duplicates as dup
 from spa.domain.money import Money
 from spa.domain.states import CaseState
+from spa.domain.supplier_names import fingerprint as name_fingerprint
 
 EXPOSURE_LIMIT: Final = Decimal("100000000000000000")
 """|exposure| < 10**17: members per build (<= 40,000) times amounts below £1 trillion."""
@@ -234,3 +237,486 @@ def unstored_reversal(
     if dup.aligned(policy, row) and covered:
         return dup.Reversal.NONE
     return dup.Reversal.INCOMPLETE
+
+
+# --- Grouping, member statuses, credits and revision content ---------------------------
+
+CASE_TYPE: Final = "DUPLICATE"
+_UNRESOLVED: Final = frozenset(
+    {MemberReversal.CONTESTED, MemberReversal.AMBIGUOUS_CREDIT, MemberReversal.INCOMPLETE}
+)
+_SEVERITY_RANK: Final = {dup.Severity.LOW: 0, dup.Severity.MEDIUM: 1, dup.Severity.HIGH: 2}
+
+
+class CaseInvariantError(Exception):
+    """Evidence that breaks a case invariant: nothing may be published; a product defect.
+
+    Attributes:
+        reason (str): A short code, e.g. ``MIXED_AMOUNT`` or ``CREDIT_CONFLICT``.
+    """
+
+    def __init__(self, reason: str) -> None:
+        """Create the error.
+
+        Args:
+            reason (str): A short code naming the broken invariant.
+        """
+        super().__init__(reason)
+        self.reason = reason
+
+
+class LineRole(StrEnum):
+    """A member's role in the exposure arithmetic."""
+
+    ORIGINAL = "ORIGINAL"
+    COPY = "COPY"
+
+
+@dataclass(frozen=True, slots=True)
+class FlagIn:
+    """One stored SPA-09 flag of a pinned current run.
+
+    Attributes:
+        run_id (UUID): The run that owns it (the later payment's target run).
+        pair_key (str): Its stable logical id.
+        rule (dup.Rule): The rule it is recorded under.
+        earlier (UUID): The earlier payment.
+        later (UUID): The later payment.
+        amount (Decimal): The pair's amount.
+        disposition (str): ``CANDIDATE`` or ``SUPPRESSED_REVERSAL``.
+        reversal_status (dup.Reversal): The later payment's status in this run.
+        credit (UUID | None): The matched credit, when ``MATCHED``.
+        day_gap (int): Days between the payments.
+        gap_boundary (bool): The rule's window reaches a gap slot.
+        unaligned (bool): An endpoint is dated outside its alignment bound.
+        severity (dup.Severity): The triage rank.
+        reference_relation (str): How the references relate.
+        expense_relation (str): How the expense types relate.
+    """
+
+    run_id: UUID
+    pair_key: str
+    rule: dup.Rule
+    earlier: UUID
+    later: UUID
+    amount: Decimal
+    disposition: str
+    reversal_status: dup.Reversal
+    credit: UUID | None
+    day_gap: int
+    gap_boundary: bool
+    unaligned: bool
+    severity: dup.Severity
+    reference_relation: str
+    expense_relation: str
+
+    @property
+    def candidate(self) -> bool:
+        """Return whether the pair is a candidate (not suppressed)."""
+        return self.disposition == "CANDIDATE"
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentIn:
+    """A member payment, version-pinned.
+
+    Attributes:
+        source (str): Its source.
+        row (dup.Row): The payment as detection read it (id, manifest, period, record,
+            date, amount, ...).
+    """
+
+    source: str
+    row: dup.Row
+
+
+@dataclass(frozen=True, slots=True)
+class RunIn:
+    """A pinned current run: its snapshot and its stored reversal rows.
+
+    Attributes:
+        run_id (UUID): The run.
+        source (str): Its source.
+        period (date): Its target month.
+        manifest_id (UUID): Its target version.
+        slots (tuple[dup.Slot, ...]): Its stored slot snapshot.
+        reversals (Mapping[UUID, tuple[dup.Reversal, UUID | None]]): Stored rows by
+            payment id: status and matched credit.
+    """
+
+    run_id: UUID
+    source: str
+    period: date
+    manifest_id: UUID
+    slots: tuple[dup.Slot, ...]
+    reversals: Mapping[UUID, tuple[dup.Reversal, UUID | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class GapTarget:
+    """A month with no current run: its pairs are unknown.
+
+    Attributes:
+        source (str): Its source.
+        period (date): The month.
+        state (str): Its state (``PENDING``, ``UNAVAILABLE``, ``CURRENT_UNRESOLVED``, ...).
+    """
+
+    source: str
+    period: date
+    state: str
+
+
+@dataclass(frozen=True, slots=True)
+class MemberStatus:
+    """A member's reversal status and where it came from.
+
+    Attributes:
+        status (MemberReversal): The status.
+        source (ReversalSource): ``ROW``, ``DERIVED`` or ``NO_RUN``.
+        target_run_id (UUID | None): Its own run; None only for ``NO_RUN``.
+        credit (UUID | None): The matched credit, only when ``MATCHED``.
+    """
+
+    status: MemberReversal
+    source: ReversalSource
+    target_run_id: UUID | None
+    credit: UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class Component:
+    """One family's connected payments.
+
+    Attributes:
+        family (Family): The family.
+        anchor (UUID): The earliest member in canonical order: the original.
+        members (frozenset[UUID]): Every member.
+        flags (tuple[FlagIn, ...]): Its flags, sorted by pair key.
+        amount (Decimal): The one amount every flag shares.
+        has_candidate (bool): At least one candidate flag (only then a case).
+    """
+
+    family: Family
+    anchor: UUID
+    members: frozenset[UUID]
+    flags: tuple[FlagIn, ...]
+    amount: Decimal
+    has_candidate: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """One member's line in a revision.
+
+    Attributes:
+        payment_id (UUID): The member.
+        role (LineRole): ``ORIGINAL`` for the anchor, else ``COPY``.
+        gross (Money): The payment's amount.
+        status (MemberStatus): Its reversal status and provenance.
+        contribution (Exposure): 0 for the original, ``a`` for a copy, minus ``a`` if
+            credited.
+    """
+
+    payment_id: UUID
+    role: LineRole
+    gross: Money
+    status: MemberStatus
+    contribution: Exposure
+
+
+@dataclass(frozen=True, slots=True)
+class RevisionContent:
+    """Everything one case revision states, computed from pinned evidence.
+
+    Attributes:
+        family (Family): The family.
+        anchor (UUID): The original.
+        grouping_key (str): SHA-256 of tenant, case type, family and anchor (FR-6).
+        amount (Money): The case amount ``a``.
+        n (int): Distinct members.
+        m (int): Members cancelled by a ``MATCHED`` credit.
+        candidate_flags (int): Candidate flags.
+        suppressed_flags (int): Suppressed flags.
+        severity (dup.Severity): The highest candidate severity.
+        reasons (frozenset[IncompleteReason]): Why it can't be decided; empty when it can.
+        exposure (Exposure): ``(n - 1 - m) * a``.
+        lines (tuple[Line, ...]): One per member, by payment id.
+        flags (tuple[FlagIn, ...]): Its flags, by pair key.
+        gaps (tuple[GapTarget, ...]): Gap targets whose scope holds a member.
+        digest (str): The logical digest (no run ids).
+    """
+
+    family: Family
+    anchor: UUID
+    grouping_key: str
+    amount: Money
+    n: int
+    m: int
+    candidate_flags: int
+    suppressed_flags: int
+    severity: dup.Severity
+    reasons: frozenset[IncompleteReason]
+    exposure: Exposure
+    lines: tuple[Line, ...]
+    flags: tuple[FlagIn, ...]
+    gaps: tuple[GapTarget, ...]
+    digest: str
+
+
+def components(flags: Sequence[FlagIn], payments: Mapping[UUID, PaymentIn]) -> list[Component]:
+    """Group flags into each family's connected components.
+
+    Every flag connects its endpoints, suppressed or not; a component is a case only if it
+    holds a candidate flag.
+
+    Args:
+        flags (Sequence[FlagIn]): Every flag of every pinned run.
+        payments (Mapping[UUID, PaymentIn]): Every endpoint, by id.
+
+    Returns:
+        list[Component]: Sorted by family, then anchor in canonical order.
+
+    Raises:
+        CaseInvariantError: ``MIXED_AMOUNT`` if a component's flags or members disagree
+            on amount.
+    """
+    parent: dict[tuple[Family, UUID], tuple[Family, UUID]] = {}
+
+    def find(x: tuple[Family, UUID]) -> tuple[Family, UUID]:
+        root = x
+        while parent[root] != root:
+            root = parent[root]
+        while parent[x] != root:
+            parent[x], x = root, parent[x]
+        return root
+
+    for f in flags:
+        family = FAMILY_OF[f.rule]
+        a, b = (family, f.earlier), (family, f.later)
+        parent.setdefault(a, a)
+        parent.setdefault(b, b)
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb, key=str)] = min(ra, rb, key=str)
+    members: dict[tuple[Family, UUID], set[UUID]] = {}
+    for node in parent:
+        members.setdefault(find(node), set()).add(node[1])
+    owned: dict[tuple[Family, UUID], list[FlagIn]] = {}
+    for f in flags:
+        owned.setdefault(find((FAMILY_OF[f.rule], f.earlier)), []).append(f)
+    out = []
+    for root, ids in members.items():
+        own = sorted(owned[root], key=lambda f: f.pair_key)
+        amounts = {f.amount for f in own} | {payments[i].row.amount for i in ids}
+        if len(amounts) != 1:
+            raise CaseInvariantError("MIXED_AMOUNT")
+        anchor = min(ids, key=lambda i: payments[i].row.order)
+        out.append(
+            Component(
+                root[0], anchor, frozenset(ids), tuple(own), amounts.pop(),
+                any(f.candidate for f in own),
+            )
+        )  # fmt: skip
+    out.sort(key=lambda c: (c.family.value, payments[c.anchor].row.order))
+    return out
+
+
+def member_statuses(
+    payments: Mapping[UUID, PaymentIn],
+    runs_by_manifest: Mapping[UUID, RunIn],
+    policies: Mapping[str, dup.SourcePolicy],
+) -> dict[UUID, MemberStatus]:
+    """Return each member's reversal status from its own pinned run.
+
+    Args:
+        payments (Mapping[UUID, PaymentIn]): The members.
+        runs_by_manifest (Mapping[UUID, RunIn]): Pinned current runs by target version.
+        policies (Mapping[str, dup.SourcePolicy]): Source policies by source.
+
+    Returns:
+        dict[UUID, MemberStatus]: By payment id.
+    """
+    out: dict[UUID, MemberStatus] = {}
+    for pid, payment in payments.items():
+        run = runs_by_manifest.get(payment.row.manifest_id)
+        if run is None:
+            out[pid] = MemberStatus(MemberReversal.UNKNOWN, ReversalSource.NO_RUN, None, None)
+        elif pid in run.reversals:
+            status, credit = run.reversals[pid]
+            out[pid] = MemberStatus(
+                MemberReversal(status.value), ReversalSource.ROW, run.run_id, credit
+            )
+        else:
+            derived = unstored_reversal(policies[payment.source], payment.row, run.slots)
+            out[pid] = MemberStatus(
+                MemberReversal(derived.value), ReversalSource.DERIVED, run.run_id, None
+            )
+    return out
+
+
+def verify_credits(
+    statuses: Mapping[UUID, MemberStatus], credit_owners: Mapping[UUID, set[UUID]]
+) -> None:
+    """Check every used credit cancels exactly one payment across all pinned runs.
+
+    Args:
+        statuses (Mapping[UUID, MemberStatus]): Member statuses.
+        credit_owners (Mapping[UUID, set[UUID]]): For each used credit, every payment it
+            is ``MATCHED`` to in any pinned run.
+
+    Raises:
+        CaseInvariantError: ``CREDIT_CONFLICT`` if a credit has another owner or two
+            members share one.
+    """
+    seen: dict[UUID, UUID] = {}
+    for pid, status in statuses.items():
+        if status.credit is None:
+            continue
+        if seen.setdefault(status.credit, pid) != pid:
+            raise CaseInvariantError("CREDIT_CONFLICT")
+        if credit_owners.get(status.credit, set()) != {pid}:
+            raise CaseInvariantError("CREDIT_CONFLICT")
+
+
+def check_flag_statuses(flags: Iterable[FlagIn], statuses: Mapping[UUID, MemberStatus]) -> None:
+    """Check each flag's stored status equals its later member's own-run status.
+
+    Args:
+        flags (Iterable[FlagIn]): The flags.
+        statuses (Mapping[UUID, MemberStatus]): Member statuses.
+
+    Raises:
+        CaseInvariantError: ``FLAG_STATUS`` on any disagreement.
+    """
+    for f in flags:
+        later = statuses[f.later]
+        if (f.reversal_status.value, f.credit) != (later.status.value, later.credit):
+            raise CaseInvariantError("FLAG_STATUS")
+
+
+def grouping_key(tenant_id: UUID, family: Family, anchor: UUID) -> str:
+    """Return the deterministic grouping key (FR-6).
+
+    Args:
+        tenant_id (UUID): The tenant.
+        family (Family): The family.
+        anchor (UUID): The component's original.
+
+    Returns:
+        str: SHA-256, hex.
+    """
+    return _sha([str(tenant_id), CASE_TYPE, family.value, str(anchor)])
+
+
+def _sha(fields: Iterable[str | None]) -> str:
+    return hashlib.sha256(b"".join(dup.field_bytes(v) for v in fields)).hexdigest()
+
+
+def _b(value: bool) -> str:
+    return "t" if value else "f"
+
+
+def revision_content(
+    component: Component,
+    payments: Mapping[UUID, PaymentIn],
+    statuses: Mapping[UUID, MemberStatus],
+    gaps: Sequence[GapTarget],
+    policies: Mapping[str, dup.SourcePolicy],
+    tenant_id: UUID,
+) -> RevisionContent:
+    """Compute a case revision's content: lines, exposure, reasons and digest.
+
+    Args:
+        component (Component): A component with a candidate flag.
+        payments (Mapping[UUID, PaymentIn]): Its members.
+        statuses (Mapping[UUID, MemberStatus]): Their statuses.
+        gaps (Sequence[GapTarget]): Every gap target of the build.
+        policies (Mapping[str, dup.SourcePolicy]): Source policies by source.
+        tenant_id (UUID): The tenant.
+
+    Returns:
+        RevisionContent: The content.
+
+    Raises:
+        CaseInvariantError: ``NO_CANDIDATE``, ``MEMBER_AMOUNT`` or ``M_EXCEEDS``.
+    """
+    if not component.has_candidate:
+        raise CaseInvariantError("NO_CANDIDATE")
+    amount = Money(component.amount)
+    a = Exposure.of(amount)
+    ids = sorted(component.members, key=str)
+    for pid in ids:
+        if payments[pid].row.amount != component.amount:
+            raise CaseInvariantError("MEMBER_AMOUNT")
+    m = sum(1 for pid in ids if statuses[pid].status is MemberReversal.MATCHED)
+    n = len(ids)
+    if m > n - 1:
+        raise CaseInvariantError("M_EXCEEDS")
+    lines = []
+    for pid in ids:
+        role = LineRole.ORIGINAL if pid == component.anchor else LineRole.COPY
+        value = a if role is LineRole.COPY else Exposure.zero()
+        if statuses[pid].status is MemberReversal.MATCHED:
+            value = value - a
+        lines.append(Line(pid, role, amount, statuses[pid], value))
+    exposure = a.times(n - 1 - m)
+    if sum((ln.contribution for ln in lines), Exposure.zero()) != exposure:
+        raise CaseInvariantError("LINES_SUM")
+    touching = tuple(
+        sorted(
+            (
+                g for g in gaps
+                if any(
+                    payments[pid].source == g.source
+                    and payments[pid].row.period in dup.scope(policies[g.source], g.period)
+                    for pid in ids
+                )
+            ),
+            key=lambda g: (g.source, g.period),
+        )
+    )  # fmt: skip
+    reasons = set()
+    if touching:
+        reasons.add(IncompleteReason.GAP_TARGET)
+    if any(statuses[pid].status in _UNRESOLVED for pid in ids):
+        reasons.add(IncompleteReason.CREDIT_UNRESOLVED)
+    if any(statuses[pid].status is MemberReversal.UNKNOWN for pid in ids):
+        reasons.add(IncompleteReason.MEMBER_UNTARGETED)
+    if any(f.gap_boundary or f.unaligned for f in component.flags):
+        reasons.add(IncompleteReason.SCOPE_EDGE)
+    candidates = [f for f in component.flags if f.candidate]
+    severity = max((f.severity for f in candidates), key=_SEVERITY_RANK.__getitem__)
+    content = RevisionContent(
+        component.family, component.anchor,
+        grouping_key(tenant_id, component.family, component.anchor), amount, n, m,
+        len(candidates), len(component.flags) - len(candidates), severity,
+        frozenset(reasons), exposure, tuple(lines), component.flags, touching, "",
+    )  # fmt: skip
+    return _with_digest(content)
+
+
+_RULE_FINGERPRINTS: Final = (dup.RULE_VERSION, dup.fingerprint(), name_fingerprint())
+
+
+def _with_digest(c: RevisionContent) -> RevisionContent:
+    fields: list[str | None] = [*_RULE_FINGERPRINTS, c.family.value, str(c.amount.amount)]
+    for ln in c.lines:
+        s = ln.status
+        fields += [str(ln.payment_id), ln.role.value, s.status.value, s.source.value]
+        fields.append(None if s.credit is None else str(s.credit))
+    for f in c.flags:
+        fields += [
+            f.pair_key, f.rule.name, f.disposition, f.reversal_status.value,
+            None if f.credit is None else str(f.credit), str(f.day_gap),
+            f.reference_relation, f.expense_relation, _b(f.gap_boundary), _b(f.unaligned),
+            f.severity.value,
+        ]  # fmt: skip
+    fields += sorted(r.value for r in c.reasons)
+    for g in c.gaps:
+        fields += [g.source, g.period.isoformat(), g.state]
+    return RevisionContent(
+        c.family, c.anchor, c.grouping_key, c.amount, c.n, c.m, c.candidate_flags,
+        c.suppressed_flags, c.severity, c.reasons, c.exposure, c.lines, c.flags, c.gaps,
+        _sha(fields),
+    )  # fmt: skip
