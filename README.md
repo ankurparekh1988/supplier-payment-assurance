@@ -4,61 +4,214 @@
 
 [![ci](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-1b2a41)
-![FastAPI](https://img.shields.io/badge/FastAPI-async-1f6f6b)
-![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-1b2a41)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-1b2a41)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8a6a1f)](LICENSE)
 
-An assurance service for UK public-sector supplier payments, built in small reviewed
-increments. **Planned:** find likely duplicate and anomalous payments in published
-council spending data, screen suppliers and their owners against the UK Sanctions List,
-and hold new invoices fail-closed until every mandatory check is current. A bounded,
-read-only agent will draft evidence-cited case files; a person makes every decision.
-The [status table](#status) shows what exists today.
+UK councils publish what they pay their suppliers, month by month. This service turns
+those files into evidence a finance team can act on: it imports a council's monthly
+file, turns every record into a payment that reconciles to the file, groups the
+payments by supplier, and finds likely duplicate payments across months. Each run's
+findings are stored as immutable evidence the database itself has checked.
 
-> **Brackenford Assurance** is a fictional demonstration company. Leeds, Kent and Camden
-> are planned data sources, not customers or endorsers.
+It works on **historical published data only** (Leeds City Council spending today);
+there is no live payment system behind it. *Brackenford Assurance* is a fictional
+company used for naming; Leeds, Kent and Camden are data sources, not customers or
+endorsers.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/stats-dark.svg">
+  <img alt="1.1 million payments read by one duplicate detection across 11 monthly versions in 38.0 s; 4,900 planted duplicate pairs found exactly with 494,330 exact comparisons; 19,043 real Leeds payments normalized with 0 rejected and a total that matches the file exactly; 1,803 automated tests on every pull request, 560 of them on real PostgreSQL 16; 0 rows visible across tenants as each login, with the same files loaded in two tenants" src="docs/media/stats-light.svg">
+</picture>
+
+- **Built so far:** council ingestion, normalization, supplier resolution and cross-month
+  duplicate detection, with tenant isolation, sign-in and background work underneath.
+- **Correct before fast:** money is exact decimal, every published count is recounted by
+  the database, and a run either publishes complete, sealed evidence or nothing.
+- **Measured, not assumed:** each stage is timed on a real Leeds month and at its size
+  limit, and the limits are written down with what happens beyond them.
+- **Technology:** Python 3.12, FastAPI, PostgreSQL 16 with forced row-level security,
+  Azure Storage Queues (Azurite locally), React, Docker and GitHub Actions.
+
+## How it works
+
+```mermaid
+flowchart LR
+  F["Council file<br/>(monthly CSV)"] -->|"conditional fetch,<br/>SHA-256 manifest"| S["Private staging<br/>readable for 168 h"]
+  S --> N["Normalize<br/>one payment or one<br/>coded rejection per record"]
+  N --> R["Resolve suppliers<br/>frozen, versioned<br/>name rule"]
+  R --> D["Detect duplicates<br/>up to 11 months read,<br/>rule dup/1"]
+  D --> E[("Sealed run evidence<br/>immutable")]
+  S -.->|"after 168 h"| P["Retention prune<br/>bounded batches"]
+  E -.-> C["Review cases<br/>(next)"]
+  classDef next stroke-dasharray: 5 5
+  class C next
+```
+
+1. **Ingest.** An operator imports one council month. The file's bytes, hash, licence and
+   the publisher's own coverage statement are recorded on a manifest; a repeat download
+   with the same bytes is recognised and stages nothing. Staged rows can be read for
+   exactly 168 hours, then a retention job deletes them in bounded batches.
+2. **Normalize.** Every staged record becomes exactly one payment (exact GBP, credits and
+   redacted names kept as published) or one coded rejection. The database checks the
+   counts in the same transaction, so a version is never half-normalized.
+3. **Resolve suppliers.** Payments are grouped into tenant-local suppliers by a frozen
+   name rule: case, punctuation, diacritics and legal-form spellings are unified, legal
+   forms themselves are kept apart. The rule is fingerprinted, and a job running any
+   other rule writes nothing.
+4. **Detect duplicates.** Each month's payments are compared with every month that could
+   hold an earlier copy or a credit, by payment date rather than by file. Pairs are
+   same-supplier or near-alias matches inside a frozen rule; a credit cancels a pair only
+   when it matches one payment uniquely and every month that could hold a competitor has
+   been read. Candidates are leads for review, never findings.
+
+Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
 ## Status
 
-The project is built in small, independently reviewed increments. This table shows what
-exists **today**; everything else on this page is labelled as planned.
-
 | Capability | Status |
 | --- | --- |
-| Service shell: FastAPI `/health` and bounded `/ready`, React status page, one container image | **Implemented, tested** |
-| Domain contracts: exact GBP money (no floats), UTC and London-date rules, typed IDs, invoice / case / investigation state machines, validated boundary records ([contracts](docs/domain-contracts.md)) | **Implemented, tested** (property tests; every state transition checked) |
-| CI: lint, strict typing, import-boundary contracts, PostgreSQL integration tests, secret scanning with a self-test, dependency and image vulnerability gates, browser smoke tests | **Implemented, runs on every PR** |
-| Database foundation: least-privilege roles, forced row-level security per tenant, membership bootstrap, outbox metadata, append-only audit, catalog conformance checks ([data model](docs/data-model.md)) | **Implemented, tested** (real PostgreSQL 16, as each login role) |
-| Sign-in and authorization: Entra access-token validation, tenant selection from live memberships, 15-minute idle sessions with nonce-bound step-up, the role permission matrix, membership locking for sensitive actions, admin-only audit read ([security model](docs/security-model.md)) | **Implemented, tested** with locally signed tokens on real PostgreSQL 16; full step-up flow also verified locally against a real Entra sign-in |
-| Background work: signed queue messages, fenced worker leases, a recovery sweep, poison handling after five failures, admin replay and fail, 45-day retention ([outbox lifecycle](docs/data-model.md#outbox-lifecycle)) | **Implemented, tested** on real PostgreSQL 16 and the Azurite queue emulator; no business task types yet |
-| Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
-| Normalization: every staged record becomes exactly one payment (exact GBP, credits and blank or redacted names kept) or one coded rejection, reconciled by the database in the same transaction; a sign-aware £500 view ([how a record becomes a payment](docs/data-sources.md#how-a-leeds-record-becomes-a-payment)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month normalized locally, matching an independent count of the file ([evidence](docs/evidence/normalize-leeds-2026-09.md)) |
-| Supplier resolution: named payments grouped into tenant-local suppliers by a frozen, versioned name rule (case, punctuation, diacritics and legal-form spellings unified; legal forms kept apart); blank and redacted payments never resolved; immutable rows, published per version only when the database's own recount matches ([how suppliers are kept](docs/data-model.md#suppliers)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data; two real months resolved locally in two tenants, matching an independent recount ([evidence](docs/evidence/resolve-leeds-2026-08-09.md)) |
-| Duplicate candidates: same-supplier and near-alias pairs within a frozen, versioned rule, found across months by payment date; a credit suppresses a pair only when it matches uniquely and every month that could hold a competitor was read; immutable run-scoped evidence published by a database-checked seal ([how candidates are kept](docs/data-model.md#duplicate-candidates)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data and an independent brute-force oracle; measured once locally at full size, 1.1 million payments in 38 s ([evidence](docs/evidence/detect-full-size-local.md)); not yet run on real council data |
-| Anomaly detection, sanctions and ownership screening | Planned |
-| Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
-| Azure deployment | Planned; nothing is deployed yet |
+| Service shell, bounded health and readiness, React status page, one container image | **Implemented** |
+| Domain contracts: exact money, UK dates, typed ids, state machines ([contracts](docs/domain-contracts.md)) | **Implemented** |
+| Database foundation: least-privilege roles, forced row-level security per tenant, append-only audit, catalog conformance checks | **Implemented** |
+| Sign-in and authorization: Entra tokens, tenant from live membership, idle sessions with step-up, role permissions ([security model](docs/security-model.md)) | **Implemented** (locally signed tokens in CI; verified once against a real Entra sign-in) |
+| Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
+| Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
+| Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured at full size on synthetic data, not yet run on real months |
+| Review cases with potential exposure | **Next** |
+| Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
+| Azure deployment | Planned; nothing is deployed |
 
-## Architecture (planned)
+## Performance
+
+All figures below are recorded measurements on one laptop (local PostgreSQL 16 in
+Docker), from the evidence pages linked under each one. They show cost and correctness
+at real and maximum historical sizes; they aren't hosted throughput.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/stage-timings-dark.svg">
+  <img alt="Seconds per month version. Staging: real Leeds month 0.75 s, synthetic 100,000-record file 3.1 s. Normalization: 0.91 s and 6.12 s. Supplier resolution: 0.49 s and 0.82 s" src="docs/media/stage-timings-light.svg">
+</picture>
+
+- **One real month** (Leeds, September 2026, 19,043 records) stages, normalizes and
+  resolves in about two seconds in total. Peak job memory stays near 160 MiB.
+  [Ingestion](docs/evidence/ingest-leeds-2026-09.md),
+  [normalization](docs/evidence/normalize-leeds-2026-09.md),
+  [resolution](docs/evidence/resolve-leeds-2026-08-09.md).
+- **At the 100,000-record cap**, about five times a real Leeds month, every step stays
+  inside the 10-second transaction deadline. Normalization's slowest run, 6.12 s, misses
+  its own 6-second target; that target is kept and the miss is recorded. Resolving
+  100,000 names that are all new takes 15.6 s, in short transactions.
+- The real month was staged with the first implementation; batched inserts since then
+  stage 20,000 synthetic records in under 0.6 s.
+
+**Duplicate detection at full size** reads the most one run can: 11 monthly versions of
+100,000 payments. The data is synthetic, with 4,900 planted duplicate pairs and a second
+tenant of 1 million rows ([evidence](docs/evidence/detect-full-size-local.md)).
+
+| Measure | Result |
+| --- | ---: |
+| Whole detection job (deadline 120 s) | 38.0 s |
+| Reading the 11 versions | 24.5 s |
+| Exact comparisons; flags published | 494,330; 4,900, every one a planted pair |
+| Publication, one transaction | 2.02 s |
+| Period locks held by publication (objective under 2.0 s) | **2.002 s**, see [limitations](#limitations-and-trade-offs) |
+| Peak worker memory | 1.21 GiB |
+
+Building that data through the real jobs (2.1 million rows ingested, normalized and
+resolved) took 688.5 s, and the retention job then deleted the staged rows in three
+bounded runs of 5.3, 4.9 and 2.2 s.
+
+## Engineering that's easy to miss
+
+- **The database checks the work, not just the code.** Normalization, supplier resolution
+  and duplicate publication each end with the database recounting what was written and
+  refusing the commit if any count, digest or slot set differs. A duplicate run can't
+  commit without its seal, and nothing can be added to a sealed run.
+- **Evidence is immutable and pinned.** Supplier and duplicate rows are insert-only:
+  updates and deletes are refused even for the table owner. A run records the exact
+  snapshot it read; when any month in its scope changes, it stops being served as
+  current and the next run replaces it, with the old one kept as history.
+- **Exactly once, without trusting the network.** A lost commit is read back and
+  confirmed against what it would have written, never replayed blindly. Two runs of the
+  same work at once publish once, with one audit row. Repeat imports of the same bytes
+  stage nothing.
+- **Supplier keys are deterministic.** The same spelling always gives the same key under
+  a fingerprinted rule, a fast path for plain-ASCII names is tested to give exactly the
+  general path's keys, and every completion is checked against a recount taken straight
+  from the payments.
+- **Background work is fenced, not trusted.** A queue message only names a signed
+  database row; each write repeats the lease owner and generation, so a worker that
+  stalled and lost its lease can't commit over its successor.
+- **Sign-in fails closed.** Only this API's access tokens pass, a session starts only
+  from a fresh, nonce-bound sign-in, and unavailable signing keys give 503, never a false
+  401.
+- **An independent oracle.** Duplicate detection is checked against a brute-force
+  implementation of the written rule on generated data. It found a real defect before
+  review: one reference rule was flagging two earlier payments where the rule allows only
+  the nearest.
+- **Tenant isolation as each real login.** Every database test connects as the role that
+  really runs the code. A registry of every table, policy, grant and function is
+  compared with the live catalog, and each check is shown to fail on a deliberately
+  broken schema.
+- **Plans tested under stale statistics.** The write paths are executed with forced
+  custom and generic plans while the planner believes the tables are empty, and must
+  read a bounded number of rows per inserted row (one known gap is listed under
+  [limitations](#limitations-and-trade-offs)).
+- **Refusals are outcomes.** Over a cap, an unfrozen rule, a pending month or an
+  unsupported source each give a distinct result that writes nothing. Nothing is
+  silently truncated, and no limit is relaxed to make a run pass.
+
+## Quality and security
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
+  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803" src="docs/media/test-growth-light.svg">
+</picture>
+
+Every pull request runs the same gates
+([latest results](docs/evidence/ci-spa-09.md)):
+
+- **Tests:** unit and architecture tests, plus 560 integration tests on PostgreSQL 16 and
+  the Azurite queue emulator, each as a real login with a fresh random password. A
+  skipped test fails the run.
+- **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
+  cloud SDKs inside adapters.
+- **Migrations:** each upgrades, downgrades and upgrades again to an identical catalog,
+  and refuses to downgrade over data it would lose.
+- **Supply chain and secrets:** dependency audits for Python and the web app, a secret
+  scan of the full history (with a self-test that plants and detects a credential), and
+  an image gate that fails on any fixable HIGH or CRITICAL finding.
+- **Smoke:** the built image migrates a fresh database, connects as the unprivileged app
+  role, and survives a database outage and recovery in browser checks.
+
+The charts on this page are drawn from the evidence by
+[`scripts/readme_charts.py`](scripts/readme_charts.py), which refuses any figure it
+can't find quoted in its evidence page.
+
+## Architecture
 
 ```mermaid
 flowchart LR
   UI[React UI] --> API[FastAPI API]
   MCP[Read-only MCP clients] --> API
   API --> UC[Use cases and authorization]
-  UC --> PG[(PostgreSQL 16 + pgvector<br/>row-level security)]
+  UC --> PG[(PostgreSQL 16<br/>row-level security)]
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
+  J[Jobs: ingest, normalize,<br/>resolve, detect, prune] --> PG
   W --> AI[Azure OpenAI and AI services<br/>via a spend ledger]
   W --> CH[Companies House]
   W --> UKSL[UK Sanctions List]
+  classDef planned stroke-dasharray: 5 5
+  class MCP,AI,CH,UKSL planned
 ```
 
-Every request resolves a tenant from the signed-in user's server-side membership; the
-database enforces the same boundary again with forced row-level security. Model output
-never decides anything: the agent can only read through fixed query templates, and every
-number it cites is recomputed from registered evidence. Details:
-[docs/architecture.md](docs/architecture.md) and the [ADRs](docs/adr/).
+Dashed components are planned. Every request resolves a tenant from the signed-in
+user's server-side membership, and the database enforces the same boundary again with
+forced row-level security. Jobs run as their own unprivileged logins. Model output will
+never decide anything: the planned agent reads only through fixed query templates, and
+every number it cites is recomputed from registered evidence.
+[Architecture overview](docs/architecture.md) and [decision records](docs/adr/).
 
 ## Security model
 
@@ -86,31 +239,6 @@ flowchart TB
   M -->|draft| V
   A -->|every metered call| L
 ```
-
-## Engineering notes
-
-- **Bounded readiness.** `/ready` runs one real `SELECT 1` inside a 2-second budget that
-  covers connection setup too, so a hung database yields a fast 503 instead of a hung
-  probe. Tests drive real PostgreSQL through outage, black-hole and recovery.
-- **Architecture rules are tested.** Import contracts and an AST check keep I/O out of the
-  domain layer and cloud SDKs inside adapters; each rule has a test that proves it fails.
-- **Tenant isolation is tested as each real login.** Every role connects with its own
-  credentials and is checked for unset-tenant, cross-tenant, pooled-connection and
-  column-level access. A registry of every table, policy, grant and function is compared
-  with the live catalog, and each check is proven against a deliberately broken schema.
-- **Sign-in fails closed.** Only delegated v2 access tokens for this API pass, with
-  every relied-on claim required explicitly. A session starts only from a nonce-bound
-  fresh sign-in that's newer than anything recorded, so a replayed proof or an older token
-  can't revive it. Unavailable signing keys give 503, never a false 401, and a refused
-  request never extends a session.
-- **Background work is fenced, not trusted.** A queue message only names a database
-  row and is signed; the worker rechecks the row and the person behind it before
-  acting. Each write repeats the lease owner and generation, so a worker that stalled
-  and lost its lease can't commit over its successor, and the effect, its dedup marker
-  and completion commit together. Interleavings are tested with real transactions and
-  database time, not sleeps.
-- **The secret scanner is tested too.** CI plants a random credential in a throwaway git
-  history at run time and checks the scan rejects it, including after it's deleted.
 
 ## Running it locally
 
@@ -170,16 +298,32 @@ off by default (its routes return 503); the settings that turn it on are in the
   a data lake or warehouse, a separate sanctions service, executing payments, and
   automatic adverse compliance decisions.
 
-## Limitations
+## Limitations and trade-offs
 
-- Nothing is deployed, and no production readiness is claimed.
-- Imported council records can be read from private staging for exactly 168 hours.
-  Deletion follows on the next retention run, in bounded batches; anything still held
-  past its deadline is reported as overdue, and backups keep their own horizon. After
-  that, a version can be re-checked only if the publisher still serves the same bytes; a
-  URL and a hash don't guarantee that.
-- Council data will cover only what each publisher states it publishes
-  ([details and sources](docs/data-sources.md)):
+- **Historical data only.** There's no live payment system and no live data volume, so
+  the size limits (100,000 records per file, 11 months per detection, 10,000 flags per
+  run and the rest) are declared design assumptions, each with a safe refusal beyond it,
+  not capacities proven under load ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)).
+  Nothing is deployed, and no production readiness is claimed.
+- **One job at a time, locally.** At full size, publishing a month's duplicate candidates
+  held its period locks for 2.002 s, just over the 2.0-second objective. An import or
+  normalization of the same months at that moment could time out and roll back safely.
+  The objective and every timeout stay as they are; publication time and lock contention
+  will be measured again on the hosted configuration before any concurrent operation.
+- **Stale statistics need maintenance.** If `payment` and `supplier` are analyzed while
+  they hold only dead rows, a write's key checks can scan the tenant instead of probing
+  one row and exceed the 2-second statement limit. The write then rolls back with nothing
+  partial. A `VACUUM (ANALYZE)` between loading and detection is a verified workaround
+  for the one-job-at-a-time local operation; the permanent fix is due before hosting
+  ([details](docs/data-model.md#duplicate-candidates)).
+- **Missed targets are recorded, not hidden.** Normalizing a 100,000-record file takes up
+  to 6.12 s against a 6-second target; resolving 100,000 all-new names takes 15.6 s
+  against 20 s, after its first measurement of 27.9 s missed an earlier 6-second target.
+- **Staging is short-lived by design.** Imported council records can be read from private
+  staging for exactly 168 hours; deletion follows in bounded batches, and anything held
+  past its deadline is reported as overdue. After that, a version can be re-checked only
+  if the publisher still serves the same bytes.
+- **Councils publish different things** ([details and sources](docs/data-sources.md)):
 
   | Council | Publisher's statement |
   | --- | --- |
@@ -188,38 +332,32 @@ off by default (its routes return 503); the settings that turn it on are in the
   | Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
 
   So the common £500 view isn't complete or like-for-like across councils.
-- Duplicate candidates are leads, not findings, and there are no labelled duplicates to
+- **Duplicate candidates are leads, not findings.** There are no labelled duplicates to
   measure precision or recall against. Same-supplier pairs under £500 are counted, not
   flagged. Leeds references identify single lines, so the reference rules don't run on
   Leeds data. A month's candidates stay incomplete until the later months that can hold
   its partners and credits are published.
-- The project has only historical published data, with no live payment system. Detection's
-  size limits are declared design assumptions with a safe refusal beyond each, not
-  capacities proven under load ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)).
-- At full size, publishing a month's candidates held its period locks for 2.002 s, just
-  over the 2.0 s objective. An import or normalization of those months at that moment
-  could time out and roll back safely. Jobs run one at a time locally; publication time
-  and lock contention will be measured again before any hosted or concurrent operation.
 
 ## Documentation
 
-- [Architecture overview](docs/architecture.md)
-- [Architecture decision records](docs/adr/)
+- [Architecture overview](docs/architecture.md) and [decision records](docs/adr/)
 - [Domain contracts](docs/domain-contracts.md)
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
 - [Security model: sign-in, tenants, sessions and permissions](docs/security-model.md)
-- [CI evidence: database foundation](docs/evidence/ci-spa-03.md)
-- [CI evidence: sign-in and authorization](docs/evidence/ci-spa-04.md)
-- [CI evidence: background work](docs/evidence/ci-spa-05.md)
-- [CI evidence: council ingestion](docs/evidence/ci-spa-06.md)
-- [CI evidence: payment normalization](docs/evidence/ci-spa-07.md)
-- [CI evidence: supplier resolution](docs/evidence/ci-spa-08.md)
-- [CI evidence: duplicate candidates](docs/evidence/ci-spa-09.md)
-- [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
-- [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
-- [Local evidence: two real Leeds months resolved into suppliers](docs/evidence/resolve-leeds-2026-08-09.md)
-- [Local evidence: duplicate detection at full historical size](docs/evidence/detect-full-size-local.md)
+- Local evidence on real data:
+  [ingestion](docs/evidence/ingest-leeds-2026-09.md),
+  [normalization](docs/evidence/normalize-leeds-2026-09.md),
+  [supplier resolution](docs/evidence/resolve-leeds-2026-08-09.md);
+  at full size: [duplicate detection](docs/evidence/detect-full-size-local.md)
+- CI evidence per increment:
+  [database](docs/evidence/ci-spa-03.md),
+  [sign-in](docs/evidence/ci-spa-04.md),
+  [background work](docs/evidence/ci-spa-05.md),
+  [ingestion](docs/evidence/ci-spa-06.md),
+  [normalization](docs/evidence/ci-spa-07.md),
+  [suppliers](docs/evidence/ci-spa-08.md),
+  [duplicates](docs/evidence/ci-spa-09.md)
 
 ## License
 
