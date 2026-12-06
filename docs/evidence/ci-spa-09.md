@@ -1,8 +1,8 @@
 # CI evidence: duplicate candidates
 
 These results are copied from the job logs of
-[CI run 47652861133](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47652861133),
-which tested revision `fff6be2` on GitHub Actions (`ubuntu-24.04`, 2026-12-06). Nothing
+[CI run 47655658146](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47655658146),
+which tested revision `4186826` on GitHub Actions (`ubuntu-24.04`, 2026-12-06). Nothing
 here is estimated. Later documentation-only commits are covered by their own CI runs.
 
 No CI job contacts Data Mill North: every file is synthetic in the Leeds layout. The
@@ -10,8 +10,8 @@ full-size measurement was local; see the [local evidence](detect-full-size-local
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1800 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | Every database test runs as a real login role with a random password per run. 49 are for duplicate detection, plus migration and catalog checks |
+| Python tests | 1803 passed, none skipped |
+| Integration (PostgreSQL 16 and Azurite) | Every database test runs as a real login role with a random password per run. 52 are for duplicate detection, plus migration and catalog checks |
 | Duplicate detection, unit | 28 tests: reference formatting and swaps, the near-alias rule, the £500 floor, ownership, credits and reversal states, the read scope, caps, the evidence digest, and the algorithm against an independent brute-force oracle (300 generated cases for each reference policy) |
 | Static checks | Ruff, strict mypy (143 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
@@ -41,6 +41,10 @@ full-size measurement was local; see the [local evidence](detect-full-size-local
   - Contested, incomplete and ambiguous credits never suppress.
   - Credits from another supplier, of another amount, or outside the window change
     nothing.
+  - With every month a credit depends on resolved, the database stores a matched credit
+    with no pair, a credit matched to the original while its copy stays a candidate, and
+    two pairs suppressed through one matched later payment. Each publishes once, with its
+    seal and one audit.
 - **The seal.** These are refused:
   - a run that commits without its seal, including an empty one or with constraints
     forced to run immediately;
@@ -65,7 +69,8 @@ full-size measurement was local; see the [local evidence](detect-full-size-local
     guards' row checks and the native key checks read a bounded number of rows under
     custom and generic plans.
   - **Statistics over dead rows only:** publication is either exact or fails safely, with
-    a statement timeout on the pair insert and nothing published. This is the known
+    a statement timeout on the pair insert and nothing published. A success is checked
+    pair by pair and credit by credit. This is the known
     limitation described in the [data model](../data-model.md#duplicate-candidates).
   - **The same state after `VACUUM (ANALYZE)` of detection's tables by their owner:** it
     must publish exactly within every limit and plan bound.
