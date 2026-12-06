@@ -13,10 +13,17 @@ Run one of::
     python -m spa.jobs resolve --tenant <uuid> [--manifest <uuid> | --limit N]
                                             # resolve suppliers for one verified version,
                                             # or the tenant's oldest unresolved (<= 100)
+    python -m spa.jobs detect --tenant <uuid> [--manifest <uuid> | --from-period YYYY-MM]
+                              [--limit N]   # duplicate candidates for one current version,
+                                            # or the oldest without a current run (<= 100)
 
 ``ingest`` and ``normalize`` resolve suppliers once the version is verified, unless
 ``--no-resolve`` is given (used before the name rule is frozen). Resolution is its own
-transactions and its own outcome: it never changes a successful normalization.
+transactions and its own outcome: it never changes a successful normalization. Once a
+version is resolved, the duplicate runs whose read scope holds it are re-detected (bounded
+fan-out), unless ``--no-detect`` is given; detection never changes a resolution.
+``detect`` runs each target at most once, moves past deterministic refusals, stops at any
+other failure and logs the ``--from-period`` that resumes after the last one attempted.
 
 Each process holds only its own database identity and checks it at startup, so the
 dispatcher can never run with worker credentials (or the other way round). ``prune``
@@ -51,6 +58,8 @@ from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.storage_queue import open_queue
 from spa.app.dispatch import Dispatcher
+from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
+from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
 from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
@@ -60,6 +69,7 @@ from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
+from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import require_identity, runtime_engine
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
@@ -83,6 +93,7 @@ _IDENTITY = {
     "ingest": "spa_worker",
     "normalize": "spa_worker",
     "resolve": "spa_worker",
+    "detect": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
 SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
@@ -139,6 +150,42 @@ def _resolved(result: ResolveResult, tenant_id: UUID) -> int:
         result.manifest_id,
     )
     return 1
+
+
+def _detected(result: DetectResult, tenant_id: UUID) -> int:
+    if result.ok or result.outcome in (Detection.NOT_READY, Detection.WINDOW_CLOSED):
+        return 0
+    logger.warning(
+        "duplicates.not_published manifest=%s outcome=%s retry: python -m spa.jobs detect "
+        "--tenant %s --manifest %s",
+        result.manifest_id,
+        result.outcome.value,
+        tenant_id,
+        result.manifest_id,
+    )
+    return 1
+
+
+async def detect_affected(
+    detector: Detector | None, store: PostgresDuplicateStore, tenant_id: UUID, manifest_id: UUID
+) -> int:
+    """Re-detect the targets whose read scope holds a newly resolved version.
+
+    Args:
+        detector (Detector | None): The use case, or None for ``--no-detect``.
+        store (PostgresDuplicateStore): Its store.
+        tenant_id (UUID): The tenant.
+        manifest_id (UUID): The version just resolved.
+
+    Returns:
+        int: 0 if every affected target published (or wasn't ready), else 1.
+    """
+    if detector is None:
+        return 0
+    status = 0
+    for result in await affected(detector, store, tenant_id, manifest_id):
+        status |= _detected(result, tenant_id)
+    return status
 
 
 async def resolve(resolver: Resolver | None, tenant_id: UUID, manifest_id: UUID) -> int:
@@ -221,6 +268,17 @@ async def _database_job(args: argparse.Namespace) -> int:
 
             return await prune([("outbox", outbox), ("staging", staging)])
         resolver = Resolver(PostgresSupplierStore(engine), gate)
+        duplicates = PostgresDuplicateStore(engine)
+        detector = None if args.no_detect else Detector(duplicates, gate)
+
+        async def resolve_then_detect(chained: Resolver | None, manifest_id: UUID) -> int:
+            status = await resolve(chained, args.tenant, manifest_id)
+            if status or chained is None:
+                return status
+            return await detect_affected(detector, duplicates, args.tenant, manifest_id)
+
+        if args.command == "detect":
+            return await _detect(args, Detector(duplicates, gate), duplicates)
         if args.command == "resolve":
             manifests = (
                 [args.manifest]
@@ -229,7 +287,7 @@ async def _database_job(args: argparse.Namespace) -> int:
             )
             status = 0
             for manifest_id in manifests:
-                status |= await resolve(resolver, args.tenant, manifest_id)
+                status |= await resolve_then_detect(resolver, manifest_id)
             logger.info(
                 "suppliers.resources versions=%d peak_rss_kib=%s",
                 len(manifests),
@@ -242,7 +300,7 @@ async def _database_job(args: argparse.Namespace) -> int:
             normalized = await normalizer.run(args.tenant, args.manifest)
             status = _status(normalized)
             if normalized.ok:
-                status = await resolve(chained, args.tenant, args.manifest)
+                status = await resolve_then_detect(chained, args.manifest)
             logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
             return status
         ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
@@ -255,10 +313,32 @@ async def _database_job(args: argparse.Namespace) -> int:
             logger.error("ingest.refused reason=tenant_inactive")
             return 1
         status = await after_ingest(normalizer, args.tenant, result, chained)
+        if status == 0 and chained is not None and result.manifest_id is not None:
+            status = await detect_affected(detector, duplicates, args.tenant, result.manifest_id)
         logger.info("ingest.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
         return status
     finally:
         await engine.dispose()
+
+
+async def _detect(
+    args: argparse.Namespace, detector: Detector, store: PostgresDuplicateStore
+) -> int:
+    if args.manifest:
+        return _detected(await detector.run(args.tenant, args.manifest), args.tenant)
+    results, after = await backlog(detector, store, args.tenant, args.from_period, args.limit)
+    status = 0
+    for result in results:
+        status |= _detected(result, args.tenant)
+    stopped = bool(results) and not (results[-1].ok or results[-1].outcome in DETERMINISTIC)
+    logger.info(
+        "duplicates.batch targets=%d stopped=%s next_from_period=%s peak_rss_kib=%s",
+        len(results),
+        str(stopped).lower(),
+        "-" if after is None else after.strftime("%Y-%m"),
+        _peak_memory_kib() or "-",
+    )
+    return status
 
 
 async def _queue_job(args: argparse.Namespace) -> int:
@@ -296,7 +376,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest", "normalize", "resolve"):
+    if args.command in ("prune", "ingest", "normalize", "resolve", "detect"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -334,12 +414,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("source", nargs="?", choices=sorted(SOURCES), help="ingest: the council")
     parser.add_argument("--once", action="store_true", help="consume: one batch, then exit")
     parser.add_argument("--startup", action="store_true", help="dispatch: startup mode")
-    parser.add_argument("--tenant", type=_tenant, help="ingest, normalize, resolve: the tenant")
-    parser.add_argument("--manifest", type=_tenant, help="normalize, resolve: the version's id")
-    parser.add_argument("--limit", type=int, help="resolve: at most this many versions (1-100)")
+    parser.add_argument("--tenant", type=_tenant, help="ingest, normalize, resolve, detect: tenant")
+    parser.add_argument("--manifest", type=_tenant, help="normalize, resolve, detect: the version")
+    parser.add_argument("--limit", type=int, help="resolve, detect: at most this many (1-100)")
     parser.add_argument(
         "--no-resolve", action="store_true", help="ingest, normalize: don't resolve suppliers"
     )
+    parser.add_argument(
+        "--no-detect", action="store_true", help="ingest, normalize, resolve: don't detect"
+    )
+    parser.add_argument("--from-period", type=_month, help="detect: resume from this month")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
     args = parser.parse_args(argv)
@@ -348,24 +432,30 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("ingest needs a source, --tenant and --period")
     normalize = args.command == "normalize"
     resolving = args.command == "resolve"
+    detecting = args.command == "detect"
+    batch = resolving or detecting
     if normalize and (args.tenant is None or args.manifest is None or args.source):
         parser.error("normalize needs --tenant and --manifest, and no source")
-    if resolving and (args.tenant is None or args.source):
-        parser.error("resolve needs --tenant, and no source")
-    if resolving and args.manifest and args.limit is not None:
-        parser.error("resolve takes --manifest or --limit, not both")
-    if args.limit is not None and not (resolving and 1 <= args.limit <= 100):
-        parser.error("--limit is for resolve only, between 1 and 100")
-    if resolving and args.limit is None:
+    if batch and (args.tenant is None or args.source):
+        parser.error(f"{args.command} needs --tenant, and no source")
+    if batch and args.manifest and (args.limit is not None or args.from_period):
+        parser.error(f"{args.command} takes --manifest or a batch, not both")
+    if args.limit is not None and not (batch and 1 <= args.limit <= 100):
+        parser.error("--limit is for resolve and detect only, between 1 and 100")
+    if batch and args.limit is None:
         args.limit = 24
-    if not (normalize or resolving) and args.manifest:
-        parser.error("--manifest is for normalize and resolve only")
+    if args.from_period and not detecting:
+        parser.error("--from-period is for detect only")
+    if not (normalize or batch) and args.manifest:
+        parser.error("--manifest is for normalize, resolve and detect only")
     if not ingest and (args.source or args.period or args.force_fetch):
         parser.error("a source, --period and --force-fetch are for ingest only")
-    if not (ingest or normalize or resolving) and args.tenant:
-        parser.error("--tenant is for ingest, normalize and resolve only")
+    if not (ingest or normalize or batch) and args.tenant:
+        parser.error("--tenant is for ingest, normalize, resolve and detect only")
     if args.no_resolve and not (ingest or normalize):
         parser.error("--no-resolve is for ingest and normalize only")
+    if args.no_detect and not (ingest or normalize or resolving):
+        parser.error("--no-detect is for ingest, normalize and resolve only")
     return args
 
 

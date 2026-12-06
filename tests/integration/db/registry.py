@@ -131,6 +131,27 @@ _ALIAS_INSERT = (
     "tenant_id, rule_version, exact_name, name_key, method, mode, exclusion, "
     "first_manifest_id, first_record_number"
 )
+_DUP_RUN_INSERT = (
+    "tenant_id, id, source, period, manifest_id, rule_version, rule_fingerprint, "
+    "reference_semantics, a_back, a_fwd, back_days, fwd_days, caps_fingerprint, "
+    "snapshot_digest, evidence_digest, slots, gap_slots, flags, rule1_flags, rule2_flags, "
+    "rule3_flags, rule4_flags, suppressed, reversal_rows, matched, contested, ambiguous, "
+    "incomplete_rows, eligible, below_floor_pairs, below_floor_amount, swap_not_checked, "
+    "unaligned, gap_payments, reversal_none, reversal_incomplete_unseen"
+)
+_DUP_SLOT_INSERT = (
+    "tenant_id, run_id, source, period, state, manifest_id, rule_version, rule_fingerprint"
+)
+_DUP_REVERSAL_INSERT = (
+    "tenant_id, run_id, payment_id, status, strong_count, possible_count, credit_payment_id"
+)
+_DUP_FLAG_INSERT = (
+    "tenant_id, run_id, pair_key, rule, earlier_payment_id, later_payment_id, "
+    "earlier_manifest_id, later_manifest_id, earlier_supplier_id, later_supplier_id, "
+    "amount, day_gap, reference_relation, expense_relation, reversal_status, "
+    "credit_payment_id, gap_boundary, unaligned, severity, disposition, restricted_class"
+)
+_DUP_SEAL_INSERT = "tenant_id, run_id, evidence_digest, flags, reversal_rows"
 _RESOLUTION_INSERT = (
     "tenant_id, manifest_id, rule_version, rule_fingerprint, named_payments, "
     "absent_payments, distinct_spellings, resolved_spellings, excluded_spellings, "
@@ -157,6 +178,31 @@ _MANIFEST_FK: ForeignKey = (
     "a",
 )
 _SESSION_KEY = "tenant_id, directory_tid, subject_oid, sid"
+SCREENING_POLICY: Policy = (
+    "screening_restricted",
+    "RESTRICTIVE",
+    ("public",),
+    "ALL",
+    "((restricted_class = 'STANDARD'::text) OR ((restricted_class = 'SCREENING'::text) AND "
+    "(current_setting('app.perm_screening'::text, true) = 'on'::text)))",
+    "((restricted_class = 'STANDARD'::text) OR ((restricted_class = 'SCREENING'::text) AND "
+    "(current_setting('app.perm_screening'::text, true) = 'on'::text)))",
+)
+_DUP_RUN_FK: ForeignKey = (("tenant_id", "run_id"), "spa.duplicate_run", ("tenant_id", "id"), "a")
+_DUP_SLOT_MANIFEST_FK: ForeignKey = (
+    ("tenant_id", "manifest_id", "source", "period"),
+    "spa.source_manifest",
+    ("tenant_id", "id", "source", "period"),
+    "a",
+)
+
+
+def _payment_fk(column: str) -> ForeignKey:
+    return (("tenant_id", column), "spa.payment", ("tenant_id", "id"), "a")
+
+
+def _supplier_fk(column: str) -> ForeignKey:
+    return (("tenant_id", column), "spa.supplier", ("tenant_id", "id"), "a")
 
 
 def _read(name: str = "dispatcher_read") -> Policy:
@@ -443,6 +489,84 @@ TABLES: dict[str, Table] = {
     ),
     "spa.payment_supplier": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
     "spa.month_supplier_coverage": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    # Duplicate detection (SPA-09): worker-only, immutable, published by a seal.
+    "spa.duplicate_run": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_DUP_RUN_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "manifest_id", "source", "period"),
+                    "spa.source_manifest",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
+            }
+        ),
+    ),
+    "spa.duplicate_run_slot": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_DUP_SLOT_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK, _DUP_RUN_FK, _DUP_SLOT_MANIFEST_FK}),
+    ),
+    "spa.duplicate_reversal": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_DUP_REVERSAL_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _DUP_RUN_FK,
+                _payment_fk("payment_id"),
+                _payment_fk("credit_payment_id"),
+            }
+        ),
+    ),
+    # An independent fixed-class STANDARD evidence root (owner-approved, R54-Q6).
+    "spa.duplicate_flag": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_DUP_FLAG_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _DUP_RUN_FK,
+                _payment_fk("earlier_payment_id"),
+                _payment_fk("later_payment_id"),
+                _supplier_fk("earlier_supplier_id"),
+                _supplier_fk("later_supplier_id"),
+                (
+                    (
+                        "tenant_id",
+                        "run_id",
+                        "later_payment_id",
+                        "reversal_status",
+                        "credit_payment_id",
+                    ),
+                    "spa.duplicate_reversal",
+                    ("tenant_id", "run_id", "payment_id", "status", "credit_payment_id"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.duplicate_run_seal": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_DUP_SEAL_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK, _DUP_RUN_FK}),
+    ),
+    "spa.duplicate_current_run": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    "spa.duplicate_current_flag": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
 }
 
 FUNCTIONS: dict[str, Function] = {
@@ -465,9 +589,23 @@ FUNCTIONS: dict[str, Function] = {
     "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_duplicate_unsealed()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_duplicate_slot()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_duplicate_flag()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_duplicate_reversal()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_duplicate_seal()": Function(owner="spa_migrator", security_definer=False),
+    "spa.audit_duplicate_seal()": Function(owner="spa_migrator", security_definer=False),
+    "spa.require_duplicate_seal()": Function(owner="spa_migrator", security_definer=False),
+    # Pure encoding helper for the seal's digests; EXECUTE revoked from PUBLIC.
+    "spa.dup_field(text)": Function(
+        owner="spa_migrator",
+        security_definer=False,
+        search_path="pg_catalog",
+        execute=("spa_worker",),
+    ),
 }
 
-CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result"})
+CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result", "spa.duplicate_flag"})
 """The only tables allowed to set their own class (a screening result may precede any
 case). Every other classified table is a dependent of one of these, directly or not."""
 

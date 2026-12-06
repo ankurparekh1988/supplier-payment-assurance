@@ -55,6 +55,17 @@ def test_ingest_arguments_are_parsed() -> None:
     assert jobs.parse_args([*_ingest(), "--force-fetch"]).force_fetch is True
 
 
+def test_detect_arguments_are_parsed() -> None:
+    args = jobs.parse_args(["detect", "--tenant", TENANT, "--from-period", "2026-05"])
+    assert (args.tenant, args.manifest, args.from_period, args.limit) == (
+        UUID(TENANT),
+        None,
+        date(2026, 5, 1),
+        24,
+    )
+    assert jobs.parse_args([*_ingest(), "--no-detect"]).no_detect is True
+
+
 def _ingest() -> list[str]:
     return ["ingest", "leeds", "--tenant", TENANT, "--period", "2026-09"]
 
@@ -72,6 +83,13 @@ def _ingest() -> list[str]:
         ["ingest", "leeds", "--tenant", TENANT, "--period", "2026-09-01"],
         ["prune", "--tenant", TENANT],  # ingest options elsewhere
         ["consume", "--force-fetch"],
+        ["detect"],  # no tenant
+        ["detect", "--tenant", TENANT, "--manifest", TENANT, "--limit", "3"],
+        ["detect", "--tenant", TENANT, "--manifest", TENANT, "--from-period", "2026-09"],
+        ["detect", "--tenant", TENANT, "--limit", "101"],
+        ["detect", "--tenant", TENANT, "--no-detect"],
+        ["resolve", "--tenant", TENANT, "--from-period", "2026-09"],
+        ["prune", "--no-detect"],
     ],
 )
 def test_bad_arguments_are_refused(argv: list[str]) -> None:

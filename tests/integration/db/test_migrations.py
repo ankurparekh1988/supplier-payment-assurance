@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.domain.duplicates import EXPECTED_FINGERPRINT as DUP_FINGERPRINT
 from spa.domain.supplier_names import EXPECTED_FINGERPRINT
 from tests.integration.db import catalog
 from tests.integration.db.registry import SCHEMAS
@@ -118,7 +119,14 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
 
 @pytest.mark.parametrize(
     ("previous", "revision"),
-    [("0001", "0002"), ("0002", "0003"), ("0003", "0004"), ("0004", "0005"), ("0005", "0006")],
+    [
+        ("0001", "0002"),
+        ("0002", "0003"),
+        ("0003", "0004"),
+        ("0004", "0005"),
+        ("0005", "0006"),
+        ("0006", "0007"),
+    ],
 )
 async def test_each_revision_downgrades_to_the_previous_shape(
     cluster: Cluster, fresh: str, previous: str, revision: str
@@ -209,6 +217,11 @@ _SUCCESSFUL_RUN = [
 async def _clear_runs(admin: AsyncConnection) -> None:
     await admin.exec_driver_sql("SET session_replication_role = replica")
     for table in (
+        "spa.duplicate_run_seal",
+        "spa.duplicate_flag",
+        "spa.duplicate_reversal",
+        "spa.duplicate_run_slot",
+        "spa.duplicate_run",
         "spa.supplier_resolution",
         "spa.supplier_alias",
         "spa.supplier",
@@ -464,4 +477,35 @@ async def test_preflight_refuses_unsafe_memberships_owners_and_privileges(
             await admin.commit()
     assert result.returncode == 1
     assert message in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+async def test_a_populated_duplicate_schema_never_downgrades(cluster: Cluster, fresh: str) -> None:
+    # A run keeps 0007, so detection evidence is never dropped.
+    _ok(cluster, "upgrade", "head")
+    zeros = ", ".join(["0"] * 20)
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for statement in _SUCCESSFUL_RUN:
+            await admin.exec_driver_sql(statement)
+        await admin.exec_driver_sql("SET session_replication_role = replica")
+        await admin.exec_driver_sql(
+            "INSERT INTO spa.duplicate_run (tenant_id, id, source, period, manifest_id, "
+            "rule_version, rule_fingerprint, reference_semantics, a_back, a_fwd, back_days, "
+            "fwd_days, caps_fingerprint, snapshot_digest, evidence_digest, slots, gap_slots, "
+            "flags, rule1_flags, rule2_flags, rule3_flags, rule4_flags, suppressed, "
+            "reversal_rows, matched, contested, ambiguous, incomplete_rows, eligible, "
+            "below_floor_pairs, below_floor_amount, swap_not_checked, unaligned, gap_payments, "
+            f"reversal_none, reversal_incomplete_unseen) VALUES ('{_RUN_TENANT}', "
+            f"'00000000-0000-4000-8000-0000000000f5', 'leeds-spending', '2026-09-01', "
+            f"'{_MANIFEST}', 'dup/1', '{DUP_FINGERPRINT}', 'LINE_ID', 92, 0, 123, 123, "
+            f"repeat('a', 64), repeat('b', 64), repeat('c', 64), 1, {zeros})"
+        )
+        await admin.exec_driver_sql("SET session_replication_role = origin")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "downgrade", "0006", database=DATABASE)
+        finally:
+            await _clear_runs(admin)
+    assert result.returncode == 1
+    assert "duplicate_run_downgrade_refused" in result.stderr
     _ok(cluster, "upgrade", "head")
