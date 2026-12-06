@@ -38,9 +38,9 @@ async def test_registry_is_not_vacuous(cluster: Cluster) -> None:
     async with connect(cluster, "spa_migrator") as connection:
         found = await catalog.relations(connection, SCHEMAS)
     tenant_tables = {n for n, t in TABLES.items() if t.kind == "tenant"}
-    assert len(tenant_tables) == 24 and tenant_tables <= set(found)
+    assert len(tenant_tables) == 38 and tenant_tables <= set(found)
     views = {n for n, t in TABLES.items() if t.kind == "view"}
-    assert len(views) == 7 and views <= set(found)
+    assert len(views) == 8 and views <= set(found)
     assert not set(FUTURE) & set(found), "a planned table exists: register it"
     assert not set(FUTURE) & set(TABLES)
 
@@ -145,7 +145,13 @@ async def test_database_schema_and_default_privileges(cluster: Cluster) -> None:
     assert set(schemas) == {
         *{
             ("spa", g, "USAGE")
-            for g in ("spa_app", "spa_worker", "spa_dispatcher", "spa_auth_owner")
+            for g in (
+                "spa_app",
+                "spa_worker",
+                "spa_dispatcher",
+                "spa_auth_owner",
+                "spa_case_currency",
+            )
         },
         *{("auth", g, "USAGE") for g in ("spa_app", "spa_worker")},
     }
@@ -359,4 +365,8 @@ async def test_each_guard_fires_on_a_deliberate_mistake(
 
 def test_function_registry_covers_definer_functions() -> None:
     definers = [name for name, spec in FUNCTIONS.items() if spec.security_definer]
-    assert definers == ["auth.my_memberships()", "auth.lock_my_membership()"]
+    assert definers == [
+        "auth.my_memberships()",
+        "auth.lock_my_membership()",
+        "spa.case_evidence_state()",
+    ]

@@ -6,7 +6,7 @@ can never pass vacuously over an unregistered table. Policy expressions are comp
 as PostgreSQL deparses them.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 SCHEMAS = ["spa", "auth"]
@@ -569,6 +569,290 @@ TABLES: dict[str, Table] = {
     "spa.duplicate_current_flag": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
 }
 
+
+# --- Duplicate review cases (SPA-10) ---
+MEMBER_ONLY_EXPR = (
+    "(current_setting('app.auth_mode'::text, true) = ANY (ARRAY['member'::text, 'service'::text]))"
+)
+CASE_MEMBER_ONLY: Policy = (
+    "case_member_only", "RESTRICTIVE", ("public",), "ALL", MEMBER_ONLY_EXPR, MEMBER_ONLY_EXPR,
+)  # fmt: skip
+CURRENCY_POLICY: Policy = (
+    "case_currency_read", "PERMISSIVE", ("spa_case_currency",), "SELECT", TENANT_EXPR, None,
+)  # fmt: skip
+CURRENCY_READS = {
+    "spa.import_run": "tenant_id, source, period, manifest_id, observation_seq",
+    "spa.source_manifest": "tenant_id, id, status, raw_disposition",
+    "spa.supplier_resolution": "tenant_id, manifest_id, rule_version, rule_fingerprint",
+    "spa.duplicate_run": "tenant_id, id, source, period, manifest_id",
+    "spa.duplicate_run_slot": (
+        "tenant_id, run_id, source, period, state, manifest_id, rule_fingerprint"
+    ),
+    "spa.duplicate_run_seal": "tenant_id, run_id",
+    "spa.case_build": "tenant_id, id, generation",
+    "spa.case_build_target": (
+        "tenant_id, build_id, source, period, version_state, manifest_id, "
+        "resolution_fingerprint, run_id"
+    ),
+    "spa.case_build_seal": "tenant_id, build_id",
+}
+"""The currency role's only reads (owner approval 2026-12-06), through its function."""
+for _name in ("spa.month_current_version", "spa.month_supplier_coverage"):
+    TABLES[_name] = replace(
+        TABLES[_name], grants=TABLES[_name].grants | {("spa_case_currency", "SELECT")}
+    )
+for _name, _cols in CURRENCY_READS.items():
+    if _name in TABLES:
+        TABLES[_name] = replace(
+            TABLES[_name],
+            policies=TABLES[_name].policies | {CURRENCY_POLICY},
+            column_grants=TABLES[_name].column_grants
+            | _columns(_cols, ("spa_case_currency",), "SELECT"),
+        )
+
+_CASE_POLICIES = frozenset({TENANT_POLICY, CASE_MEMBER_ONLY})
+_CLASSIFIED_POLICIES = _CASE_POLICIES | {SCREENING_POLICY}
+_BUILD_FK: ForeignKey = (("tenant_id", "build_id"), "spa.case_build", ("tenant_id", "id"), "a")
+_REVISION_FK: ForeignKey = (
+    ("tenant_id", "case_id", "revision_no", "family", "restricted_class"),
+    "spa.case_revision",
+    ("tenant_id", "case_id", "revision_no", "family", "restricted_class"),
+    "a",
+)
+
+
+def _case_fk(column: str) -> ForeignKey:
+    return (
+        ("tenant_id", column, "family", "restricted_class"),
+        "spa.review_case",
+        ("tenant_id", "id", "family", "restricted_class"),
+        "a",
+    )
+
+
+_W_BUILD = (
+    "tenant_id, id, generation, publish_seconds, target_digest, case_state_digest, "
+    "plan_digest, targets, batches, projections, new_cases, revisions, links, supersessions"
+)
+_W_TARGET = (
+    "tenant_id, build_id, source, period, version_state, manifest_id, "
+    "resolution_fingerprint, run_id"
+)
+_W_PLAN = "tenant_id, build_id, batch_no, kind, items, rows, items_digest"
+_W_CASE = (
+    "tenant_id, id, case_key, case_type, family, status, version, revision_no, "
+    "origin_case_id, created_build_id, restricted_class"
+)
+_W_REVISION = (
+    "tenant_id, case_id, revision_no, family, build_id, anchor_payment_id, grouping_key, "
+    "amount, n, m, candidate_flags, suppressed_flags, severity, reasons, exposure, digest, "
+    "restricted_class"
+)
+_W_REVISION_SEAL = "tenant_id, case_id, revision_no, flags, lines"
+_W_FLAG = (
+    "tenant_id, case_id, revision_no, family, run_id, pair_key, rule, earlier_payment_id, "
+    "later_payment_id, disposition, reversal_status, credit_payment_id, severity, "
+    "restricted_class"
+)
+_W_LINE = (
+    "tenant_id, case_id, revision_no, family, payment_id, role, gross, target_run_id, "
+    "reversal_source, reversal_row_run_id, reversal_status, credit_payment_id, "
+    "contribution, restricted_class"
+)
+_W_PROJECTION = (
+    "tenant_id, build_id, batch_no, case_id, revision_no, family, digest, restricted_class"
+)
+_W_LINK = "tenant_id, case_id, related_case_id, family, build_id, batch_no, restricted_class"
+_W_SUPERSEDE = "tenant_id, build_id, batch_no, case_id, superseded_by"
+_W_RECEIPT = "tenant_id, build_id, batch_no, items_digest"
+_W_SEAL = "tenant_id, build_id, aggregate, components, incomplete_components, gap_targets"
+_A_DECISION = (
+    "tenant_id, id, case_id, case_version, revision_no, build_id, decision, actor_directory, "
+    "actor_oid, actor_pseudonym, actor_role, label_source, label_kind, rule_fingerprint, "
+    "idempotency_key, request_digest, restricted_class"
+)
+_BOTH_READ = frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")})
+
+
+def _case_table(
+    worker_insert: str,
+    fks: set[ForeignKey],
+    classified: bool = False,
+    parent: str | None = None,
+    app_read: bool = True,
+    extra_columns: set[tuple[str, str, str]] | None = None,
+) -> Table:
+    columns = _columns(worker_insert, ("spa_worker",), "INSERT") | (extra_columns or set())
+    return Table(
+        "tenant",
+        policies=_CLASSIFIED_POLICIES if classified else _CASE_POLICIES,
+        grants=_BOTH_READ if app_read else frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(columns),
+        foreign_keys=frozenset({TENANT_FK, *fks}),
+        classification=("root" if parent is None else "dependent") if classified else None,
+        class_parent=parent,
+    )
+
+
+TABLES.update(
+    {
+        "spa.case_build": _case_table(_W_BUILD, set()),
+        "spa.case_build_target": _case_table(
+            _W_TARGET,
+            {_BUILD_FK, (("tenant_id", "run_id"), "spa.duplicate_run", ("tenant_id", "id"), "a")},
+        ),
+        "spa.case_build_batch_plan": _case_table(_W_PLAN, {_BUILD_FK}, app_read=False),
+        "spa.review_case": _case_table(
+            _W_CASE,
+            {
+                (("tenant_id", "created_build_id"), "spa.case_build", ("tenant_id", "id"), "a"),
+                _case_fk("superseded_by"),
+                _case_fk("origin_case_id"),
+                (
+                    ("tenant_id", "id", "revision_no"),
+                    "spa.case_revision",
+                    ("tenant_id", "case_id", "revision_no"),
+                    "a",
+                ),
+                (
+                    ("tenant_id", "last_decision_id"),
+                    "spa.review_decision",
+                    ("tenant_id", "id"),
+                    "a",
+                ),
+            },
+            classified=True,
+            extra_columns=_columns(
+                "status, version, revision_no, superseded_by, updated_at", ("spa_worker",), "UPDATE"
+            )
+            | _columns("status, version, last_decision_id, updated_at", ("spa_app",), "UPDATE"),
+        ),
+        "spa.case_revision": _case_table(
+            _W_REVISION,
+            {
+                _case_fk("case_id"),
+                _BUILD_FK,
+                _payment_fk("anchor_payment_id"),
+            },
+            classified=True,
+            parent="spa.review_case",
+        ),
+        "spa.case_revision_seal": _case_table(
+            _W_REVISION_SEAL,
+            {
+                (
+                    ("tenant_id", "case_id", "revision_no"),
+                    "spa.case_revision",
+                    ("tenant_id", "case_id", "revision_no"),
+                    "a",
+                )
+            },
+            app_read=False,
+        ),
+        "spa.case_flag": _case_table(
+            _W_FLAG,
+            {
+                _REVISION_FK,
+                (
+                    ("tenant_id", "run_id", "pair_key", "restricted_class"),
+                    "spa.duplicate_flag",
+                    ("tenant_id", "run_id", "pair_key", "restricted_class"),
+                    "a",
+                ),
+            },
+            classified=True,
+            parent="spa.case_revision",
+        ),
+        "spa.case_payment": _case_table(
+            _W_LINE,
+            {
+                _REVISION_FK,
+                _payment_fk("payment_id"),
+                (("tenant_id", "target_run_id"), "spa.duplicate_run", ("tenant_id", "id"), "a"),
+                (
+                    ("tenant_id", "reversal_row_run_id", "payment_id"),
+                    "spa.duplicate_reversal",
+                    ("tenant_id", "run_id", "payment_id"),
+                    "a",
+                ),
+                (
+                    (
+                        "tenant_id",
+                        "reversal_row_run_id",
+                        "payment_id",
+                        "reversal_status",
+                        "credit_payment_id",
+                    ),
+                    "spa.duplicate_reversal",
+                    ("tenant_id", "run_id", "payment_id", "status", "credit_payment_id"),
+                    "a",
+                ),
+            },
+            classified=True,
+            parent="spa.case_revision",
+        ),
+        "spa.case_build_case": _case_table(
+            _W_PROJECTION, {_BUILD_FK, _REVISION_FK}, classified=True, parent="spa.case_revision"
+        ),
+        "spa.case_link": _case_table(
+            _W_LINK,
+            {_case_fk("case_id"), _case_fk("related_case_id"), _BUILD_FK},
+            classified=True,
+            parent="spa.review_case",
+        ),
+        "spa.case_build_supersede": _case_table(
+            _W_SUPERSEDE,
+            {
+                _BUILD_FK,
+                (("tenant_id", "case_id"), "spa.review_case", ("tenant_id", "id"), "a"),
+                (("tenant_id", "superseded_by"), "spa.review_case", ("tenant_id", "id"), "a"),
+            },
+            app_read=False,
+        ),
+        "spa.case_build_batch": _case_table(
+            _W_RECEIPT,
+            {
+                (
+                    ("tenant_id", "build_id", "batch_no"),
+                    "spa.case_build_batch_plan",
+                    ("tenant_id", "build_id", "batch_no"),
+                    "a",
+                )
+            },
+            app_read=False,
+        ),
+        "spa.case_build_seal": _case_table(_W_SEAL, {_BUILD_FK}),
+        "spa.review_decision": Table(
+            "tenant",
+            policies=_CLASSIFIED_POLICIES,
+            grants=_BOTH_READ,
+            column_grants=frozenset(_columns(_A_DECISION, ("spa_app",), "INSERT")),
+            foreign_keys=frozenset(
+                {
+                    TENANT_FK,
+                    (
+                        ("tenant_id", "build_id", "case_id", "revision_no", "restricted_class"),
+                        "spa.case_build_case",
+                        ("tenant_id", "build_id", "case_id", "revision_no", "restricted_class"),
+                        "a",
+                    ),
+                }
+            ),
+            classification="dependent",
+            class_parent="spa.case_build_case",
+        ),
+        "spa.case_evidence_payment": Table("view", grants=frozenset({("spa_app", "SELECT")})),
+    }
+)
+for _name in ("spa.case_build", "spa.case_build_target", "spa.case_build_seal"):
+    TABLES[_name] = replace(
+        TABLES[_name],
+        policies=TABLES[_name].policies | {CURRENCY_POLICY},
+        column_grants=TABLES[_name].column_grants
+        | _columns(CURRENCY_READS[_name], ("spa_case_currency",), "SELECT"),
+    )
+
+
 FUNCTIONS: dict[str, Function] = {
     "auth.my_memberships()": Function(
         owner="spa_auth_owner", security_definer=True, execute=_RUNTIME
@@ -605,7 +889,40 @@ FUNCTIONS: dict[str, Function] = {
     ),
 }
 
-CLASSIFICATION_ROOTS = frozenset({"spa.case", "spa.screening_result", "spa.duplicate_flag"})
+FUNCTIONS.update(
+    {
+        **{
+            f"spa.{name}()": Function(owner="spa_migrator", security_definer=False)
+            for name in (
+                "guard_case_build",
+                "guard_case_build_open",
+                "guard_case_batch_open",
+                "guard_case_revision_unsealed",
+                "require_case_revision_seal",
+                "guard_case_revision_seal",
+                "guard_case_flag",
+                "guard_case_payment",
+                "guard_case_build_case",
+                "guard_case_link",
+                "guard_review_case",
+                "guard_review_decision",
+                "require_decision_transition",
+                "guard_case_build_batch",
+                "guard_case_build_seal",
+                "audit_case_build_seal",
+            )
+        },
+        # Evidence currency for the API, owned by its NOLOGIN reader (SPA-10, Q9).
+        "spa.case_evidence_state()": Function(
+            owner="spa_case_currency",
+            security_definer=True,
+            search_path="pg_catalog",
+            execute=("spa_app", "spa_worker"),
+        ),
+    }
+)
+
+CLASSIFICATION_ROOTS = frozenset({"spa.review_case", "spa.screening_result", "spa.duplicate_flag"})
 """The only tables allowed to set their own class (a screening result may precede any
 case). Every other classified table is a dependent of one of these, directly or not."""
 
@@ -613,7 +930,6 @@ FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
     "spa.fanout_root": "SPA-17 (first UKSL activation)",
     "spa.screening_result": "screening PR (classified)",
-    "spa.case": "detection PR (classified)",
     "spa.document_asset": "SPA-28 (scanner functions)",
 }
 """Planned tables. Each is absent today; adding one without a registry entry fails."""
