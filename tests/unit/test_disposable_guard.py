@@ -69,3 +69,13 @@ async def test_a_refused_target_is_never_connected_to(
     with pytest.raises(pytest.fail.Exception, match="refused"):
         await support.require_disposable_cluster()
     assert attempts == []
+
+
+def test_a_printed_cluster_or_fixture_never_shows_a_password() -> None:
+    from tests.integration.db.ingest_env import Env
+
+    cluster = support.Cluster("spa_rls_it", {"spa_worker": "sentinel-password-value"})
+    engine = create_async_engine(make_url(LOCAL).set(password="sentinel-password-value"))
+    for printed in (repr(cluster), str(cluster), repr(Env(cluster, engine))):
+        assert "sentinel-password-value" not in printed
+        assert "spa_rls_it" in printed

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -101,7 +101,7 @@ class Cluster:
     """Where the test database lives and how each role logs in."""
 
     database: str
-    passwords: dict[str, str]
+    passwords: dict[str, str] = field(repr=False)  # a failing test prints its fixtures
 
     def admin_url(self, database: str | None = None) -> URL:
         return make_url(ADMIN_URL).set(database=database or self.database)
