@@ -408,6 +408,11 @@ _BUILD_OPEN = """EXISTS (
                                 WHERE s.tenant_id = {t} AND s.build_id = {b}))"""
 
 
+# The tenant's case lock key: SHA-256 over length-prefixed "spa.cases" and the tenant id,
+# first 8 bytes as a signed bigint (the same as spa.db.cases.case_lock_key).
+_CASE_LOCK_KEY = """('x' || substr(encode(sha256(int4send(9) || convert_to('spa.cases', 'UTF8')
+            || int4send(octet_length(convert_to(({t})::text, 'UTF8')))
+            || convert_to(({t})::text, 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint"""
 _NEWEST = """(SELECT nb.id FROM spa.case_build nb WHERE nb.tenant_id = NEW.tenant_id
                 ORDER BY nb.generation DESC LIMIT 1)"""
 
@@ -730,7 +735,7 @@ GUARDS = [
     # A decision binds to the locked, actual, decidable state and the current build.
     *_plpgsql(
         "guard_review_decision",
-        """            IF current_user <> 'spa_app'
+        f"""            IF current_user <> 'spa_app'
                OR current_setting('app.auth_mode', true) IS DISTINCT FROM 'member'
                OR NEW.actor_oid IS DISTINCT FROM
                   NULLIF(current_setting('app.auth_oid', true), '')::uuid
@@ -738,6 +743,9 @@ GUARDS = [
                   NULLIF(current_setting('app.auth_tid', true), '')::uuid THEN
                 RAISE EXCEPTION 'only the signed-in person decides';
             END IF;
+            -- The tenant's case lock, shared, before the row: the same order as every
+            -- build and decision path (spa.db.cases.case_lock_key computes the same key).
+            PERFORM pg_advisory_xact_lock_shared({_CASE_LOCK_KEY.format(t="NEW.tenant_id")});
             SELECT * INTO cas FROM spa.review_case
              WHERE tenant_id = NEW.tenant_id AND id = NEW.case_id FOR UPDATE;
             IF NOT FOUND OR cas.status <> 'REVIEW_REQUIRED' OR cas.version <> NEW.case_version

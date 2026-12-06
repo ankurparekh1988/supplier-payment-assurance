@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.app.cases import BuildFencedError, BuildOutcome, CaseBuilder
+from spa.app.staging import StagingPruner
 from spa.db import cases as store
 from spa.db import context
 from spa.db.cases import PostgresCaseStore
@@ -555,8 +556,12 @@ async def test_the_currency_function_fails_closed_for_every_mode_but_member_or_s
 
 
 async def test_the_currency_function_tracks_the_target_set_exactly(env: Env) -> None:
-    await published(env, ACME)
-    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
+    # Equivalence with the worker's own computation (coverage and duplicate_current_run),
+    # through every state a month can be in: new, pending, unresolved, unavailable,
+    # resolved without a current run, republished.
+    from tests.integration.db.case_env import detected, loaded
+
+    september = await published(env, ACME)
 
     async def state() -> str:
         [row] = await _state_as(env, context.AuthMode.MEMBER, TENANT_A)
@@ -569,11 +574,39 @@ async def test_the_currency_function_tracks_the_target_set_exactly(env: Env) -> 
         )
         return bool(cp.target_digest(targets) == build.target_digest)
 
-    assert (await state(), await worker_says_current()) == ("CURRENT", True)
-    await stage_october(env)
-    assert (await state(), await worker_says_current()) == ("STALE", False)
-    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
-    assert (await state(), await worker_says_current()) == ("CURRENT", True)
+    async def agree(expected: str) -> None:
+        assert await state() == expected
+        assert await worker_says_current() is (expected == "CURRENT")
+
+    async def rebuilt() -> None:
+        assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
+        await agree("CURRENT")
+
+    await rebuilt()
+    await stage_october(env)  # a new month, PENDING
+    await agree("STALE")
+    await rebuilt()
+    [october] = await env.sql("SELECT id FROM spa.source_manifest WHERE period = '2026-10-01'")
+    assert (await env.normalizer().run(TENANT_A, october.id)).ok  # CURRENT_UNRESOLVED
+    await agree("STALE")
+    await rebuilt()
+    november = date(2026, 11, 1)
+    staged = await env.ingestor(
+        download(csv_bytes([line(1, "Later Ltd", "10.00", "03/11/2026")]))
+    ).run(TENANT_A, november)
+    await rebuilt()
+    assert staged.manifest_id is not None
+    await env.expire(staged.manifest_id)
+    assert (await StagingPruner(env.staging(), GATE).run()).expired == 1  # UNAVAILABLE
+    await agree("STALE")
+    await rebuilt()
+    republished = await loaded(env, ACME[:2])  # September's next version, a new manifest
+    assert republished != september
+    await agree("STALE")
+    await rebuilt()
+    await detected(env, republished)  # a current run appears for it
+    await agree("STALE")
+    await rebuilt()
 
 
 async def test_the_currency_role_holds_exactly_its_reads(env: Env) -> None:
@@ -725,8 +758,27 @@ async def test_a_decision_binds_to_the_case_as_it_stands_and_moves_it_exactly(en
                 await app.execute(text("SELECT set_config(:k, :v, true)"), {"k": key, "v": value})
             await _sql(app, DECIDE, **decision())
 
-    # The valid control: one decision, one exact transition.
-    await _as_member(env, lambda c: decide_and_move(c, decision(), "DISMISSED_BY_HUMAN"))
+    # The valid control: one decision, one exact transition, under the shared case lock.
+    async def control(c: AsyncConnection) -> None:
+        await decide_and_move(c, decision(), "DISMISSED_BY_HUMAN")
+        held = await c.execute(
+            text("SELECT mode FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                 "AND pid = pg_backend_pid()")
+        )  # fmt: skip
+        assert [r.mode for r in held] == ["ShareLock"]
+
+    await _as_member(env, control)
     [decided] = [c for c in await cases(env) if c.id == one.id]
     assert (decided.status, decided.version) == ("DISMISSED_BY_HUMAN", 2)
     await refused(lambda c: _sql(c, DECIDE, **decision(v=2)), "as it stands on current evidence")
+
+
+async def test_the_database_and_the_store_compute_the_same_case_lock_key(env: Env) -> None:
+    key = store.case_lock_key(TENANT_A)
+    expression = (
+        "SELECT ('x' || substr(encode(sha256(int4send(9) || convert_to('spa.cases', 'UTF8') "
+        "|| int4send(octet_length(convert_to(CAST(:t AS uuid)::text, 'UTF8'))) "
+        "|| convert_to(CAST(:t AS uuid)::text, 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint AS k"
+    )
+    [row] = await env.sql(expression, t=str(TENANT_A))
+    assert row.k == key
