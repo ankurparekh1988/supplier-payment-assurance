@@ -34,7 +34,7 @@ exists **today**; everything else on this page is labelled as planned.
 | Council ingestion: an operator-triggered import of one Leeds month into private staging, with a provenance manifest per file version, all-or-nothing staging, access to staged rows ending exactly 168 hours after staging, and bounded deletion after that ([what it keeps](docs/data-sources.md#what-ingestion-keeps)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month imported locally ([evidence](docs/evidence/ingest-leeds-2026-09.md)) |
 | Normalization: every staged record becomes exactly one payment (exact GBP, credits and blank or redacted names kept) or one coded rejection, reconciled by the database in the same transaction; a sign-aware £500 view ([how a record becomes a payment](docs/data-sources.md#how-a-leeds-record-becomes-a-payment)) | **Implemented, tested** on real PostgreSQL 16 with synthetic files; one real month normalized locally, matching an independent count of the file ([evidence](docs/evidence/normalize-leeds-2026-09.md)) |
 | Supplier resolution: named payments grouped into tenant-local suppliers by a frozen, versioned name rule (case, punctuation, diacritics and legal-form spellings unified; legal forms kept apart); blank and redacted payments never resolved; immutable rows, published per version only when the database's own recount matches ([how suppliers are kept](docs/data-model.md#suppliers)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data; two real months resolved locally in two tenants, matching an independent recount ([evidence](docs/evidence/resolve-leeds-2026-08-09.md)) |
-| Duplicate candidates: same-supplier and near-alias pairs within a frozen, versioned rule, found across months by payment date; a credit suppresses a pair only when it matches uniquely and every month that could hold a competitor was read; immutable run-scoped evidence published by a database-checked seal ([how candidates are kept](docs/data-model.md#duplicate-candidates)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data and an independent brute-force oracle; not yet run on real council data |
+| Duplicate candidates: same-supplier and near-alias pairs within a frozen, versioned rule, found across months by payment date; a credit suppresses a pair only when it matches uniquely and every month that could hold a competitor was read; immutable run-scoped evidence published by a database-checked seal ([how candidates are kept](docs/data-model.md#duplicate-candidates)) | **Implemented, tested** on real PostgreSQL 16 with synthetic data and an independent brute-force oracle; measured once locally at full size, 1.1 million payments in 38 s ([evidence](docs/evidence/detect-full-size-local.md)); not yet run on real council data |
 | Anomaly detection, sanctions and ownership screening | Planned |
 | Invoice holds, investigation agent, document extraction, MCP server, evaluation | Planned |
 | Azure deployment | Planned; nothing is deployed yet |
@@ -193,6 +193,13 @@ off by default (its routes return 503); the settings that turn it on are in the
   flagged. Leeds references identify single lines, so the reference rules don't run on
   Leeds data. A month's candidates stay incomplete until the later months that can hold
   its partners and credits are published.
+- The project has only historical published data, with no live payment system. Detection's
+  size limits are declared design assumptions with a safe refusal beyond each, not
+  capacities proven under load ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)).
+- At full size, publishing a month's candidates held its period locks for 2.002 s, just
+  over the 2.0 s objective. An import or normalization of those months at that moment
+  could time out and roll back safely. Jobs run one at a time locally; publication time
+  and lock contention will be measured again before any hosted or concurrent operation.
 
 ## Documentation
 
@@ -211,6 +218,7 @@ off by default (its routes return 503); the settings that turn it on are in the
 - [Local evidence: one real Leeds month through ingestion](docs/evidence/ingest-leeds-2026-09.md)
 - [Local evidence: one real Leeds month normalized](docs/evidence/normalize-leeds-2026-09.md)
 - [Local evidence: two real Leeds months resolved into suppliers](docs/evidence/resolve-leeds-2026-08-09.md)
+- [Local evidence: duplicate detection at full historical size](docs/evidence/detect-full-size-local.md)
 
 ## License
 
