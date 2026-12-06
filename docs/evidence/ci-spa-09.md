@@ -11,7 +11,7 @@ full-size measurement was local; see the [local evidence](detect-full-size-local
 | Gate | Result |
 | --- | --- |
 | Python tests | 1803 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | Every database test runs as a real login role with a random password per run. 52 are for duplicate detection, plus migration and catalog checks |
+| Integration (PostgreSQL 16 and Azurite) | 560 tests, each database test as a real login role with a random password per run. 52 are for duplicate detection, plus migration and catalog checks |
 | Duplicate detection, unit | 28 tests: reference formatting and swaps, the near-alias rule, the £500 floor, ownership, credits and reversal states, the read scope, caps, the evidence digest, and the algorithm against an independent brute-force oracle (300 generated cases for each reference policy) |
 | Static checks | Ruff, strict mypy (143 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |

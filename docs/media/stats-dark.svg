@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 156" width="100%" role="img" aria-label="1.1 M payments read by one duplicate detection (11 monthly versions, 38.0 s); 4,900 planted duplicate pairs found exactly (494,330 exact comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on real PostgreSQL 16); 0 rows visible across tenants, as each login (same files loaded in two tenants)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>1.1 M payments read by one duplicate detection (11 monthly versions, 38.0 s); 4,900 planted duplicate pairs found exactly (494,330 exact comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 1,803 automated tests on every pull request (560 on real PostgreSQL 16); 0 rows visible across tenants, as each login (same files loaded in two tenants)</title>
+<rect width="1000" height="156" rx="8" fill="#0d1117"/>
+<rect x="12" y="12" width="185.6" height="132" rx="6" fill="#151b23"/>
+<text x="28" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#f0f6fc">1.1 M</text>
+<text x="28" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">payments read by one</text>
+<text x="28" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">duplicate detection</text>
+<text x="28" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#9198a1">11 monthly versions, 38.0 s</text>
+<rect x="209.6" y="12" width="185.6" height="132" rx="6" fill="#151b23"/>
+<text x="225.6" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#f0f6fc">4,900</text>
+<text x="225.6" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">planted duplicate pairs</text>
+<text x="225.6" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">found exactly</text>
+<text x="225.6" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#9198a1">494,330 exact comparisons</text>
+<rect x="407.2" y="12" width="185.6" height="132" rx="6" fill="#151b23"/>
+<text x="423.2" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#f0f6fc">19,043</text>
+<text x="423.2" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">real Leeds payments</text>
+<text x="423.2" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">normalized, 0 rejected</text>
+<text x="423.2" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#9198a1">total matches the file exactly</text>
+<rect x="604.8" y="12" width="185.6" height="132" rx="6" fill="#151b23"/>
+<text x="620.8" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#f0f6fc">1,803</text>
+<text x="620.8" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">automated tests</text>
+<text x="620.8" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">on every pull request</text>
+<text x="620.8" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#9198a1">560 on real PostgreSQL 16</text>
+<rect x="802.4" y="12" width="185.6" height="132" rx="6" fill="#151b23"/>
+<text x="818.4" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#f0f6fc">0</text>
+<text x="818.4" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">rows visible across</text>
+<text x="818.4" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#f0f6fc">tenants, as each login</text>
+<text x="818.4" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#9198a1">same files loaded in two tenants</text>
+</svg>
