@@ -37,8 +37,15 @@ EXPECTED: dict[str, dict[StrEnum, set[StrEnum]]] = {
     },
     "case": {
         CAS.CANDIDATE: {CAS.REVIEW_REQUIRED, CAS.INCOMPLETE},
-        CAS.INCOMPLETE: {CAS.REVIEW_REQUIRED},
-        CAS.REVIEW_REQUIRED: {CAS.INCOMPLETE, CAS.CONFIRMED_BY_HUMAN, CAS.DISMISSED_BY_HUMAN},
+        CAS.INCOMPLETE: {CAS.REVIEW_REQUIRED, CAS.SUPERSEDED},
+        CAS.REVIEW_REQUIRED: {
+            CAS.INCOMPLETE,
+            CAS.SUPERSEDED,
+            CAS.CONFIRMED_BY_HUMAN,
+            CAS.DISMISSED_BY_HUMAN,
+        },
+        # Duplicate cases only (SPA-10 owner amendment): absorbed or unsupported.
+        CAS.SUPERSEDED: {CAS.REVIEW_REQUIRED, CAS.INCOMPLETE},
         CAS.CONFIRMED_BY_HUMAN: set(),
         CAS.DISMISSED_BY_HUMAN: set(),
     },
@@ -188,3 +195,10 @@ def test_tables_reject_mixed_or_incomplete_definitions() -> None:
         StateMachine("foreign", full | {CAS.CANDIDATE: frozenset({INVG.QUEUED})})  # type: ignore[misc]
     with pytest.raises(ValueError):
         StateMachine("foreign", full, human_only=frozenset({INVG.QUEUED}))  # type: ignore[misc]
+
+
+def test_superseded_never_reaches_a_decision_and_candidate_is_unchanged() -> None:
+    assert not CASE.allows(CAS.SUPERSEDED, CAS.CONFIRMED_BY_HUMAN, Actor.HUMAN)
+    assert not CASE.allows(CAS.SUPERSEDED, CAS.DISMISSED_BY_HUMAN, Actor.HUMAN)
+    assert CASE.transitions[CAS.CANDIDATE] == frozenset({CAS.REVIEW_REQUIRED, CAS.INCOMPLETE})
+    assert not CASE.is_terminal(CAS.SUPERSEDED)
