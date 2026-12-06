@@ -9,9 +9,10 @@ current source of truth for what exists.
 Supplier Payment Assurance checks UK public-sector supplier payments at two points:
 
 - **Recovery (after payment):** ingest published council spending files into private
-  staging, normalize them into payments, and resolve their suppliers (all implemented for
-  Leeds), then, as planned, flag likely duplicates, unmatched credits and anomalies as
-  review cases with a code-computed *potential* exposure.
+  staging, normalize them into payments, resolve their suppliers and detect likely
+  duplicate payments across months (all implemented for Leeds), then, as planned, turn
+  duplicates, unmatched credits and anomalies into review cases with a code-computed
+  *potential* exposure.
 - **Prevention (before payment, planned):** register a simulated invoice, check it against
   history, open invoices and screening, and hold it fail-closed until a different,
   authorized person releases or rejects it.
@@ -19,17 +20,29 @@ Supplier Payment Assurance checks UK public-sector supplier payments at two poin
 Out of scope: moving money, making legal or sanctions determinations, multi-agent
 systems, agent memory across runs, and any claim of production certification.
 
+- **In scope:** operator-triggered council imports of bounded history (a few months per
+  council), source-specific adapters, provenance, normalization, rejection handling and
+  idempotency; automated sanctions-list refresh with supplier re-screening; review cases
+  decided by people; durable background processing, recovery and retention.
+- **Possible later, not committed:** scheduled council imports, multi-year backfills,
+  resumable imports of very large files, a CSV upload screen, more councils,
+  record-level sanctions deltas, selective re-screening, faster or push-driven sanctions
+  refresh, email/SMS/Teams notifications, automatic model retraining.
+- **Also out of scope:** a general web-scraping or ETL platform, automatic schema
+  discovery, a data lake or warehouse, a separate sanctions service, executing payments,
+  and automatic adverse compliance decisions.
+
 ## Components
 
 | Component | Responsibility | Status |
 | --- | --- | --- |
 | `spa.api` | FastAPI routes, request schemas, error mapping | Implemented: `/health`, `/ready` |
-| `spa.app` | Use cases, authorization, ports | Implemented: readiness use case and port |
-| `spa.db` | Engines, sessions, migrations, query modules | Implemented: readiness probe |
+| `spa.app` | Use cases, authorization, ports | Implemented: readiness, sign-in, background work, ingestion, normalization, supplier resolution, duplicate detection |
+| `spa.db` | Engines, sessions, migrations, query modules | Implemented: migrations through `0007`, a store per use case, the readiness probe |
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
-| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution) | Implemented, run locally; no business handlers yet |
+| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection) | Implemented, run locally; no business handlers yet |
 | `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
 

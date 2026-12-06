@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 156" width="100%" role="img" aria-label="1.1 M payments read by one duplicate detection (synthetic; 11 monthly versions); 4,900 planted duplicate pairs found exactly (synthetic; 494,330 comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 2.1 M rows ingested, normalized and resolved in 688.5 s (synthetic; through the real jobs)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>1.1 M payments read by one duplicate detection (synthetic; 11 monthly versions); 4,900 planted duplicate pairs found exactly (synthetic; 494,330 comparisons); 19,043 real Leeds payments normalized, 0 rejected (total matches the file exactly); 2.1 M rows ingested, normalized and resolved in 688.5 s (synthetic; through the real jobs)</title>
+<rect width="1000" height="156" rx="8" fill="#ffffff"/>
+<rect x="12" y="12" width="235" height="132" rx="6" fill="#f6f8fa"/>
+<text x="28" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">1.1 M</text>
+<text x="28" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">payments read by one</text>
+<text x="28" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">duplicate detection</text>
+<text x="28" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">synthetic; 11 monthly versions</text>
+<rect x="259" y="12" width="235" height="132" rx="6" fill="#f6f8fa"/>
+<text x="275" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">4,900</text>
+<text x="275" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">planted duplicate pairs</text>
+<text x="275" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">found exactly</text>
+<text x="275" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">synthetic; 494,330 comparisons</text>
+<rect x="506" y="12" width="235" height="132" rx="6" fill="#f6f8fa"/>
+<text x="522" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">19,043</text>
+<text x="522" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">real Leeds payments</text>
+<text x="522" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">normalized, 0 rejected</text>
+<text x="522" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">total matches the file exactly</text>
+<rect x="753" y="12" width="235" height="132" rx="6" fill="#f6f8fa"/>
+<text x="769" y="58" font-size="30" font-weight="600" text-anchor="start" fill="#1f2328">2.1 M</text>
+<text x="769" y="84" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">rows ingested, normalized</text>
+<text x="769" y="101" font-size="13" font-weight="400" text-anchor="start" fill="#1f2328">and resolved in 688.5 s</text>
+<text x="769" y="126" font-size="11.5" font-weight="400" text-anchor="start" fill="#59636e">synthetic; through the real jobs</text>
+</svg>
