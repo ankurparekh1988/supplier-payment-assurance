@@ -1,16 +1,16 @@
 # CI evidence: the stale-statistics refusal and the maintenance command
 
 These results are copied from the job logs of
-[CI run 47909590665](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47909590665),
-which tested revision `b6aaedc` on GitHub Actions (`ubuntu-24.04`, 2026-12-07). Nothing
+[CI run 47921856877](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47921856877),
+which tested revision `34d1953` on GitHub Actions (`ubuntu-24.04`, 2026-12-07). Nothing
 here is estimated. Later documentation-only commits are covered by their own CI runs.
 
 No CI job contacts Data Mill North: every file is synthetic in the Leeds layout.
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 2040 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | 678 tests, each database test as a real login role with a random password per run. 29 are for the statistics check and the maintenance command |
+| Python tests | 2041 passed, none skipped |
+| Integration (PostgreSQL 16 and Azurite) | 679 tests, each database test as a real login role with a random password per run. 30 are for the statistics check and the maintenance command |
 | Jobs and command, unit | 5 new job tests (exit status 3 at every stage, the resolution backlog stopping, no case build after a refusal) and 17 for the command's target checks, arguments and logs |
 | Static checks | Ruff, strict mypy (168 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |
@@ -27,6 +27,14 @@ No CI job contacts Data Mill North: every file is synthetic in the Leeds layout.
   functions read, and the base tables of the views it reads. Every listed table must be an
   ordinary table owned by the schema owner. A missing table, a view or a failed catalog
   read is an error, never "ready".
+- **Two ways into the refused state, both reproduced.** A table analyzed while it holds
+  only dead rows, and a table analyzed while another transaction's insert is still
+  uncommitted: the real staging insert, analyzed from another session before it commits,
+  leaves `raw_row` with a page and no rows while its 2 rows then commit. Normalization
+  refuses and writes nothing; `maintain` and a rerun of the same version recover it.
+- **Autovacuum stays off in the test database** for every table the jobs check, set once
+  when it is created and asserted before each test, so a background ANALYZE can't put an
+  ordinary test into the refused state. Each test takes the statistics it needs.
 - **A refusal writes nothing.** For each stage (normalize, resolve, detect, cases), a
   table left in the stale state gives `MAINTENANCE_REQUIRED` and leaves rows and audit
   events unchanged.
