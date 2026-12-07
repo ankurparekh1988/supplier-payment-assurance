@@ -243,9 +243,9 @@ flowchart TB
 </picture>
 
 Every pull request runs the same gates
-([latest results](docs/evidence/ci-spa-10.md)):
+([latest results](docs/evidence/ci-stale-statistics.md)):
 
-- **Tests:** unit and architecture tests, plus 649 integration tests on PostgreSQL 16 and
+- **Tests:** unit and architecture tests, plus 676 integration tests on PostgreSQL 16 and
   the Azurite queue emulator together, each as a real login with a fresh random
   password. A skipped test fails the run.
 - **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
@@ -407,7 +407,8 @@ maintenance.
   [normalization](docs/evidence/ci-spa-07.md),
   [suppliers](docs/evidence/ci-spa-08.md),
   [duplicates](docs/evidence/ci-spa-09.md),
-  [cases](docs/evidence/ci-spa-10.md)
+  [cases](docs/evidence/ci-spa-10.md);
+  and for the [stale-statistics refusal](docs/evidence/ci-stale-statistics.md)
 
 ## License
 
