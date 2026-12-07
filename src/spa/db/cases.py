@@ -42,6 +42,7 @@ from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
 from spa.db.source_scope import require_active, use_tenant
+from spa.db.statistics import require_statistics
 from spa.domain import case_plan as cp
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, Projection, Supersession, TargetIdentity
@@ -572,6 +573,8 @@ class PostgresCaseStore:
             state = await connection.execute(_CASE_STATE, {"t": tenant_id, "limit": limit})
             if cp.case_state_digest_rows(tuple(r) for r in state) != start.case_state_digest:
                 raise PlanStaleError
+            # After the lock and every plan check, before the build's first row.
+            await require_statistics(connection, "cases")
             plan, totals = start.plan, start.plan.totals
             await connection.execute(
                 _INSERT_BUILD,
@@ -641,6 +644,7 @@ class PostgresCaseStore:
             await use_tenant(connection, tenant_id)
             await self._fence(connection, tenant_id, build_id)
             await _check_pins(connection, tenant_id, batch)
+            await require_statistics(connection, "cases")  # each batch is its own commit
             if batch.kind == cp.COMPONENT:
                 projections = [i for i in batch.items if isinstance(i, Projection)]
                 await _write_components(connection, tenant_id, build_id, batch.batch_no,
@@ -676,6 +680,7 @@ class PostgresCaseStore:
         async def work(connection: AsyncConnection) -> None:
             await use_tenant(connection, tenant_id)
             await self._fence(connection, tenant_id, build_id)
+            await require_statistics(connection, "cases")
             await connection.execute(
                 _SEAL,
                 {

@@ -36,7 +36,7 @@ from spa.app.errors import (
     ServiceUnavailableError,
     VersionConflictError,
 )
-from spa.app.ingest import CommitUnknownError, TenantInactiveError
+from spa.app.ingest import CommitUnknownError, MaintenanceRequiredError, TenantInactiveError
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.domain import case_plan as cp
 from spa.domain import cases
@@ -66,6 +66,7 @@ class BuildOutcome(StrEnum):
     COMMIT_UNKNOWN = "COMMIT_UNKNOWN"
     TENANT_INACTIVE = "TENANT_INACTIVE"
     WINDOW_CLOSED = "WINDOW_CLOSED"
+    MAINTENANCE_REQUIRED = "MAINTENANCE_REQUIRED"
 
 
 class PlanStaleError(Exception):
@@ -150,7 +151,8 @@ class BuildResult:
 
     Attributes:
         outcome (BuildOutcome): How it ended.
-        reason (str | None): The cap or invariant code, when there is one.
+        reason (str | None): The cap or invariant code, or the relations needing
+            maintenance, when there is one.
         build_id (UUID | None): The build, once started.
         generation (int | None): Its generation, once started.
         counts (dict[str, int]): The plan's totals, once computed.
@@ -161,6 +163,10 @@ class BuildResult:
     build_id: UUID | None = None
     generation: int | None = None
     counts: dict[str, int] = field(default_factory=dict)
+
+
+def _named(exc: MaintenanceRequiredError) -> str:
+    return ",".join(exc.relations)
 
 
 class CaseStore(Protocol):
@@ -301,6 +307,8 @@ class CaseBuilder:
             return BuildResult(BuildOutcome.SOURCE_CHANGED, counts=counts)
         except BuildInProgressError:
             return BuildResult(BuildOutcome.BUILD_IN_PROGRESS, counts=counts)
+        except MaintenanceRequiredError as exc:
+            return BuildResult(BuildOutcome.MAINTENANCE_REQUIRED, _named(exc), counts=counts)
         done = BuildResult(BuildOutcome.SEALED, None, start.build_id, generation, counts)
         return await self._publish(tenant_id, start, done)
 
@@ -319,6 +327,9 @@ class CaseBuilder:
                 return stopped(BuildOutcome.SOURCE_CHANGED)
             except PlanStaleError:
                 return stopped(BuildOutcome.PLAN_STALE)
+            except MaintenanceRequiredError as exc:
+                # Earlier batches stay committed; the build stays open and unsealed.
+                return stopped(BuildOutcome.MAINTENANCE_REQUIRED, _named(exc))
             except CommitUnknownError:
                 if batch.batch_no not in await self._store.receipted_batches(tenant_id, build_id):
                     return stopped(BuildOutcome.COMMIT_UNKNOWN)
@@ -329,6 +340,8 @@ class CaseBuilder:
             return stopped(BuildOutcome(exc.reason))
         except SourceChangedError:
             return stopped(BuildOutcome.SOURCE_CHANGED)
+        except MaintenanceRequiredError as exc:
+            return stopped(BuildOutcome.MAINTENANCE_REQUIRED, _named(exc))
         except CommitUnknownError:
             return stopped(BuildOutcome.COMMIT_UNKNOWN)
         return done

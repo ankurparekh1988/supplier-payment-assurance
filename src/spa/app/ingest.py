@@ -22,7 +22,7 @@ import io
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
@@ -111,6 +111,29 @@ class IngestFailedError(Exception):
 
 class TenantInactiveError(Exception):
     """The tenant is missing or not ACTIVE; nothing may be started or staged for it."""
+
+
+class MaintenanceRequiredError(Exception):
+    """A relation the write probes is in the known adverse statistics state.
+
+    Raised before the write's first statement, so its transaction wrote nothing. The
+    owner's maintenance of the stage clears the state; nothing retries automatically.
+
+    Attributes:
+        stage (str): The stage that refused.
+        relations (tuple[str, ...]): The relations in the adverse state.
+    """
+
+    def __init__(self, stage: str, relations: Sequence[str]) -> None:
+        """Name the stage and its relations in the adverse state.
+
+        Args:
+            stage (str): The stage that refused.
+            relations (Sequence[str]): The relations in the adverse state.
+        """
+        super().__init__(f"{stage}: {', '.join(relations)}")
+        self.stage = stage
+        self.relations = tuple(relations)
 
 
 class RunNotOwnedError(Exception):

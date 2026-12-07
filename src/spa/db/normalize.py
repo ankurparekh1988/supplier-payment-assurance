@@ -39,6 +39,7 @@ from spa.app.normalize import (
 )
 from spa.db.outbox import bounded
 from spa.db.source_scope import before, lock_period, require_active, use_tenant
+from spa.db.statistics import require_statistics
 
 NORMALIZE_ACTOR: Final = "service:normalize"
 READ_BATCH: Final = 10_000
@@ -320,6 +321,8 @@ class PostgresNormalizeStore:
         if not await before(connection, row.raw_delete_by):
             raise VersionExpiredError
         normalizer = await classifier.prepare(version, records)
+        # Last before the first write: a verified version above returned without one.
+        await require_statistics(connection, "normalize")
         normalized, rejected = await self._classify_and_write(
             connection, version, records, classifier, row.raw_delete_by
         )

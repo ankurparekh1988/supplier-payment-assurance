@@ -118,42 +118,38 @@ async def test_a_batch_delete_runs_once_when_statistics_miss_a_new_manifest(
     # The R37 condition, built deterministically: statistics taken while every raw row
     # belonged to an older manifest, then a new manifest staged. The planner now expects
     # about one row for it; the old IN (... LIMIT) form re-ran its selection per row.
-    await env.sql("ALTER TABLE spa.raw_row SET (autovacuum_enabled = false)")
-    try:
-        old = await env.ingestor(download(month(300))).run(TENANT_A, AUGUST)
-        await env.sql("ANALYZE spa.raw_row")
-        await _verify(env, old.manifest_id)
-        assert (await _pruner(env).run()).verified == 1
-        manifest = await _stage(env, rows=400)
-        await _verify(env, manifest.id)
-        [estimate] = await env.sql(
-            "EXPLAIN (FORMAT JSON) SELECT 1 FROM spa.raw_row "
-            "WHERE tenant_id = :t AND manifest_id = :m",
-            t=TENANT_A,
-            m=manifest.id,
+    # Autovacuum is off for raw_row in this database (ingest_env), so the statistics hold.
+    old = await env.ingestor(download(month(300))).run(TENANT_A, AUGUST)
+    await env.sql("ANALYZE spa.raw_row")
+    await _verify(env, old.manifest_id)
+    assert (await _pruner(env).run()).verified == 1
+    manifest = await _stage(env, rows=400)
+    await _verify(env, manifest.id)
+    [estimate] = await env.sql(
+        "EXPLAIN (FORMAT JSON) SELECT 1 FROM spa.raw_row WHERE tenant_id = :t AND manifest_id = :m",
+        t=TENANT_A,
+        m=manifest.id,
+    )
+    assert _json(estimate[0])[0]["Plan"]["Plan Rows"] < 40  # the underestimate holds
+
+    async with connect(env.cluster, "spa_worker", database=DATABASE) as worker:
+        await worker.begin()
+        await context.apply(worker, context.TenantContext(TENANT_A, context.AuthMode.SERVICE))
+        explained = await worker.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + _DELETE_BATCH.text),
+            {"tenant_id": TENANT_A, "id": manifest.id, "batch": 100},
         )
-        assert _json(estimate[0])[0]["Plan"]["Plan Rows"] < 40  # the underestimate holds
+        [plan] = _json(explained.scalar_one())
+        await worker.rollback()
+    nodes = _plan_nodes(plan["Plan"])
+    assert {n["Actual Loops"] for n in nodes} == {1}  # nothing re-executed per row
+    assert max(n["Actual Rows"] for n in nodes[1:]) == 100  # exactly the batch
 
-        async with connect(env.cluster, "spa_worker", database=DATABASE) as worker:
-            await worker.begin()
-            await context.apply(worker, context.TenantContext(TENANT_A, context.AuthMode.SERVICE))
-            explained = await worker.execute(
-                text("EXPLAIN (ANALYZE, FORMAT JSON) " + _DELETE_BATCH.text),
-                {"tenant_id": TENANT_A, "id": manifest.id, "batch": 100},
-            )
-            [plan] = _json(explained.scalar_one())
-            await worker.rollback()
-        nodes = _plan_nodes(plan["Plan"])
-        assert {n["Actual Loops"] for n in nodes} == {1}  # nothing re-executed per row
-        assert max(n["Actual Rows"] for n in nodes[1:]) == 100  # exactly the batch
-
-        monkeypatch.setattr(staging, "BATCH", 100)
-        result = await _pruner(env).run()
-        assert (result.rows, result.verified, result.failed, result.overdue) == (400, 1, 0, 0)
-        assert await env.rows(manifest.id) == []
-        assert [a.action for a in await env.audits(manifest.id)][-1] == "source.staging_deleted"
-    finally:
-        await env.sql("ALTER TABLE spa.raw_row RESET (autovacuum_enabled)")
+    monkeypatch.setattr(staging, "BATCH", 100)
+    result = await _pruner(env).run()
+    assert (result.rows, result.verified, result.failed, result.overdue) == (400, 1, 0, 0)
+    assert await env.rows(manifest.id) == []
+    assert [a.action for a in await env.audits(manifest.id)][-1] == "source.staging_deleted"
 
 
 def _json(value: Any) -> Any:
