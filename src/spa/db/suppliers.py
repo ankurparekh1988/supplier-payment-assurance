@@ -31,6 +31,7 @@ from spa.app.suppliers import (
 )
 from spa.db.outbox import bounded
 from spa.db.source_scope import require_active, use_tenant
+from spa.db.statistics import require_statistics
 
 RESOLVE_ACTOR: Final = "service:resolve"
 
@@ -284,6 +285,7 @@ class PostgresSupplierStore:
                 "fingerprint": fingerprint,
                 **{name: getattr(counts, name) for name in Counts.__slots__},
             }
+            await require_statistics(connection, "resolve")
             if (await connection.execute(_COMPLETE, params)).first() is None:
                 return False
             await connection.execute(_AUDIT, {"t": tenant_id, "id": manifest_id,
@@ -354,6 +356,7 @@ class PostgresSupplierStore:
     ) -> Written:
         await use_tenant(connection, tenant_id)
         await require_active(connection, tenant_id)
+        await require_statistics(connection, "resolve")  # each chunk is its own commit
         base = {"t": tenant_id, "rule": rule}
         wanted: dict[str, bool] = {}  # key -> placeholder
         for s in chunk:

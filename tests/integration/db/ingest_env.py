@@ -30,6 +30,7 @@ from spa.app.normalize import Normalizer
 from spa.db import context
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
+from spa.db.statistics import STAGES
 from tests.integration.db.support import (
     Cluster,
     connect,
@@ -264,6 +265,28 @@ class Env:
         await self.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
         await self.sql("DELETE FROM spa.source_manifest")
         await self.sql("DELETE FROM spa.import_run")
+        await self._vacuum_cleared()
+
+    async def _vacuum_cleared(self) -> None:
+        # Deleted rows leave dead-only pages; an analyze of those (by a test, or autovacuum
+        # later) is the known adverse state, which the jobs now refuse. Vacuuming the
+        # relations that still occupy pages removes the pages; empty ones are skipped.
+        names = sorted({t for tables in STAGES.values() for t in tables})
+        async with connect(self.cluster, "admin", database=DATABASE) as admin:
+            admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
+            sized = await admin.execute(
+                text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
+                     "AND relname = ANY(:names) AND pg_relation_size(oid) > 0"),
+                {"names": names},
+            )  # fmt: skip
+            for (table,) in list(sized):
+                await admin.execute(text(f"VACUUM spa.{table}"))
+            left = await admin.execute(
+                text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
+                     "AND relname = ANY(:names) AND pg_relation_size(oid) > 0"),
+                {"names": names},
+            )  # fmt: skip
+            assert not list(left), "cleared relations still hold pages"
 
 
 @pytest.fixture(name="env")

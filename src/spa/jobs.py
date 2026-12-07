@@ -46,6 +46,12 @@ when supplier resolution doesn't publish (the log line gives ``resolve``'s retry
 ``resolve`` fails unless every version it was given is published. ``prune`` runs
 its outbox and staging steps independently: one failing never stops the other.
 Individual queue rows that fail and are retried later don't fail the run.
+
+Exit status 3 (``MAINTENANCE_REQUIRED``): a write refused before starting because a
+relation it probes was analyzed while it held only dead rows. Nothing in the refused
+transaction was written, and no later version or chained step starts. The table owner
+runs ``python -m spa.db.maintain`` for the stage the log names, then the job is rerun;
+nothing retries automatically.
 """
 
 import argparse
@@ -145,14 +151,30 @@ async def prune(steps: Sequence[tuple[str, Callable[[], Awaitable[bool]]]]) -> i
     return status
 
 
+MAINTENANCE_EXIT = 3
+
+
+def _maintenance(stage: str, tenant_id: UUID) -> int:
+    logger.warning(
+        "%s.maintenance_required tenant=%s retry: as the table owner, python -m "
+        "spa.db.maintain --stage %s, then rerun",
+        stage, tenant_id, stage,
+    )  # fmt: skip
+    return MAINTENANCE_EXIT
+
+
 def _status(result: NormalizeResult) -> int:
     # The window refusing is not a failure (the same rule as every other job).
+    if result.outcome is Normalized.MAINTENANCE_REQUIRED:
+        return MAINTENANCE_EXIT  # the use case logged the relations
     return 0 if result.ok or result.outcome is Normalized.WINDOW_CLOSED else 1
 
 
 def _resolved(result: ResolveResult, tenant_id: UUID) -> int:
     if result.ok or result.outcome is Resolution.WINDOW_CLOSED:
         return 0
+    if result.outcome is Resolution.MAINTENANCE_REQUIRED:
+        return _maintenance("resolve", tenant_id)
     logger.warning(
         "suppliers.pending manifest=%s retry: python -m spa.jobs resolve --tenant %s --manifest %s",
         result.manifest_id,
@@ -165,6 +187,8 @@ def _resolved(result: ResolveResult, tenant_id: UUID) -> int:
 def _detected(result: DetectResult, tenant_id: UUID) -> int:
     if result.ok or result.outcome in (Detection.NOT_READY, Detection.WINDOW_CLOSED):
         return 0
+    if result.outcome is Detection.MAINTENANCE_REQUIRED:
+        return _maintenance("detect", tenant_id)
     logger.warning(
         "duplicates.not_published manifest=%s outcome=%s retry: python -m spa.jobs detect "
         "--tenant %s --manifest %s",
@@ -195,10 +219,14 @@ def built(result: BuildResult, tenant_id: UUID) -> int:
 
     Returns:
         int: 0 when sealed, already built, in progress elsewhere or refused by the window;
-            otherwise 1.
+            3 when a write needs maintenance; otherwise 1.
     """
     if result.outcome in _BUILT_OK:
         return 0
+    if result.outcome is BuildOutcome.MAINTENANCE_REQUIRED:
+        # A build stopped between batches stays open: the rerun after maintenance reports
+        # BUILD_IN_PROGRESS until its deadline passes, then the next generation completes it.
+        return _maintenance("cases", tenant_id)
     logger.warning(
         "cases.not_sealed outcome=%s reason=%s retry: python -m spa.jobs cases --tenant %s",
         result.outcome.value,
@@ -227,6 +255,29 @@ async def detect_affected(
     status = 0
     for result in await affected(detector, store, tenant_id, manifest_id):
         status |= _detected(result, tenant_id)
+    return status
+
+
+async def resolve_each(manifests: Sequence[UUID], step: Callable[[UUID], Awaitable[int]]) -> int:
+    """Resolve (and re-detect) each version in turn, stopping at a maintenance refusal.
+
+    Other failures don't stop the backlog. A maintenance refusal does: every later version
+    would probe the same relations.
+
+    Args:
+        manifests (Sequence[UUID]): The versions, oldest first.
+        step (Callable[[UUID], Awaitable[int]]): Resolves one version and detects what
+            it affects; returns its exit status.
+
+    Returns:
+        int: The combined exit status: 3 if it stopped for maintenance.
+    """
+    status = 0
+    for manifest_id in manifests:
+        done = await step(manifest_id)
+        status |= done
+        if done == MAINTENANCE_EXIT:
+            break
     return status
 
 
@@ -338,9 +389,9 @@ async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Ga
         manifests = (
             [args.manifest] if args.manifest else await resolver.backlog(args.tenant, args.limit)
         )
-        status = 0
-        for manifest_id in manifests:
-            status |= await resolve_then_detect(resolver, manifest_id)
+        status = await resolve_each(
+            manifests, lambda manifest_id: resolve_then_detect(resolver, manifest_id)
+        )
         logger.info(
             "suppliers.resources versions=%d peak_rss_kib=%s",
             len(manifests),
