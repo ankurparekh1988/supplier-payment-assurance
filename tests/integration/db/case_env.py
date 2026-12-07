@@ -3,7 +3,10 @@
 from collections.abc import Sequence
 from datetime import date
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.adapters.councils.leeds import HEADER
 from spa.app.cases import CaseBuilder
@@ -11,6 +14,7 @@ from spa.app.duplicates import Detector, Outcome, backlog
 from spa.app.ingest import Outcome as Staged
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Resolver
+from spa.db import context
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.suppliers import PostgresSupplierStore
@@ -18,7 +22,8 @@ from spa.domain import case_plan as cp
 from spa.domain import duplicates as dup
 from spa.domain.supplier_names import fingerprint as name_fingerprint
 from tests.ingest_fixtures import csv_bytes, row
-from tests.integration.db.ingest_env import SEPTEMBER, TENANT_A, Env, download
+from tests.integration.db.ingest_env import DATABASE, SEPTEMBER, TENANT_A, Env, download
+from tests.integration.db.support import connect
 
 GATE = Gate(LocalOpenWindow(), RunMode.NORMAL)
 _DATE = HEADER.index("Payment Date")
@@ -93,4 +98,66 @@ async def covered_world(env: Env, september: Sequence[list[str]], tenant: UUID =
         await published(env, lines, period, tenant)
     detector = Detector(PostgresDuplicateStore(env.worker), GATE, dup.fingerprint())
     results, _ = await backlog(detector, PostgresDuplicateStore(env.worker), tenant, None, 24)
+    assert all(r.ok for r in results), results
+
+
+DECIDER_OID = UUID("00000000-0000-4000-8000-00000000d001")
+DECIDER_TID = UUID("00000000-0000-4000-8000-00000000d0d0")
+
+
+async def decide(env: Env, case_id: UUID, decision: str = "NOT_DUPLICATE") -> None:
+    """Record a decision directly, as the API role in member context (the database path)."""
+    async with connect(env.cluster, "spa_app", database=DATABASE) as app, app.begin():
+        await decide_in(app, case_id, decision)
+
+
+async def decide_in(app: AsyncConnection, case_id: UUID, decision: str = "NOT_DUPLICATE") -> None:
+    """Record a decision inside the caller's ``spa_app`` transaction (not committed)."""
+    status = {"NOT_DUPLICATE": "DISMISSED_BY_HUMAN", "CREDIT_CLEARED": "DISMISSED_BY_HUMAN",
+              "DUPLICATE_RECOVERY_REQUESTED": "CONFIRMED_BY_HUMAN",
+              "BUDGET_HOLDER_QUERY": "REVIEW_REQUIRED"}[decision]  # fmt: skip
+    subject = context.IdentityContext(DECIDER_OID, DECIDER_TID)
+    await context.apply(
+        app, context.TenantContext(TENANT_A, context.AuthMode.MEMBER, subject=subject)
+    )
+    [case] = await app.execute(
+        text("SELECT version, revision_no FROM spa.review_case WHERE id = :c"), {"c": case_id}
+    )
+    [state] = await app.execute(text("SELECT build_id FROM spa.case_evidence_state()"))
+    decision_id = uuid4()
+    await app.execute(
+        text(
+            "INSERT INTO spa.review_decision (tenant_id, id, case_id, case_version, "
+            "revision_no, build_id, decision, actor_directory, actor_oid, actor_pseudonym, "
+            "actor_role, label_source, label_kind, rule_fingerprint, idempotency_key, "
+            "request_digest, restricted_class) VALUES (:t, :id, :c, :v, :r, :b, :d, :tid, "
+            ":oid, :ps, 'assurance_analyst', 'HUMAN_REVIEW', 'WORKFLOW_DISPOSITION', "
+            "repeat('a', 64), gen_random_uuid(), repeat('b', 64), 'STANDARD')"
+        ),
+        {
+            "t": TENANT_A,
+            "id": decision_id,
+            "c": case_id,
+            "v": case.version,
+            "r": case.revision_no,
+            "b": state.build_id,
+            "d": decision,
+            "tid": DECIDER_TID,
+            "oid": DECIDER_OID,
+            "ps": "s1:" + "A" * 43,
+        },
+    )
+    await app.execute(
+        text(
+            "UPDATE spa.review_case SET status = :s, version = version + 1, "
+            "last_decision_id = :id, updated_at = clock_timestamp() WHERE id = :c"
+        ),
+        {"s": status, "id": decision_id, "c": case_id},
+    )
+
+
+async def redetect(env: Env, tenant: UUID = TENANT_A) -> None:
+    """Re-detect every month without a current run (what the chained job does)."""
+    store = PostgresDuplicateStore(env.worker)
+    results, _ = await backlog(Detector(store, GATE, dup.fingerprint()), store, tenant, None, 24)
     assert all(r.ok for r in results), results
