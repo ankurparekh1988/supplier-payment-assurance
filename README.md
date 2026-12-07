@@ -10,7 +10,8 @@
 UK councils publish what they pay their suppliers, month by month. This service turns
 those files into evidence a finance team can act on: it imports a council's monthly
 file, turns every record into a payment that reconciles to the file, groups the
-payments by supplier, and finds likely duplicate payments across months. Each run's
+payments by supplier, finds likely duplicate payments across months, and turns them into
+review cases with an exact potential exposure that a person decides. Each run's
 findings are stored as immutable evidence the database itself has checked.
 
 It works on **historical published data only** (Leeds City Council spending today);
@@ -18,8 +19,9 @@ there is no live payment system behind it, and it never executes payments or mak
 compliance decisions on its own. *Brackenford Assurance* is a fictional company used for
 naming; Leeds, Kent and Camden are data sources, not customers or endorsers.
 
-- **Built so far:** council ingestion, normalization, supplier resolution and cross-month
-  duplicate detection, with tenant isolation, sign-in and background work underneath.
+- **Built so far:** council ingestion, normalization, supplier resolution, cross-month
+  duplicate detection and review cases decided by people through the API, with tenant
+  isolation, sign-in and background work underneath.
 - **Correct before fast:** money is exact decimal, every count the database can derive
   from the stored rows is recounted by it, and a run either publishes complete, sealed
   evidence or nothing.
@@ -40,7 +42,7 @@ flowchart LR
   UC --> PG[(PostgreSQL 16<br/>row-level security)]
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
-  J[Jobs: ingest, normalize,<br/>resolve, detect, prune] --> PG
+  J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
   W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (planned)"]
   W --> CH["Companies House<br/>(planned)"]
   W --> UKSL["UK Sanctions List<br/>(planned)"]
@@ -67,9 +69,7 @@ flowchart LR
   R --> D["Detect duplicates<br/>up to 11 months read,<br/>rule dup/1"]
   D --> E[("Sealed run evidence<br/>immutable")]
   S -.->|"once verified,<br/>or at 168 h"| P["Retention prune<br/>bounded batches"]
-  E -.-> C["Review cases<br/>(next)"]
-  classDef next stroke-dasharray: 5 5
-  class C next
+  E --> C["Review cases<br/>potential exposure,<br/>decided by people"]
 ```
 
 1. **Ingest.** An operator imports one council month. The file's bytes, hash, licence and
@@ -90,6 +90,14 @@ flowchart LR
    pairs whose later payment it matches, and only when that match is unique both ways and
    every month that could hold a competitor has been read. Candidates are leads for
    review, never findings.
+5. **Review cases.** Pairs that share payments become one case per underlying duplicate,
+   kept apart for one supplier and for near-alias suppliers. A case's *potential*
+   exposure is every copy beyond the original, less the copies a matched credit cancels,
+   in exact decimal; it is never a confirmed loss. A case can be decided only when every
+   month its payments depend on has been read. An analyst records the decision through
+   the API on the version they saw, with a fresh sign-in, and the database refuses any
+   decision that doesn't move its case exactly once. A decided case never changes: new
+   evidence opens a linked case.
 
 Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
@@ -104,7 +112,7 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
-| Review cases with potential exposure | **Next** |
+| Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
 | Azure deployment | Planned; nothing is deployed |
 
@@ -292,6 +300,10 @@ every number it shows appears in its quoted evidence.
   | Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
 
   So the common £500 view isn't complete or like-for-like across councils.
+- **Cases are decided on current evidence only.** While cases are rebuilt, or after a
+  new month arrives and before they are, a decision is refused rather than made on stale
+  evidence. A decision isn't carried to a republished month's cases; the new case is
+  decided again. Auditors can't read cases yet.
 - **Duplicate candidates are leads, not findings.** There are no labelled duplicates to
   measure precision or recall against. Same-supplier pairs under £500 are counted, not
   flagged. Leeds references identify single lines, so the reference rules don't run on
@@ -351,14 +363,20 @@ maintain payment supplier supplier_key supplier_alias
 docker compose run --rm jobs resolve --tenant "$TENANT" --manifest "$MANIFEST" --no-detect
 maintain payment supplier supplier_key supplier_alias duplicate_run duplicate_run_slot \
   duplicate_flag duplicate_reversal duplicate_run_seal
-docker compose run --rm jobs detect --tenant "$TENANT" --manifest "$MANIFEST"
+docker compose run --rm jobs detect --tenant "$TENANT" --manifest "$MANIFEST" --no-cases
+maintain payment duplicate_flag duplicate_reversal review_case case_revision \
+  case_revision_seal case_flag case_payment case_build case_build_target \
+  case_build_batch_plan case_build_case case_link case_build_supersede case_build_batch \
+  case_build_seal review_decision
+docker compose run --rm jobs cases --tenant "$TENANT"
 ```
 
 These commands show the order, not a complete operating procedure. A safe run also
 confirms it's pointed at the intended database, checks that each maintenance step
 finished within its time bound before the next job starts, keeps the maintenance and
 worker identities separate, and stops on any failure. Ingestion stages and normalizes the
-month; `--no-resolve` and `--no-detect` stop the jobs chaining into the next step.
+month; `--no-resolve`, `--no-detect` and `--no-cases` stop the jobs chaining into the
+next step.
 To retry a version that wasn't normalized, maintain `payment` and run `normalize --tenant
 "$TENANT" --manifest "$MANIFEST" --no-resolve`. `resolve --limit N` resolves the tenant's
 oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest current

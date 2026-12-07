@@ -357,3 +357,44 @@ async def test_a_decision_body_is_strict(api: ApiEnv, bad: dict[str, Any]) -> No
         json={"decision": "NOT_DUPLICATE", "expected_version": 1, "revision_no": 1},
     )  # fmt: skip
     assert_problem(missing_key, 422, "invalid_request")
+
+
+# --- The local slice end to end (the planning proof) ---
+
+
+async def test_the_local_slice_end_to_end(api: ApiEnv) -> None:
+    # Leeds-format months August 2026 to January 2027 through ingest, normalize, resolve,
+    # detect and the case build; then an analyst with a fresh sign-in decides.
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    listed = (await analyst.get("/api/v1/cases", TENANT_A)).json()["items"]
+    assert [i["status"] for i in listed] == ["REVIEW_REQUIRED"]
+    opened = (await analyst.get(f"/api/v1/cases/{case.id}", TENANT_A)).json()
+    decided = await decide(analyst, case, "DUPLICATE_RECOVERY_REQUESTED")
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["case"]["status"] == "CONFIRMED_BY_HUMAN"
+    [row] = await api.sql(
+        "SELECT d.actor_role, d.label_source, d.label_kind, d.revision_no, b.generation "
+        "FROM spa.review_decision d JOIN spa.case_build b ON b.id = d.build_id"
+    )
+    assert tuple(row) == ("assurance_analyst", "HUMAN_REVIEW", "WORKFLOW_DISPOSITION",
+                          opened["case"]["revision_no"], 1)  # fmt: skip
+    assert await api.sql(
+        "SELECT 1 FROM spa.audit_event WHERE action = 'case.decided' AND object_id = :c", c=case.id
+    )
+    # A rerun changes nothing, and the decision stands.
+    assert (await builder(api.data).run(TENANT_A)).outcome.value == "ALREADY_BUILT"
+    [after] = await cases(api.data)
+    assert (after.status, after.version) == ("CONFIRMED_BY_HUMAN", 2)
+    other = await signed_in(api, ANALYST_B, TENANT_B)
+    assert_problem(await other.get(f"/api/v1/cases/{case.id}", TENANT_B), 404, "not_found")
+
+
+async def test_a_single_month_case_is_incomplete_and_never_decidable(api: ApiEnv) -> None:
+    await published(api.data, THREE)
+    assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
+    [case] = await cases(api.data)
+    analyst = await signed_in(api, ANALYST)
+    assert_problem(await decide(analyst, case), 409, "not_decidable")
+    summary = (await analyst.get("/api/v1/cases/summary", TENANT_A)).json()
+    assert (summary["coverage"], summary["counts"]) == ("PARTIAL", {"INCOMPLETE": 1})
