@@ -1,8 +1,8 @@
 # CI evidence: review cases and decisions
 
 These results are copied from the job logs of
-[CI run 47746057816](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47746057816),
-which tested revision `00eb458` on GitHub Actions (`ubuntu-24.04`, 2026-12-07). Nothing
+[CI run 47810387309](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/47810387309),
+which tested revision `3568922` on GitHub Actions (`ubuntu-24.04`, 2026-12-07). Nothing
 here is estimated. Later documentation-only commits are covered by their own CI runs.
 
 No CI job contacts Data Mill North: every file is synthetic in the Leeds layout. The case
@@ -10,8 +10,8 @@ build hasn't been timed on real Leeds months.
 
 | Gate | Result |
 | --- | --- |
-| Python tests | 1988 passed, none skipped |
-| Integration (PostgreSQL 16 and Azurite) | 648 tests, each database test as a real login role with a random password per run. 85 are for review cases, plus migration and catalog checks |
+| Python tests | 1989 passed, none skipped |
+| Integration (PostgreSQL 16 and Azurite) | 649 tests, each database test as a real login role with a random password per run. 86 are for review cases, plus migration and catalog checks |
 | Review cases, unit | 67 tests: grouping against a brute-force oracle, reversal statuses (including the property test against detection's own decision), exact exposure, lineage, plan packing, caps, the aggregate, the build use case and the decision order |
 | Static checks | Ruff, strict mypy (162 source files), 4 of 4 import contracts kept |
 | Python dependency audit | pip-audit `--strict` against OSV: no known vulnerabilities |

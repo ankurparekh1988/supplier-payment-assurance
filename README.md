@@ -239,13 +239,13 @@ flowchart TB
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
-  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803, cases 1,988" src="docs/media/test-growth-light.svg">
+  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803, cases 1,989" src="docs/media/test-growth-light.svg">
 </picture>
 
 Every pull request runs the same gates
 ([latest results](docs/evidence/ci-spa-10.md)):
 
-- **Tests:** unit and architecture tests, plus 648 integration tests on PostgreSQL 16 and
+- **Tests:** unit and architecture tests, plus 649 integration tests on PostgreSQL 16 and
   the Azurite queue emulator together, each as a real login with a fresh random
   password. A skipped test fails the run.
 - **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
