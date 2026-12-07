@@ -1,17 +1,14 @@
 """Helpers for the statistics precondition's tests: the known adverse state, made real."""
 
-from collections.abc import AsyncIterator
 from datetime import date
 from typing import Any
 from uuid import UUID
 
-import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 
 from spa.app.ingest import Outcome as Staged
 from spa.db.maintain import Target
-from spa.db.statistics import STAGES
 from tests.ingest_fixtures import csv_bytes
 from tests.integration.db.case_env import line
 from tests.integration.db.ingest_env import DATABASE, TENANT_A, Env, download
@@ -29,19 +26,6 @@ async def admin_sql(env: Env, statement: str, **params: Any) -> list[Any]:
         admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
         result = await admin.execute(text(statement), params)
         return list(result) if result.returns_rows else []
-
-
-@pytest.fixture(name="autovacuum_off")
-async def autovacuum_off_fixture(env: Env) -> AsyncIterator[None]:
-    # Autovacuum stays off for the test, so only the test's ANALYZE sets statistics.
-    tables = sorted({t for names in STAGES.values() for t in names})
-    for table in tables:
-        await admin_sql(env, f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
-    try:
-        yield
-    finally:
-        for table in tables:
-            await admin_sql(env, f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
 
 
 async def adverse(env: Env, *tables: str) -> None:

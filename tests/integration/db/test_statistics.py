@@ -1,7 +1,7 @@
 """The statistics precondition (R51-01): its relation lists, its catalog read and the refusal.
 
-A relation analyzed while it held only dead rows keeps ``reltuples = 0`` with
-``relpages > 0``. Each stage's write transaction must refuse with
+A relation whose statistics record no live rows on nonzero pages (``reltuples = 0`` with
+``relpages > 0``) is in the known adverse state. Each stage's write transaction must refuse with
 ``MaintenanceRequiredError`` before its first write while one of its relations is in that
 state, and write exactly as before otherwise. The adverse state here is produced for real:
 rows deleted, autovacuum off, then ``ANALYZE``.
@@ -47,7 +47,6 @@ from tests.integration.db.stats_env import (
     OCTOBER,
     admin_sql,
     adverse,
-    autovacuum_off_fixture,  # noqa: F401
     owner_target,
     staged,
 )
@@ -192,7 +191,7 @@ async def test_a_clean_database_is_ready_for_every_stage(env: Env) -> None:
 
 
 async def test_the_adverse_state_refuses_naming_the_relation(
-    env: Env, autovacuum_off: None
+    env: Env,
 ) -> None:
     await loaded(env, ACME)
     await adverse(env, "payment")
@@ -229,7 +228,7 @@ async def test_a_failed_catalog_read_is_never_ready(env: Env) -> None:
 # --- Each stage refuses at its write, writing nothing ---------------------------------------
 
 
-async def test_normalization_refuses_before_its_first_write(env: Env, autovacuum_off: None) -> None:
+async def test_normalization_refuses_before_its_first_write(env: Env) -> None:
     await loaded(env, ACME)
     await adverse(env, "payment")
     manifest = await staged(env, LATER, OCTOBER)
@@ -241,7 +240,7 @@ async def test_normalization_refuses_before_its_first_write(env: Env, autovacuum
     assert await _count(env, "audit_event") == audits
 
 
-async def test_resolution_refuses_before_its_first_chunk(env: Env, autovacuum_off: None) -> None:
+async def test_resolution_refuses_before_its_first_chunk(env: Env) -> None:
     await loaded(env, ACME)
     await adverse(env, "supplier_alias")
     manifest = await staged(env, LATER, OCTOBER)
@@ -254,7 +253,7 @@ async def test_resolution_refuses_before_its_first_chunk(env: Env, autovacuum_of
     assert await _count(env, "audit_event") == audits
 
 
-async def test_detection_refuses_before_its_publication(env: Env, autovacuum_off: None) -> None:
+async def test_detection_refuses_before_its_publication(env: Env) -> None:
     await published(env, ACME)
     await adverse(env, "duplicate_flag")
     manifest = await loaded(env, LATER, OCTOBER)
@@ -267,7 +266,7 @@ async def test_detection_refuses_before_its_publication(env: Env, autovacuum_off
     )  # fmt: skip
 
 
-async def test_the_case_build_refuses_before_it_starts(env: Env, autovacuum_off: None) -> None:
+async def test_the_case_build_refuses_before_it_starts(env: Env) -> None:
     await published(env, ACME)
     assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
     await adverse(env, "case_flag")
@@ -336,7 +335,7 @@ class StopAfterFirst(PostgresCaseStore):
 
 
 async def test_a_build_refused_between_batches_keeps_them_and_completes_later(
-    env: Env, autovacuum_off: None
+    env: Env,
 ) -> None:
     await published(env, TWO_PAIRS)
     store = StopAfterFirst(env, lambda: dead_row(env, "case_build_seal", _DEAD_SEAL))
@@ -374,7 +373,7 @@ class FailAfterFirstChunk(PostgresSupplierStore):
 
 
 async def test_a_resolution_refused_between_chunks_keeps_them_and_completes_on_rerun(
-    env: Env, autovacuum_off: None, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(suppliers, "CHUNK", 1)  # one spelling per committed chunk
     manifest = await staged(env, TWO_PAIRS, SEPTEMBER)

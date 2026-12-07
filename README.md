@@ -276,9 +276,11 @@ every number it shows appears in its quoted evidence.
   back safely. The objective and every timeout stay as they are; publication time and
   lock contention will be measured again on the hosted configuration before any
   concurrent operation.
-- **Stale statistics stop a job before it writes.** A table analyzed while it held only
-  dead rows looks empty to the planner, and a write's key checks can then scan the tenant
-  instead of probing one row. Every write transaction checks its tables for that state
+- **Stale statistics stop a job before it writes.** A table whose statistics record no
+  live rows on nonzero pages looks empty to the planner, and a write's key checks can then
+  scan the tenant instead of probing one row. That follows an ANALYZE while the table held
+  only dead rows, or one that overlapped another transaction's uncommitted insert (both
+  reproduced in tests). Every write transaction checks its tables for that state
   first and refuses with `MAINTENANCE_REQUIRED` (exit status 3): nothing in it is written,
   earlier committed work stays, and nothing incomplete becomes current. The table owner's
   `maintain` command (see [getting started](#getting-started)) clears the state and fails

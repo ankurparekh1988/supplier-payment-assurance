@@ -375,8 +375,9 @@ never an edit.
   with custom and generic plans, that key lookups probe the full key and the recount
   reads each row once while the planner thinks the tables are empty, and the view looks
   up each supplier table on its full key. That is tested behaviour on PostgreSQL 16, not
-  a planner guarantee. **Statistics over dead rows only** (a table analyzed after its
-  rows were deleted or rolled back) can still make a chunk's lookups of its payments
+  a planner guarantee. **Statistics recording no live rows on nonzero pages** (a table
+  analyzed after its rows were deleted or rolled back, or while another transaction's
+  insert was uncommitted) can still make a chunk's lookups of its payments
   scan the tenant ([timings](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)),
   so each chunk and the completion check for that state first and refuse with
   `MAINTENANCE_REQUIRED`: the chunk writes nothing, earlier chunks stay, and the version
@@ -466,8 +467,10 @@ are kept and marked `UNALIGNED_DATE`.
   The seal writes the run's one audit event. No run can commit without its seal, empty
   runs included, and nothing can be added to a sealed run, in the same transaction or
   any later one.
-- **Stale statistics.** If a table the publication reads or probes was analyzed while it
-  held only dead rows (`reltuples = 0` with pages left), the foreign-key and guard checks
+- **Stale statistics.** If a table the publication reads or probes has statistics that
+  record no live rows on nonzero pages (`reltuples = 0` with pages left: analyzed while it
+  held only dead rows, or while another transaction's insert was uncommitted), the
+  foreign-key and guard checks
   on its pair rows can match the tenant alone and exceed the statement limit. The
   publication checks for that state after its locks and before its first row, and refuses
   with `MAINTENANCE_REQUIRED`: nothing is published, and the detection backlog stops.

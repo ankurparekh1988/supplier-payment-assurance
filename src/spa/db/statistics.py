@@ -1,12 +1,16 @@
 """The statistics precondition of the worker's writes, and the relations it covers.
 
-A relation analyzed while it held only dead rows keeps ``reltuples = 0`` with
-``relpages > 0``: the planner then believes it is empty, and a write's key probes can
-match the tenant alone instead of one row and run past the statement limit (the known
-adverse state). Each write transaction reads these catalog columns for its stage's
-relations, after its locks and checks and before its first write, and refuses with
-``MaintenanceRequiredError`` instead of starting the write. The owner's ``maintain``
-command (``spa.db.maintain``) clears the state for the same relations.
+A relation whose statistics record no live rows on nonzero pages (``reltuples = 0`` with
+``relpages > 0``) looks empty to the planner, and a write's key probes can then match the
+tenant alone instead of one row and run past the statement limit (the known adverse
+state). It follows an ANALYZE while the table held only dead rows, or one that overlapped
+another transaction's uncommitted insert, whose rows ANALYZE doesn't count; both are
+reproduced in tests. The state doesn't prove dead rows exist.
+
+Each write transaction reads these catalog columns for its stage's relations, after its
+locks and checks and before its first write, and refuses with ``MaintenanceRequiredError``
+instead of starting the write. The owner's ``maintain`` command (``spa.db.maintain``)
+clears the state for the same relations.
 
 This is a precondition of the supported sequential workflow, read at each write boundary:
 not a guarantee about plans, and not atomic against a later statistics change.

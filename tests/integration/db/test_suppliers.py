@@ -770,19 +770,14 @@ ADVERSE_TABLES = ("supplier_key", "supplier", "supplier_alias", "payment")
 @asynccontextmanager
 async def _adverse_statistics(env: Env, vacuumed: bool) -> AsyncIterator[None]:
     # Statistics taken now, while the tables are empty, and kept: autovacuum is off for
-    # these tables until the test ends, so nothing refreshes them mid-test.
+    # them in this database (ingest_env), so nothing refreshes them mid-test.
     async with connect(env.cluster, "admin", database=DATABASE) as admin:
         admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
         for table in ADVERSE_TABLES:
-            await admin.exec_driver_sql(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
             await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
         if vacuumed:
             await assert_truncated(env, *ADVERSE_TABLES)
-        try:
-            yield
-        finally:
-            for table in ADVERSE_TABLES:
-                await admin.exec_driver_sql(f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
+        yield
 
 
 @pytest.mark.parametrize("vacuumed", [True, False], ids=["vacuumed_empty", "dead_rows_empty"])

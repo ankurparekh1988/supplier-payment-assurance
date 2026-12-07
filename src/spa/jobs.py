@@ -48,7 +48,8 @@ its outbox and staging steps independently: one failing never stops the other.
 Individual queue rows that fail and are retried later don't fail the run.
 
 Exit status 3 (``MAINTENANCE_REQUIRED``): a write refused before starting because a
-relation it probes was analyzed while it held only dead rows. Nothing in the refused
+relation it probes has statistics recording no live rows on nonzero pages (see
+``spa.db.statistics``). Nothing in the refused
 transaction was written, and no later version or chained step starts. The table owner
 runs ``python -m spa.db.maintain --stage STAGE --target HOST:PORT/DATABASE`` for the stage
 the log names, then the job is rerun;

@@ -665,15 +665,10 @@ async def adverse_statistics(env: Env, vacuumed: bool) -> AsyncIterator[None]:
     async with connect(env.cluster, "admin", database=DATABASE) as admin:
         admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
         for table in ADVERSE:
-            await admin.exec_driver_sql(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
             await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
         if vacuumed:
             await assert_truncated(env, *ADVERSE)
-        try:
-            yield
-        finally:
-            for table in ADVERSE:
-                await admin.exec_driver_sql(f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
+        yield
 
 
 def _migration() -> Any:

@@ -13,6 +13,7 @@ from spa.app.ingest import MaintenanceRequiredError
 from spa.app.normalize import Outcome as Normalized
 from spa.db import maintain as command
 from spa.db import statistics
+from spa.db.ingest import PostgresIngestStore
 from spa.db.maintain import (
     MaintenanceFailedError,
     MaintenanceRefusedError,
@@ -35,7 +36,6 @@ from tests.integration.db.stats_env import (
     OCTOBER,
     admin_sql,
     adverse,
-    autovacuum_off_fixture,  # noqa: F401
     owner_target,
     staged,
 )
@@ -59,7 +59,7 @@ async def _ready(env: Env, stage: Stage) -> None:
 
 @pytest.mark.parametrize("stage", list(STAGES))
 async def test_maintenance_clears_the_adverse_state_and_shows_its_work(
-    env: Env, autovacuum_off: None, stage: Stage
+    env: Env, stage: Stage
 ) -> None:
     await loaded(env, ACME)
     await adverse(env, "payment")  # in every stage's list
@@ -194,7 +194,7 @@ async def test_a_lock_or_the_deadline_stops_maintenance(
 
 
 async def test_a_held_snapshot_fails_the_postcondition_until_released(
-    env: Env, autovacuum_off: None
+    env: Env,
 ) -> None:
     # A session outside the application roles (it passes the quiescence check) takes its
     # snapshot while the payments are still live; they are then deleted and analyzed.
@@ -229,3 +229,45 @@ async def _written(env: Env, manifest: UUID) -> tuple[Any, ...]:
         m=manifest,
     )
     return tuple(row)
+
+
+async def test_an_analyze_overlapping_an_uncommitted_insert_is_refused_until_maintained(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real staging transaction inserts its rows; before it commits, another session
+    # analyzes raw_row. ANALYZE doesn't count another transaction's uncommitted rows as live,
+    # so the table is recorded with pages and no rows, then the rows commit. No row is ever
+    # deleted (the table starts truncated), so this isn't the dead-row cause.
+    insert = PostgresIngestStore._insert
+    during: list[tuple[Any, ...]] = []
+
+    async def overlapped(self: PostgresIngestStore, connection: Any, *args: Any) -> None:
+        await insert(self, connection, *args)
+        await admin_sql(env, "ANALYZE spa.raw_row")
+        during.append(await _raw_rows(env))
+
+    assert await _raw_rows(env) == (-1, 0, 0)  # never analyzed, no pages, no rows
+    monkeypatch.setattr(PostgresIngestStore, "_insert", overlapped)
+    manifest = await staged(env, LATER, OCTOBER)
+    monkeypatch.undo()
+    assert during == [(0, 1, 0)]  # analyzed as empty; the rows not yet committed
+    assert await _raw_rows(env) == (0, 1, 2)  # the same state, with both rows committed
+    before = await _written(env, manifest)
+    refused = await env.normalizer().run(TENANT_A, manifest)
+    assert refused.outcome is Normalized.MAINTENANCE_REQUIRED, refused
+    assert await _written(env, manifest) == before
+    target, url = owner_target(env)
+    await maintain("normalize", target, url)
+    assert (await _raw_rows(env))[0] == 2
+    result = await env.normalizer().run(TENANT_A, manifest)  # the same version
+    assert (result.outcome, result.rows_normalized) == (Normalized.NORMALIZED, 2), result
+
+
+async def _raw_rows(env: Env) -> tuple[float, int, int]:
+    """raw_row's ``reltuples`` and ``relpages``, and its committed rows."""
+    [row] = await admin_sql(
+        env,
+        "SELECT c.reltuples, c.relpages, (SELECT count(*) FROM spa.raw_row) AS committed "
+        "FROM pg_class c WHERE c.oid = CAST('spa.raw_row' AS regclass)",
+    )
+    return (row.reltuples, row.relpages, row.committed)
