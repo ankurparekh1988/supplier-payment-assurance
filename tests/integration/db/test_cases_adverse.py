@@ -8,9 +8,11 @@ native foreign keys it adds (``case_flag`` to the class-carrying flag key, ``cas
 to the payment and the reversal row) must each probe one row through their index.
 
 As SPA-09's amended contract (R80, R81): the deliberately unmaintained case must either
-seal exactly, or fail only with the statement timeout (57014) on a case insert, with that
-batch rolled back and no seal. After the owner's maintenance of the case tables the same
-build must seal exactly within the limits.
+seal exactly, or fail only as observed, with the statement timeout (57014) on the
+revision-seal insert. That batch must be rolled back whole (no rows, receipt or audit
+events), and there must be no seal; batches committed before it may remain, unsealed.
+After the owner's maintenance of the case tables, and on vacuumed tables, the same build
+must seal exactly within the limits.
 """
 
 import json
@@ -79,6 +81,45 @@ async def _written(env: Env) -> list[int]:
     ]
 
 
+async def _failed_batch_left_nothing(env: Env) -> None:
+    [build] = await env.sql(
+        "SELECT id, started_at FROM spa.case_build WHERE tenant_id = :t "
+        "ORDER BY generation DESC LIMIT 1",
+        t=TENANT_A,
+    )
+    receipted = [
+        r.batch_no
+        for r in await env.sql(
+            "SELECT batch_no FROM spa.case_build_batch WHERE build_id = :b ORDER BY batch_no",
+            b=build.id,
+        )
+    ]
+    [planned] = await env.sql(
+        "SELECT count(*) AS n FROM spa.case_build_batch_plan WHERE build_id = :b", b=build.id
+    )
+    # The batches before the failed one may have committed; it and those after didn't.
+    assert receipted == list(range(1, len(receipted) + 1)) and len(receipted) < planned.n
+    projected = await env.sql(
+        "SELECT case_id, batch_no FROM spa.case_build_case WHERE build_id = :b", b=build.id
+    )
+    assert {p.batch_no for p in projected} <= set(receipted)
+    cases = {p.case_id for p in projected}
+    assert len(cases) == 500 * len(receipted)  # one new case per pair, 500 per batch
+    for table, column in (("review_case", "id"), ("case_revision", "case_id"),
+                          ("case_revision_seal", "case_id"), ("case_flag", "case_id"),
+                          ("case_payment", "case_id")):  # fmt: skip
+        rows = await env.sql(f"SELECT DISTINCT {column} AS id FROM spa.{table}")
+        assert {r.id for r in rows} == cases, table
+    audited = await env.sql(
+        "SELECT object_id, action FROM spa.audit_event WHERE tenant_id = :t "
+        "AND actor_pseudonym = 'service:cases' AND occurred_at >= :s",
+        t=TENANT_A, s=build.started_at,
+    )  # fmt: skip
+    assert {a.object_id for a in audited} == cases
+    assert {a.action for a in audited} <= {"case.created"}, audited
+    assert await env.sql("SELECT 1 FROM spa.case_build_seal WHERE build_id = :b", b=build.id) == []
+
+
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
     yield plan
     for child in plan.get("Plans", []):
@@ -143,12 +184,9 @@ async def test_case_writes_stay_bounded_on_stale_statistics(
         finally:
             event.remove(env.worker.sync_engine, "handle_error", seen)
     if unmaintained and (result is None or result.outcome is not BuildOutcome.SEALED):
-        # Only the known safe failure: a statement timeout on a case insert, no seal.
-        assert errors and all(
-            state == "57014" and statement.startswith("INSERT INTO spa.case")
-            for state, statement in errors
-        ), errors
-        assert (await _written(env))[-1] == 0
+        # Only the observed safe failure: the revision-seal insert timed out.
+        assert errors == [("57014", "INSERT INTO spa.case_revision_seal")], errors
+        await _failed_batch_left_nothing(env)
         record_property("unmaintained_outcome", "57014")
         return
     assert errors == [], errors

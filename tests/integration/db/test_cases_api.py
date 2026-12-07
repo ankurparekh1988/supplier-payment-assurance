@@ -5,6 +5,8 @@ ingestion test database; people and tokens are minted locally, as in the sign-in
 """
 
 import asyncio
+import base64
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -344,6 +346,35 @@ async def test_summary_is_never_read_as_a_case_id_and_pages_are_bounded(api: Api
     assert len(flags.json()["items"]) == 2
     too_many = await analyst.get(f"/api/v1/cases/{case.id}/flags", TENANT_A, params={"limit": 201})
     assert_problem(too_many, 422, "invalid_request")
+
+
+def _cursor(*values: str) -> str:
+    raw = json.dumps(list(values)).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+@pytest.mark.parametrize(
+    ("path", "cursor"),
+    [
+        ("", _cursor("0", "abc", str(uuid4()))),  # exposure not a number
+        ("", _cursor("0", "NaN", str(uuid4()))),
+        ("", _cursor("0", "1" * 18 + ".00", str(uuid4()))),  # beyond the exposure bound
+        ("", _cursor("0", "1.001", str(uuid4()))),  # not whole pennies
+        ("", _cursor("3", "1.00", str(uuid4()))),  # not a severity rank
+        ("", _cursor("99999999999", "1.00", str(uuid4()))),
+        ("/{case}/members", _cursor("not-a-uuid\u0000")),
+        ("/{case}/flags", _cursor("zz" * 32)),
+    ],
+    ids=["text", "nan", "too_large", "fraction", "rank", "rank_overflow", "member", "flag"],
+)
+async def test_a_malformed_cursor_is_a_client_error_never_a_query(
+    api: ApiEnv, path: str, cursor: str
+) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    url = "/api/v1/cases" + path.format(case=case.id)
+    assert_problem(await analyst.get(url, TENANT_A, params={"cursor": cursor}), 422,
+                   "invalid_request")  # fmt: skip
 
 
 @pytest.mark.parametrize("bad", [{"expected_version": "1"}, {"expected_version": True},

@@ -12,6 +12,7 @@ once. Logs carry counts and identifiers only.
 """
 
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -664,6 +665,19 @@ def _decode_cursor(cursor: str, size: int) -> list[str]:
     return [str(v) for v in values]
 
 
+def _page_key(kind: str, value: str) -> str:
+    # A flag's key is its pair key (SHA-256 hex); every other page is keyed by a UUID.
+    if kind == "flags":
+        if re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+    else:
+        try:
+            return str(UUID(value))
+        except ValueError:
+            pass
+    raise InvalidRequestError("invalid cursor")
+
+
 class CaseService:
     """Case reads and human decisions, for people (never auditors in SPA-10)."""
 
@@ -725,10 +739,13 @@ class CaseService:
         after = None
         if cursor is not None:
             rank, exposure, case_id = _decode_cursor(cursor, 3)
+            # Checked here, so a malformed cursor never reaches the query.
             try:
-                after = (int(rank), exposure, str(UUID(case_id)))
+                after = (int(rank), f"{cases.Exposure(exposure).amount:f}", str(UUID(case_id)))
             except ValueError:
                 raise InvalidRequestError("invalid cursor") from None
+            if after[0] not in _SEVERITY_RANK.values():
+                raise InvalidRequestError("invalid cursor")
         async with self._reading(token, tenant) as cases_tx:
             rows, generation = await cases_tx.list_cases(
                 tuple(status or DEFAULT_STATUSES), family, severity, limit + 1, after
@@ -789,7 +806,7 @@ class CaseService:
         """
         if kind not in PAGE_KINDS or not 1 <= limit <= DETAIL_PAGE_MAX:
             raise InvalidRequestError("invalid page")
-        after = _decode_cursor(cursor, 1)[0] if cursor is not None else None
+        after = _page_key(kind, _decode_cursor(cursor, 1)[0]) if cursor is not None else None
         async with self._reading(token, tenant) as cases_tx:
             rows = await cases_tx.page(kind, case_id, limit + 1, after)
         if rows is None:

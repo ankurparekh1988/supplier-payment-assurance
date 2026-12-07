@@ -124,11 +124,15 @@ _LINKED = text(
     "SELECT case_id, related_case_id FROM spa.case_link "
     "WHERE tenant_id = :t AND case_id = ANY(CAST(:cases AS uuid[]))"
 )
+# At most :cap decided revisions per payment (one final decision per case): the read
+# stops one past the limit instead of fetching a payment's whole history.
 _DECIDED = text(
-    "SELECT p.payment_id, d.case_id, d.revision_no FROM spa.case_payment p "
+    "SELECT u.id AS payment_id, h.case_id, h.revision_no "
+    "FROM unnest(CAST(:ids AS uuid[])) AS u (id) CROSS JOIN LATERAL ("
+    "SELECT d.case_id, d.revision_no FROM spa.case_payment p "
     "JOIN spa.review_decision d ON d.tenant_id = p.tenant_id AND d.case_id = p.case_id "
     "AND d.revision_no = p.revision_no AND d.final "
-    "WHERE p.tenant_id = :t AND p.payment_id = ANY(CAST(:ids AS uuid[]))"
+    "WHERE p.tenant_id = :t AND p.payment_id = u.id LIMIT :cap) h"
 )
 _DECIDED_CASES = text(
     "SELECT c.id, c.case_key, c.family, v.digest, b.generation FROM spa.review_case c "
@@ -515,7 +519,8 @@ class PostgresCaseStore:
         for chunk in _chunks(payment_ids):
             async with bounded(self._engine) as connection:
                 await use_tenant(connection, tenant_id)
-                for r in await connection.execute(_DECIDED, {"t": tenant_id, "ids": chunk}):
+                params = {"t": tenant_id, "ids": chunk, "cap": per_payment_limit + 1}
+                for r in await connection.execute(_DECIDED, params):
                     hits.setdefault(r.payment_id, set()).add((r.case_id, r.revision_no))
         if any(len(v) > per_payment_limit for v in hits.values()):
             raise CaseCapError("LINEAGE_LIMIT")

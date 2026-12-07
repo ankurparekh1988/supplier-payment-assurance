@@ -23,7 +23,15 @@ from spa.db.cases import PostgresCaseStore
 from spa.db.source_scope import use_tenant
 from spa.domain import case_plan as cp
 from tests.ingest_fixtures import csv_bytes
-from tests.integration.db.case_env import GATE, builder, cases, line, published
+from tests.integration.db.case_env import (
+    GATE,
+    builder,
+    cases,
+    covered_world,
+    decide,
+    line,
+    published,
+)
 from tests.integration.db.ingest_env import (
     DATABASE,
     TENANT_A,
@@ -117,13 +125,16 @@ async def _sql(connection: AsyncConnection, statement: str, **params: Any) -> No
     await connection.execute(text(statement), params)
 
 
+_REVISION_COLUMNS = [
+    "tenant_id", "case_id", "revision_no", "family", "build_id", "anchor_payment_id",
+    "grouping_key", "amount", "n", "m", "candidate_flags", "suppressed_flags", "severity",
+    "reasons", "exposure", "digest", "restricted_class",
+]  # fmt: skip
+
+
 def _copy_revision(**set_: str) -> str:
     # A new case's revision 1, copied from the real one with columns replaced.
-    cols = [
-        "tenant_id", "case_id", "revision_no", "family", "build_id", "anchor_payment_id",
-        "grouping_key", "amount", "n", "m", "candidate_flags", "suppressed_flags", "severity",
-        "reasons", "exposure", "digest", "restricted_class",
-    ]  # fmt: skip
+    cols = _REVISION_COLUMNS
     exprs = [set_.get(c, "c." if c != "case_id" else ":new") for c in cols]
     exprs = [e + c if e == "c." else e for e, c in zip(exprs, cols, strict=True)]
     return (
@@ -854,3 +865,95 @@ async def test_a_decided_case_never_gains_outgoing_links(env: Env) -> None:
         )  # fmt: skip
 
     assert "decided case never gains links" in await forged(env, link)
+
+
+async def test_the_seal_refuses_a_payment_in_two_cases_of_one_family(env: Env) -> None:
+    await published(env, TWO_SUPPLIERS)
+    forging = ForgingStore(env, seal_ok=False)
+    await CaseBuilder(forging, GATE).run(TENANT_A)
+    acme, beta = [
+        r.case_id for r in await env.sql("SELECT case_id FROM spa.case_revision ORDER BY n DESC")
+    ]
+    [moved] = await env.sql(
+        "SELECT payment_id FROM spa.case_payment WHERE case_id = :c ORDER BY payment_id LIMIT 1",
+        c=acme,
+    )
+    # One of Acme's payments, also written into Beta's revision of the same family.
+    cols = (
+        "tenant_id, revision_no, family, payment_id, role, gross, target_run_id, "
+        "reversal_source, reversal_row_run_id, reversal_status, credit_payment_id, "
+        "contribution, restricted_class"
+    )
+    await _admin(
+        env,
+        f"INSERT INTO spa.case_payment (case_id, {cols}) SELECT :beta, {cols} "
+        "FROM spa.case_payment WHERE case_id = :acme AND payment_id = :p",
+        acme=acme, beta=beta, p=moved.payment_id,
+    )  # fmt: skip
+    with pytest.raises(DBAPIError, match="a payment is in two cases of one family"):
+        await env.as_worker(SEAL, t=TENANT_A, b=forging.build_id)
+    sealed = (
+        "SELECT 1 FROM spa.case_build_seal WHERE build_id = :b UNION ALL SELECT 1 "
+        "FROM spa.audit_event WHERE action = 'case.build_sealed' AND object_id = :b"
+    )
+    assert await env.sql(sealed, b=forging.build_id) == []
+    [state] = await _state_as(env, context.AuthMode.MEMBER, TENANT_A)
+    assert state.state != "CURRENT" and state.build_id != forging.build_id, state
+    # The control: without the extra row the same seal is accepted.
+    await _admin(
+        env, "DELETE FROM spa.case_payment WHERE case_id = :beta AND payment_id = :p",
+        beta=beta, p=moved.payment_id,
+    )  # fmt: skip
+    await env.as_worker(SEAL, t=TENANT_A, b=forging.build_id)
+    assert len(await env.sql(sealed, b=forging.build_id)) == 2  # the seal and its audit
+
+
+async def test_the_decided_history_read_stops_one_past_the_limit_in_sql(env: Env) -> None:
+    await covered_world(env, ACME[:3])  # decidable: its evidence is complete
+    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
+    [case] = await cases(env)
+    await decide(env, case.id)
+    # Two more decided revisions holding the same payments: the history follow-up cases
+    # leave behind, copied as a superuser.
+    for key in ("c", "d"):
+        await _admin(
+            env,
+            "WITH c AS (INSERT INTO spa.review_case (tenant_id, id, case_key, case_type, "
+            "family, status, version, revision_no, created_build_id, restricted_class) "
+            "SELECT tenant_id, gen_random_uuid(), repeat(:k, 64), case_type, family, status, "
+            "version, revision_no, created_build_id, restricted_class FROM spa.review_case "
+            "WHERE id = :old RETURNING id), "
+            f"r AS (INSERT INTO spa.case_revision ({', '.join(_REVISION_COLUMNS)}) SELECT "
+            + ", ".join("c.id" if x == "case_id" else f"v.{x}" for x in _REVISION_COLUMNS)
+            + " FROM spa.case_revision v, c WHERE v.case_id = :old RETURNING case_id), "
+            "p AS (INSERT INTO spa.case_payment (case_id, tenant_id, revision_no, family, "
+            "payment_id, role, gross, target_run_id, reversal_source, reversal_row_run_id, "
+            "reversal_status, credit_payment_id, contribution, restricted_class) SELECT c.id, "
+            "p.tenant_id, p.revision_no, p.family, p.payment_id, p.role, p.gross, "
+            "p.target_run_id, p.reversal_source, p.reversal_row_run_id, p.reversal_status, "
+            "p.credit_payment_id, p.contribution, p.restricted_class "
+            "FROM spa.case_payment p, c WHERE p.case_id = :old RETURNING 1) "
+            "INSERT INTO spa.review_decision (tenant_id, id, case_id, case_version, "
+            "revision_no, build_id, decision, actor_directory, actor_oid, actor_pseudonym, "
+            "actor_role, label_source, label_kind, rule_fingerprint, idempotency_key, "
+            "request_digest, decided_at, restricted_class) SELECT d.tenant_id, "
+            "gen_random_uuid(), c.id, d.case_version, d.revision_no, d.build_id, d.decision, "
+            "d.actor_directory, d.actor_oid, d.actor_pseudonym, d.actor_role, d.label_source, "
+            "d.label_kind, d.rule_fingerprint, gen_random_uuid(), d.request_digest, "
+            "d.decided_at, d.restricted_class FROM spa.review_decision d, c "
+            "WHERE d.case_id = :old",
+            k=key, old=case.id,
+        )  # fmt: skip
+    [payment] = await env.sql(
+        "SELECT payment_id FROM spa.case_payment WHERE case_id = :c LIMIT 1", c=case.id
+    )
+    reads = PostgresCaseStore(env.worker)
+    assert len(await reads.decided(TENANT_A, [payment.payment_id], 3)) == 3
+    with pytest.raises(cp.CaseCapError, match="LINEAGE_LIMIT"):
+        await reads.decided(TENANT_A, [payment.payment_id], 1)
+    # The sentinel is the statement's own: one past the limit, never the whole history.
+    async with env.worker_transaction(TENANT_A) as connection:
+        rows = await connection.execute(
+            store._DECIDED, {"t": TENANT_A, "ids": [payment.payment_id], "cap": 2}
+        )
+        assert len(rows.all()) == 2
