@@ -20,3 +20,7 @@ updates:
       # deliberate toolchain change, not a routine bump. Digest and patch updates still come.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+      # The runtime stays on Python 3.12, which pyproject.toml requires (<3.13); moving to a
+      # newer Python is a deliberate change. Digest and patch updates still come.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
