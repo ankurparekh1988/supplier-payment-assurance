@@ -50,6 +50,11 @@ _TITLES = {
     "forbidden": "Forbidden",
     "not_found": "Not found",
     "conflict": "Conflict",
+    "conflict_version": "The case has changed",
+    "not_decidable": "The case can't be decided now",
+    "evidence_not_current": "The case's evidence isn't current",
+    "idempotency_conflict": "Idempotency key already used",
+    "retry_later": "Retry the same request later",
     "service_unavailable": "Service unavailable",
     "invalid_request": "Invalid request",
 }

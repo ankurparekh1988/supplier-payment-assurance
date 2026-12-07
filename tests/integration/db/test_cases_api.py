@@ -1,0 +1,359 @@
+"""Case reads and decisions through the real API, as ``spa_app`` (SPA-10, R88-04, R89-03).
+
+Cases come from the real pipeline (ingest, normalize, resolve, detect, cases) on the
+ingestion test database; people and tokens are minted locally, as in the sign-in tests.
+"""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+
+from spa.api.app import create_app
+from spa.app.cases import CaseService
+from spa.app.identity import IdentityService, Pseudonyms
+from spa.db.auth_store import PostgresAuthStore
+from tests.integration.db.case_env import GATE, builder, cases, covered_world, line, published
+from tests.integration.db.ingest_env import (
+    DATABASE,
+    TENANT_A,
+    TENANT_B,
+    Env,
+    ingest_db,  # noqa: F401
+    ingest_env,  # noqa: F401
+)
+from tests.integration.db.support import Cluster, connect, require_database
+from tests.integration.db.test_auth_api import Person, assert_problem
+from tests.tokens import DIRECTORY, OTHER_DIRECTORY, Issuer, verifier
+
+require_database()
+pytestmark = pytest.mark.integration
+
+ANALYST = UUID("22000000-0000-4000-8000-000000000001")
+APPROVER = UUID("22000000-0000-4000-8000-000000000002")
+REVIEWER = UUID("22000000-0000-4000-8000-000000000003")
+CLERK = UUID("22000000-0000-4000-8000-000000000004")
+AUDITOR = UUID("22000000-0000-4000-8000-000000000005")
+ANALYST_B = UUID("22000000-0000-4000-8000-000000000006")
+ENGAGEMENT = UUID("32000000-0000-4000-8000-000000000001")
+PEOPLE = [
+    (TENANT_A, ANALYST, "MEMBER", "assurance_analyst", None),
+    (TENANT_A, APPROVER, "MEMBER", "ap_approver", None),
+    (TENANT_A, REVIEWER, "MEMBER", "compliance_reviewer", None),
+    (TENANT_A, CLERK, "MEMBER", "ap_clerk", None),
+    (TENANT_A, AUDITOR, "AUDITOR", "auditor", ENGAGEMENT),
+    (TENANT_B, ANALYST_B, "MEMBER", "assurance_analyst", None),
+]
+THREE = [
+    line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+    line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+    line(3, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
+]
+TWO_CASES = [*THREE, line(5, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
+             line(6, "Beta Gadgets Ltd", "900.00", "06/09/2026")]  # fmt: skip
+
+
+@dataclass
+class ApiEnv:
+    """The duck-typed environment ``Person`` signs in through, on the ingestion database."""
+
+    client: httpx.AsyncClient
+    provider: Issuer
+    cluster: Cluster
+    data: Env
+
+    async def sql(self, statement: str, **params: Any) -> list[Any]:
+        return await self.data.sql(statement, **params)
+
+    async def db_now(self) -> int:
+        [row] = await self.sql("SELECT extract(epoch FROM clock_timestamp())::bigint AS n")
+        return int(row.n)
+
+
+async def _seed_people(cluster: Cluster) -> None:
+    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
+        found = (
+            await admin.execute(
+                text("SELECT 1 FROM spa.membership_subject WHERE subject_oid = :s"), {"s": ANALYST}
+            )
+        ).first()
+        if found:
+            return
+        await admin.execute(
+            text(
+                "INSERT INTO spa.engagement (id, tenant_id, period_start, period_end, "
+                "record_classes) VALUES (:e, :t, '2026-01-01', '2026-12-31', "
+                "ARRAY['payment', 'case'])"
+            ),
+            {"e": ENGAGEMENT, "t": TENANT_A},
+        )
+        for tenant, subject, kind, role, engagement in PEOPLE:
+            await admin.execute(
+                text(
+                    "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
+                    "VALUES (:t, :s, :k) ON CONFLICT DO NOTHING"
+                ),
+                {"t": tenant, "s": subject, "k": kind},
+            )
+            await admin.execute(
+                text(
+                    "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, "
+                    "kind, role, engagement_id) VALUES (gen_random_uuid(), :t, :s, :d, :k, :r, :e)"
+                ),
+                {"t": tenant, "s": subject, "d": DIRECTORY, "k": kind, "r": role, "e": engagement},
+            )
+
+
+class _Probe:
+    async def check(self) -> None:
+        return None
+
+
+@pytest.fixture
+async def api(env: Env) -> AsyncIterator[ApiEnv]:
+    await _seed_people(env.cluster)
+    provider = Issuer()
+    provider.add_key(DIRECTORY)
+    provider.add_key(OTHER_DIRECTORY)
+
+    @asynccontextmanager
+    async def probe() -> AsyncIterator[_Probe]:
+        yield _Probe()
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        engine = create_async_engine(env.cluster.url("spa_app", DATABASE), poolclass=NullPool)
+        try:
+            yield IdentityService(
+                verifier(provider, DIRECTORY, OTHER_DIRECTORY),
+                PostgresAuthStore(engine),
+                Pseudonyms(b"k" * 40),
+            )
+        finally:
+            await engine.dispose()
+
+    app = create_app(
+        probe,
+        readiness_timeout_seconds=1,
+        identity_provider=identity,
+        case_provider=lambda service: CaseService(service, GATE),
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield ApiEnv(client, provider, env.cluster, env)
+
+
+async def signed_in(api: ApiEnv, oid: UUID, tenant: UUID = TENANT_A, ago: int = 5) -> Person:
+    who = Person(api, oid, f"sid-{uuid4()}")  # type: ignore[arg-type]
+    await who.sign_in(tenant, ago=ago)
+    return who
+
+
+async def decide(
+    who: Person, case: Any, decision: str = "DUPLICATE_RECOVERY_REQUESTED",
+    key: UUID | None = None, tenant: UUID = TENANT_A, **body: Any,
+) -> httpx.Response:  # fmt: skip
+    payload = {"decision": decision, "expected_version": case.version,
+               "revision_no": case.revision_no, **body}  # fmt: skip
+    return await who.env.client.post(
+        f"/api/v1/cases/{case.id}/decisions",
+        headers={**who.headers(tenant), "Idempotency-Key": str(key or uuid4())},
+        json=payload,
+    )
+
+
+async def _covered(api: ApiEnv, lines: list[list[str]] = THREE) -> list[Any]:
+    await covered_world(api.data, lines)
+    result = await builder(api.data).run(TENANT_A)
+    assert result.outcome.value == "SEALED", result
+    return await cases(api.data)
+
+
+async def test_an_analyst_lists_opens_decides_and_a_retry_replays(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    listed = await analyst.get("/api/v1/cases", TENANT_A)
+    assert listed.status_code == 200, listed.text
+    [item] = listed.json()["items"]
+    assert (item["id"], item["status"], item["potential_exposure"], item["amount"]) == (
+        str(case.id), "REVIEW_REQUIRED", "2500.00", "1250.00",
+    )  # fmt: skip
+    assert item["evidence_current"] is True
+    opened = await analyst.get(f"/api/v1/cases/{case.id}", TENANT_A)
+    assert opened.status_code == 200 and opened.json()["decisions_total"] == 0
+    key = uuid4()
+    first = await decide(analyst, case, key=key)
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert (body["final"], body["replayed"], body["case"]["status"]) == (
+        True, False, "CONFIRMED_BY_HUMAN",
+    )  # fmt: skip
+    again = await decide(analyst, case, key=key)
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert again.json()["decision_id"] == body["decision_id"]
+    [row] = await api.sql(
+        "SELECT decision, actor_role, label_source, label_kind, case_version, revision_no "
+        "FROM spa.review_decision"
+    )
+    assert tuple(row) == (
+        "DUPLICATE_RECOVERY_REQUESTED", "assurance_analyst", "HUMAN_REVIEW",
+        "WORKFLOW_DISPOSITION", 1, 1,
+    )  # fmt: skip
+    audits = await api.sql(
+        "SELECT action, actor_kind, reason, before_state, after_state FROM spa.audit_event "
+        "WHERE object_id = :c AND actor_kind = 'HUMAN'",
+        c=case.id,
+    )
+    assert [tuple(a) for a in audits] == [
+        ("case.decided", "HUMAN", "duplicate_recovery_requested", "REVIEW_REQUIRED",
+         "CONFIRMED_BY_HUMAN"),
+    ]  # fmt: skip
+
+
+async def test_two_decisions_at_one_version_one_wins(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    one, two = await asyncio.gather(
+        decide(analyst, case, "NOT_DUPLICATE"), decide(analyst, case, "CREDIT_CLEARED")
+    )
+    assert sorted([one.status_code, two.status_code]) == [200, 409]
+    loser = one if one.status_code == 409 else two
+    assert loser.json()["code"] in ("not_decidable", "conflict_version")
+    assert len(await api.sql("SELECT 1 FROM spa.review_decision")) == 1
+    refused = await api.sql(
+        "SELECT reason FROM spa.audit_event WHERE action = 'case.decision_refused'"
+    )
+    assert len(refused) == 1
+
+
+async def test_the_same_key_concurrently_has_one_effect(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    key = uuid4()
+    one, two = await asyncio.gather(decide(analyst, case, key=key), decide(analyst, case, key=key))
+    assert (one.status_code, two.status_code) == (200, 200)
+    assert {one.json()["replayed"], two.json()["replayed"]} == {False, True}
+    assert len(await api.sql("SELECT 1 FROM spa.review_decision")) == 1
+
+
+async def test_a_key_reused_elsewhere_is_a_conflict_and_the_body_is_never_logged(
+    api: ApiEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second = await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    key = uuid4()
+    assert (await decide(analyst, first, "BUDGET_HOLDER_QUERY", key=key)).status_code == 200
+    with caplog.at_level(logging.INFO):
+        reused = await decide(analyst, second, "NOT_DUPLICATE", key=key)
+    assert_problem(reused, 409, "idempotency_conflict")
+    # The server's own lines (the test client logs its request URL itself).
+    server = " ".join(r.getMessage() for r in caplog.records if r.name.startswith("spa"))
+    assert "idempotency_conflict" in server
+    assert "NOT_DUPLICATE" not in server and str(second.id) not in server
+
+
+async def test_a_query_keeps_the_case_open_and_moves_its_version_once(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    queried = await decide(analyst, case, "BUDGET_HOLDER_QUERY")
+    assert queried.status_code == 200, queried.text
+    after = queried.json()["case"]
+    assert (queried.json()["final"], after["status"], after["version"]) == (
+        False, "REVIEW_REQUIRED", 2,
+    )  # fmt: skip
+    stale = await decide(analyst, case, "NOT_DUPLICATE")  # still quotes version 1
+    assert_problem(stale, 409, "conflict_version")
+
+
+async def test_no_decision_lands_on_evidence_that_is_no_longer_current(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    await published(api.data, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))
+    assert_problem(await decide(analyst, case), 409, "evidence_not_current")
+    summary = await analyst.get("/api/v1/cases/summary", TENANT_A)
+    assert summary.status_code == 200
+    body = summary.json()
+    assert (body["state"], body["potential_exposure"]) == ("STALE", None)
+    assert body["historical"]["aggregate"] == "2500.00"
+
+
+async def test_a_decision_needs_a_fresh_sign_in_and_the_permission(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    stale = await signed_in(api, ANALYST)
+    # The fresh sign-in ages past 15 minutes; the session itself stays live.
+    await api.sql(
+        "UPDATE spa.user_session SET fresh_auth_at = fresh_auth_at - interval '16 minutes' "
+        "WHERE subject_oid = :s",
+        s=ANALYST,
+    )
+    assert_problem(await decide(stale, case), 401, "step_up_required")
+    for oid in (APPROVER, REVIEWER):
+        reader = await signed_in(api, oid)
+        assert (await reader.get(f"/api/v1/cases/{case.id}", TENANT_A)).status_code == 200
+        assert_problem(await decide(reader, case), 403, "forbidden")
+    clerk = await signed_in(api, CLERK)
+    assert_problem(await clerk.get("/api/v1/cases", TENANT_A), 403, "forbidden")
+
+
+async def test_auditors_have_no_case_access_yet(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    auditor = await signed_in(api, AUDITOR)
+    for path in ("/api/v1/cases", "/api/v1/cases/summary", f"/api/v1/cases/{case.id}"):
+        assert_problem(await auditor.get(path, TENANT_A), 403, "forbidden")
+
+
+async def test_another_tenants_case_is_not_found(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    other = await signed_in(api, ANALYST_B, TENANT_B)
+    assert_problem(await other.get(f"/api/v1/cases/{case.id}", TENANT_B), 404, "not_found")
+    assert_problem(await decide(other, case, tenant=TENANT_B), 404, "not_found")
+    assert (await other.get("/api/v1/cases", TENANT_B)).json()["items"] == []
+
+
+async def test_summary_is_never_read_as_a_case_id_and_pages_are_bounded(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    summary = await analyst.get("/api/v1/cases/summary", TENANT_A)
+    assert summary.status_code == 200, summary.text
+    body = summary.json()
+    assert (body["state"], body["coverage"], body["potential_exposure"]) == (
+        "CURRENT", "COMPLETE", "2500.00",
+    )  # fmt: skip
+    assert body["counts"] == {"REVIEW_REQUIRED": 1}
+    first = await analyst.get(f"/api/v1/cases/{case.id}/members", TENANT_A, params={"limit": 2})
+    assert first.status_code == 200, first.text
+    assert len(first.json()["items"]) == 2 and first.json()["next_cursor"]
+    rest = await analyst.get(
+        f"/api/v1/cases/{case.id}/members", TENANT_A,
+        params={"limit": 2, "cursor": first.json()["next_cursor"]},
+    )  # fmt: skip
+    assert len(rest.json()["items"]) == 1 and rest.json()["next_cursor"] is None
+    assert rest.json()["items"][0]["gross"] == "1250.00"
+    flags = await analyst.get(f"/api/v1/cases/{case.id}/flags", TENANT_A)
+    assert len(flags.json()["items"]) == 2
+    too_many = await analyst.get(f"/api/v1/cases/{case.id}/flags", TENANT_A, params={"limit": 201})
+    assert_problem(too_many, 422, "invalid_request")
+
+
+@pytest.mark.parametrize("bad", [{"expected_version": "1"}, {"expected_version": True},
+                                 {"revision_no": 1.0}, {"decision": "MAYBE"}])  # fmt: skip
+async def test_a_decision_body_is_strict(api: ApiEnv, bad: dict[str, Any]) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    assert_problem(await decide(analyst, case, **bad), 422, "invalid_request")
+    missing_key = await api.client.post(
+        f"/api/v1/cases/{case.id}/decisions", headers=analyst.headers(TENANT_A),
+        json={"decision": "NOT_DUPLICATE", "expected_version": 1, "revision_no": 1},
+    )  # fmt: skip
+    assert_problem(missing_key, 422, "invalid_request")

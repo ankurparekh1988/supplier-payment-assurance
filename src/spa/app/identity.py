@@ -44,6 +44,7 @@ from spa.app.errors import (
 )
 
 if TYPE_CHECKING:
+    from spa.app.cases import CaseTransaction
     from spa.app.ops import RecoveryTransaction
 
 logger = logging.getLogger(__name__)
@@ -279,6 +280,9 @@ class AuthTransaction(Protocol):
 
     def recovery(self) -> "RecoveryTransaction":
         """Outbox recovery operations in this same transaction."""
+
+    def cases(self) -> "CaseTransaction":
+        """Case reads and decisions in this same transaction, after authorization."""
 
 
 class AuthStore(Protocol):

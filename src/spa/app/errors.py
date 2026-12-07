@@ -75,6 +75,36 @@ class ServiceUnavailableError(AuthError):
     status = 503
 
 
+class VersionConflictError(ConflictError):
+    """The case moved: another version or revision than the one quoted."""
+
+    code = "conflict_version"
+
+
+class NotDecidableError(ConflictError):
+    """The case can't be decided now: incomplete, superseded or already decided."""
+
+    code = "not_decidable"
+
+
+class EvidenceNotCurrentError(ConflictError):
+    """No current build holds the case's evidence: rebuilding, stale or absent."""
+
+    code = "evidence_not_current"
+
+
+class IdempotencyConflictError(ConflictError):
+    """The idempotency key was already used for a different request."""
+
+    code = "idempotency_conflict"
+
+
+class RetryLaterError(ServiceUnavailableError):
+    """The outcome is unknown or the request lost a race; the same request is safe again."""
+
+    code = "retry_later"
+
+
 class InvalidTokenError(Exception):
     """Raised by a token verifier: the token is not acceptable."""
 

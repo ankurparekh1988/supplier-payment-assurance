@@ -26,6 +26,7 @@ from spa.app.identity import (
     SessionKey,
 )
 from spa.db import context
+from spa.db.cases import PostgresCaseTransaction
 from spa.db.outbox import PostgresRecoveryTransaction
 
 # Idle limit 15 minutes; the token must come from the session's latest sign-in or a
@@ -312,6 +313,14 @@ class PostgresAuthTransaction:
             PostgresRecoveryTransaction: Recovery operations on this connection.
         """
         return PostgresRecoveryTransaction(self._connection)
+
+    def cases(self) -> PostgresCaseTransaction:
+        """Case reads and decisions in this same transaction, after authorization.
+
+        Returns:
+            PostgresCaseTransaction: Case operations on this connection.
+        """
+        return PostgresCaseTransaction(self._connection)
 
 
 class PostgresAuthStore:

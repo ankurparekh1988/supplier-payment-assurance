@@ -12,6 +12,9 @@ on; each batch re-checks its fence and pins and writes exactly its planned items
 receipt; the database proves each revision, receipt and the seal.
 """
 
+# SQL here is assembled from module constants only, never from input.
+# ruff: noqa: S608
+
 import hashlib
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, Final
@@ -24,9 +27,14 @@ from spa.app.cases import (
     BuildFencedError,
     BuildInProgressError,
     BuildStart,
+    CaseDetail,
+    CaseSummary,
     HeadBuild,
+    LockedCase,
     PlanStaleError,
     SourceChangedError,
+    StoredDecision,
+    TenantSummary,
 )
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
@@ -893,3 +901,392 @@ async def _audit(
             "afters": [a.value if a else None for _, _, _, a in events],
         },
     )  # fmt: skip
+
+
+# --- The API role's case reads and decisions (spa_app, member context) ---------------------
+
+_RANK = "CASE v.severity WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END"
+_CURRENT = (
+    "EXISTS (SELECT 1 FROM spa.case_build_case p WHERE p.tenant_id = c.tenant_id "
+    "AND p.build_id = (SELECT build_id FROM e) AND p.case_id = c.id "
+    "AND p.revision_no = c.revision_no)"
+)
+_CASE_COLUMNS = (
+    "c.id, c.family, c.status, v.severity, v.amount, v.n, v.exposure, v.reasons, c.version, "
+    f"c.revision_no, {_CURRENT} AS current"
+)
+_HEAD_JOIN = (
+    "FROM spa.review_case c JOIN spa.case_revision v ON v.tenant_id = c.tenant_id "
+    "AND v.case_id = c.id AND v.revision_no = c.revision_no"
+)
+_EVIDENCE = "WITH e AS (SELECT generation, build_id, state FROM spa.case_evidence_state()) "
+_LIST = text(
+    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, (SELECT generation FROM e) AS generation {_HEAD_JOIN} "
+    "WHERE c.status = ANY(CAST(:statuses AS text[])) "
+    "AND (CAST(:family AS text) IS NULL OR c.family = CAST(:family AS text)) "
+    "AND (CAST(:severity AS text) IS NULL OR v.severity = CAST(:severity AS text)) "
+    f"AND (CAST(:rank AS integer) IS NULL OR ({_RANK}, -v.exposure, c.id) > "
+    "(CAST(:rank AS integer), -CAST(:exposure AS numeric), CAST(:after AS uuid))) "
+    f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit"
+)
+_SUMMARY = text(
+    _EVIDENCE + "SELECT e.state, s.aggregate, s.incomplete_components, "
+    "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id) AS targets, "
+    "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id "
+    " AND t.run_id IS NULL) AS gaps, "
+    "(SELECT coalesce(json_object_agg(x.status, x.n), '{}') FROM (SELECT c.status, "
+    " count(*) AS n FROM spa.case_build_case p JOIN spa.review_case c "
+    " ON c.tenant_id = p.tenant_id AND c.id = p.case_id WHERE p.build_id = e.build_id "
+    " GROUP BY c.status) x) AS counts, "
+    "last.aggregate AS last_aggregate, last.gap_targets AS last_gaps, "
+    "last.sealed_at AS last_sealed_at "
+    "FROM e LEFT JOIN spa.case_build_seal s ON s.build_id = e.build_id "
+    "LEFT JOIN LATERAL (SELECT s2.aggregate, s2.gap_targets, s2.sealed_at "
+    " FROM spa.case_build_seal s2 JOIN spa.case_build b ON b.tenant_id = s2.tenant_id "
+    " AND b.id = s2.build_id ORDER BY b.generation DESC LIMIT 1) last ON true"
+)
+_DETAIL = text(
+    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, v.anchor_payment_id, c.superseded_by, c.origin_case_id, "
+    "(SELECT coalesce(json_agg(d ORDER BY d.decided_at DESC, d.id), '[]') FROM ("
+    " SELECT id, decision, final, case_version, revision_no, actor_role, decided_at "
+    " FROM spa.review_decision WHERE tenant_id = c.tenant_id AND case_id = c.id "
+    " ORDER BY decided_at DESC, id LIMIT 20) d) AS decisions, "
+    "(SELECT count(*) FROM spa.review_decision WHERE tenant_id = c.tenant_id "
+    " AND case_id = c.id) AS decisions_total, "
+    "(SELECT coalesce(json_agg(l.related_case_id ORDER BY l.related_case_id), '[]') FROM ("
+    " SELECT related_case_id FROM spa.case_link WHERE tenant_id = c.tenant_id "
+    " AND case_id = c.id ORDER BY related_case_id LIMIT 20) l) AS links, "
+    "(SELECT count(*) FROM spa.case_link WHERE tenant_id = c.tenant_id "
+    " AND case_id = c.id) AS links_total "
+    f"{_HEAD_JOIN} WHERE c.id = :c"
+)
+_EXISTS = text("SELECT revision_no FROM spa.review_case WHERE id = :c")
+_PAGES = {
+    "members": text(
+        "SELECT p.payment_id::text AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
+        "p.reversal_source, p.credit_payment_id, x.payment_date, x.period, x.record_number, "
+        "x.supplier_name FROM spa.case_payment p JOIN spa.case_evidence_payment x "
+        "ON x.tenant_id = p.tenant_id AND x.case_id = p.case_id "
+        "AND x.revision_no = p.revision_no AND x.payment_id = p.payment_id "
+        "WHERE p.case_id = :c AND p.revision_no = :r "
+        'AND (CAST(:after AS text) IS NULL OR p.payment_id::text COLLATE "C" > :after) '
+        'ORDER BY p.payment_id::text COLLATE "C" LIMIT :limit'
+    ),
+    "flags": text(
+        "SELECT f.pair_key AS key, f.pair_key, f.rule, f.disposition, f.earlier_payment_id, "
+        "f.later_payment_id, f.reversal_status, f.credit_payment_id, f.severity "
+        "FROM spa.case_flag f WHERE f.case_id = :c AND f.revision_no = :r "
+        'AND (CAST(:after AS text) IS NULL OR f.pair_key COLLATE "C" > :after) '
+        'ORDER BY f.pair_key COLLATE "C" LIMIT :limit'
+    ),
+    "decisions": text(
+        "SELECT d.id::text AS key, d.id, d.decision, d.final, d.case_version, d.revision_no, "
+        "d.actor_role, d.decided_at FROM spa.review_decision d WHERE d.case_id = :c "
+        "AND CAST(:r AS integer) IS NOT NULL "
+        'AND (CAST(:after AS text) IS NULL OR d.id::text COLLATE "C" > :after) '
+        'ORDER BY d.id::text COLLATE "C" LIMIT :limit'
+    ),
+    "links": text(
+        "SELECT l.related_case_id::text AS key, l.related_case_id FROM spa.case_link l "
+        "WHERE l.case_id = :c AND CAST(:r AS integer) IS NOT NULL "
+        'AND (CAST(:after AS text) IS NULL OR l.related_case_id::text COLLATE "C" > :after) '
+        'ORDER BY l.related_case_id::text COLLATE "C" LIMIT :limit'
+    ),
+}
+_LOCK_SHARED = text("SELECT pg_advisory_xact_lock_shared(:key)")
+_LOCK_CASE = text(
+    "SELECT id, status, version, revision_no FROM spa.review_case WHERE id = :c FOR UPDATE"
+)
+_NOW = text("SELECT clock_timestamp()")
+_FIND = text(
+    "SELECT id, case_id, request_digest FROM spa.review_decision "
+    "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key"
+)
+_CURRENT_BUILD = text(
+    "SELECT e.build_id FROM spa.case_evidence_state() e WHERE e.build_id IS NOT NULL "
+    "AND EXISTS (SELECT 1 FROM spa.case_build_case p WHERE p.build_id = e.build_id "
+    "AND p.case_id = :c AND p.revision_no = :r)"
+)
+_INSERT_DECISION = text(
+    "INSERT INTO spa.review_decision (tenant_id, id, case_id, case_version, revision_no, "
+    "build_id, decision, actor_directory, actor_oid, actor_pseudonym, actor_role, label_source, "
+    "label_kind, rule_fingerprint, idempotency_key, request_digest, restricted_class) VALUES "
+    "(:t, :id, :c, :v, :r, :b, :d, :tid, :oid, :ps, 'assurance_analyst', 'HUMAN_REVIEW', "
+    "'WORKFLOW_DISPOSITION', :fp, :key, :digest, 'STANDARD') "
+    "ON CONFLICT (tenant_id, actor_directory, actor_oid, idempotency_key) DO NOTHING "
+    "RETURNING id"
+)
+_TRANSITION = text(
+    "UPDATE spa.review_case SET status = :s, version = version + 1, last_decision_id = :d, "
+    "updated_at = clock_timestamp() WHERE id = :c AND version = :v"
+)
+_HUMAN_AUDIT = text(
+    "INSERT INTO spa.audit_event (tenant_id, actor_kind, actor_pseudonym, action, object_type, "
+    "object_id, outcome, reason, before_state, after_state) VALUES (:t, 'HUMAN', :ps, :a, "
+    "'case', :c, :outcome, :reason, :before, :after)"
+)
+
+
+def _summary(r: Any) -> CaseSummary:
+    return CaseSummary(
+        r.id, r.family, r.status, r.severity, f"{r.amount:f}", r.n, f"{r.exposure:f}",
+        bool(r.current), tuple(r.reasons), r.version, r.revision_no,
+    )  # fmt: skip
+
+
+class PostgresCaseTransaction:
+    """Case reads and decisions on the API role's authorized connection."""
+
+    def __init__(self, connection: AsyncConnection) -> None:
+        """Keep the connection.
+
+        Args:
+            connection (AsyncConnection): The request's transaction, its context set.
+        """
+        self._connection = connection
+
+    async def summary(self) -> TenantSummary:
+        """Return the tenant summary in one statement.
+
+        Returns:
+            TenantSummary: State, coverage, aggregate and live counts.
+        """
+        r = (await self._connection.execute(_SUMMARY)).one()
+        counts = {str(k): int(v) for k, v in _json(r.counts).items()} if r.counts else {}
+        historical = None
+        if r.state != "CURRENT" and r.last_sealed_at is not None:
+            historical = {
+                "aggregate": f"{r.last_aggregate:f}",
+                "gap_targets": str(r.last_gaps),
+                "sealed_at": r.last_sealed_at.isoformat(),
+            }
+        if r.state != "CURRENT":
+            return TenantSummary(r.state, None, None, {}, 0, 0, historical)
+        covered = int(r.targets) - int(r.gaps)
+        if int(r.targets) == 0:
+            return TenantSummary(r.state, "NO_TARGETS", None, counts, 0, 0, None)
+        partial = int(r.gaps) > 0 or int(r.incomplete_components) > 0
+        coverage = "PARTIAL" if partial else "COMPLETE"
+        return TenantSummary(
+            r.state, coverage, f"{r.aggregate:f}", counts, covered, int(r.gaps), None
+        )
+
+    async def list_cases(
+        self,
+        status: Sequence[str],
+        family: str | None,
+        severity: str | None,
+        limit: int,
+        after: tuple[int, str, str] | None,
+    ) -> tuple[list[CaseSummary], int | None]:
+        """Return a page of cases and the generation it was read at, in one statement.
+
+        Args:
+            status (Sequence[str]): Statuses.
+            family (str | None): A family filter.
+            severity (str | None): A severity filter.
+            limit (int): Rows to read.
+            after (tuple[int, str, str] | None): The keyset position.
+
+        Returns:
+            tuple[list[CaseSummary], int | None]: The rows and the generation.
+        """
+        rank, exposure, last = after if after else (None, None, None)
+        rows = (
+            await self._connection.execute(
+                _LIST,
+                {
+                    "statuses": list(status),
+                    "family": family,
+                    "severity": severity,
+                    "rank": rank,
+                    "exposure": exposure,
+                    "after": last,
+                    "limit": limit,
+                },
+            )
+        ).all()
+        generation = rows[0].generation if rows else None
+        return [_summary(r) for r in rows], generation
+
+    async def detail(self, case_id: UUID) -> CaseDetail | None:
+        """Return one case with its bounded history, in one statement.
+
+        Args:
+            case_id (UUID): The case.
+
+        Returns:
+            CaseDetail | None: None if not visible.
+        """
+        from spa.app.cases import DecisionView
+
+        r = (await self._connection.execute(_DETAIL, {"c": case_id})).first()
+        if r is None:
+            return None
+        decisions = tuple(
+            DecisionView(
+                UUID(d["id"]), d["decision"], d["final"], d["case_version"], d["revision_no"],
+                d["actor_role"], d["decided_at"],
+            )
+            for d in _json(r.decisions)
+        )  # fmt: skip
+        links = tuple(UUID(x) for x in _json(r.links))
+        return CaseDetail(
+            _summary(r), r.anchor_payment_id, r.superseded_by, r.origin_case_id, decisions,
+            int(r.decisions_total), links, int(r.links_total),
+        )  # fmt: skip
+
+    async def page(
+        self, kind: str, case_id: UUID, limit: int, after: str | None
+    ) -> list[dict[str, object]] | None:
+        """Return a page of a case's head members or flags, or its decisions or links.
+
+        Args:
+            kind (str): ``members``, ``flags``, ``decisions`` or ``links``.
+            case_id (UUID): The case.
+            limit (int): Rows to read.
+            after (str | None): The keyset position.
+
+        Returns:
+            list[dict[str, object]] | None: Rows with a ``key``; None if no such case.
+        """
+        head = (await self._connection.execute(_EXISTS, {"c": case_id})).first()
+        if head is None:
+            return None
+        rows = await self._connection.execute(
+            _PAGES[kind], {"c": case_id, "r": head.revision_no, "after": after, "limit": limit}
+        )
+        return [{k: _plain(v) for k, v in row._mapping.items()} for row in rows]
+
+    async def lock_case(self, tenant_id: UUID, case_id: UUID) -> LockedCase | None:
+        """Take the tenant's shared case lock, then the case row ``FOR UPDATE``.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            case_id (UUID): The case.
+
+        Returns:
+            LockedCase | None: None if not visible.
+        """
+        await self._connection.execute(_LOCK_SHARED, {"key": case_lock_key(tenant_id)})
+        r = (await self._connection.execute(_LOCK_CASE, {"c": case_id})).first()
+        return None if r is None else LockedCase(r.id, r.status, r.version, r.revision_no)
+
+    async def now(self) -> Any:
+        """Return the database clock now.
+
+        Returns:
+            datetime: ``clock_timestamp()``.
+        """
+        return (await self._connection.execute(_NOW)).scalar_one()
+
+    async def find_decision(self, directory: UUID, oid: UUID, key: UUID) -> StoredDecision | None:
+        """Return the person's decision recorded under this key, if any.
+
+        Args:
+            directory (UUID): The person's directory (tid).
+            oid (UUID): The person's object id.
+            key (UUID): The idempotency key.
+
+        Returns:
+            StoredDecision | None: The decision.
+        """
+        r = (
+            await self._connection.execute(_FIND, {"tid": directory, "oid": oid, "key": key})
+        ).first()
+        return None if r is None else StoredDecision(r.id, r.case_id, r.request_digest)
+
+    async def current_build(self, case_id: UUID, revision_no: int) -> UUID | None:
+        """Return the current build if it holds this revision of the case.
+
+        Args:
+            case_id (UUID): The case.
+            revision_no (int): Its head revision.
+
+        Returns:
+            UUID | None: The build, or None when no current build holds it.
+        """
+        r = await self._connection.execute(_CURRENT_BUILD, {"c": case_id, "r": revision_no})
+        value = r.scalar()
+        return value if isinstance(value, UUID) else None
+
+    async def insert_decision(self, row: dict[str, object]) -> None:
+        """Insert the decision.
+
+        Args:
+            row (dict[str, object]): Its values.
+
+        Raises:
+            DuplicateKeyError: Another request committed the same key first.
+        """
+        from spa.app.cases import DuplicateKeyError
+
+        if (await self._connection.execute(_INSERT_DECISION, row)).first() is None:
+            raise DuplicateKeyError
+
+    async def transition(
+        self, case_id: UUID, status: str, decision_id: UUID, expected_version: int
+    ) -> int:
+        """Move the case by exactly one version to the decision's status.
+
+        Args:
+            case_id (UUID): The case.
+            status (str): Its new status.
+            decision_id (UUID): The decision that moves it.
+            expected_version (int): The locked version.
+
+        Returns:
+            int: Rows changed (1, or 0 if it had moved).
+        """
+        result = await self._connection.execute(
+            _TRANSITION, {"c": case_id, "s": status, "d": decision_id, "v": expected_version}
+        )
+        return int(result.rowcount)
+
+    async def audit(
+        self,
+        tenant_id: UUID,
+        pseudonym: str,
+        action: str,
+        case_id: UUID,
+        reason: str,
+        before: str | None,
+        after: str | None,
+        outcome: str = "SUCCEEDED",
+    ) -> None:
+        """Append the person's action to the audit log.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            pseudonym (str): The person's pseudonym.
+            action (str): ``case.decided``, ``case.queried`` or ``case.decision_refused``.
+            case_id (UUID): The case.
+            reason (str): A lower-case code.
+            before (str): The status before.
+            after (str): The status after.
+            outcome (str): ``SUCCEEDED`` or ``REFUSED``.
+        """
+        await self._connection.execute(
+            _HUMAN_AUDIT,
+            {"t": tenant_id, "ps": pseudonym, "a": action, "c": case_id, "outcome": outcome,
+             "reason": reason, "before": before, "after": after},
+        )  # fmt: skip
+
+
+def _json(value: Any) -> Any:
+    # The driver may decode json itself; accept either form.
+    import json
+
+    return json.loads(value) if isinstance(value, str | bytes) else value
+
+
+def _plain(value: object) -> object:
+    # JSON-safe values for page rows: ids and dates as text, money as exact strings.
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    if isinstance(value, UUID | date | datetime):
+        return value.isoformat() if not isinstance(value, UUID) else str(value)
+    if isinstance(value, Decimal):
+        return f"{value:f}"
+    return value

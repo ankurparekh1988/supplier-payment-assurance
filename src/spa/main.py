@@ -12,7 +12,8 @@ from fastapi import FastAPI
 
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
 from spa.adapters.storage_queue import open_queue
-from spa.api.app import IdentityProvider, RecoveryProvider, create_app
+from spa.api.app import CaseProvider, IdentityProvider, RecoveryProvider, create_app
+from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.lifecycle import Gate, RunMode, window_provider
@@ -84,6 +85,19 @@ def recovery_provider(settings: Settings) -> RecoveryProvider:
     return provide
 
 
+def case_provider(settings: Settings) -> CaseProvider:
+    """Build the case use cases (reads and decisions).
+
+    Args:
+        settings (Settings): Validated settings.
+
+    Returns:
+        CaseProvider: Builds the case service on the identity service.
+    """
+    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
+    return lambda identity: CaseService(identity, gate)
+
+
 def log_to_stderr() -> None:
     """Send the application's INFO lines to stderr (API and jobs alike)."""
     # Uvicorn configures only its own loggers; without this, the application's INFO
@@ -120,4 +134,5 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         web_dist_dir=resolved.web_dist_dir,
         identity_provider=identity_provider(resolved),
         recovery_provider=recovery_provider(resolved),
+        case_provider=case_provider(resolved),
     )

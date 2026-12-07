@@ -13,12 +13,28 @@ once. Logs carry counts and identifiers only.
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
 
+from spa.app.authz import HumanIdentity, Permission, Principal, Role, require_fresh
+from spa.app.errors import (
+    AuthError,
+    ConflictError,
+    EvidenceNotCurrentError,
+    ForbiddenError,
+    IdempotencyConflictError,
+    InvalidRequestError,
+    NotDecidableError,
+    NotFoundError,
+    RetryLaterError,
+    ServiceUnavailableError,
+    VersionConflictError,
+)
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.domain import case_plan as cp
@@ -26,6 +42,10 @@ from spa.domain import cases
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, CaseCaps, TargetIdentity
 from spa.domain.cases import CaseInvariantError, FlagIn, PaymentIn, RunIn
+from spa.domain.states import CaseState
+
+if TYPE_CHECKING:
+    from spa.app.identity import IdentityService
 
 logger = logging.getLogger(__name__)
 
@@ -359,3 +379,590 @@ class CaseBuilder:
             cp.case_state_digest(open_cases), plan, cp.aggregate(pairs, statuses),
             int(caps.publish_seconds),
         )  # fmt: skip
+
+
+# --- Reading cases and recording decisions (FR-12, FR-15, FR-18) ------------------------
+# Every read is one statement, so its labels and rows come from one snapshot. A decision
+# runs in the authorized unit of work: membership lock, then the tenant's shared case lock
+# and the case row, then the fresh sign-in against the database clock, idempotency,
+# currency, the checks, the decision, the transition and its audit, one commit.
+
+PAGE_MAX = 100
+DETAIL_PAGE_MAX = 200
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSummary:
+    """One case as a list shows it.
+
+    Attributes:
+        id (UUID): The case.
+        family (str): ``SAME_SUPPLIER`` or ``NEAR_ALIAS``.
+        status (str): Its status.
+        severity (str): The highest candidate severity (a ranking only).
+        amount (str): The case amount ``a``.
+        members (int): Distinct member payments ``n``.
+        exposure (str): Potential exposure, never a confirmed loss.
+        evidence_current (bool): The current build holds this revision.
+        reasons (tuple[str, ...]): Why it can't be decided yet.
+        version (int): The version a decision must quote.
+        revision_no (int): The revision a decision must quote.
+    """
+
+    id: UUID
+    family: str
+    status: str
+    severity: str
+    amount: str
+    members: int
+    exposure: str
+    evidence_current: bool
+    reasons: tuple[str, ...]
+    version: int
+    revision_no: int
+
+
+@dataclass(frozen=True, slots=True)
+class CasePage:
+    """A page of case summaries.
+
+    Attributes:
+        items (tuple[CaseSummary, ...]): The cases.
+        next_cursor (str | None): Opaque; None on the last page.
+        generation (int | None): The build generation the page was read at.
+    """
+
+    items: tuple[CaseSummary, ...]
+    next_cursor: str | None
+    generation: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionView:
+    """A recorded decision, without who made it.
+
+    Attributes:
+        id (UUID): The decision.
+        decision (str): The code.
+        final (bool): Whether it decided the case.
+        case_version (int): The version it was made at.
+        revision_no (int): The revision it was made on.
+        actor_role (str): The role that decided (FR-15).
+        decided_at (str): ISO 8601, database clock.
+    """
+
+    id: UUID
+    decision: str
+    final: bool
+    case_version: int
+    revision_no: int
+    actor_role: str
+    decided_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class CaseDetail:
+    """One case with bounded history.
+
+    Attributes:
+        summary (CaseSummary): The case.
+        anchor_payment_id (UUID): The original.
+        superseded_by (UUID | None): Its absorber, if absorbed.
+        origin_case_id (UUID | None): The case it split from.
+        decisions (tuple[DecisionView, ...]): The latest 20.
+        decisions_total (int): All of them.
+        links (tuple[UUID, ...]): Decided cases it continues (at most 20).
+        links_total (int): All of them.
+    """
+
+    summary: CaseSummary
+    anchor_payment_id: UUID
+    superseded_by: UUID | None
+    origin_case_id: UUID | None
+    decisions: tuple[DecisionView, ...]
+    decisions_total: int
+    links: tuple[UUID, ...]
+    links_total: int
+
+
+@dataclass(frozen=True, slots=True)
+class TenantSummary:
+    """The tenant's case evidence at a glance.
+
+    Attributes:
+        state (str): ``CURRENT``, ``REBUILDING``, ``STALE`` or ``NONE``.
+        coverage (str | None): ``COMPLETE``, ``PARTIAL`` or ``NO_TARGETS`` when current.
+        aggregate (str | None): Potential exposure in current detection evidence, decided
+            cases included; None unless current. ``"0.00"`` only when complete.
+        counts (dict[str, int]): Live case statuses of the current build's cases.
+        covered_targets (int): Months with a current run (current build).
+        gap_targets (int): Months without one (current build).
+        historical (dict[str, str] | None): The last seal's values when not current.
+    """
+
+    state: str
+    coverage: str | None
+    aggregate: str | None
+    counts: dict[str, int]
+    covered_targets: int
+    gap_targets: int
+    historical: dict[str, str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class LockedCase:
+    """A case row locked for a decision.
+
+    Attributes:
+        id (UUID): The case.
+        status (str): Its status.
+        version (int): Its version.
+        revision_no (int): Its head revision.
+    """
+
+    id: UUID
+    status: str
+    version: int
+    revision_no: int
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDecision:
+    """A decision found by its idempotency key.
+
+    Attributes:
+        id (UUID): The decision.
+        case_id (UUID): Its case.
+        request_digest (str): The request it answered.
+    """
+
+    id: UUID
+    case_id: UUID
+    request_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionResult:
+    """A recorded (or replayed) decision and the case after it.
+
+    Attributes:
+        decision_id (UUID): The decision.
+        decision (str): Its code.
+        final (bool): Whether it decided the case.
+        case (CaseSummary): The case now.
+        replayed (bool): True when the key's earlier result was returned.
+    """
+
+    decision_id: UUID
+    decision: str
+    final: bool
+    case: CaseSummary
+    replayed: bool
+
+
+class DuplicateKeyError(Exception):
+    """Another request committed the same idempotency key first."""
+
+
+class CaseTransaction(Protocol):
+    """Case reads and decision writes in the caller's authorized transaction."""
+
+    async def summary(self) -> TenantSummary:
+        """The tenant summary (one statement)."""
+
+    async def list_cases(
+        self, status: Sequence[str], family: str | None, severity: str | None, limit: int,
+        after: tuple[int, str, str] | None,
+    ) -> tuple[list[CaseSummary], int | None]:  # fmt: skip
+        """A page of cases and the generation it was read at (one statement)."""
+
+    async def detail(self, case_id: UUID) -> CaseDetail | None:
+        """One case with its bounded history (one statement)."""
+
+    async def page(
+        self, kind: str, case_id: UUID, limit: int, after: str | None
+    ) -> list[dict[str, object]] | None:
+        """A page of ``members``, ``flags``, ``decisions`` or ``links``; None if no case."""
+
+    async def lock_case(self, tenant_id: UUID, case_id: UUID) -> LockedCase | None:
+        """The shared case lock, then the case row ``FOR UPDATE``."""
+
+    async def now(self) -> datetime:
+        """The database clock, now."""
+
+    async def find_decision(self, directory: UUID, oid: UUID, key: UUID) -> StoredDecision | None:
+        """A decision by the person's idempotency key."""
+
+    async def current_build(self, case_id: UUID, revision_no: int) -> UUID | None:
+        """The current build if it holds this revision of the case, else None."""
+
+    async def insert_decision(self, row: dict[str, object]) -> None:
+        """Insert the decision.
+
+        Raises:
+            DuplicateKeyError: The idempotency key was taken meanwhile.
+        """
+
+    async def transition(
+        self, case_id: UUID, status: str, decision_id: UUID, expected_version: int
+    ) -> int:
+        """Move the case; the number of rows changed."""
+
+    async def audit(
+        self, tenant_id: UUID, pseudonym: str, action: str, case_id: UUID, reason: str,
+        before: str | None, after: str | None, outcome: str = "SUCCEEDED",
+    ) -> None:  # fmt: skip
+        """Append the person's action (or refusal) to the audit log."""
+
+
+def request_digest(case_id: UUID, decision: str, expected_version: int, revision_no: int) -> str:
+    """Return the digest an idempotency key is bound to.
+
+    Args:
+        case_id (UUID): The case.
+        decision (str): The code.
+        expected_version (int): The quoted version.
+        revision_no (int): The quoted revision.
+
+    Returns:
+        str: SHA-256, hex, over the length-prefixed fields.
+    """
+    import hashlib
+
+    fields = ("decide", str(case_id), decision, str(expected_version), str(revision_no))
+    return hashlib.sha256(b"".join(dup.field_bytes(f) for f in fields)).hexdigest()
+
+
+_SEVERITY_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+DEFAULT_STATUSES = ("REVIEW_REQUIRED", "INCOMPLETE")
+PAGE_KINDS = ("members", "flags", "decisions", "links")
+
+
+def _encode_cursor(values: Sequence[object]) -> str:
+    import base64
+    import json
+
+    raw = json.dumps([str(v) for v in values], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str, size: int) -> list[str]:
+    import base64
+    import binascii
+    import json
+
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        values = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    except (ValueError, binascii.Error):
+        raise InvalidRequestError("invalid cursor") from None
+    if not isinstance(values, list) or len(values) != size:
+        raise InvalidRequestError("invalid cursor")
+    return [str(v) for v in values]
+
+
+class CaseService:
+    """Case reads and human decisions, for people (never auditors in SPA-10)."""
+
+    def __init__(self, identity: "IdentityService", gate: Gate) -> None:
+        """Wire the ports.
+
+        Args:
+            identity (IdentityService): Authorizes and opens the transaction.
+            gate (Gate): The startup gate; decisions wait for an OPEN window.
+        """
+        self._identity = identity
+        self._gate = gate
+
+    @asynccontextmanager
+    async def _reading(self, token: str, tenant: str | None) -> AsyncIterator[CaseTransaction]:
+        async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
+            _refuse_auditors(request.principal)
+            yield request.transaction.cases()
+
+    async def summary(self, token: str, tenant: str | None) -> TenantSummary:
+        """Return the tenant's case summary.
+
+        Args:
+            token (str): The bearer access token.
+            tenant (str | None): The ``X-Tenant`` header.
+
+        Returns:
+            TenantSummary: State, coverage, aggregate and live counts.
+        """
+        async with self._reading(token, tenant) as cases_tx:
+            return await cases_tx.summary()
+
+    async def list_cases(
+        self,
+        token: str,
+        tenant: str | None,
+        status: Sequence[str] | None,
+        family: str | None,
+        severity: str | None,
+        limit: int,
+        cursor: str | None,
+    ) -> CasePage:
+        """Return a page of cases, highest severity and exposure first.
+
+        Args:
+            token (str): The bearer access token.
+            tenant (str | None): The ``X-Tenant`` header.
+            status (Sequence[str] | None): Statuses; open ones when None.
+            family (str | None): A family filter.
+            severity (str | None): A severity filter.
+            limit (int): 1 to 100.
+            cursor (str | None): The previous page's cursor.
+
+        Returns:
+            CasePage: The page. A rebuild between pages may reorder later pages.
+        """
+        if not 1 <= limit <= PAGE_MAX:
+            raise InvalidRequestError("limit must be 1 to 100")
+        after = None
+        if cursor is not None:
+            rank, exposure, case_id = _decode_cursor(cursor, 3)
+            try:
+                after = (int(rank), exposure, str(UUID(case_id)))
+            except ValueError:
+                raise InvalidRequestError("invalid cursor") from None
+        async with self._reading(token, tenant) as cases_tx:
+            rows, generation = await cases_tx.list_cases(
+                tuple(status or DEFAULT_STATUSES), family, severity, limit + 1, after
+            )
+        page = rows[:limit]
+        last = page[-1] if len(rows) > limit else None
+        next_cursor = (
+            _encode_cursor([_SEVERITY_RANK[last.severity], last.exposure, last.id])
+            if last
+            else None
+        )
+        return CasePage(tuple(page), next_cursor, generation)
+
+    async def detail(self, token: str, tenant: str | None, case_id: UUID) -> CaseDetail:
+        """Return one case with its bounded history.
+
+        Args:
+            token (str): The bearer access token.
+            tenant (str | None): The ``X-Tenant`` header.
+            case_id (UUID): The case.
+
+        Returns:
+            CaseDetail: The case.
+
+        Raises:
+            NotFoundError: No such case in this tenant.
+        """
+        async with self._reading(token, tenant) as cases_tx:
+            found = await cases_tx.detail(case_id)
+        if found is None:
+            raise NotFoundError("no such case in this tenant")
+        return found
+
+    async def page(
+        self,
+        token: str,
+        tenant: str | None,
+        kind: str,
+        case_id: UUID,
+        limit: int,
+        cursor: str | None,
+    ) -> tuple[list[dict[str, object]], str | None]:
+        """Return a page of a case's members, flags, decisions or links.
+
+        Args:
+            token (str): The bearer access token.
+            tenant (str | None): The ``X-Tenant`` header.
+            kind (str): ``members``, ``flags``, ``decisions`` or ``links``.
+            case_id (UUID): The case.
+            limit (int): 1 to 200.
+            cursor (str | None): The previous page's cursor.
+
+        Returns:
+            tuple[list[dict[str, object]], str | None]: Rows and the next cursor.
+
+        Raises:
+            NotFoundError: No such case in this tenant.
+        """
+        if kind not in PAGE_KINDS or not 1 <= limit <= DETAIL_PAGE_MAX:
+            raise InvalidRequestError("invalid page")
+        after = _decode_cursor(cursor, 1)[0] if cursor is not None else None
+        async with self._reading(token, tenant) as cases_tx:
+            rows = await cases_tx.page(kind, case_id, limit + 1, after)
+        if rows is None:
+            raise NotFoundError("no such case in this tenant")
+        page = rows[:limit]
+        next_cursor = _encode_cursor([page[-1]["key"]]) if len(rows) > limit else None
+        for row in page:
+            row.pop("key", None)
+        return page, next_cursor
+
+    async def decide(
+        self,
+        token: str,
+        tenant: str | None,
+        case_id: UUID,
+        decision: cases.Decision,
+        expected_version: int,
+        revision_no: int,
+        idempotency_key: UUID,
+    ) -> DecisionResult:
+        """Record a person's decision on a case, exactly once per key.
+
+        Args:
+            token (str): The bearer access token.
+            tenant (str | None): The ``X-Tenant`` header.
+            case_id (UUID): The case.
+            decision (cases.Decision): The code.
+            expected_version (int): The version the person saw.
+            revision_no (int): The revision the person saw.
+            idempotency_key (UUID): The person's key for this request.
+
+        Returns:
+            DecisionResult: The decision and the case after it; ``replayed`` when the key
+            had already recorded this same request.
+
+        Raises:
+            NotFoundError: No such case here.
+            ForbiddenError: Not permitted, or an auditor.
+            StepUpRequiredError: No fresh sign-in at the database clock, after the waits.
+            IdempotencyConflictError: The key answered a different request.
+            EvidenceNotCurrentError: No current build holds the case's revision.
+            NotDecidableError: The case isn't ``REVIEW_REQUIRED``.
+            VersionConflictError: Another version or revision.
+            RetryLaterError: A lost race or an unknown commit; the same request is safe.
+        """
+        try:
+            await self._gate.check(Job.REPLAY)
+        except WindowClosedError as exc:
+            raise ServiceUnavailableError(str(exc)) from None
+        digest = request_digest(case_id, decision.value, expected_version, revision_no)
+        for attempt in (1, 2):
+            try:
+                return await self._decide_once(
+                    token, tenant, case_id, decision, expected_version, revision_no,
+                    idempotency_key, digest,
+                )  # fmt: skip
+            except DuplicateKeyError:
+                if attempt == 2:
+                    raise RetryLaterError("idempotency key race") from None
+            except ConflictError as exc:
+                await self._refused(token, tenant, case_id, exc.code)
+                raise
+            except _CommitUnknownError:
+                return await self._readback(token, tenant, case_id, idempotency_key, digest)
+        raise RetryLaterError("unreachable")  # pragma: no cover
+
+    async def _decide_once(
+        self,
+        token: str,
+        tenant: str | None,
+        case_id: UUID,
+        decision: cases.Decision,
+        expected_version: int,
+        revision_no: int,
+        key: UUID,
+        digest: str,
+    ) -> DecisionResult:
+        committing = False
+        try:
+            async with self._identity.authorize(token, tenant, Permission.CASE_DECIDE) as request:
+                principal = request.principal
+                _refuse_auditors(principal)
+                person = principal.identity
+                if not isinstance(person, HumanIdentity):
+                    raise ForbiddenError("decisions are for people")
+                tx = request.transaction.cases()
+                case = await tx.lock_case(principal.tenant_id, case_id)
+                if case is None:
+                    raise NotFoundError("no such case in this tenant")
+                # Checked again after the lock waits, against the database clock.
+                require_fresh(principal, await tx.now())
+                stored = await tx.find_decision(person.tid, person.oid, key)
+                if stored is not None:
+                    if (stored.case_id, stored.request_digest) != (case_id, digest):
+                        raise IdempotencyConflictError("idempotency key reused")
+                    return await self._result(tx, stored.id, case_id, replayed=True)
+                build_id = await tx.current_build(case_id, case.revision_no)
+                if build_id is None:
+                    raise EvidenceNotCurrentError("evidence not current")
+                if case.status != "REVIEW_REQUIRED":
+                    raise NotDecidableError("not decidable")
+                if (case.version, case.revision_no) != (expected_version, revision_no):
+                    raise VersionConflictError("case changed")
+                after = cases.DECISION_STATUS[decision]
+                decision_id = uuid4()
+                await tx.insert_decision(
+                    {
+                        "t": principal.tenant_id, "id": decision_id, "c": case_id,
+                        "v": case.version, "r": case.revision_no, "b": build_id,
+                        "d": decision.value, "tid": person.tid, "oid": person.oid,
+                        "ps": principal.subject_pseudonym, "fp": dup.fingerprint(),
+                        "key": key, "digest": digest,
+                    }
+                )  # fmt: skip
+                status = (after or CaseState.REVIEW_REQUIRED).value
+                if await tx.transition(case_id, status, decision_id, case.version) != 1:
+                    raise VersionConflictError("case changed")
+                await tx.audit(
+                    principal.tenant_id, principal.subject_pseudonym,
+                    "case.decided" if after else "case.queried", case_id,
+                    decision.value.lower(), case.status, status,
+                )  # fmt: skip
+                result = await self._result(tx, decision_id, case_id, replayed=False)
+                committing = True  # leaving the block commits
+            return result
+        except (AuthError, DuplicateKeyError):
+            raise
+        except Exception as exc:
+            if committing:
+                raise _CommitUnknownError from exc
+            raise
+
+    async def _refused(self, token: str, tenant: str | None, case_id: UUID, code: str) -> None:
+        # A 409 is audited in its own short transaction; the refused one rolled back.
+        async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
+            principal = request.principal
+            await request.transaction.cases().audit(
+                principal.tenant_id, principal.subject_pseudonym, "case.decision_refused",
+                case_id, code, None, None, outcome="REFUSED",
+            )  # fmt: skip
+
+    async def _result(
+        self, tx: CaseTransaction, decision_id: UUID, case_id: UUID, *, replayed: bool
+    ) -> DecisionResult:
+        detail = await tx.detail(case_id)
+        assert detail is not None  # noqa: S101 - the case is locked and visible
+        made = next((d for d in detail.decisions if d.id == decision_id), None)
+        code = made.decision if made else ""
+        final = made.final if made else False
+        if made is None:
+            rows: list[dict[str, object]] = (
+                await tx.page("decisions", case_id, DETAIL_PAGE_MAX, None) or []
+            )
+            row: dict[str, object] = next((r for r in rows if r.get("id") == str(decision_id)), {})
+            code, final = str(row.get("decision", "")), bool(row.get("final", False))
+        return DecisionResult(decision_id, code, final, detail.summary, replayed)
+
+    async def _readback(
+        self, token: str, tenant: str | None, case_id: UUID, key: UUID, digest: str
+    ) -> DecisionResult:
+        # One bounded readback after an unknown commit; never a second attempt.
+        async with self._identity.authorize(token, tenant, Permission.CASE_DECIDE) as request:
+            person = request.principal.identity
+            assert isinstance(person, HumanIdentity)  # noqa: S101 - checked before the commit
+            tx = request.transaction.cases()
+            stored = await tx.find_decision(person.tid, person.oid, key)
+            if stored is None or (stored.case_id, stored.request_digest) != (case_id, digest):
+                raise RetryLaterError("outcome unknown")
+            return await self._result(tx, stored.id, case_id, replayed=True)
+
+
+class _CommitUnknownError(Exception):
+    """The decision's commit began and failed; its outcome is unknown."""
+
+
+def _refuse_auditors(principal: Principal) -> None:
+    # Owner decision Q7: no case access for auditors in SPA-10 (FR-25 stays with SPA-32).
+    if principal.engagement is not None or Role.AUDITOR in principal.roles:
+        raise ForbiddenError("auditor case access is not available yet")
