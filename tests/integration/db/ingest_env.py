@@ -239,54 +239,31 @@ class Env:
         """Remove every ingestion row (tests share the module database)."""
         await self.sql("DROP TRIGGER IF EXISTS it_fail_audit ON spa.audit_event")
         await self.sql("UPDATE spa.tenant SET status = 'ACTIVE' WHERE id <> :s", s=TENANT_S)
+        # One TRUNCATE of exactly these tables (no CASCADE): each is left as in a fresh
+        # database, never analyzed and with no pages, so no later analyze can leave it in
+        # the stale-statistics state the jobs refuse (dead-only pages analyzed as empty).
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
             # Outcomes are immutable by trigger; the test reset alone bypasses that.
             await admin.execute(text("SET LOCAL session_replication_role = replica"))
-            for table in (
-                "review_decision", "case_build_seal", "case_build_batch",
-                "case_build_supersede", "case_link", "case_build_case", "case_payment",
-                "case_flag", "case_revision_seal", "case_revision", "review_case",
-                "case_build_batch_plan", "case_build_target", "case_build",
-                "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
-                "duplicate_run_slot", "duplicate_run",
-                "supplier_resolution", "supplier_alias", "supplier_key", "supplier",
-            ):  # fmt: skip
-                await admin.execute(text(f"DELETE FROM spa.{table}"))
-            await admin.execute(text("DELETE FROM spa.payment"))
-            await admin.execute(text("DELETE FROM spa.payment_rejection"))
-            await admin.execute(text("DELETE FROM spa.normalized_version"))
-        await self.sql("DELETE FROM spa.raw_row")
-        await self.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
-        await self.sql(
-            "UPDATE spa.import_run SET manifest_id = NULL, outcome = 'FAILED', "
-            "reason = 'abandoned', observation_seq = NULL, "
-            "finished_at = coalesce(finished_at, now())"
-        )
-        await self.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
-        await self.sql("DELETE FROM spa.source_manifest")
-        await self.sql("DELETE FROM spa.import_run")
-        await self._vacuum_cleared()
-
-    async def _vacuum_cleared(self) -> None:
-        # Deleted rows leave dead-only pages; an analyze of those (by a test, or autovacuum
-        # later) is the known adverse state, which the jobs now refuse. Vacuuming the
-        # relations that still occupy pages removes the pages; empty ones are skipped.
-        names = sorted({t for tables in STAGES.values() for t in tables})
-        async with connect(self.cluster, "admin", database=DATABASE) as admin:
-            admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
-            sized = await admin.execute(
-                text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
-                     "AND relname = ANY(:names) AND pg_relation_size(oid) > 0"),
-                {"names": names},
-            )  # fmt: skip
-            for (table,) in list(sized):
-                await admin.execute(text(f"VACUUM spa.{table}"))
+            await admin.execute(text("TRUNCATE " + ", ".join(f"spa.{t}" for t in CLEARED)))
             left = await admin.execute(
                 text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
-                     "AND relname = ANY(:names) AND pg_relation_size(oid) > 0"),
-                {"names": names},
+                     "AND relname = ANY(:names) AND (relpages > 0 OR reltuples >= 0)"),
+                {"names": sorted({t for tables in STAGES.values() for t in tables})},
             )  # fmt: skip
-            assert not list(left), "cleared relations still hold pages"
+            assert not list(left), "a checked relation kept pages or statistics"
+
+
+CLEARED = (
+    "review_decision", "case_build_seal", "case_build_batch", "case_build_supersede",
+    "case_link", "case_build_case", "case_payment", "case_flag", "case_revision_seal",
+    "case_revision", "review_case", "case_build_batch_plan", "case_build_target",
+    "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
+    "duplicate_run_slot", "duplicate_run", "supplier_resolution", "supplier_alias",
+    "supplier_key", "supplier", "payment", "payment_rejection", "normalized_version",
+    "raw_row", "source_manifest", "import_run",
+)  # fmt: skip
+"""Every ingestion table a test may fill, cleared together before each test."""
 
 
 @pytest.fixture(name="env")
