@@ -67,6 +67,9 @@ class FakeTx:
     async def page(self, *args: Any) -> list[dict[str, object]]:
         return []
 
+    async def decision(self, decision_id: UUID) -> tuple[str, bool]:
+        return ("NOT_DUPLICATE", True)
+
 
 @dataclass
 class FakeAuthorized:

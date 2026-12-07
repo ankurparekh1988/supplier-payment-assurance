@@ -17,10 +17,12 @@ receipt; the database proves each revision, receipt and the seal.
 
 import hashlib
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.app.cases import (
@@ -36,6 +38,7 @@ from spa.app.cases import (
     StoredDecision,
     TenantSummary,
 )
+from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
 from spa.db.source_scope import require_active, use_tenant
@@ -939,9 +942,11 @@ _SUMMARY = text(
     " ON c.tenant_id = p.tenant_id AND c.id = p.case_id WHERE p.build_id = e.build_id "
     " GROUP BY c.status) x) AS counts, "
     "last.aggregate AS last_aggregate, last.gap_targets AS last_gaps, "
+    "last.incomplete_components AS last_incomplete, last.targets AS last_targets, "
     "last.sealed_at AS last_sealed_at "
     "FROM e LEFT JOIN spa.case_build_seal s ON s.build_id = e.build_id "
-    "LEFT JOIN LATERAL (SELECT s2.aggregate, s2.gap_targets, s2.sealed_at "
+    "LEFT JOIN LATERAL (SELECT s2.aggregate, s2.gap_targets, s2.incomplete_components, "
+    " s2.sealed_at, b.targets "
     " FROM spa.case_build_seal s2 JOIN spa.case_build b ON b.tenant_id = s2.tenant_id "
     " AND b.id = s2.build_id ORDER BY b.generation DESC LIMIT 1) last ON true"
 )
@@ -998,6 +1003,7 @@ _LOCK_CASE = text(
     "SELECT id, status, version, revision_no FROM spa.review_case WHERE id = :c FOR UPDATE"
 )
 _NOW = text("SELECT clock_timestamp()")
+_DECISION = text("SELECT decision, final FROM spa.review_decision WHERE id = :d")
 _FIND = text(
     "SELECT id, case_id, request_digest FROM spa.review_decision "
     "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key"
@@ -1034,6 +1040,11 @@ def _summary(r: Any) -> CaseSummary:
     )  # fmt: skip
 
 
+_RETRY_STATES: Final = frozenset({"55P03", "57014", "40P01", "40001"})
+"""Lock wait, statement timeout, deadlock, serialization: safe to retry the same request."""
+_NOT_CURRENT: Final = "decision must cite the case as it stands on current evidence"
+
+
 class PostgresCaseTransaction:
     """Case reads and decisions on the API role's authorized connection."""
 
@@ -1045,6 +1056,17 @@ class PostgresCaseTransaction:
         """
         self._connection = connection
 
+    async def _run(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+        # Foreseeable refusals in the decision path become their codes, never a 500.
+        try:
+            return await self._connection.execute(statement, params or {})
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) in _RETRY_STATES:
+                raise RetryLaterError("lock wait or timeout") from None
+            if _NOT_CURRENT in str(exc.orig):
+                raise EvidenceNotCurrentError("evidence not current") from None
+            raise
+
     async def summary(self) -> TenantSummary:
         """Return the tenant summary in one statement.
 
@@ -1053,23 +1075,23 @@ class PostgresCaseTransaction:
         """
         r = (await self._connection.execute(_SUMMARY)).one()
         counts = {str(k): int(v) for k, v in _json(r.counts).items()} if r.counts else {}
-        historical = None
-        if r.state != "CURRENT" and r.last_sealed_at is not None:
-            historical = {
-                "aggregate": f"{r.last_aggregate:f}",
-                "gap_targets": str(r.last_gaps),
-                "sealed_at": r.last_sealed_at.isoformat(),
-            }
         if r.state != "CURRENT":
+            historical = None
+            if r.last_sealed_at is not None:
+                coverage, shown = _coverage(
+                    int(r.last_targets), int(r.last_gaps), int(r.last_incomplete),
+                    r.last_aggregate,
+                )  # fmt: skip
+                historical = {"coverage": coverage, "gap_targets": str(r.last_gaps),
+                              "sealed_at": r.last_sealed_at.isoformat()}  # fmt: skip
+                if shown is not None:
+                    historical["aggregate"] = shown
             return TenantSummary(r.state, None, None, {}, 0, 0, historical)
-        covered = int(r.targets) - int(r.gaps)
-        if int(r.targets) == 0:
-            return TenantSummary(r.state, "NO_TARGETS", None, counts, 0, 0, None)
-        partial = int(r.gaps) > 0 or int(r.incomplete_components) > 0
-        coverage = "PARTIAL" if partial else "COMPLETE"
-        return TenantSummary(
-            r.state, coverage, f"{r.aggregate:f}", counts, covered, int(r.gaps), None
+        coverage, shown = _coverage(
+            int(r.targets), int(r.gaps), int(r.incomplete_components), r.aggregate
         )
+        covered = int(r.targets) - int(r.gaps)
+        return TenantSummary(r.state, coverage, shown, counts, covered, int(r.gaps), None)
 
     async def list_cases(
         self,
@@ -1168,9 +1190,21 @@ class PostgresCaseTransaction:
         Returns:
             LockedCase | None: None if not visible.
         """
-        await self._connection.execute(_LOCK_SHARED, {"key": case_lock_key(tenant_id)})
-        r = (await self._connection.execute(_LOCK_CASE, {"c": case_id})).first()
+        await self._run(_LOCK_SHARED, {"key": case_lock_key(tenant_id)})
+        r = (await self._run(_LOCK_CASE, {"c": case_id})).first()
         return None if r is None else LockedCase(r.id, r.status, r.version, r.revision_no)
+
+    async def decision(self, decision_id: UUID) -> tuple[str, bool] | None:
+        """Return a decision's code and finality.
+
+        Args:
+            decision_id (UUID): The decision.
+
+        Returns:
+            tuple[str, bool] | None: Code and finality, or None if not visible.
+        """
+        r = (await self._run(_DECISION, {"d": decision_id})).first()
+        return None if r is None else (r.decision, bool(r.final))
 
     async def now(self) -> Any:
         """Return the database clock now.
@@ -1191,9 +1225,7 @@ class PostgresCaseTransaction:
         Returns:
             StoredDecision | None: The decision.
         """
-        r = (
-            await self._connection.execute(_FIND, {"tid": directory, "oid": oid, "key": key})
-        ).first()
+        r = (await self._run(_FIND, {"tid": directory, "oid": oid, "key": key})).first()
         return None if r is None else StoredDecision(r.id, r.case_id, r.request_digest)
 
     async def current_build(self, case_id: UUID, revision_no: int) -> UUID | None:
@@ -1206,7 +1238,7 @@ class PostgresCaseTransaction:
         Returns:
             UUID | None: The build, or None when no current build holds it.
         """
-        r = await self._connection.execute(_CURRENT_BUILD, {"c": case_id, "r": revision_no})
+        r = await self._run(_CURRENT_BUILD, {"c": case_id, "r": revision_no})
         value = r.scalar()
         return value if isinstance(value, UUID) else None
 
@@ -1221,7 +1253,7 @@ class PostgresCaseTransaction:
         """
         from spa.app.cases import DuplicateKeyError
 
-        if (await self._connection.execute(_INSERT_DECISION, row)).first() is None:
+        if (await self._run(_INSERT_DECISION, row)).first() is None:
             raise DuplicateKeyError
 
     async def transition(
@@ -1238,7 +1270,7 @@ class PostgresCaseTransaction:
         Returns:
             int: Rows changed (1, or 0 if it had moved).
         """
-        result = await self._connection.execute(
+        result = await self._run(
             _TRANSITION, {"c": case_id, "s": status, "d": decision_id, "v": expected_version}
         )
         return int(result.rowcount)
@@ -1266,11 +1298,23 @@ class PostgresCaseTransaction:
             after (str): The status after.
             outcome (str): ``SUCCEEDED`` or ``REFUSED``.
         """
-        await self._connection.execute(
+        await self._run(
             _HUMAN_AUDIT,
             {"t": tenant_id, "ps": pseudonym, "a": action, "c": case_id, "outcome": outcome,
              "reason": reason, "before": before, "after": after},
         )  # fmt: skip
+
+
+def _coverage(
+    targets: int, gaps: int, incomplete: int, aggregate: Decimal
+) -> tuple[str, str | None]:
+    # Missing months are never shown as a zero: a figure only when complete, or partial
+    # and above zero (it can only grow once the gaps close).
+    if targets == 0:
+        return "NO_TARGETS", None
+    if gaps > 0 or incomplete > 0:
+        return "PARTIAL", (f"{aggregate:f}" if aggregate > 0 else None)
+    return "COMPLETE", f"{aggregate:f}"
 
 
 def _json(value: Any) -> Any:

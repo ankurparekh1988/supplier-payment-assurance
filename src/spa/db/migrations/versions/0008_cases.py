@@ -570,6 +570,15 @@ GUARDS = [
                                                          f.later_payment_id))) THEN
                 RAISE EXCEPTION 'case revision members and flags don''t match';
             END IF;
+            -- A new case's status is the one its first revision's reasons name; later
+            -- heads are checked when the case moves to them.
+            IF rev.revision_no = 1 AND EXISTS (
+                    SELECT 1 FROM spa.review_case c
+                     WHERE c.tenant_id = rev.tenant_id AND c.id = rev.case_id
+                       AND c.status <> CASE WHEN cardinality(rev.reasons) = 0
+                                            THEN 'REVIEW_REQUIRED' ELSE 'INCOMPLETE' END) THEN
+                RAISE EXCEPTION 'case status doesn''t match its revision';
+            END IF;
             RETURN NEW;""",
         declare="DECLARE rev spa.case_revision;",
     ),
@@ -638,6 +647,12 @@ GUARDS = [
                          ON c.tenant_id = a.tenant_id AND c.id = a.related_case_id
                         WHERE c.status NOT IN {TERMINAL}) THEN
                 RAISE EXCEPTION 'case_link must point at a decided case';
+            END IF;
+            -- Links go only from an open case to a decided one, so they can't cycle.
+            IF EXISTS (SELECT 1 FROM added a JOIN spa.review_case c
+                         ON c.tenant_id = a.tenant_id AND c.id = a.case_id
+                        WHERE c.status IN {TERMINAL}) THEN
+                RAISE EXCEPTION 'a decided case never gains links';
             END IF;
             RETURN NULL;""",
     ),
@@ -834,6 +849,25 @@ GUARDS = [
                         WHERE x.tenant_id = bld.tenant_id AND x.build_id = bld.id
                         GROUP BY p.family, p.payment_id HAVING count(*) > 1) THEN
                 RAISE EXCEPTION 'a payment is in two cases of one family';
+            END IF;
+            -- The cases themselves: each projection is its case's head, each supersession
+            -- happened as planned, and no open case is left unprojected.
+            IF EXISTS (SELECT 1 FROM spa.case_build_case x JOIN spa.review_case c
+                         ON c.tenant_id = x.tenant_id AND c.id = x.case_id
+                        WHERE x.tenant_id = bld.tenant_id AND x.build_id = bld.id
+                          AND x.revision_no <> c.revision_no)
+               OR EXISTS (SELECT 1 FROM spa.case_build_supersede x JOIN spa.review_case c
+                         ON c.tenant_id = x.tenant_id AND c.id = x.case_id
+                        WHERE x.tenant_id = bld.tenant_id AND x.build_id = bld.id
+                          AND (c.status <> 'SUPERSEDED'
+                               OR c.superseded_by IS DISTINCT FROM x.superseded_by))
+               OR EXISTS (SELECT 1 FROM spa.review_case c
+                        WHERE c.tenant_id = bld.tenant_id
+                          AND c.status IN ('REVIEW_REQUIRED', 'INCOMPLETE')
+                          AND NOT EXISTS (SELECT 1 FROM spa.case_build_case x
+                                WHERE x.tenant_id = c.tenant_id AND x.build_id = bld.id
+                                  AND x.case_id = c.id)) THEN
+                RAISE EXCEPTION 'case build projections or supersessions don''t match the cases';
             END IF;
             IF NOT {_TARGETS_CURRENT.format(t="bld.tenant_id", b="bld.id")} THEN
                 RAISE EXCEPTION 'case build targets aren''t current';

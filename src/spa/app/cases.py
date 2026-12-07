@@ -590,6 +590,9 @@ class CaseTransaction(Protocol):
     async def now(self) -> datetime:
         """The database clock, now."""
 
+    async def decision(self, decision_id: UUID) -> tuple[str, bool] | None:
+        """A decision's code and finality."""
+
     async def find_decision(self, directory: UUID, oid: UUID, key: UUID) -> StoredDecision | None:
         """A decision by the person's idempotency key."""
 
@@ -932,16 +935,9 @@ class CaseService:
         self, tx: CaseTransaction, decision_id: UUID, case_id: UUID, *, replayed: bool
     ) -> DecisionResult:
         detail = await tx.detail(case_id)
-        assert detail is not None  # noqa: S101 - the case is locked and visible
-        made = next((d for d in detail.decisions if d.id == decision_id), None)
-        code = made.decision if made else ""
-        final = made.final if made else False
-        if made is None:
-            rows: list[dict[str, object]] = (
-                await tx.page("decisions", case_id, DETAIL_PAGE_MAX, None) or []
-            )
-            row: dict[str, object] = next((r for r in rows if r.get("id") == str(decision_id)), {})
-            code, final = str(row.get("decision", "")), bool(row.get("final", False))
+        made = await tx.decision(decision_id)
+        assert detail is not None and made is not None  # noqa: S101 - locked and visible
+        code, final = made
         return DecisionResult(decision_id, code, final, detail.summary, replayed)
 
     async def _readback(

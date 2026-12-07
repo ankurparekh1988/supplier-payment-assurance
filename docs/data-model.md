@@ -490,9 +490,11 @@ are kept and marked `UNALIGNED_DATE`.
 ## Review cases
 
 Migration `0008`. Duplicate review cases, built from the current duplicate runs and
-decided by people. Every case table is tenant-bearing with forced row-level security, a
-restrictive policy that hides cases from anyone but members and services, and the
-`STANDARD` class carried from `review_case` by composite keys.
+decided by people. Every case table is tenant-bearing with forced row-level security and
+a restrictive policy that hides cases from anyone but members and services. The tables
+that hold case data carry the `STANDARD` class from `review_case` by composite keys; the
+build bookkeeping tables (`case_build*`, `case_revision_seal`) hold no case data and are
+unclassified.
 
 | Table | Holds | Mutability |
 | --- | --- | --- |

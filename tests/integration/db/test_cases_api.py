@@ -398,3 +398,114 @@ async def test_a_single_month_case_is_incomplete_and_never_decidable(api: ApiEnv
     assert_problem(await decide(analyst, case), 409, "not_decidable")
     summary = (await analyst.get("/api/v1/cases/summary", TENANT_A)).json()
     assert (summary["coverage"], summary["counts"]) == ("PARTIAL", {"INCOMPLETE": 1})
+
+
+# --- Review fixes: no false zero, foreseeable races as 409/503, history (final review) ---
+
+
+async def _summary(api: ApiEnv) -> dict[str, Any]:
+    analyst = await signed_in(api, ANALYST)
+    response = await analyst.get("/api/v1/cases/summary", TENANT_A)
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+async def test_the_summary_never_shows_missing_months_as_zero(api: ApiEnv) -> None:
+    assert (await _summary(api))["state"] == "NONE"  # no build yet
+    # An empty tenant: a sealed build with no months at all.
+    assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
+    empty = await _summary(api)
+    assert (empty["coverage"], empty["potential_exposure"]) == ("NO_TARGETS", None)
+    # One month, no pairs: complete over the months that exist (§15.4), so a real zero.
+    await published(api.data, [line(1, "Quiet Supplier Ltd", "75.00", "10/09/2026")])
+    assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
+    complete = await _summary(api)
+    assert (complete["coverage"], complete["potential_exposure"]) == ("COMPLETE", "0.00")
+    # A month that exists but isn't resolved: partial, so no zero is claimed.
+    from tests.ingest_fixtures import csv_bytes
+    from tests.integration.db.ingest_env import download
+
+    pending = await api.data.ingestor(
+        download(csv_bytes([line(1, "Late Ltd", "10.00", "03/10/2026")]))
+    ).run(TENANT_A, date(2026, 10, 1))
+    assert pending.manifest_id is not None
+    assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
+    partial = await _summary(api)
+    assert (partial["state"], partial["coverage"], partial["potential_exposure"]) == (
+        "CURRENT", "PARTIAL", None,
+    )  # fmt: skip
+    # Stale: the historical block says what the last seal covered, never a bare zero.
+    assert (await api.data.normalizer().run(TENANT_A, pending.manifest_id)).ok
+    stale = await _summary(api)
+    assert stale["state"] == "STALE"
+    assert stale["historical"]["coverage"] == "PARTIAL"
+    assert stale["historical"].get("aggregate") is None
+
+
+async def test_a_decision_during_a_build_is_refused_and_audited(api: ApiEnv) -> None:
+    from tests.integration.db.test_cases_schema import ForgingStore
+
+    [case] = await _covered(api)
+    await published(api.data, [line(902, "Acme Widgets Ltd", "1250.00", "11/09/2026")],
+                    date(2026, 11, 1))  # fmt: skip
+    from tests.integration.db.case_env import redetect
+
+    await redetect(api.data)
+    open_build = ForgingStore(api.data, seal_ok=False)
+    from spa.app.cases import CaseBuilder
+
+    await CaseBuilder(open_build, GATE).run(TENANT_A)  # published, never sealed
+    assert (await _summary(api))["state"] == "REBUILDING"
+    analyst = await signed_in(api, ANALYST)
+    assert_problem(await decide(analyst, case), 409, "evidence_not_current")
+    assert await api.sql(
+        "SELECT 1 FROM spa.audit_event WHERE action = 'case.decision_refused' "
+        "AND reason = 'evidence_not_current'"
+    )
+
+
+async def test_a_lock_wait_past_the_limit_is_retry_later_not_a_server_error(api: ApiEnv) -> None:
+    from spa.db.cases import case_lock_key
+
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    async with connect(api.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        # A build transaction holding the tenant's case lock longer than the 2 s wait.
+        await holder.execute(text("SELECT pg_advisory_xact_lock(:k)"),
+                             {"k": case_lock_key(TENANT_A)})  # fmt: skip
+        response = await decide(analyst, case)
+    assert_problem(response, 503, "retry_later")
+    assert await api.sql("SELECT 1 FROM spa.review_decision") == []
+
+
+async def test_an_audit_failure_leaves_no_decision(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    await api.data.fail_audit("case.decided")
+    from sqlalchemy.exc import DBAPIError
+
+    # An internal failure: the in-process client re-raises it; nothing is committed.
+    with pytest.raises(DBAPIError):
+        await decide(analyst, case)
+    assert await api.sql("SELECT 1 FROM spa.review_decision") == []
+    [after] = await cases(api.data)
+    assert (after.status, after.version) == ("REVIEW_REQUIRED", 1)
+
+
+async def test_a_replay_needs_the_permission_still(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    key = uuid4()
+    assert (await decide(analyst, case, "BUDGET_HOLDER_QUERY", key=key)).status_code == 200
+    await api.sql(
+        "UPDATE spa.membership SET revoked_at = clock_timestamp() "
+        "WHERE subject_oid = :s AND role = 'assurance_analyst'",
+        s=ANALYST,
+    )
+    try:
+        replay = await decide(analyst, case, "BUDGET_HOLDER_QUERY", key=key)
+        assert replay.status_code in (401, 403, 404) and replay.status_code != 200
+    finally:
+        await api.sql(
+            "UPDATE spa.membership SET revoked_at = NULL WHERE subject_oid = :s", s=ANALYST
+        )

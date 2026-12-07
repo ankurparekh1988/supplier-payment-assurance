@@ -132,12 +132,14 @@ def _copy_revision(**set_: str) -> str:
     )
 
 
-async def _new_case(connection: AsyncConnection, old: UUID, new: UUID, build_id: UUID) -> None:
+async def _new_case(
+    connection: AsyncConnection, old: UUID, new: UUID, build_id: UUID, status: str = "status"
+) -> None:
     await _sql(
         connection,
         "INSERT INTO spa.review_case (tenant_id, id, case_key, case_type, family, status, "
         "version, revision_no, created_build_id, restricted_class) SELECT tenant_id, :new, "
-        "repeat('9', 64), case_type, family, status, 1, 1, :b, restricted_class "
+        f"repeat('9', 64), case_type, family, {status}, 1, 1, :b, restricted_class "
         "FROM spa.review_case WHERE id = :old",
         new=new, old=old, b=build_id,
     )  # fmt: skip
@@ -150,11 +152,12 @@ async def _copy_case(
     flag_filter: str = "true",
     line_set: dict[str, str] | None = None,
     seal_flags: str = "(SELECT count(*) FROM spa.case_flag WHERE case_id = :new)",
+    status: str = "status",
 ) -> UUID:
     """Write a second case copying the first one's revision, with one thing changed."""
     old = (await connection.execute(text("SELECT id FROM spa.review_case LIMIT 1"))).scalar_one()
     new = uuid4()
-    await _new_case(connection, old, new, build_id)
+    await _new_case(connection, old, new, build_id, status)
     await _sql(connection, _copy_revision(**(revision or {})), old=old, new=new)
     await _sql(
         connection,
@@ -720,8 +723,11 @@ async def test_a_decision_binds_to_the_case_as_it_stands_and_moves_it_exactly(en
         await _sql(c, DECIDE, **d)
         await _sql(c, MOVE, s=status, id=d["id"], c=d["c"])
 
-    # A historical version, another person, a historical revision.
+    # A historical version, another person, a historical revision, a non-current build.
     await refused(lambda c: _sql(c, DECIDE, **decision(v=2)), "as it stands on current evidence")
+    await refused(
+        lambda c: _sql(c, DECIDE, **decision(b=uuid4())), "as it stands on current evidence"
+    )
     await refused(lambda c: _sql(c, DECIDE, **decision(oid=uuid4())), "signed-in person")
     await refused(lambda c: _sql(c, DECIDE, **decision(r=2)), "as it stands on current")
     # Orphans, final and not: refused at commit.
@@ -782,3 +788,69 @@ async def test_the_database_and_the_store_compute_the_same_case_lock_key(env: En
     )
     [row] = await env.sql(expression, t=str(TENANT_A))
     assert row.k == key
+
+
+# --- Final review fixes ---
+
+
+async def test_a_new_case_is_decidable_only_if_its_revision_is_complete(env: Env) -> None:
+    await published(env, ACME)  # one month: the case's revision is incomplete
+
+    async def forge(c: AsyncConnection, t: UUID, b: UUID, _: cp.PlannedBatch) -> None:
+        await _copy_case(c, b, status="'REVIEW_REQUIRED'")
+
+    assert "status doesn't match its revision" in await forged(env, forge)
+
+
+async def _admin(env: Env, statement: str, **params: Any) -> None:
+    # A superuser edit (triggers and keys bypassed): the seal must still see it.
+    async with connect(env.cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(text("SET LOCAL session_replication_role = replica"))
+        await admin.execute(text(statement), params)
+
+
+async def test_the_seal_proves_projections_and_supersessions_against_the_cases(env: Env) -> None:
+    await published(env, ACME)
+    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
+    # Republished without copies: the open case must be superseded by the next build.
+    await published(env, [line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026")])
+    forging = ForgingStore(env, seal_ok=False)
+    await CaseBuilder(forging, GATE).run(TENANT_A)
+    await _admin(env, "UPDATE spa.review_case SET status = 'REVIEW_REQUIRED'")
+    with pytest.raises(DBAPIError, match="don't match the cases"):
+        await env.as_worker(SEAL, t=TENANT_A, b=forging.build_id)
+
+
+async def test_a_projection_must_name_its_cases_head_at_the_seal(env: Env) -> None:
+    await published(env, ACME)
+    forging = ForgingStore(env, seal_ok=False)
+    await CaseBuilder(forging, GATE).run(TENANT_A)
+    await _admin(env, "UPDATE spa.review_case SET revision_no = 2")
+    with pytest.raises(DBAPIError, match="don't match the cases"):
+        await env.as_worker(SEAL, t=TENANT_A, b=forging.build_id)
+
+
+async def test_a_decided_case_never_gains_outgoing_links(env: Env) -> None:
+    await published(env, TWO_SUPPLIERS)
+    assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.SEALED
+    await _admin(env, "UPDATE spa.review_case SET status = 'DISMISSED_BY_HUMAN'")
+    # A far month outside September's scope: the next build has work, September stays.
+    staged = await env.ingestor(
+        download(csv_bytes([line(1, "Far Ltd", "10.00", "03/06/2028")]))
+    ).run(TENANT_A, date(2028, 6, 1))
+    assert staged.manifest_id is not None
+
+    async def link(c: AsyncConnection, t: UUID, b: UUID, p: cp.PlannedBatch) -> None:
+        [one, two] = (
+            await c.execute(
+                text("SELECT id, family FROM spa.review_case WHERE status = 'DISMISSED_BY_HUMAN'")
+            )
+        ).all()
+        await _sql(
+            c,
+            "INSERT INTO spa.case_link (tenant_id, case_id, related_case_id, family, build_id, "
+            "batch_no, restricted_class) VALUES (:t, :a, :b2, :f, :b, :n, 'STANDARD')",
+            t=t, a=one.id, b2=two.id, f=one.family, b=b, n=p.batch_no,
+        )  # fmt: skip
+
+    assert "decided case never gains links" in await forged(env, link)
