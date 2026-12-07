@@ -241,11 +241,11 @@
       "evidence": [
         [
           "ci-spa-10.md",
-          "| Python tests | 1978 passed"
+          "| Python tests | 1988 passed"
         ]
       ],
       "increment": "Cases",
-      "tests": 1978
+      "tests": 1988
     }
   ]
 }
