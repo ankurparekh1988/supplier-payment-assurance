@@ -1,0 +1,193 @@
+"""The owner's maintenance command: its target and safety checks, its verification, and
+recovery from the known adverse state, including a snapshot that keeps dead rows."""
+
+from collections.abc import AsyncIterator
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import URL
+
+from spa.app.ingest import MaintenanceRequiredError
+from spa.app.normalize import Outcome as Normalized
+from spa.db import maintain as command
+from spa.db import statistics
+from spa.db.maintain import (
+    MaintenanceFailedError,
+    MaintenanceRefusedError,
+    Target,
+    maintain,
+    parse_target,
+)
+from spa.db.statistics import STAGES, Stage, require_statistics
+from tests.integration.db.case_env import loaded
+from tests.integration.db.ingest_env import (
+    DATABASE,
+    TENANT_A,
+    Env,
+    ingest_db,  # noqa: F401
+    ingest_env,  # noqa: F401
+)
+from tests.integration.db.stats_env import (
+    ACME,
+    LATER,
+    OCTOBER,
+    admin_sql,
+    adverse,
+    autovacuum_off_fixture,  # noqa: F401
+    owner_target,
+    staged,
+)
+from tests.integration.db.support import connect, require_database
+
+require_database()
+pytestmark = pytest.mark.integration
+
+
+async def _vacuums(env: Env, table: str = "payment") -> int:
+    [row] = await admin_sql(
+        env, "SELECT pg_stat_get_vacuum_count(CAST(:r AS regclass)) AS n", r=f"spa.{table}"
+    )
+    return int(row.n)
+
+
+async def _ready(env: Env, stage: Stage) -> None:
+    async with env.worker_transaction() as connection:
+        await require_statistics(connection, stage)
+
+
+@pytest.mark.parametrize("stage", list(STAGES))
+async def test_maintenance_clears_the_adverse_state_and_shows_its_work(
+    env: Env, autovacuum_off: None, stage: Stage
+) -> None:
+    await loaded(env, ACME)
+    await adverse(env, "payment")  # in every stage's list
+    with pytest.raises(MaintenanceRequiredError):
+        await _ready(env, stage)
+    target, url = owner_target(env)
+    done = await maintain(stage, target, url)
+    assert [m.relation for m in done] == list(STAGES[stage])
+    [payment] = [m for m in done if m.relation == "payment"]
+    assert payment.pages[0] > 0 and payment.rows == (0, 0) and payment.pages[1] == 0
+    await _ready(env, stage)
+
+
+def test_only_a_loopback_target_is_accepted() -> None:
+    assert parse_target("127.0.0.1:5432/spa") == Target("127.0.0.1", 5432, "spa")
+    assert parse_target("[::1]:5433/spa") == Target("::1", 5433, "spa")
+    for value in ("db.example.com:5432/spa", "10.0.0.5:5432/spa", "127.0.0.1/spa",
+                  "127.0.0.1:5432", "127.0.0.1:port/spa"):  # fmt: skip
+        with pytest.raises(MaintenanceRefusedError):
+            parse_target(value)
+
+
+@pytest.fixture
+async def worker_connected(env: Env) -> AsyncIterator[None]:
+    async with connect(env.cluster, "spa_worker", database=DATABASE) as worker:
+        await worker.execute(text("SELECT 1"))
+        yield
+
+
+async def test_a_wrong_target_identity_or_schema_is_refused_before_any_vacuum(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target, url = owner_target(env)
+    before = await _vacuums(env)
+    refusals: list[tuple[Target, URL]] = [
+        # The same database name on another instance: refused before connecting.
+        (target, url.set(port=(url.port or 5432) + 1)),
+        (Target(target.host, target.port, "postgres"), url),  # the target isn't configured
+        (Target(target.host, target.port, "postgres"), url.set(database="postgres")),
+        (target, env.cluster.url("spa_worker", DATABASE)),  # the worker, not the owner
+    ]
+    for wrong_target, wrong_url in refusals:
+        with pytest.raises(MaintenanceRefusedError):
+            await maintain("normalize", wrong_target, wrong_url)
+    monkeypatch.setattr(command, "code_head", lambda: "0000_not_this_schema")
+    with pytest.raises(MaintenanceRefusedError, match="migration head"):
+        await maintain("normalize", target, url)
+    assert await _vacuums(env) == before
+
+
+async def test_a_relation_the_owner_doesnt_hold_is_refused(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A scratch table the administrator owns, listed for the stage: real grants untouched.
+    target, url = owner_target(env)
+    before = await _vacuums(env)
+    await admin_sql(env, "CREATE TABLE spa.it_not_owned (x integer)")
+    monkeypatch.setitem(statistics.STAGES, "normalize", ("payment", "it_not_owned"))
+    try:
+        with pytest.raises(MaintenanceRefusedError, match="tables the owner holds"):
+            await maintain("normalize", target, url)
+    finally:
+        await admin_sql(env, "DROP TABLE spa.it_not_owned")
+    assert await _vacuums(env) == before
+
+
+async def test_a_connected_application_session_is_refused(env: Env, worker_connected: None) -> None:
+    target, url = owner_target(env)
+    before = await _vacuums(env)
+    with pytest.raises(MaintenanceRefusedError, match="spa_worker=1"):
+        await maintain("normalize", target, url)
+    assert await _vacuums(env) == before
+
+
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        ("DO $$ BEGIN RAISE WARNING 'skipped'; END $$ -- {}", "warning"),
+        ("ANALYZE spa.{}", "counters"),  # analyzed, never vacuumed
+    ],
+)
+async def test_an_unverified_or_warning_step_fails_and_stops(
+    env: Env, monkeypatch: pytest.MonkeyPatch, statement: str, reason: str
+) -> None:
+    target, url = owner_target(env)
+    first, second = STAGES["normalize"][:2]
+    before = await _vacuums(env, second)
+    monkeypatch.setattr(command, "VACUUM", statement)
+    with pytest.raises(MaintenanceFailedError, match=f"{first}: .*{reason}"):
+        await maintain("normalize", target, url)
+    assert await _vacuums(env, second) == before  # nothing after the failure
+
+
+async def test_a_lock_or_the_deadline_stops_maintenance(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target, url = owner_target(env)
+    _, second, third = STAGES["normalize"][:3]
+    before = await _vacuums(env, third)
+    monkeypatch.setattr(command, "LOCK_TIMEOUT_MS", 200)
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        await holder.execute(text(f"LOCK TABLE spa.{second} IN ACCESS EXCLUSIVE MODE"))
+        with pytest.raises(MaintenanceFailedError, match=f"{second}: SQLSTATE 55P03"):
+            await maintain("normalize", target, url)
+        monkeypatch.setattr(command, "LOCK_TIMEOUT_MS", 60_000)
+        monkeypatch.setattr(command, "DEADLINE_SECONDS", 1.0)
+        with pytest.raises(MaintenanceFailedError, match=r"deadline|SQLSTATE 57014"):
+            await maintain("normalize", target, url)
+    assert await _vacuums(env, third) == before
+
+
+async def test_a_held_snapshot_fails_the_postcondition_until_released(
+    env: Env, autovacuum_off: None
+) -> None:
+    # A session outside the application roles (it passes the quiescence check) takes its
+    # snapshot while the payments are still live; they are then deleted and analyzed.
+    await loaded(env, ACME)
+    target, url = owner_target(env)
+    async with connect(env.cluster, "admin", database=DATABASE) as reader:
+        transaction = await reader.begin()
+        await reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        assert (await reader.execute(text("SELECT count(*) FROM spa.payment"))).scalar() == 2
+        await adverse(env, "payment")
+        with pytest.raises(MaintenanceFailedError, match=r"payment \(dead rows"):
+            await maintain("normalize", target, url)
+        with pytest.raises(MaintenanceRequiredError):
+            await _ready(env, "normalize")
+        await transaction.rollback()  # the snapshot is released
+    await maintain("normalize", target, url)
+    await _ready(env, "normalize")
+    manifest = await staged(env, LATER, OCTOBER)
+    result = await env.normalizer().run(TENANT_A, manifest)
+    assert (result.outcome, result.rows_normalized) == (Normalized.NORMALIZED, 2), result

@@ -7,8 +7,7 @@ state, and write exactly as before otherwise. The adverse state here is produced
 rows deleted, autovacuum off, then ``ANALYZE``.
 """
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import date
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -21,28 +20,36 @@ from spa.app.cases import BuildOutcome, CaseBuilder
 from spa.app.duplicates import Detector
 from spa.app.duplicates import Outcome as Detected
 from spa.app.ingest import MaintenanceRequiredError
-from spa.app.ingest import Outcome as Staged
 from spa.app.normalize import Outcome as Normalized
 from spa.app.suppliers import Outcome as Resolved
 from spa.app.suppliers import Resolver
 from spa.db import statistics
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
+from spa.db.maintain import maintain
 from spa.db.statistics import STAGES, StatisticsUnverifiedError, require_statistics
 from spa.db.suppliers import PostgresSupplierStore
 from spa.domain import case_plan as cp
 from spa.domain import duplicates as dup
 from spa.domain.supplier_names import fingerprint as name_fingerprint
-from tests.ingest_fixtures import csv_bytes
 from tests.integration.db.case_env import GATE, builder, line, loaded, published
 from tests.integration.db.ingest_env import (
     DATABASE,
     SEPTEMBER,
     TENANT_A,
     Env,
-    download,
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
+)
+from tests.integration.db.stats_env import (
+    ACME,
+    LATER,
+    OCTOBER,
+    admin_sql,
+    adverse,
+    autovacuum_off_fixture,  # noqa: F401
+    owner_target,
+    staged,
 )
 from tests.integration.db.support import connect, require_database
 from tests.integration.db.test_cases_build import expire_all
@@ -50,11 +57,6 @@ from tests.integration.db.test_cases_build import expire_all
 require_database()
 pytestmark = pytest.mark.integration
 
-OCTOBER = date(2026, 10, 1)
-ACME = [line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
-        line(2, "Acme Widgets Ltd", "1250.00", "03/09/2026")]  # fmt: skip
-LATER = [line(1, "Beta Supplies Ltd", "300.00", "02/10/2026"),
-         line(2, "Beta Supplies Ltd", "300.00", "03/10/2026")]  # fmt: skip
 
 # What each stage inserts (an update that keeps its keys probes no foreign key), and the
 # relations each guard it fires reads: explicit pairs, checked against the functions.
@@ -132,39 +134,6 @@ _BASE = text(
 )
 
 
-async def _admin_sql(env: Env, statement: str, **params: Any) -> list[Any]:
-    async with connect(env.cluster, "admin", database=DATABASE) as admin:
-        admin = await admin.execution_options(isolation_level="AUTOCOMMIT")
-        result = await admin.execute(text(statement), params)
-        return list(result) if result.returns_rows else []
-
-
-@pytest.fixture
-async def autovacuum_off(env: Env) -> AsyncIterator[None]:
-    # Autovacuum stays off for the test, so only the test's ANALYZE sets statistics.
-    tables = sorted({t for names in STAGES.values() for t in names})
-    for table in tables:
-        await _admin_sql(env, f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
-    try:
-        yield
-    finally:
-        for table in tables:
-            await _admin_sql(env, f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
-
-
-async def adverse(env: Env, table: str) -> None:
-    """Leave ``table`` holding only dead rows, then analyze it: the known adverse state."""
-    async with connect(env.cluster, "admin", database=DATABASE) as admin, admin.begin():
-        await admin.execute(text("SET LOCAL session_replication_role = replica"))
-        await admin.execute(text(f"DELETE FROM spa.{table}"))
-    await _admin_sql(env, f"ANALYZE spa.{table}")
-    [state] = await _admin_sql(
-        env, "SELECT reltuples, relpages FROM pg_class WHERE oid = CAST(:r AS regclass)",
-        r=f"spa.{table}",
-    )  # fmt: skip
-    assert state.reltuples == 0 and state.relpages > 0, state  # not vacuous
-
-
 async def _check(env: Env, stage: statistics.Stage) -> None:
     async with env.worker_transaction() as connection:
         await require_statistics(connection, stage)
@@ -172,13 +141,6 @@ async def _check(env: Env, stage: statistics.Stage) -> None:
 
 async def _count(env: Env, table: str) -> int:
     return int((await env.sql(f"SELECT count(*) AS n FROM spa.{table}"))[0].n)
-
-
-async def _staged(env: Env, lines: list[list[str]], period: date) -> UUID:
-    result = await env.ingestor(download(csv_bytes(lines))).run(TENANT_A, period)
-    assert result.outcome is Staged.STAGED_NEW_VERSION, result
-    assert result.manifest_id is not None
-    return result.manifest_id
 
 
 # --- The lists against the catalog ---------------------------------------------------------
@@ -270,7 +232,7 @@ async def test_a_failed_catalog_read_is_never_ready(env: Env) -> None:
 async def test_normalization_refuses_before_its_first_write(env: Env, autovacuum_off: None) -> None:
     await loaded(env, ACME)
     await adverse(env, "payment")
-    manifest = await _staged(env, LATER, OCTOBER)
+    manifest = await staged(env, LATER, OCTOBER)
     audits = await _count(env, "audit_event")
     result = await env.normalizer().run(TENANT_A, manifest)
     assert result.outcome is Normalized.MAINTENANCE_REQUIRED, result
@@ -282,7 +244,7 @@ async def test_normalization_refuses_before_its_first_write(env: Env, autovacuum
 async def test_resolution_refuses_before_its_first_chunk(env: Env, autovacuum_off: None) -> None:
     await loaded(env, ACME)
     await adverse(env, "supplier_alias")
-    manifest = await _staged(env, LATER, OCTOBER)
+    manifest = await staged(env, LATER, OCTOBER)
     assert (await env.normalizer().run(TENANT_A, manifest)).ok
     audits = await _count(env, "audit_event")
     result = await _resolver(env).run(TENANT_A, manifest)
@@ -352,19 +314,12 @@ async def dead_row(env: Env, table: str, insert: str) -> None:
         await admin.execute(text("SET LOCAL session_replication_role = replica"))
         await admin.execute(text(insert), params)
         await transaction.rollback()
-    await _admin_sql(env, f"ANALYZE spa.{table}")
-    [state] = await _admin_sql(
+    await admin_sql(env, f"ANALYZE spa.{table}")
+    [state] = await admin_sql(
         env, "SELECT reltuples, relpages FROM pg_class WHERE oid = CAST(:r AS regclass)",
         r=f"spa.{table}",
     )  # fmt: skip
     assert state.reltuples == 0 and state.relpages > 0, state  # not vacuous
-
-
-async def owner_maintains(env: Env, *tables: str) -> None:
-    async with connect(env.cluster, "spa_migrator", database=DATABASE) as owner:
-        owner = await owner.execution_options(isolation_level="AUTOCOMMIT")
-        for table in tables:
-            await owner.exec_driver_sql(f"VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.{table}")
 
 
 class StopAfterFirst(PostgresCaseStore):
@@ -394,7 +349,7 @@ async def test_a_build_refused_between_batches_keeps_them_and_completes_later(
     assert await _count(env, "review_case") == 1  # the first batch's case, kept
     assert await _count(env, "case_build_seal") == 0  # nothing became current
 
-    await owner_maintains(env, "case_build_seal")
+    await maintain("cases", *owner_target(env))
     # The open build holds the tenant until its deadline: maintenance alone doesn't end it.
     assert (await builder(env).run(TENANT_A)).outcome is BuildOutcome.BUILD_IN_PROGRESS
     await expire_all(env)
@@ -422,7 +377,7 @@ async def test_a_resolution_refused_between_chunks_keeps_them_and_completes_on_r
     env: Env, autovacuum_off: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(suppliers, "CHUNK", 1)  # one spelling per committed chunk
-    manifest = await _staged(env, TWO_PAIRS, SEPTEMBER)
+    manifest = await staged(env, TWO_PAIRS, SEPTEMBER)
     assert (await env.normalizer().run(TENANT_A, manifest)).ok
     store = FailAfterFirstChunk(env, lambda: dead_row(env, "supplier_resolution", _DEAD_RESOLUTION))
     resolver = Resolver(store, GATE, name_fingerprint())
@@ -431,7 +386,7 @@ async def test_a_resolution_refused_between_chunks_keeps_them_and_completes_on_r
     assert await _count(env, "supplier_alias") == 1  # the first chunk, kept
     assert manifest in await _resolver(env).backlog(TENANT_A)  # still unresolved
 
-    await owner_maintains(env, "supplier_resolution")
+    await maintain("resolve", *owner_target(env))
     done = await _resolver(env).run(TENANT_A, manifest)
     assert done.outcome is Resolved.RESOLVED, done
     assert done.counts is not None and done.counts.distinct_spellings == 2
