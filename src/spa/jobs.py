@@ -50,7 +50,8 @@ Individual queue rows that fail and are retried later don't fail the run.
 Exit status 3 (``MAINTENANCE_REQUIRED``): a write refused before starting because a
 relation it probes was analyzed while it held only dead rows. Nothing in the refused
 transaction was written, and no later version or chained step starts. The table owner
-runs ``python -m spa.db.maintain`` for the stage the log names, then the job is rerun;
+runs ``python -m spa.db.maintain --stage STAGE --target HOST:PORT/DATABASE`` for the stage
+the log names, then the job is rerun;
 nothing retries automatically.
 """
 
@@ -157,7 +158,8 @@ MAINTENANCE_EXIT = 3
 def _maintenance(stage: str, tenant_id: UUID) -> int:
     logger.warning(
         "%s.maintenance_required tenant=%s retry: as the table owner, python -m "
-        "spa.db.maintain --stage %s, then rerun",
+        "spa.db.maintain --stage %s --target HOST:PORT/DATABASE (README, getting started), "
+        "then rerun",
         stage, tenant_id, stage,
     )  # fmt: skip
     return MAINTENANCE_EXIT

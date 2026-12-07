@@ -371,11 +371,12 @@ maintain cases
 docker compose run --rm jobs cases --tenant "$TENANT"
 ```
 
-`maintain` accepts only a loopback target that matches the configured connection, checks
-that it is the schema's owner (and nothing more privileged) on this code's schema, and
-that no application login is connected; then it verifies that each table was vacuumed and
-analyzed and that none is left in the stale state. Run nothing else against the database
-meanwhile. Ingestion stages and normalizes the month; `--no-resolve`, `--no-detect` and
+`maintain` accepts only a loopback target that the configured connection names exactly
+(an explicit port and no URL query parameters, which could redirect it). That binds the
+local configuration, not the server's identity. It checks that it is the schema's owner
+(and nothing more privileged) on this code's schema, and that no application login is
+connected; then it verifies that each table was vacuumed and analyzed and that none is
+left in the stale state. Run nothing else against the database meanwhile. Ingestion stages and normalizes the month; `--no-resolve`, `--no-detect` and
 `--no-cases` stop the jobs chaining into the next step. A case build stopped between
 batches stays open until its publication deadline passes (`cases` reports it in
 progress), then the next run completes it.

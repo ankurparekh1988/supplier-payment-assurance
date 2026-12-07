@@ -2,6 +2,8 @@
 recovery from the known adverse state, including a snapshot that keeps dead rows."""
 
 from collections.abc import AsyncIterator
+from typing import Any
+from uuid import UUID
 
 import pytest
 from sqlalchemy import text
@@ -151,6 +153,28 @@ async def test_an_unverified_or_warning_step_fails_and_stops(
     assert await _vacuums(env, second) == before  # nothing after the failure
 
 
+# The final readback asks for every relation at once (each single-relation read is left
+# intact): one variant loses the rows, one returns a relation twice.
+_ALL = "cardinality(CAST(:oids AS oid[])) > 1"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        f"{command._STATE.text} AND NOT {_ALL}",
+        f"{command._STATE.text} UNION ALL ({command._STATE.text} AND {_ALL} LIMIT 1)",
+    ],
+    ids=["missing", "duplicated"],
+)
+async def test_a_final_readback_without_exactly_the_relations_fails(
+    env: Env, monkeypatch: pytest.MonkeyPatch, statement: str
+) -> None:
+    target, url = owner_target(env)
+    monkeypatch.setattr(command, "_STATE", text(statement))
+    with pytest.raises(MaintenanceFailedError, match="readback"):
+        await maintain("normalize", target, url)
+
+
 async def test_a_lock_or_the_deadline_stops_maintenance(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -176,6 +200,7 @@ async def test_a_held_snapshot_fails_the_postcondition_until_released(
     # snapshot while the payments are still live; they are then deleted and analyzed.
     await loaded(env, ACME)
     target, url = owner_target(env)
+    manifest = await staged(env, LATER, OCTOBER)
     async with connect(env.cluster, "admin", database=DATABASE) as reader:
         transaction = await reader.begin()
         await reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
@@ -183,11 +208,24 @@ async def test_a_held_snapshot_fails_the_postcondition_until_released(
         await adverse(env, "payment")
         with pytest.raises(MaintenanceFailedError, match=r"payment \(dead rows"):
             await maintain("normalize", target, url)
-        with pytest.raises(MaintenanceRequiredError):
-            await _ready(env, "normalize")
+        before = await _written(env, manifest)
+        refused = await env.normalizer().run(TENANT_A, manifest)  # the real job, still held
+        assert refused.outcome is Normalized.MAINTENANCE_REQUIRED, refused
+        assert await _written(env, manifest) == before
         await transaction.rollback()  # the snapshot is released
     await maintain("normalize", target, url)
-    await _ready(env, "normalize")
-    manifest = await staged(env, LATER, OCTOBER)
-    result = await env.normalizer().run(TENANT_A, manifest)
+    result = await env.normalizer().run(TENANT_A, manifest)  # the same version
     assert (result.outcome, result.rows_normalized) == (Normalized.NORMALIZED, 2), result
+
+
+async def _written(env: Env, manifest: UUID) -> tuple[Any, ...]:
+    """The version's state, its payments and rejections, and every audit event."""
+    [row] = await admin_sql(
+        env,
+        "SELECT m.status, (SELECT count(*) FROM spa.payment WHERE manifest_id = m.id) AS paid, "
+        "(SELECT count(*) FROM spa.payment_rejection WHERE manifest_id = m.id) AS rejected, "
+        "(SELECT count(*) FROM spa.audit_event) AS audits "
+        "FROM spa.source_manifest m WHERE m.id = :m",
+        m=manifest,
+    )
+    return tuple(row)

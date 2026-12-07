@@ -8,16 +8,25 @@ database the operator names explicitly::
 ``--stage`` is one of ``normalize``, ``resolve``, ``detect`` or ``cases``.
 
 It reads ``SPA_MIGRATOR_DATABASE_URL`` (and ``SPA_MIGRATOR_DATABASE_PASSWORD``), as
-``spa.db.migrate`` does. Before any ``VACUUM`` it checks, on the one connection it then
-uses: the configured endpoint and database are exactly the confirmed loopback target;
-the login is the unprivileged owner; the schema is at this code's head; every relation
+``spa.db.migrate`` does. Before creating any connection it requires the configured URL to
+name exactly the confirmed loopback target (``postgresql+asyncpg``, an explicit port and no
+query parameters, which the driver would let override the host and port). That binds the
+local configuration, not the server's identity: behind a port mapping the server can't
+report the endpoint it was reached on. Then, on the one connection it uses throughout, it
+checks that the login is the unprivileged owner; the schema is at this code's head; every relation
 of the stage is a table the owner holds; and no application role is connected (a point in
 time, not admission control: no other job or maintenance may run meanwhile). It then runs
-``VACUUM (ANALYZE, INDEX_CLEANUP ON)`` on each relation, under a lock wait, a statement
-limit and one deadline for the whole operation, and accepts a relation only if no warning
-was raised and its manual vacuum and analyze counters advanced. Finally it reads every
-relation again: none may be left in the known adverse state (``reltuples = 0`` with
+``VACUUM (ANALYZE, INDEX_CLEANUP ON)`` on each relation, under a lock wait and a statement
+limit, and accepts a relation only if no warning was raised and its manual vacuum and
+analyze counters advanced. Finally it reads every relation again, requiring exactly the
+checked relations back: none may be left in the known adverse state (``reltuples = 0`` with
 ``relpages > 0``), which dead rows that an open snapshot still sees can cause.
+
+One deadline covers connecting, the checks, the VACUUMs and the readback. Each VACUUM's
+server-side statement limit is capped at the time left, so the server ends it by the
+deadline even when the client has stopped waiting. Closing the connection after a failure
+isn't bounded by the deadline: the error is raised once the close finishes, and nothing is
+maintained after the failure.
 
 Exit status 0 when all of that held; 1 at the first refusal or failure, after which no
 further relation is maintained. Nothing retries. Logs name relations, counts and SQLSTATEs
@@ -50,6 +59,7 @@ logger = logging.getLogger(__name__)
 OWNER = "spa_migrator"
 APPLICATION_ROLES = tuple(sorted(r.name for r in ROLES if r.login and r.name != OWNER))
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+DRIVER = "postgresql+asyncpg"
 DEADLINE_SECONDS = 300.0  # the whole operation: connection, checks, VACUUMs, readback
 LOCK_TIMEOUT_MS = 5_000
 STATEMENT_TIMEOUT_MS = 120_000
@@ -134,15 +144,31 @@ def parse_target(value: str) -> Target:
     """
     endpoint, _, database = value.partition("/")
     host, _, port = endpoint.rpartition(":")
-    host = host.strip("[]")
-    if not database or not port.isdigit() or host not in LOOPBACK:
-        raise MaintenanceRefusedError("the target must be HOST:PORT/DATABASE on a loopback host")
-    return Target(host, int(port), database)
+    if not port.isdigit():
+        raise MaintenanceRefusedError(_TARGET_FORM)
+    target = Target(host.strip("[]"), int(port), database)
+    _check_target(target)
+    return target
+
+
+_TARGET_FORM = "the target must be HOST:PORT/DATABASE on a loopback host"
+
+
+def _check_target(target: Target) -> None:
+    if target.host not in LOOPBACK or not 0 < target.port < 65536 or not target.database:
+        raise MaintenanceRefusedError(_TARGET_FORM)
 
 
 def _check_configuration(url: URL, target: Target) -> None:
-    # Compared before connecting: the same database name on another instance is refused.
-    if (url.host, url.port or 5432, url.database) != (target.host, target.port, target.database):
+    # Compared before any engine exists: the same database name on another instance is
+    # refused. Query parameters can replace the host and port (several hosts included)
+    # and an omitted port is the driver's choice, so neither is accepted.
+    _check_target(target)
+    if url.query:
+        raise MaintenanceRefusedError("the configured connection has URL query parameters")
+    if url.drivername != DRIVER:
+        raise MaintenanceRefusedError(f"the configured connection must use {DRIVER}")
+    if (url.host, url.port, url.database) != (target.host, target.port, target.database):
         raise MaintenanceRefusedError("the configured connection isn't the confirmed target")
 
 
@@ -190,8 +216,12 @@ async def _preflight(
     return {r["relname"]: r["oid"] for r in rows}
 
 
-async def _state(connection: AsyncConnection, oids: list[int]) -> dict[int, Any]:
-    rows = (await connection.execute(_STATE, {"oids": oids})).mappings().all()
+async def _state(connection: AsyncConnection, relations: dict[str, int]) -> dict[int, Any]:
+    # Exactly the checked relations, each once under its checked name: a relation missing
+    # from the read must never pass as one not in the adverse state.
+    rows = (await connection.execute(_STATE, {"oids": list(relations.values())})).mappings().all()
+    if sorted((r["relname"], r["oid"]) for r in rows) != sorted(relations.items()):
+        raise MaintenanceFailedError("the readback didn't return exactly the checked relations")
     return {r["oid"]: r for r in rows}
 
 
@@ -219,7 +249,7 @@ async def _maintain(
     done: list[Maintained] = []
     for name in STAGES[stage]:
         oid = relations[name]
-        before = (await _state(connection, [oid]))[oid]
+        before = (await _state(connection, {name: oid}))[oid]
         left_ms = max(1, int((deadline - time.monotonic()) * 1000))
         limit = min(STATEMENT_TIMEOUT_MS, left_ms)
         await connection.execute(text(f"SET statement_timeout = {limit}"))
@@ -229,7 +259,7 @@ async def _maintain(
         except DBAPIError as exc:
             raise MaintenanceFailedError(f"{name}: SQLSTATE {_sqlstate(exc)}") from None
         seconds = time.perf_counter() - began
-        after = (await _state(connection, [oid]))[oid]
+        after = (await _state(connection, {name: oid}))[oid]
         if warnings:
             raise MaintenanceFailedError(f"{name}: warning reported ({', '.join(warnings)})")
         if not (after["vacuums"] > before["vacuums"] and after["analyzes"] > before["analyzes"]):
@@ -243,7 +273,7 @@ async def _maintain(
                 round(seconds, 3),
             )
         )
-    final = await _state(connection, list(relations.values()))
+    final = await _state(connection, relations)
     adverse = sorted(
         f"{r['relname']} (dead rows ~{r['dead']})"
         for r in final.values()
