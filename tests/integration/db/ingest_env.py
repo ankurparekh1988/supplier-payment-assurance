@@ -30,6 +30,7 @@ from spa.app.normalize import Normalizer
 from spa.db import context
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
+from spa.db.statistics import STAGES
 from tests.integration.db.support import (
     Cluster,
     connect,
@@ -57,6 +58,18 @@ async def _seed(cluster: Cluster) -> None:
             )
 
 
+# Autovacuum stays off for every relation the jobs check, in this disposable database only:
+# a background ANALYZE that overlaps a test's uncommitted insert records the table with
+# pages and no rows, which the jobs then refuse. Each test takes the statistics it needs.
+AUTOVACUUM_OFF = tuple(sorted({t for names in STAGES.values() for t in names}))
+
+
+async def _autovacuum_off(cluster: Cluster) -> None:
+    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
+        for table in AUTOVACUUM_OFF:
+            await admin.execute(text(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)"))
+
+
 @pytest.fixture(scope="module")
 def ingest_db(cluster: Cluster) -> Iterator[str]:
     run(recreate_database(DATABASE))
@@ -64,6 +77,7 @@ def ingest_db(cluster: Cluster) -> Iterator[str]:
     result = migrate(cluster, "upgrade", "head", database=DATABASE)
     assert result.returncode == 0, result.stderr
     run(_seed(cluster))
+    run(_autovacuum_off(cluster))
     yield DATABASE
 
 
@@ -238,32 +252,39 @@ class Env:
         """Remove every ingestion row (tests share the module database)."""
         await self.sql("DROP TRIGGER IF EXISTS it_fail_audit ON spa.audit_event")
         await self.sql("UPDATE spa.tenant SET status = 'ACTIVE' WHERE id <> :s", s=TENANT_S)
+        # One TRUNCATE of exactly these tables (no CASCADE): each starts the test never
+        # analyzed and with no pages (asserted). That alone doesn't keep the refused state
+        # away (an ANALYZE overlapping an uncommitted insert records pages and no rows), so
+        # autovacuum stays off for the checked relations (asserted too).
         async with connect(self.cluster, "admin", database=DATABASE) as admin, admin.begin():
             # Outcomes are immutable by trigger; the test reset alone bypasses that.
             await admin.execute(text("SET LOCAL session_replication_role = replica"))
-            for table in (
-                "review_decision", "case_build_seal", "case_build_batch",
-                "case_build_supersede", "case_link", "case_build_case", "case_payment",
-                "case_flag", "case_revision_seal", "case_revision", "review_case",
-                "case_build_batch_plan", "case_build_target", "case_build",
-                "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
-                "duplicate_run_slot", "duplicate_run",
-                "supplier_resolution", "supplier_alias", "supplier_key", "supplier",
-            ):  # fmt: skip
-                await admin.execute(text(f"DELETE FROM spa.{table}"))
-            await admin.execute(text("DELETE FROM spa.payment"))
-            await admin.execute(text("DELETE FROM spa.payment_rejection"))
-            await admin.execute(text("DELETE FROM spa.normalized_version"))
-        await self.sql("DELETE FROM spa.raw_row")
-        await self.sql("ALTER TABLE spa.import_run DISABLE TRIGGER import_run_finished")
-        await self.sql(
-            "UPDATE spa.import_run SET manifest_id = NULL, outcome = 'FAILED', "
-            "reason = 'abandoned', observation_seq = NULL, "
-            "finished_at = coalesce(finished_at, now())"
-        )
-        await self.sql("ALTER TABLE spa.import_run ENABLE TRIGGER import_run_finished")
-        await self.sql("DELETE FROM spa.source_manifest")
-        await self.sql("DELETE FROM spa.import_run")
+            await admin.execute(text("TRUNCATE " + ", ".join(f"spa.{t}" for t in CLEARED)))
+            left = await admin.execute(
+                text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
+                     "AND relname = ANY(:names) AND (relpages > 0 OR reltuples >= 0)"),
+                {"names": sorted({t for tables in STAGES.values() for t in tables})},
+            )  # fmt: skip
+            assert not list(left), "a checked relation kept pages or statistics"
+            on = await admin.execute(
+                text("SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
+                     "AND relname = ANY(:names) "
+                     "AND NOT 'autovacuum_enabled=off' = ANY(coalesce(reloptions, '{}'))"),
+                {"names": list(AUTOVACUUM_OFF)},
+            )  # fmt: skip
+            assert not list(on), "autovacuum was re-enabled for a checked relation"
+
+
+CLEARED = (
+    "review_decision", "case_build_seal", "case_build_batch", "case_build_supersede",
+    "case_link", "case_build_case", "case_payment", "case_flag", "case_revision_seal",
+    "case_revision", "review_case", "case_build_batch_plan", "case_build_target",
+    "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
+    "duplicate_run_slot", "duplicate_run", "supplier_resolution", "supplier_alias",
+    "supplier_key", "supplier", "payment", "payment_rejection", "normalized_version",
+    "raw_row", "source_manifest", "import_run",
+)  # fmt: skip
+"""Every ingestion table a test may fill, cleared together before each test."""
 
 
 @pytest.fixture(name="env")

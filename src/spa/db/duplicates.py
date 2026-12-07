@@ -32,6 +32,7 @@ from spa.app.duplicates import (
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
 from spa.db.source_scope import lock_period, require_active, use_tenant
+from spa.db.statistics import require_statistics
 from spa.domain import duplicates as dup
 from spa.domain.duplicates import COUNTS
 
@@ -310,6 +311,8 @@ class PostgresDuplicateStore:
             periods = [s.period for s in evidence.slots]
             if tuple(await _snapshot(connection, tenant_id, source, periods)) != evidence.slots:
                 raise StalePinsError
+            # After the period locks and the pinned snapshot, before the run's first row.
+            await require_statistics(connection, "detect")
             return await _write(connection, tenant_id, evidence)
 
         created = await _atomic(self._engine, work)

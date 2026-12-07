@@ -193,6 +193,7 @@ def test_cases_arguments_are_parsed_and_chaining_can_be_switched_off() -> None:
         ("CAP_EXCEEDED", 1),
         ("INVARIANT_FAILED", 1),
         ("COMMIT_UNKNOWN", 1),
+        ("MAINTENANCE_REQUIRED", 3),
     ],
 )
 def test_a_case_build_sets_the_exit_status(outcome: str, status: int) -> None:
@@ -200,3 +201,67 @@ def test_a_case_build_sets_the_exit_status(outcome: str, status: int) -> None:
 
     result = BuildResult(BuildOutcome(outcome))
     assert jobs.built(result, UUID(TENANT)) == status
+
+
+def test_a_maintenance_refusal_exits_3_at_every_stage() -> None:
+    from spa.app.duplicates import DetectResult
+    from spa.app.duplicates import Outcome as Detection
+    from spa.app.normalize import NormalizeResult
+    from spa.app.normalize import Outcome as Normalization
+    from spa.app.suppliers import Outcome as Resolution
+    from spa.app.suppliers import ResolveResult
+
+    manifest, tenant = UUID(TENANT), UUID(TENANT)
+    assert jobs._status(NormalizeResult(manifest, Normalization.MAINTENANCE_REQUIRED)) == 3
+    assert jobs._resolved(ResolveResult(manifest, Resolution.MAINTENANCE_REQUIRED), tenant) == 3
+    assert jobs._detected(DetectResult(manifest, Detection.MAINTENANCE_REQUIRED), tenant) == 3
+    assert jobs.MAINTENANCE_EXIT == 3
+
+
+@pytest.mark.parametrize("refused_by", ["resolution", "chained detection"])
+async def test_the_resolution_backlog_stops_at_a_maintenance_refusal(refused_by: str) -> None:
+    # Whichever step refused, the next version would probe the same relations: no later
+    # version starts, and earlier failures stay reported.
+    first, second, third = (UUID(int=n) for n in (1, 2, 3))
+    seen: list[UUID] = []
+
+    async def step(manifest_id: UUID) -> int:
+        seen.append(manifest_id)
+        return {first: 1, second: 3}[manifest_id]
+
+    assert await jobs.resolve_each([first, second, third], step) == 3
+    assert seen == [first, second]
+
+
+async def test_no_case_build_follows_a_maintenance_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[object] = []
+
+    class Engine:
+        async def dispose(self) -> None:
+            return None
+
+    class Builder:
+        def __init__(self, *args: object) -> None:
+            return None
+
+        async def run(self, tenant_id: UUID) -> object:
+            built.append(tenant_id)
+            raise AssertionError("no build after a refusal")
+
+    async def refused(*args: object) -> int:
+        return 3
+
+    async def identity(*args: object) -> None:
+        return None
+
+    monkeypatch.setenv("SPA_DATABASE_URL", "postgresql+asyncpg://spa_worker@localhost/spa")
+    monkeypatch.setenv("SPA_WINDOW_STATE", "local-open")
+    monkeypatch.setattr(jobs, "runtime_engine", lambda *a: Engine())
+    monkeypatch.setattr(jobs, "require_identity", identity)
+    monkeypatch.setattr(jobs, "_detecting_job", refused)
+    monkeypatch.setattr(jobs, "CaseBuilder", Builder)
+    args = jobs.parse_args(["detect", "--tenant", TENANT])
+    assert await jobs._database_job(args) == 3
+    assert built == []

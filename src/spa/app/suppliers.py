@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import Final, Protocol
 from uuid import UUID
 
-from spa.app.ingest import CommitUnknownError, TenantInactiveError
+from spa.app.ingest import CommitUnknownError, MaintenanceRequiredError, TenantInactiveError
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.domain.supplier_names import (
     EXPECTED_FINGERPRINT,
@@ -220,6 +220,7 @@ class Outcome(StrEnum):
     RULE_MISMATCH = "RULE_MISMATCH"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
+    MAINTENANCE_REQUIRED = "MAINTENANCE_REQUIRED"
 
 
 SUCCEEDED = frozenset({Outcome.RESOLVED, Outcome.ALREADY_RESOLVED})
@@ -485,6 +486,10 @@ def _refused(exc: Exception) -> Outcome:
         RuleMismatchError: Outcome.RULE_MISMATCH,
         ReconcileFailedError: Outcome.UNKNOWN,
     }
+    if isinstance(exc, MaintenanceRequiredError):
+        # Refused before its first write; the owner's maintenance of the stage clears it.
+        logger.warning("suppliers.maintenance_required relations=%s", ",".join(exc.relations))
+        return Outcome.MAINTENANCE_REQUIRED
     for kind, outcome in mapped.items():
         if isinstance(exc, kind):
             return outcome

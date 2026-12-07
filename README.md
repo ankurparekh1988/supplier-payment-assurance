@@ -194,8 +194,8 @@ the 2.1 million staged rows in three bounded runs of 5.3, 4.9 and 2.2 s.
   stalled and lost its lease can't commit over its successor.
 - **Plans tested under stale statistics.** The write paths are executed with forced
   custom and generic plans while the planner believes the tables are empty, and must
-  read a bounded number of rows per inserted row (one known gap is listed under
-  [limitations](#limitations-and-trade-offs)).
+  read a bounded number of rows per inserted row. The one state known to defeat that is
+  refused before any write (see [limitations](#limitations-and-trade-offs)).
 - **Refusals are outcomes.** Over a cap, an unfrozen rule, a pending month or an
   unsupported source each give a distinct result that writes nothing. Nothing is
   silently truncated, and no limit is relaxed to make a run pass.
@@ -243,9 +243,9 @@ flowchart TB
 </picture>
 
 Every pull request runs the same gates
-([latest results](docs/evidence/ci-spa-10.md)):
+([latest results](docs/evidence/ci-stale-statistics.md)):
 
-- **Tests:** unit and architecture tests, plus 649 integration tests on PostgreSQL 16 and
+- **Tests:** unit and architecture tests, plus 679 integration tests on PostgreSQL 16 and
   the Azurite queue emulator together, each as a real login with a fresh random
   password. A skipped test fails the run.
 - **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
@@ -276,12 +276,17 @@ every number it shows appears in its quoted evidence.
   back safely. The objective and every timeout stay as they are; publication time and
   lock contention will be measured again on the hosted configuration before any
   concurrent operation.
-- **Stale statistics need maintenance.** If `payment` and `supplier` are analyzed while
-  they hold only dead rows, a write's key checks can scan the tenant instead of probing
-  one row and exceed the 2-second statement limit. The write then rolls back with nothing
-  partial. Maintenance between dependent steps (see
-  [getting started](#getting-started)) is a verified workaround for the one-job-at-a-time
-  local operation; the permanent fix is due before hosting
+- **Stale statistics stop a job before it writes.** A table whose statistics record no
+  live rows on nonzero pages looks empty to the planner, and a write's key checks can then
+  scan the tenant instead of probing one row. That follows an ANALYZE while the table held
+  only dead rows, or one that overlapped another transaction's uncommitted insert (both
+  reproduced in tests). Every write transaction checks its tables for that state
+  first and refuses with `MAINTENANCE_REQUIRED` (exit status 3): nothing in it is written,
+  earlier committed work stays, and nothing incomplete becomes current. The table owner's
+  `maintain` command (see [getting started](#getting-started)) clears the state and fails
+  if it can't, for example while an open snapshot keeps the dead rows. This covers the
+  supported one-job-at-a-time local operation; it isn't a guarantee about plans, and
+  hosted or concurrent operation will be assessed separately
   ([details](docs/data-model.md#duplicate-candidates)).
 - **Missed targets are recorded, not hidden.** Normalizing a 100,000-record file takes up
   to 6.12 s against a 6-second target, which is kept; resolving 100,000 all-new names
@@ -343,45 +348,46 @@ Background jobs run from a checkout against the same stack, each as its own logi
 `uv run python -m spa.jobs consume`, `dispatch` or `prune`.
 
 **Council data** is processed one job at a time, each as the worker login (set
-`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). Between
-dependent steps the table owner refreshes the statistics of the tables the next step
-reads and writes. The commands below illustrate that sequence:
+`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). A job
+that finds a table it writes in the stale-statistics state exits with status 3 and names
+the stage. The table owner then runs `maintain` for that stage and the job is run again:
 
 ```bash
 set -e                     # stop at the first failure
 TENANT=00000000-0000-0000-0000-000000000000    # your tenant's id
-maintain() {               # VACUUM (ANALYZE) as the table owner, one table at a time
-  for t in "$@"; do
-    docker compose exec -T db psql -v ON_ERROR_STOP=1 -U spa_migrator -d spa \
-      -c "VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.$t"
-  done
+docker compose stop api    # maintenance refuses while an application login is connected
+set -a; . ./.env; set +a    # the local passwords, into this shell only
+export SPA_MIGRATOR_DATABASE_URL="postgresql+asyncpg://spa_migrator@127.0.0.1:${SPA_LOCAL_DB_PORT:-5432}/spa"
+export SPA_MIGRATOR_DATABASE_PASSWORD="$SPA_LOCAL_MIGRATOR_PASSWORD"
+maintain() {               # the owner's VACUUM (ANALYZE) of one stage's tables, verified
+  uv run python -m spa.db.maintain --stage "$1" --target "127.0.0.1:${SPA_LOCAL_DB_PORT:-5432}/spa"
 }
-maintain payment           # an existing database: ingestion also normalizes
+maintain normalize         # an existing database: ingestion also normalizes
 docker compose run --rm jobs ingest leeds --tenant "$TENANT" --period 2026-09 --no-resolve
 MANIFEST=00000000-0000-0000-0000-000000000000  # the version's id, from the ingest log
-maintain payment supplier supplier_key supplier_alias
+maintain resolve
 docker compose run --rm jobs resolve --tenant "$TENANT" --manifest "$MANIFEST" --no-detect
-maintain payment supplier supplier_key supplier_alias duplicate_run duplicate_run_slot \
-  duplicate_flag duplicate_reversal duplicate_run_seal
+maintain detect
 docker compose run --rm jobs detect --tenant "$TENANT" --manifest "$MANIFEST" --no-cases
-maintain payment duplicate_flag duplicate_reversal review_case case_revision \
-  case_revision_seal case_flag case_payment case_build case_build_target \
-  case_build_batch_plan case_build_case case_link case_build_supersede case_build_batch \
-  case_build_seal review_decision
+maintain cases
 docker compose run --rm jobs cases --tenant "$TENANT"
 ```
 
-These commands show the order, not a complete operating procedure. A safe run also
-confirms it's pointed at the intended database, checks that each maintenance step
-finished within its time bound before the next job starts, keeps the maintenance and
-worker identities separate, and stops on any failure. Ingestion stages and normalizes the
-month; `--no-resolve`, `--no-detect` and `--no-cases` stop the jobs chaining into the
-next step.
-To retry a version that wasn't normalized, maintain `payment` and run `normalize --tenant
+`maintain` accepts only a loopback target that the configured connection names exactly
+(an explicit port and no URL query parameters, which could redirect it). That binds the
+local configuration, not the server's identity. It checks that it is the schema's owner
+(and nothing more privileged) on this code's schema, and that no application login is
+connected; then it verifies that each table was vacuumed and analyzed and that none is
+left in the stale state. Run nothing else against the database meanwhile. Ingestion stages and normalizes the month; `--no-resolve`, `--no-detect` and
+`--no-cases` stop the jobs chaining into the next step. A case build stopped between
+batches stays open until its publication deadline passes (`cases` reports it in
+progress), then the next run completes it.
+To retry a version that wasn't normalized, run `maintain normalize`, then `normalize --tenant
 "$TENANT" --manifest "$MANIFEST" --no-resolve`. `resolve --limit N` resolves the tenant's
 oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest current
 versions without a current run (`--from-period YYYY-MM` resumes after a refusal).
-Without the flags, one job chains every step with no maintenance between them.
+Without the flags, one job chains every step, and stops at the first step that needs
+maintenance.
 
 ## Documentation
 
@@ -404,7 +410,8 @@ Without the flags, one job chains every step with no maintenance between them.
   [normalization](docs/evidence/ci-spa-07.md),
   [suppliers](docs/evidence/ci-spa-08.md),
   [duplicates](docs/evidence/ci-spa-09.md),
-  [cases](docs/evidence/ci-spa-10.md)
+  [cases](docs/evidence/ci-spa-10.md);
+  and for the [stale-statistics refusal](docs/evidence/ci-stale-statistics.md)
 
 ## License
 
