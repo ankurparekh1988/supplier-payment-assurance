@@ -744,7 +744,7 @@ class CaseService:
                 after = (int(rank), f"{cases.Exposure(exposure).amount:f}", str(UUID(case_id)))
             except ValueError:
                 raise InvalidRequestError("invalid cursor") from None
-            if after[0] not in _SEVERITY_RANK.values():
+            if after[0] not in _SEVERITY_RANK.values() or after[1].startswith("-"):
                 raise InvalidRequestError("invalid cursor")
         async with self._reading(token, tenant) as cases_tx:
             rows, generation = await cases_tx.list_cases(

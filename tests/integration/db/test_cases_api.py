@@ -360,12 +360,23 @@ def _cursor(*values: str) -> str:
         ("", _cursor("0", "NaN", str(uuid4()))),
         ("", _cursor("0", "1" * 18 + ".00", str(uuid4()))),  # beyond the exposure bound
         ("", _cursor("0", "1.001", str(uuid4()))),  # not whole pennies
+        ("", _cursor("0", "-1.00", str(uuid4()))),  # a case's exposure is never negative
         ("", _cursor("3", "1.00", str(uuid4()))),  # not a severity rank
         ("", _cursor("99999999999", "1.00", str(uuid4()))),
         ("/{case}/members", _cursor("not-a-uuid\u0000")),
         ("/{case}/flags", _cursor("zz" * 32)),
     ],
-    ids=["text", "nan", "too_large", "fraction", "rank", "rank_overflow", "member", "flag"],
+    ids=[
+        "text",
+        "nan",
+        "too_large",
+        "fraction",
+        "negative",
+        "rank",
+        "rank_overflow",
+        "member",
+        "flag",
+    ],
 )
 async def test_a_malformed_cursor_is_a_client_error_never_a_query(
     api: ApiEnv, path: str, cursor: str
