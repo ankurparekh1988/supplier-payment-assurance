@@ -21,7 +21,12 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-from spa.app.ingest import CommitUnknownError, Record, TenantInactiveError
+from spa.app.ingest import (
+    CommitUnknownError,
+    MaintenanceRequiredError,
+    Record,
+    TenantInactiveError,
+)
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.domain.money import Money
 from spa.domain.schemas import NormalizedPayment
@@ -285,6 +290,7 @@ class Outcome(StrEnum):
     NOT_FOUND = "NOT_FOUND"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
+    MAINTENANCE_REQUIRED = "MAINTENANCE_REQUIRED"
 
 
 SUCCEEDED = frozenset({Outcome.NORMALIZED, Outcome.ALREADY_NORMALIZED})
@@ -552,6 +558,10 @@ def _refused(exc: Exception) -> Outcome:
         TenantInactiveError: Outcome.TENANT_INACTIVE,
         WindowClosedError: Outcome.WINDOW_CLOSED,
     }
+    if isinstance(exc, MaintenanceRequiredError):
+        # Refused before its first write; the owner's maintenance of the stage clears it.
+        logger.warning("normalize.maintenance_required relations=%s", ",".join(exc.relations))
+        return Outcome.MAINTENANCE_REQUIRED
     for kind, outcome in mapped.items():
         if isinstance(exc, kind):
             if isinstance(exc, MappingReviewRequiredError):

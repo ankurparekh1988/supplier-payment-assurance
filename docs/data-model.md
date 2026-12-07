@@ -375,10 +375,13 @@ never an edit.
   with custom and generic plans, that key lookups probe the full key and the recount
   reads each row once while the planner thinks the tables are empty, and the view looks
   up each supplier table on its full key. That is tested behaviour on PostgreSQL 16, not
-  a planner guarantee. **One known gap:** with stale `payment` statistics, a chunk's
-  lookups of its payments can exceed the statement limit; the chunk rolls back and the
-  version stays `PENDING` until an explicit retry
-  ([details](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)).
+  a planner guarantee. **Statistics recording no live rows on nonzero pages** (a table
+  analyzed after its rows were deleted or rolled back, or while another transaction's
+  insert was uncommitted) can still make a chunk's lookups of its payments
+  scan the tenant ([timings](evidence/resolve-leeds-2026-08-09.md#synthetic-timings-at-the-record-cap)),
+  so each chunk and the completion check for that state first and refuse with
+  `MAINTENANCE_REQUIRED`: the chunk writes nothing, earlier chunks stay, and the version
+  stays `PENDING` until `maintain --stage resolve` and an explicit rerun.
 - **Read one version at a time.** Readers of `payment_supplier` name the tenant and one
   current version (`WHERE tenant_id = … AND manifest_id = …`), and take coverage from
   `month_supplier_coverage`. At 100,000 payments that read takes 0.25–1.4 s locally,
@@ -464,14 +467,21 @@ are kept and marked `UNALIGNED_DATE`.
   The seal writes the run's one audit event. No run can commit without its seal, empty
   runs included, and nothing can be added to a sealed run, in the same transaction or
   any later one.
-- **Stale statistics.** If `payment` and `supplier` were analyzed while they held only
-  dead rows, the foreign-key and guard checks on a publication's pair rows can match the
-  tenant alone and exceed the statement limit. The publication then rolls back and nothing
-  is published; tests check that. Under the supported local operation (one job at a
-  time), a `VACUUM (ANALYZE)` of detection's tables by their owner between loading and
-  detection is a verified workaround: tests check that the same data then publishes
-  exactly within the limits. It isn't a permanent fix; the planner can still choose these
-  probes, and correcting that is open work before any hosted operation.
+- **Stale statistics.** If a table the publication reads or probes has statistics that
+  record no live rows on nonzero pages (`reltuples = 0` with pages left: analyzed while it
+  held only dead rows, or while another transaction's insert was uncommitted), the
+  foreign-key and guard checks
+  on its pair rows can match the tenant alone and exceed the statement limit. The
+  publication checks for that state after its locks and before its first row, and refuses
+  with `MAINTENANCE_REQUIRED`: nothing is published, and the detection backlog stops.
+  The owner's `python -m spa.db.maintain --stage detect` vacuums and analyzes the
+  stage's tables, verifies each from its counters, and fails if one is still in that
+  state (dead rows an open snapshot still sees can't be removed). Tests check the
+  refusal, and that the same data then publishes exactly within the limits. Each stage's
+  tables are listed in `spa.db.statistics` and checked against the schema's foreign keys
+  and guards. This is a precondition of the supported one-job-at-a-time operation, read
+  at each write, not a guarantee about plans; hosted and concurrent operation will be
+  assessed separately.
 - **What the database doesn't recompute.** Counts of things that aren't stored (pairs
   under £500, references too long to check for a swap, payments with no credit) come from
   detection. They're covered by the evidence digest and by an independent test oracle.
@@ -528,9 +538,11 @@ unclassified.
   open cases and 100 batches per build; a batch writes at most 500 cases, 2,000 flags and
   10,000 rows; a build gets 4 minutes to compute and 6 minutes to publish. The case build
   hasn't been timed on real Leeds months.
-- **Stale statistics.** As with detection, the case tables need the owner's maintenance
-  before a build when their statistics were taken empty; unmaintained, a build either
-  seals exactly or a batch times out and rolls back with nothing sealed (tested).
+- **Stale statistics.** As with detection: the build's start, each batch and the seal
+  check their tables first and refuse with `MAINTENANCE_REQUIRED`. Refused at the
+  start, nothing is written. Refused at a batch, earlier batches stay and the build stays
+  unsealed; after `maintain --stage cases`, the build reports `BUILD_IN_PROGRESS` until
+  its publication deadline passes, then the next generation completes it (tested).
 - **Migration:** `0007` to `0008` and back gives the identical catalog, also over
   populated duplicate tables. A downgrade is refused if any case exists.
 
