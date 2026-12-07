@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from spa.app.ingest import CommitUnknownError, Outcome
+from spa.app.ingest import CommitUnknownError, MaintenanceRequiredError, Outcome
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Outcome as Resolved
 from spa.app.suppliers import Resolver, RuleMismatchError, Spelling, keyed
@@ -33,6 +33,7 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
+from tests.integration.db.stats_env import adverse, assert_truncated
 from tests.integration.db.support import connect, require_database
 
 require_database()
@@ -775,6 +776,8 @@ async def _adverse_statistics(env: Env, vacuumed: bool) -> AsyncIterator[None]:
         for table in ADVERSE_TABLES:
             await admin.exec_driver_sql(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
             await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
+        if vacuumed:
+            await assert_truncated(env, *ADVERSE_TABLES)
         try:
             yield
         finally:
@@ -787,14 +790,17 @@ async def test_key_and_alias_lookups_probe_their_full_key_even_when_statistics_s
     env: Env, vacuumed: bool
 ) -> None:
     async with _adverse_statistics(env, vacuumed):
-        await _probe_full_keys(env)
+        await _probe_full_keys(env, vacuumed)
 
 
-async def _probe_full_keys(env: Env) -> None:
+async def _probe_full_keys(env: Env, vacuumed: bool) -> None:
     names = [f"Probe Supplier {i:05d} Ltd" for i in range(PROBE_ROWS)]
     manifest = await month(env, names)
     store = PostgresSupplierStore(env.worker)
     spellings = [keyed(n, i + 1, 1) for i, n in enumerate(names)]
+    if not vacuumed:
+        await _refused_on_dead_rows(env, store, manifest, spellings)
+        return
     await store.write(TENANT_A, manifest, RULE_VERSION, spellings)
     [stats] = await env.sql(
         "SELECT reltuples FROM pg_class WHERE oid = 'spa.supplier_key'::regclass"
@@ -817,6 +823,24 @@ async def _probe_full_keys(env: Env) -> None:
             assert scan["Shared Hit Blocks"] + scan["Shared Read Blocks"] <= 10, where
 
 
+SUPPLIER_TABLES = ("supplier_key", "supplier", "supplier_alias")
+
+
+async def _refused_on_dead_rows(
+    env: Env, store: PostgresSupplierStore, manifest: UUID, spellings: list[Spelling]
+) -> None:
+    # The months loaded with sound statistics (an earlier stage); then the supplier tables
+    # are left holding only dead rows and analyzed. The write refuses before its first
+    # statement instead of planning on them, and writes nothing.
+    await store.write(TENANT_A, manifest, RULE_VERSION, spellings)
+    await adverse(env, *SUPPLIER_TABLES)
+    with pytest.raises(MaintenanceRequiredError) as refused:
+        await store.write(TENANT_A, manifest, RULE_VERSION, spellings)
+    assert refused.value.relations == tuple(sorted(SUPPLIER_TABLES))
+    for table in SUPPLIER_TABLES:
+        assert await env.sql(f"SELECT 1 FROM spa.{table} LIMIT 1") == []
+
+
 def _migration() -> Any:
     path = Path(__file__).resolve().parents[3] / "src/spa/db/migrations/versions/0006_suppliers.py"
     spec = importlib.util.spec_from_file_location("spa_migration_0006", path)
@@ -835,18 +859,20 @@ async def test_the_completion_recount_and_a_pinned_view_read_stay_bounded_on_sta
     # time: a stale plan may read the tenant's payments once, never once per row. As joins,
     # the view's supplier lookups read the tenant's rows per payment here (R50).
     async with _adverse_statistics(env, vacuumed):
-        await _recount_and_view_stay_bounded(env)
+        await _recount_and_view_stay_bounded(env, vacuumed)
 
 
-async def _recount_and_view_stay_bounded(env: Env) -> None:
+async def _recount_and_view_stay_bounded(env: Env, vacuumed: bool) -> None:
     earlier_names = [f"Earlier Supplier {i:05d} Ltd" for i in range(EARLIER_ROWS)]
     earlier = await month(env, earlier_names, period=AUGUST)
     names = [f"Recount Supplier {i:05d} Ltd" for i in range(VIEW_ROWS)]
     manifest = await month(env, names)
     store = PostgresSupplierStore(env.worker)
-    await store.write(
-        TENANT_A, manifest, RULE_VERSION, [keyed(n, i + 1, 1) for i, n in enumerate(names)]
-    )
+    spellings = [keyed(n, i + 1, 1) for i, n in enumerate(names)]
+    if not vacuumed:
+        await _refused_on_dead_rows(env, store, manifest, spellings)
+        return
+    await store.write(TENANT_A, manifest, RULE_VERSION, spellings)
     assert earlier != manifest
     recount = _migration().COMPLETION_COUNTS.format(t="$1", m="$2", r="$3")
     args = f"'{TENANT_A}', '{manifest}', 'name-norm/1'"

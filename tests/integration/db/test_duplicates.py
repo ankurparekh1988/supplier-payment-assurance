@@ -26,6 +26,7 @@ from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Resolver
 from spa.db import duplicates as store
 from spa.db.duplicates import PostgresDuplicateStore
+from spa.db.maintain import maintain as maintain_stage
 from spa.db.source_scope import use_tenant
 from spa.db.suppliers import PostgresSupplierStore
 from spa.domain import duplicates as dup
@@ -40,6 +41,7 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
+from tests.integration.db.stats_env import adverse, assert_truncated, owner_target
 from tests.integration.db.support import connect, require_database
 
 require_database()
@@ -637,26 +639,25 @@ async def test_two_pairs_suppressed_through_one_matched_later_payment(env: Env) 
     assert tuple(counts) == (3, 2, 1, 1, 1, 1)
 
 
-# --- Adverse statistics on the write path (R54-M05, R56-I04) ---
-# Statistics are taken while the tables are empty (dead rows or vacuumed) and kept, with
-# autovacuum off. A publication must then succeed exactly under the ordinary limits, and the
-# native foreign keys' probes and the guards' row checks, executed with forced custom and
-# generic plans as their real roles, must read a bounded number of rows: never the tenant's
-# payments once per inserted row (the R51-01 family). Tested PostgreSQL 16 behaviour.
+# --- Adverse statistics on the write path (R54-M05, R56-I04, R51-01) ---
+# Statistics are taken while the tables are empty and kept, with autovacuum off. Vacuumed:
+# a publication must succeed exactly under the ordinary limits, and the native foreign
+# keys' probes and the guards' row checks, executed with forced custom and generic plans as
+# their real roles, must read a bounded number of rows: never the tenant's payments once
+# per inserted row. Tested PostgreSQL 16 behaviour.
 #
-# Statistics taken over dead rows only can make those probes match the tenant alone, so an
-# unmaintained publication may exceed the statement limit. That state must either publish
-# exactly (its lock hold recorded, not bounded) or fail safely: the statement timeout on the
-# flag insert, and nothing published. After the operator's
-# maintenance (VACUUM ANALYZE of detection's relations, as their owner, between loading and
-# detection) the same data must publish exactly within the limits.
+# Dead rows: the months load with sound statistics, then detection's own relations are left
+# holding only dead rows and analyzed (the known adverse state). Unmaintained, detection
+# refuses before writing (MAINTENANCE_REQUIRED) and publishes nothing; after the owner's
+# ``maintain`` of the stage, the same data publishes exactly within the limits.
 
 ADVERSE = ("payment", "supplier", "supplier_alias", "supplier_key", "duplicate_run",
            "duplicate_run_slot", "duplicate_flag", "duplicate_reversal")  # fmt: skip
 PAIRS = 1_500  # rule-3 pairs in the target month
 HISTORY = 3_000  # an earlier month's payments the checks must not scan per row
 PROBED = ("payment", "supplier_alias", "supplier", "supplier_key")
-MAINTAINED = (*ADVERSE, "duplicate_run_seal")  # the local runbook's list before detection
+RUNS = ("duplicate_run", "duplicate_run_slot", "duplicate_flag", "duplicate_reversal",
+        "duplicate_run_seal")  # fmt: skip
 
 
 @asynccontextmanager
@@ -666,6 +667,8 @@ async def adverse_statistics(env: Env, vacuumed: bool) -> AsyncIterator[None]:
         for table in ADVERSE:
             await admin.exec_driver_sql(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)")
             await admin.exec_driver_sql(f"{'VACUUM ' if vacuumed else ''}ANALYZE spa.{table}")
+        if vacuumed:
+            await assert_truncated(env, *ADVERSE)
         try:
             yield
         finally:
@@ -750,15 +753,16 @@ async def _bounded_writes(
     target += [line(2 * PAIRS + i + 1, f"Pair Supplier {i:05d} Ltd", "-900.00", "05/09/2026")
                for i in range(200)]  # fmt: skip
     september = await published_month(env, target)
+    if unmaintained or maintain:
+        # One real publication, then its relations left holding only dead rows.
+        assert (await detector(env).run(TENANT_A, september)).outcome is Outcome.DETECTED
+        await adverse(env, *RUNS)
     [stats] = await env.sql(
         "SELECT reltuples FROM pg_class WHERE oid = 'spa.duplicate_flag'::regclass"
     )
     assert stats.reltuples <= 0  # still believed empty: the adverse case
-    if maintain:  # the operator's maintenance, as the owner, before the dependent job
-        async with connect(env.cluster, "spa_migrator", database=DATABASE) as owner:
-            owner = await owner.execution_options(isolation_level="AUTOCOMMIT")
-            for table in MAINTAINED:
-                await owner.exec_driver_sql(f"VACUUM (ANALYZE, INDEX_CLEANUP ON) spa.{table}")
+    if maintain:  # the owner's supported step, before the dependent job
+        await maintain_stage("detect", *owner_target(env))
     before = await _published_rows(env)
     errors: list[tuple[str | None, str]] = []
 
@@ -772,40 +776,18 @@ async def _bounded_writes(
         result = await detector(env).run(TENANT_A, september)
     finally:
         event.remove(env.worker.sync_engine, "handle_error", seen)
-    if unmaintained and result.outcome is Outcome.FAILED:
-        # Only the known failure: the flag insert's statement timeout, nothing published.
-        assert errors == [("57014", "INSERT INTO spa.duplicate_flag")], errors
-        assert result.run_id is None
+    if unmaintained:
+        # Refused before its first write: nothing published, no database error.
+        assert (result.outcome, result.run_id, errors) == (
+            Outcome.MAINTENANCE_REQUIRED, None, [],
+        ), (result, errors)  # fmt: skip
         assert await _published_rows(env) == before
+        record("unmaintained_outcome", result.outcome.value)
         return
     assert errors == [], errors
     assert result.outcome is Outcome.DETECTED, result
     assert (result.flags, result.reversal_rows) == (PAIRS, 400)
     assert result.run_id is not None and result.lock_hold is not None
-    if unmaintained:
-        # A documented operational limitation: prove the exact sealed publication, and record
-        # (not bound) its lock hold; timing and plan bounds belong to the maintained state.
-        slots = len(dup.scope(dup.POLICIES["leeds-spending"], SEPTEMBER))
-        after = await _published_rows(env)
-        assert [a - b for a, b in zip(after, before, strict=True)] == [1, slots, 1, PAIRS, 400, 1]
-        assert await env.sql(
-            "SELECT 1 FROM spa.duplicate_run_seal WHERE tenant_id = :t AND run_id = :r",
-            t=TENANT_A, r=result.run_id,
-        )  # fmt: skip
-        pairs, credits, counts = await stored(env, result.run_id)
-        names = [f"Pair Supplier {i:05d} Ltd" for i in range(PAIRS)]
-        assert pairs == [
-            ("SAME_SUPPLIER_WINDOW", n, day(2), n, day(3), "CONTESTED", "CANDIDATE")
-            if i < 200
-            else ("SAME_SUPPLIER_WINDOW", n, day(2), n, day(3), "INCOMPLETE", "CANDIDATE")
-            for i, n in enumerate(names)
-        ]
-        assert credits == sorted(
-            (n, d, "CONTESTED", None) for n in names[:200] for d in (day(2), day(3))
-        )
-        assert tuple(counts) == (PAIRS, 0, 0, 400, 1, 1)  # one seal, its own one audit
-        record("unmaintained_lock_hold_seconds", result.lock_hold)
-        return
     assert result.lock_hold < 2.0, result.lock_hold
     run = result.run_id
     module = _migration()

@@ -44,17 +44,34 @@ async def autovacuum_off_fixture(env: Env) -> AsyncIterator[None]:
             await admin_sql(env, f"ALTER TABLE spa.{table} RESET (autovacuum_enabled)")
 
 
-async def adverse(env: Env, table: str) -> None:
-    """Leave ``table`` holding only dead rows, then analyze it: the known adverse state."""
+async def adverse(env: Env, *tables: str) -> None:
+    """Leave each table holding only dead rows, then analyze it: the known adverse state.
+
+    Each table must hold rows first, so the state is real (asserted), never vacuous.
+    """
     async with connect(env.cluster, "admin", database=DATABASE) as admin, admin.begin():
         await admin.execute(text("SET LOCAL session_replication_role = replica"))
-        await admin.execute(text(f"DELETE FROM spa.{table}"))
-    await admin_sql(env, f"ANALYZE spa.{table}")
-    [state] = await admin_sql(
-        env, "SELECT reltuples, relpages FROM pg_class WHERE oid = CAST(:r AS regclass)",
-        r=f"spa.{table}",
+        for table in tables:
+            await admin.execute(text(f"DELETE FROM spa.{table}"))
+    for table in tables:
+        await admin_sql(env, f"ANALYZE spa.{table}")
+    states = await admin_sql(
+        env, "SELECT relname, reltuples, relpages FROM pg_class "
+        "WHERE relnamespace = 'spa'::regnamespace AND relname = ANY(:names)",
+        names=list(tables),
     )  # fmt: skip
-    assert state.reltuples == 0 and state.relpages > 0, state  # not vacuous
+    assert len(states) == len(tables)
+    assert all(s.reltuples == 0 and s.relpages > 0 for s in states), states  # not vacuous
+
+
+async def assert_truncated(env: Env, *tables: str) -> None:
+    """The vacuumed state: each table analyzed while empty, with no pages left."""
+    states = await admin_sql(
+        env, "SELECT relname, relpages FROM pg_class "
+        "WHERE relnamespace = 'spa'::regnamespace AND relname = ANY(:names)",
+        names=list(tables),
+    )  # fmt: skip
+    assert len(states) == len(tables) and all(s.relpages == 0 for s in states), states
 
 
 async def staged(env: Env, lines: list[list[str]], period: date) -> UUID:
