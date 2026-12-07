@@ -506,6 +506,11 @@ def _slots_for(policy: SourcePolicy, low: date, high: date) -> list[date]:
     return _months(low - timedelta(days=policy.a_fwd), high + timedelta(days=policy.a_back))
 
 
+# Public name for case building, which rederives unstored reversal statuses with exactly
+# this coverage rule. A name only: the rule and its fingerprint are unchanged.
+slots_for = _slots_for
+
+
 # --- References and keys ---------------------------------------------------------------
 
 

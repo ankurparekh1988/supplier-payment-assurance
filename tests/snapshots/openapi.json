@@ -89,6 +89,205 @@
         "title": "AuditPage",
         "type": "object"
       },
+      "CaseDetailView": {
+        "description": "A case with bounded history: the latest 20 decisions and links, and the totals.",
+        "properties": {
+          "anchor_payment_id": {
+            "format": "uuid",
+            "title": "Anchor Payment Id",
+            "type": "string"
+          },
+          "case": {
+            "$ref": "#/components/schemas/CaseSummaryView"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionView"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "decisions_total": {
+            "title": "Decisions Total",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "links_total": {
+            "title": "Links Total",
+            "type": "integer"
+          },
+          "origin_case_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Case Id"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          }
+        },
+        "required": [
+          "case",
+          "anchor_payment_id",
+          "superseded_by",
+          "origin_case_id",
+          "decisions",
+          "decisions_total",
+          "links",
+          "links_total"
+        ],
+        "title": "CaseDetailView",
+        "type": "object"
+      },
+      "CasePageView": {
+        "description": "A page of cases. A rebuild between pages may reorder later pages.",
+        "properties": {
+          "generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CaseSummaryView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "generation"
+        ],
+        "title": "CasePageView",
+        "type": "object"
+      },
+      "CaseSummaryView": {
+        "description": "A case: its state, its amount and its potential exposure.",
+        "properties": {
+          "amount": {
+            "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "evidence_current": {
+            "title": "Evidence Current",
+            "type": "boolean"
+          },
+          "family": {
+            "enum": [
+              "SAME_SUPPLIER",
+              "NEAR_ALIAS"
+            ],
+            "title": "Family",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "incomplete_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Incomplete Reasons",
+            "type": "array"
+          },
+          "members": {
+            "title": "Members",
+            "type": "integer"
+          },
+          "potential_exposure": {
+            "pattern": "^-?[0-9]{1,17}\\.[0-9]{2}$",
+            "title": "Potential Exposure",
+            "type": "string"
+          },
+          "revision_no": {
+            "title": "Revision No",
+            "type": "integer"
+          },
+          "severity": {
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "REVIEW_REQUIRED",
+              "INCOMPLETE",
+              "SUPERSEDED",
+              "CONFIRMED_BY_HUMAN",
+              "DISMISSED_BY_HUMAN"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "status",
+          "severity",
+          "amount",
+          "members",
+          "potential_exposure",
+          "evidence_current",
+          "incomplete_reasons",
+          "version",
+          "revision_no"
+        ],
+        "title": "CaseSummaryView",
+        "type": "object"
+      },
       "ChallengeView": {
         "description": "A step-up nonce, returned once.",
         "properties": {
@@ -107,6 +306,123 @@
           "expires_in"
         ],
         "title": "ChallengeView",
+        "type": "object"
+      },
+      "Decision": {
+        "description": "A reviewer's decision code (the requirements' recovery reason codes).",
+        "enum": [
+          "NOT_DUPLICATE",
+          "CREDIT_CLEARED",
+          "DUPLICATE_RECOVERY_REQUESTED",
+          "BUDGET_HOLDER_QUERY"
+        ],
+        "title": "Decision",
+        "type": "string"
+      },
+      "DecisionRequest": {
+        "description": "The decision, on the version and revision the person saw.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "expected_version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "revision_no": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Revision No",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decision",
+          "expected_version",
+          "revision_no"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
+      "DecisionResponse": {
+        "description": "The decision and the case after it; ``replayed`` for a repeated request.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/CaseSummaryView"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "decision_id": {
+            "format": "uuid",
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision_id",
+          "decision",
+          "final",
+          "replayed",
+          "case"
+        ],
+        "title": "DecisionResponse",
+        "type": "object"
+      },
+      "DecisionView": {
+        "description": "A recorded decision (who decided is in the audit log, not here).",
+        "properties": {
+          "actor_role": {
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "case_version": {
+            "title": "Case Version",
+            "type": "integer"
+          },
+          "decided_at": {
+            "title": "Decided At",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision_no": {
+            "title": "Revision No",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "final",
+          "case_version",
+          "revision_no",
+          "actor_role",
+          "decided_at"
+        ],
+        "title": "DecisionView",
         "type": "object"
       },
       "EngagementView": {
@@ -353,6 +669,36 @@
         "title": "ReplayRequest",
         "type": "object"
       },
+      "RowsView": {
+        "description": "A page of a case's members, flags, decisions or links.",
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "RowsView",
+        "type": "object"
+      },
       "StepUpProof": {
         "description": "The ID token from the interactive sign-in that carried the nonce.",
         "properties": {
@@ -367,6 +713,94 @@
           "id_token"
         ],
         "title": "StepUpProof",
+        "type": "object"
+      },
+      "TenantSummaryView": {
+        "description": "The tenant's case evidence. ``potential_exposure`` is null unless current.",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "COMPLETE",
+                  "PARTIAL",
+                  "NO_TARGETS"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "covered_targets": {
+            "title": "Covered Targets",
+            "type": "integer"
+          },
+          "gap_targets": {
+            "title": "Gap Targets",
+            "type": "integer"
+          },
+          "historical": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Historical"
+          },
+          "label": {
+            "default": "Potential exposure in current detection evidence, including decided cases. Not confirmed loss.",
+            "title": "Label",
+            "type": "string"
+          },
+          "potential_exposure": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]{1,17}\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Potential Exposure"
+          },
+          "state": {
+            "enum": [
+              "CURRENT",
+              "REBUILDING",
+              "STALE",
+              "NONE"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "coverage",
+          "potential_exposure",
+          "counts",
+          "covered_targets",
+          "gap_targets",
+          "historical"
+        ],
+        "title": "TenantSummaryView",
         "type": "object"
       }
     },
@@ -535,6 +969,761 @@
         "summary": "Audit Events",
         "tags": [
           "audit"
+        ]
+      }
+    },
+    "/api/v1/cases": {
+      "get": {
+        "description": "Return a page of cases, highest severity and exposure first.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    family (str | None): A family filter.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n\nReturns:\n    CasePageView: The page.",
+        "operationId": "list_cases_api_v1_cases_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "REVIEW_REQUIRED",
+                      "INCOMPLETE",
+                      "SUPERSEDED",
+                      "CONFIRMED_BY_HUMAN",
+                      "DISMISSED_BY_HUMAN"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "family",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "SAME_SUPPLIER",
+                    "NEAR_ALIAS"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Family"
+            }
+          },
+          {
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "HIGH",
+                    "MEDIUM",
+                    "LOW"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Severity"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CasePageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable, evidence_not_current or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Cases",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/summary": {
+      "get": {
+        "description": "Return the tenant's case evidence: state, coverage, aggregate and live counts.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    TenantSummaryView: The summary.",
+        "operationId": "summary_api_v1_cases_summary_get",
+        "parameters": [
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantSummaryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Summary",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}": {
+      "get": {
+        "description": "Return one case with its bounded history.\n\nArgs:\n    case_id (UUID): The case.\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    CaseDetailView: The case.",
+        "operationId": "detail_api_v1_cases__case_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseDetailView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Detail",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/decisions": {
+      "post": {
+        "description": "Record a person's decision on the version and revision they saw.\n\nArgs:\n    case_id (UUID): The case.\n    body (DecisionRequest): The decision and the quoted version and revision.\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    idempotency_key (UUID): The ``Idempotency-Key`` header.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    DecisionResponse: The decision and the case after it.",
+        "operationId": "decide_api_v1_cases__case_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable, evidence_not_current or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Decide",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/{kind}": {
+      "get": {
+        "description": "Return a page of a case's members, flags, decisions or links.\n\nArgs:\n    case_id (UUID): The case.\n    kind (str): ``members``, ``flags``, ``decisions`` or ``links``.\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    limit (int): 1 to 200.\n    cursor (str | None): The previous page's cursor.\n\nReturns:\n    RowsView: The rows.",
+        "operationId": "rows_api_v1_cases__case_id___kind__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "members",
+                "flags",
+                "decisions",
+                "links"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable, evidence_not_current or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rows",
+        "tags": [
+          "cases"
         ]
       }
     },

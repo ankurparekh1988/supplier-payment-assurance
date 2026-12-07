@@ -38,6 +38,7 @@ class CaseState(StrEnum):
     INCOMPLETE = "INCOMPLETE"
     CONFIRMED_BY_HUMAN = "CONFIRMED_BY_HUMAN"
     DISMISSED_BY_HUMAN = "DISMISSED_BY_HUMAN"
+    SUPERSEDED = "SUPERSEDED"
 
 
 class InvestigationState(StrEnum):
@@ -194,10 +195,13 @@ CASE = StateMachine[CaseState](
     "case",
     {
         _C.CANDIDATE: frozenset({_C.REVIEW_REQUIRED, _C.INCOMPLETE}),
-        _C.INCOMPLETE: frozenset({_C.REVIEW_REQUIRED}),
+        _C.INCOMPLETE: frozenset({_C.REVIEW_REQUIRED, _C.SUPERSEDED}),
         _C.REVIEW_REQUIRED: frozenset(
-            {_C.INCOMPLETE, _C.CONFIRMED_BY_HUMAN, _C.DISMISSED_BY_HUMAN}
+            {_C.INCOMPLETE, _C.SUPERSEDED, _C.CONFIRMED_BY_HUMAN, _C.DISMISSED_BY_HUMAN}
         ),
+        # Duplicate cases only (2026-12-06 amendment): the build supersedes an open case
+        # that was absorbed or lost its evidence; an unsupported one may return.
+        _C.SUPERSEDED: frozenset({_C.REVIEW_REQUIRED, _C.INCOMPLETE}),
         # Decided cases never change; new evidence opens a linked case instead.
         _C.CONFIRMED_BY_HUMAN: frozenset(),
         _C.DISMISSED_BY_HUMAN: frozenset(),

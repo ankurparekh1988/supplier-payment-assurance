@@ -10,6 +10,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from spa.domain import cases
 from spa.domain import duplicates as dup
 from spa.domain.duplicates import Reversal, Rule, Semantics, SlotState, SourcePolicy
 from tests.unit.domain import duplicate_oracle as oracle
@@ -418,3 +419,29 @@ def test_the_algorithm_equals_the_brute_force_oracle(
             assert st_ in ("NONE", "INCOMPLETE") and s + w == 0
     for f in got.flags:
         assert f.reversal.value == want.status[f.later.id][0]
+
+
+def test_the_public_scope_alias_leaves_the_rule_fingerprint_unchanged() -> None:
+    assert dup.slots_for is dup._slots_for
+    assert dup.fingerprint() == dup.EXPECTED_FINGERPRINT
+
+
+@pytest.mark.parametrize("policy", [LEEDS, SHARED], ids=["line_id", "shared_key"])
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(data=datasets())
+def test_an_unstored_reversal_is_derived_exactly_as_detection_decided_it(
+    policy: SourcePolicy, data: tuple[list[dup.Row], dict[UUID, str], list[date]]
+) -> None:
+    # SPA-09 stores no row for NONE or relation-free INCOMPLETE; SPA-10 rebuilds the status
+    # from the run's own slots and must agree with the independent oracle every time.
+    rows, keys, missing = data
+    snapshot = slots(policy, missing)
+    states = {s.period: s.state for s in snapshot}
+    live = [r for r in rows if states.get(r.period) is SlotState.CURRENT_RESOLVED]
+    got = run(live, keys, policy, missing)
+    want = oracle.expected(policy, T_MANIFEST, states, live, keys)
+    stored = {r.payment.id for r in got.reversals}
+    by_id = {r.id: r for r in live}
+    for pid, (status, _, _, _) in want.status.items():
+        if pid not in stored:
+            assert cases.unstored_reversal(policy, by_id[pid], snapshot).value == status

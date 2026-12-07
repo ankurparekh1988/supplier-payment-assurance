@@ -72,8 +72,9 @@ are enforced by the use cases and the database, not by the tables alone.
 | From | To |
 | --- | --- |
 | `CANDIDATE` | `REVIEW_REQUIRED`, `INCOMPLETE` |
-| `INCOMPLETE` | `REVIEW_REQUIRED` |
-| `REVIEW_REQUIRED` | `INCOMPLETE`, **`CONFIRMED_BY_HUMAN`**, **`DISMISSED_BY_HUMAN`** |
+| `INCOMPLETE` | `REVIEW_REQUIRED`, `SUPERSEDED` |
+| `REVIEW_REQUIRED` | `INCOMPLETE`, `SUPERSEDED`, **`CONFIRMED_BY_HUMAN`**, **`DISMISSED_BY_HUMAN`** |
+| `SUPERSEDED` | `REVIEW_REQUIRED`, `INCOMPLETE` (only if it lost its evidence; never once absorbed) |
 | `CONFIRMED_BY_HUMAN`, `DISMISSED_BY_HUMAN` | — (terminal; new evidence opens a linked case) |
 
 - A candidate is a detector lead, not a conclusion. Moving to `REVIEW_REQUIRED`
@@ -81,6 +82,10 @@ are enforced by the use cases and the database, not by the tables alone.
   unresolved, never a clearance.
 - A decision needs an authorized person and is final; a detector rerun never changes a
   decided case.
+- Duplicate cases are created directly as `REVIEW_REQUIRED` or `INCOMPLETE` (the flags
+  are already the candidates). Only the case build supersedes an open case: absorbed
+  into another case (permanent) or left without evidence (it may return).
+  `CANDIDATE` stays for other kinds of case.
 
 ### Investigations
 

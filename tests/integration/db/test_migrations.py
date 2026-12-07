@@ -126,6 +126,7 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
         ("0004", "0005"),
         ("0005", "0006"),
         ("0006", "0007"),
+        ("0007", "0008"),
     ],
 )
 async def test_each_revision_downgrades_to_the_previous_shape(
@@ -217,6 +218,20 @@ _SUCCESSFUL_RUN = [
 async def _clear_runs(admin: AsyncConnection) -> None:
     await admin.exec_driver_sql("SET session_replication_role = replica")
     for table in (
+        "spa.review_decision",
+        "spa.case_build_seal",
+        "spa.case_build_batch",
+        "spa.case_build_supersede",
+        "spa.case_link",
+        "spa.case_build_case",
+        "spa.case_payment",
+        "spa.case_flag",
+        "spa.case_revision_seal",
+        "spa.case_revision",
+        "spa.review_case",
+        "spa.case_build_batch_plan",
+        "spa.case_build_target",
+        "spa.case_build",
         "spa.duplicate_run_seal",
         "spa.duplicate_flag",
         "spa.duplicate_reversal",
@@ -508,4 +523,87 @@ async def test_a_populated_duplicate_schema_never_downgrades(cluster: Cluster, f
             await _clear_runs(admin)
     assert result.returncode == 1
     assert "duplicate_run_downgrade_refused" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+_RUN_ID = "00000000-0000-4000-8000-0000000000f5"
+_ZEROS = ", ".join(["0"] * 20)
+_RUN_INSERT = (
+    "INSERT INTO spa.duplicate_run (tenant_id, id, source, period, manifest_id, "
+    "rule_version, rule_fingerprint, reference_semantics, a_back, a_fwd, back_days, "
+    "fwd_days, caps_fingerprint, snapshot_digest, evidence_digest, slots, gap_slots, "
+    "flags, rule1_flags, rule2_flags, rule3_flags, rule4_flags, suppressed, "
+    "reversal_rows, matched, contested, ambiguous, incomplete_rows, eligible, "
+    "below_floor_pairs, below_floor_amount, swap_not_checked, unaligned, gap_payments, "
+    f"reversal_none, reversal_incomplete_unseen) VALUES ('{_RUN_TENANT}', '{_RUN_ID}', "
+    f"'leeds-spending', '2026-09-01', '{_MANIFEST}', 'dup/1', '{DUP_FINGERPRINT}', 'LINE_ID', "
+    f"92, 0, 123, 123, repeat('a', 64), repeat('b', 64), repeat('c', 64), 1, {_ZEROS})"
+)
+_FLAG_INSERT = (
+    "INSERT INTO spa.duplicate_flag (tenant_id, run_id, pair_key, rule, earlier_payment_id, "
+    "later_payment_id, earlier_manifest_id, later_manifest_id, earlier_supplier_id, "
+    "later_supplier_id, amount, day_gap, reference_relation, expense_relation, "
+    "reversal_status, credit_payment_id, gap_boundary, unaligned, severity, disposition, "
+    f"restricted_class) VALUES ('{_RUN_TENANT}', '{_RUN_ID}', repeat('d', 64), "
+    "'SAME_SUPPLIER_WINDOW', gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), "
+    "gen_random_uuid(), '00000000-0000-4000-8000-0000000000f7', "
+    "'00000000-0000-4000-8000-0000000000f7', 1000.00, 3, 'LINE_ID', 'EQUAL', "
+    "'NONE', NULL, false, false, 'LOW', 'CANDIDATE', 'STANDARD')"
+)
+
+
+async def _populate(admin: AsyncConnection, statements: list[str]) -> None:
+    for statement in _SUCCESSFUL_RUN:
+        await admin.exec_driver_sql(statement)
+    # Replica mode skips foreign keys and triggers, never CHECK constraints.
+    await admin.exec_driver_sql("SET session_replication_role = replica")
+    for statement in statements:
+        await admin.exec_driver_sql(statement)
+    await admin.exec_driver_sql("SET session_replication_role = origin")
+    await admin.commit()
+
+
+async def test_the_cases_migration_round_trips_over_published_flags(
+    cluster: Cluster, fresh: str
+) -> None:
+    # Q9: the class-carrying key is built on a populated duplicate_flag and removed again.
+    _ok(cluster, "downgrade", "0007")
+    key = "SELECT count(*) FROM pg_constraint WHERE conname = 'duplicate_flag_class_key'"
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await _populate(admin, [_RUN_INSERT, _FLAG_INSERT])
+        try:
+            # Each check commits, so no read lock outlives it into the next migration.
+            _ok(cluster, "upgrade", "0008")
+            assert await rows(admin, key) == [(1,)]
+            await admin.commit()
+            _ok(cluster, "downgrade", "0007")
+            assert await rows(admin, key) == [(0,)]
+            assert await rows(admin, "SELECT count(*) FROM spa.duplicate_flag") == [(1,)]
+            await admin.commit()
+            _ok(cluster, "upgrade", "0008")
+            assert await rows(admin, key) == [(1,)]
+            await admin.commit()
+        finally:
+            await _clear_runs(admin)
+    _ok(cluster, "upgrade", "head")
+
+
+async def test_a_populated_cases_schema_never_downgrades(cluster: Cluster, fresh: str) -> None:
+    # A case keeps 0008, so no decision or its evidence is ever dropped.
+    _ok(cluster, "upgrade", "head")
+    build = "00000000-0000-4000-8000-0000000000f6"
+    case = (
+        "INSERT INTO spa.review_case (tenant_id, id, case_key, case_type, family, status, "
+        "version, revision_no, created_build_id, restricted_class) VALUES "
+        f"('{_RUN_TENANT}', gen_random_uuid(), repeat('e', 64), 'DUPLICATE', 'SAME_SUPPLIER', "
+        f"'REVIEW_REQUIRED', 1, 1, '{build}', 'STANDARD')"
+    )
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await _populate(admin, [case])
+        try:
+            result = migrate(cluster, "downgrade", "0007", database=DATABASE)
+        finally:
+            await _clear_runs(admin)
+    assert result.returncode == 1
+    assert "review_case_downgrade_refused" in result.stderr
     _ok(cluster, "upgrade", "head")

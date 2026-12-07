@@ -487,6 +487,53 @@ are kept and marked `UNALIGNED_DATE`.
 - **Migration:** `0006` to `0007` and back gives the identical catalog. A downgrade is
   refused if any duplicate row exists.
 
+## Review cases
+
+Migration `0008`. Duplicate review cases, built from the current duplicate runs and
+decided by people. Every case table is tenant-bearing with forced row-level security and
+a restrictive policy that hides cases from anyone but members and services. The tables
+that hold case data carry the `STANDARD` class from `review_case` by composite keys; the
+build bookkeeping tables (`case_build*`, `case_revision_seal`) hold no case data and are
+unclassified.
+
+| Table | Holds | Mutability |
+| --- | --- | --- |
+| `case_build`, `case_build_target`, `case_build_batch_plan` | One build generation: every month it read and its fixed plan | insert-only |
+| `review_case` | A case: key, family, status, version, head revision, lineage pointers | updated only through its guard |
+| `case_revision`, `case_revision_seal` | What a revision states (amount, members, exposure, reasons, digest) and its recount | insert-only |
+| `case_flag`, `case_payment` | The cited duplicate flags, and one line per member with its credit provenance | insert-only |
+| `case_build_case`, `case_link`, `case_build_supersede`, `case_build_batch`, `case_build_seal` | What each build projected, linked and superseded; batch receipts; the seal | insert-only |
+| `review_decision` | A person's decision on one version and revision, with its labelling provenance | insert-only |
+
+- **Revisions are sealed in the transaction that writes them.** A revision can't commit
+  without its seal, nothing joins a sealed revision, and the seal recounts the flags,
+  lines, roles, gross amounts, credits and `exposure = (n − 1 − m) × amount` from the
+  stored rows.
+- **Evidence is cited, not copied.** A flag cites the duplicate flag with its class; a
+  `MATCHED` credit cites the member's own run's reversal row by key; a status derived
+  where detection stored no row is checked against that run having none.
+- **Builds are fenced.** Only the newest open build of a tenant can write; a receipt
+  recomputes its batch's rows against the plan; the seal checks every planned batch, the
+  totals, one case per payment per family, and that every month read is still current.
+- **Decisions bind to the case as it stands.** A decision cites the current build's row
+  for the case's head revision at its locked version; at commit the case must point at
+  that decision, one version later, at the status the code names. The worker can't
+  insert decisions, and a decided case never changes.
+- **Currency for the API** comes from one fixed function, `spa.case_evidence_state()`,
+  owned by a no-login role with read-only, tenant-scoped access to the month, run and
+  build tables; it returns nothing for any session but a member's or a service's.
+- **Declared limits** (design assumptions, not measured capacity; beyond any of them a
+  build is refused before it writes anything): 36 months, 20,000 flags, 2,000 flags in
+  one case, 8 decided revisions per payment, 64 decided cases linked from one case, 20,000
+  open cases and 100 batches per build; a batch writes at most 500 cases, 2,000 flags and
+  10,000 rows; a build gets 4 minutes to compute and 6 minutes to publish. The case build
+  hasn't been timed on real Leeds months.
+- **Stale statistics.** As with detection, the case tables need the owner's maintenance
+  before a build when their statistics were taken empty; unmaintained, a build either
+  seals exactly or a batch times out and rolls back with nothing sealed (tested).
+- **Migration:** `0007` to `0008` and back gives the identical catalog, also over
+  populated duplicate tables. A downgrade is refused if any case exists.
+
 ## Audit
 
 `audit_event` is **logically append-only**:
@@ -545,7 +592,5 @@ Each check is also run against a deliberately broken schema to prove it fires.
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-the shared sanctions list root; screening
-results, cases and their dependants (classified; a case will link duplicate evidence by
-tenant- and class-qualified keys); documents, with the scanner's
+the shared sanctions list root; screening results; documents, with the scanner's
 constrained functions.

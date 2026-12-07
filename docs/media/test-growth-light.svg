@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" width="100%" role="img" aria-label="Automated tests passing in CI, by increment: Service shell 57, Database 537, Sign-in 812, Background work 1,038, Ingestion 1,292, Normalization 1,542, Suppliers 1,740, Duplicates 1,803" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
-<title>Automated tests passing in CI, by increment: Service shell 57, Database 537, Sign-in 812, Background work 1,038, Ingestion 1,292, Normalization 1,542, Suppliers 1,740, Duplicates 1,803</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" width="100%" role="img" aria-label="Automated tests passing in CI, by increment: Service shell 57, Database 537, Sign-in 812, Background work 1,038, Ingestion 1,292, Normalization 1,542, Suppliers 1,740, Duplicates 1,803, Cases 1,989" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>Automated tests passing in CI, by increment: Service shell 57, Database 537, Sign-in 812, Background work 1,038, Ingestion 1,292, Normalization 1,542, Suppliers 1,740, Duplicates 1,803, Cases 1,989</title>
 <rect width="900" height="300" rx="8" fill="#ffffff"/>
 <text x="24" y="32" font-size="15" font-weight="600" text-anchor="start" fill="#1f2328">Automated tests passing in CI, by increment</text>
 <text x="24" y="52" font-size="12" font-weight="400" text-anchor="start" fill="#59636e">Every pull request runs all of them; none may be skipped</text>
@@ -13,22 +13,24 @@
 <text x="54" y="118.5" font-size="11.5" font-weight="400" text-anchor="end" fill="#59636e">1,500</text>
 <line x1="64" y1="70" x2="876" y2="70" stroke="#d1d9e0" stroke-width="1"/>
 <text x="54" y="74" font-size="11.5" font-weight="400" text-anchor="end" fill="#59636e">2,000</text>
-<path d="M102.75,248 V245.464 Q102.75,242.927 105.287,242.927 H124.213 Q126.75,242.927 126.75,245.464 V248 Z" fill="#257de0"><title>Service shell: 57 tests</title></path>
-<text x="114.75" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Service shell</text>
-<text x="114.75" y="234.927" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2328">57</text>
-<path d="M204.25,248 V204.207 Q204.25,200.207 208.25,200.207 H224.25 Q228.25,200.207 228.25,204.207 V248 Z" fill="#257de0"><title>Database: 537 tests</title></path>
-<text x="216.25" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Database</text>
-<path d="M305.75,248 V179.732 Q305.75,175.732 309.75,175.732 H325.75 Q329.75,175.732 329.75,179.732 V248 Z" fill="#257de0"><title>Sign-in: 812 tests</title></path>
-<text x="317.75" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Sign-in</text>
-<path d="M407.25,248 V159.618 Q407.25,155.618 411.25,155.618 H427.25 Q431.25,155.618 431.25,159.618 V248 Z" fill="#257de0"><title>Background work: 1,038 tests</title></path>
-<text x="419.25" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Background work</text>
-<path d="M508.75,248 V137.012 Q508.75,133.012 512.75,133.012 H528.75 Q532.75,133.012 532.75,137.012 V248 Z" fill="#257de0"><title>Ingestion: 1,292 tests</title></path>
-<text x="520.75" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Ingestion</text>
-<path d="M610.25,248 V114.762 Q610.25,110.762 614.25,110.762 H630.25 Q634.25,110.762 634.25,114.762 V248 Z" fill="#257de0"><title>Normalization: 1,542 tests</title></path>
-<text x="622.25" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Normalization</text>
-<path d="M711.75,248 V97.14 Q711.75,93.14 715.75,93.14 H731.75 Q735.75,93.14 735.75,97.14 V248 Z" fill="#257de0"><title>Suppliers: 1,740 tests</title></path>
-<text x="723.75" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Suppliers</text>
-<path d="M813.25,248 V91.533 Q813.25,87.533 817.25,87.533 H833.25 Q837.25,87.533 837.25,91.533 V248 Z" fill="#257de0"><title>Duplicates: 1,803 tests</title></path>
-<text x="825.25" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Duplicates</text>
-<text x="825.25" y="79.533" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2328">1,803</text>
+<path d="M97.1111,248 V245.464 Q97.1111,242.927 99.6476,242.927 H118.575 Q121.111,242.927 121.111,245.464 V248 Z" fill="#257de0"><title>Service shell: 57 tests</title></path>
+<text x="109.111" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Service shell</text>
+<text x="109.111" y="234.927" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2328">57</text>
+<path d="M187.333,248 V204.207 Q187.333,200.207 191.333,200.207 H207.333 Q211.333,200.207 211.333,204.207 V248 Z" fill="#257de0"><title>Database: 537 tests</title></path>
+<text x="199.333" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Database</text>
+<path d="M277.556,248 V179.732 Q277.556,175.732 281.556,175.732 H297.556 Q301.556,175.732 301.556,179.732 V248 Z" fill="#257de0"><title>Sign-in: 812 tests</title></path>
+<text x="289.556" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Sign-in</text>
+<path d="M367.778,248 V159.618 Q367.778,155.618 371.778,155.618 H387.778 Q391.778,155.618 391.778,159.618 V248 Z" fill="#257de0"><title>Background work: 1,038 tests</title></path>
+<text x="379.778" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Background work</text>
+<path d="M458,248 V137.012 Q458,133.012 462,133.012 H478 Q482,133.012 482,137.012 V248 Z" fill="#257de0"><title>Ingestion: 1,292 tests</title></path>
+<text x="470" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Ingestion</text>
+<path d="M548.222,248 V114.762 Q548.222,110.762 552.222,110.762 H568.222 Q572.222,110.762 572.222,114.762 V248 Z" fill="#257de0"><title>Normalization: 1,542 tests</title></path>
+<text x="560.222" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Normalization</text>
+<path d="M638.444,248 V97.14 Q638.444,93.14 642.444,93.14 H658.444 Q662.444,93.14 662.444,97.14 V248 Z" fill="#257de0"><title>Suppliers: 1,740 tests</title></path>
+<text x="650.444" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Suppliers</text>
+<path d="M728.667,248 V91.533 Q728.667,87.533 732.667,87.533 H748.667 Q752.667,87.533 752.667,91.533 V248 Z" fill="#257de0"><title>Duplicates: 1,803 tests</title></path>
+<text x="740.667" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Duplicates</text>
+<path d="M818.889,248 V74.979 Q818.889,70.979 822.889,70.979 H838.889 Q842.889,70.979 842.889,74.979 V248 Z" fill="#257de0"><title>Cases: 1,989 tests</title></path>
+<text x="830.889" y="268" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">Cases</text>
+<text x="830.889" y="62.979" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2328">1,989</text>
 </svg>

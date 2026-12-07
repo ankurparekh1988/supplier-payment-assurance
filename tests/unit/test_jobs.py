@@ -90,6 +90,11 @@ def _ingest() -> list[str]:
         ["detect", "--tenant", TENANT, "--no-detect"],
         ["resolve", "--tenant", TENANT, "--from-period", "2026-09"],
         ["prune", "--no-detect"],
+        ["cases"],  # no tenant
+        ["cases", "--tenant", TENANT, "--manifest", TENANT],
+        ["cases", "--tenant", TENANT, "--limit", "3"],
+        ["cases", "--tenant", TENANT, "--no-cases"],
+        ["prune", "--no-cases"],
     ],
 )
 def test_bad_arguments_are_refused(argv: list[str]) -> None:
@@ -167,3 +172,31 @@ async def test_the_prune_status_reports_any_step_that_did_not_finish(
     steps = [_step(ran, "outbox", outbox), _step(ran, "staging", staging)]
     assert await jobs.prune(steps) == status
     assert ran == ["outbox", "staging"]
+
+
+def test_cases_arguments_are_parsed_and_chaining_can_be_switched_off() -> None:
+    args = jobs.parse_args(["cases", "--tenant", TENANT])
+    assert (args.command, args.tenant, args.no_cases) == ("cases", UUID(TENANT), False)
+    assert jobs.parse_args(["detect", "--tenant", TENANT, "--no-cases"]).no_cases is True
+    assert jobs.parse_args([*_ingest(), "--no-cases"]).no_cases is True
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        ("SEALED", 0),
+        ("ALREADY_BUILT", 0),
+        ("BUILD_IN_PROGRESS", 0),
+        ("WINDOW_CLOSED", 0),
+        ("PLAN_STALE", 1),
+        ("SOURCE_CHANGED", 1),
+        ("CAP_EXCEEDED", 1),
+        ("INVARIANT_FAILED", 1),
+        ("COMMIT_UNKNOWN", 1),
+    ],
+)
+def test_a_case_build_sets_the_exit_status(outcome: str, status: int) -> None:
+    from spa.app.cases import BuildOutcome, BuildResult
+
+    result = BuildResult(BuildOutcome(outcome))
+    assert jobs.built(result, UUID(TENANT)) == status
