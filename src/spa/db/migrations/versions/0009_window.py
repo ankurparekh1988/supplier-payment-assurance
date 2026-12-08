@@ -86,7 +86,8 @@ BEGIN
             USING ERRCODE = 'SPA02';
     END IF;
     IF target = 'RESTORING' THEN
-        IF new_epoch IS NULL OR new_epoch IS NOT DISTINCT FROM current_epoch
+        -- Version 7 ids order by time: a restore's epoch is newer than every earlier one.
+        IF new_epoch IS NULL OR new_epoch <= current_epoch
                 OR substr(new_epoch::text, 15, 1) <> '7' THEN
             RAISE EXCEPTION 'a restore needs a new UUID version 7 epoch' USING ERRCODE = 'SPA02';
         END IF;

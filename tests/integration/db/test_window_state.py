@@ -67,7 +67,9 @@ async def test_a_window_goes_round_the_four_states_with_one_epoch(window: Cluste
 
 
 async def test_the_next_window_gets_a_new_epoch(window: Cluster) -> None:
-    first, second = new_epoch(), new_epoch()
+    first = new_epoch()
+    await asyncio.sleep(0.002)  # a later millisecond: the next window's epoch sorts after
+    second = new_epoch()
     await _set(window, "CLOSED", first, 4)
     assert await _transition(window, 4, "RESTORING", second) == 5
     await expect_error(lambda: _transition(window, 5, "OPEN", first), "SPA02", "epoch")
@@ -182,3 +184,12 @@ async def test_closing_waits_for_admitted_writers_and_then_admits_nobody(window:
         await worker.commit()
     assert await asyncio.wait_for(closing, timeout=10) == 3
     await expect_error(lambda: _admit(window, "spa_worker", False), "SPA03", "CLOSING")
+
+
+async def test_an_earlier_windows_epoch_is_never_reused(window: Cluster) -> None:
+    earlier = new_epoch()
+    await asyncio.sleep(0.002)
+    current = new_epoch()
+    assert current > earlier
+    await _set(window, "CLOSED", current, 4)
+    await expect_error(lambda: _transition(window, 4, "RESTORING", earlier), "SPA02", "epoch")

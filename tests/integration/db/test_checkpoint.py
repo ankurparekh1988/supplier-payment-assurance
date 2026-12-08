@@ -33,7 +33,8 @@ from tests.integration.db.support import (
 require_database()
 pytestmark = pytest.mark.integration
 
-ADMIN = "spa_test_admin"
+ADMIN = "spa-test-admin"  # a name that needs quoting, as an Entra administrator's may
+QUOTED = f'"{ADMIN}"'
 RESTORED = "spa_restore_it"
 OWNERS = ("spa_migrator", *FUNCTION_OWNERS)
 KEYS = {"pseudonym": b"p" * 32, "envelope": b"e" * 32}
@@ -64,16 +65,16 @@ def admin(cluster: Cluster) -> Iterator[DatabaseTarget]:
     run(
         _superuser(
             cluster,
-            f"DROP ROLE IF EXISTS {ADMIN}",
-            f"CREATE ROLE {ADMIN} LOGIN NOSUPERUSER CREATEDB CREATEROLE BYPASSRLS "
+            f"DROP ROLE IF EXISTS {QUOTED}",
+            f"CREATE ROLE {QUOTED} LOGIN NOSUPERUSER CREATEDB CREATEROLE BYPASSRLS "
             f"PASSWORD '{password}'",
-            f"GRANT {', '.join(OWNERS)} TO {ADMIN} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+            f"GRANT {', '.join(OWNERS)} TO {QUOTED} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
         )
     )
     url = make_url(ADMIN_URL).set(username=ADMIN, password=None)
     yield password_target(url.render_as_string(), password)
     run(drop_database(RESTORED))
-    run(_superuser(cluster, f"DROP OWNED BY {ADMIN}", f"DROP ROLE {ADMIN}"))
+    run(_superuser(cluster, f"DROP OWNED BY {QUOTED}", f"DROP ROLE {QUOTED}"))
 
 
 def _target(cluster: Cluster, role: str) -> DatabaseTarget:
@@ -100,7 +101,7 @@ async def closed(cluster: Cluster) -> AsyncIterator[UUID]:
 
 async def _empty_restore_target(cluster: Cluster) -> None:
     await recreate_database(RESTORED)
-    await _superuser(cluster, f"ALTER DATABASE {RESTORED} OWNER TO {ADMIN}")
+    await _superuser(cluster, f"ALTER DATABASE {RESTORED} OWNER TO {QUOTED}")
 
 
 async def _dump(cluster: Cluster, epoch: UUID, out: Path, tools: PgTools) -> Manifest:
@@ -125,7 +126,7 @@ async def test_a_checkpoint_round_trips_every_tenant_and_every_grant(
         held = await connection.scalar(
             text(
                 "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid "
-                "WHERE m.member = CAST(CAST(:a AS text) AS regrole) "
+                "WHERE m.member = CAST(quote_ident(CAST(:a AS text)) AS regrole) "
                 "AND (m.set_option OR m.inherit_option)"
             ),
             {"a": ADMIN},
@@ -227,6 +228,10 @@ async def test_a_database_that_isnt_empty_is_refused(
         ("DELETE FROM spa.processed_event", "row counts differ"),
         ("ALTER TABLE spa.outbox NO FORCE ROW LEVEL SECURITY", "row-level security"),
         ("DROP POLICY tenant_isolation ON spa.engagement", "grants, policies"),
+        (
+            "UPDATE spa.outbox SET lease_owner = 'w', lease_until = now() + interval '1 hour'",
+            "outbox state differs",
+        ),
     ],
 )
 async def test_verification_finds_what_a_restore_lost(
@@ -273,3 +278,16 @@ async def test_the_administrator_provisions_a_new_database_and_keeps_no_membersh
         await engine.dispose()
     assert [tuple(o) for o in owners] == [("auth", "spa_migrator"), ("spa", "spa_migrator")]
     assert can_set is False
+
+
+def test_tool_errors_never_carry_row_values() -> None:
+    from spa.db.checkpoint import _first_error
+
+    stderr = (
+        b'pg_restore: error: COPY failed for table "payment": ERROR:  invalid input syntax '
+        b'for type numeric: "12,34" (Key (id)=(secret-row))\n'
+        b"DETAIL:  Key (id)=(secret-row) already exists.\n"
+    )
+    message = _first_error(stderr)
+    assert "12,34" not in message and "secret-row" not in message
+    assert message.startswith("pg_restore: error: COPY failed")

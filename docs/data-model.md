@@ -557,11 +557,14 @@ A hosted window has one state row, `spa.window_state`: `RESTORING`, `OPEN`, `CLO
 `CLOSED`, the window's epoch (a UUID version 7, new for every window) and a sequence
 number. It starts `CLOSED` with no epoch.
 
-- **Transitions** go only through `spa.window_transition(seq, target, epoch)`, which only
-  the migrator may run. It's a compare-and-set on the sequence number, along four
-  forward edges (`CLOSED` to `RESTORING` to `OPEN` to `CLOSING` to `CLOSED`), under an
-  exclusive transaction-scoped advisory lock. A restore needs a new epoch; a re-run of
-  an interrupted start resumes its own epoch and refuses any other.
+- **Transitions.** Runtime roles can only read the row. The start and close steps change
+  it only through `spa.window_transition(seq, target, epoch)`, which only the migrator may
+  run. It's a compare-and-set on the sequence number, along four forward edges (`CLOSED`
+  to `RESTORING` to `OPEN` to `CLOSING` to `CLOSED`), under an exclusive
+  transaction-scoped advisory lock. A restore needs an epoch newer than any before it; a
+  re-run of an interrupted start resumes its own epoch and refuses any other. The
+  migrator owns the schema, so it could also write the row directly; nothing does, and
+  that operator trust is a stated limit.
 - **Admission.** With `SPA_WINDOW_STATE=database`, every runtime transaction first calls
   `spa.window_admit()`, which takes the same lock shared and requires `OPEN`. The worker
   and dispatcher in startup mode are also admitted while `RESTORING`. A transition to

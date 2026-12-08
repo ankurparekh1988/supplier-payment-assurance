@@ -154,6 +154,11 @@ async def provision_database(cluster: Cluster, database: str) -> None:
     try:
         async with engine.begin() as connection:
             await provision(connection, cluster.passwords)
+            # Provisioning accepts a fenced login (the hosted window fences them); a run
+            # interrupted mid-test may have left one fenced, so start from the local norm.
+            for role in LOGINS:
+                login = "NOLOGIN" if role == "spa_checkpoint" else "LOGIN"
+                await connection.exec_driver_sql(f"ALTER ROLE {role} {login}")
     finally:
         await engine.dispose()
 

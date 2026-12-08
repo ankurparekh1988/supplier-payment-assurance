@@ -264,7 +264,9 @@ async def probe_login(target: DatabaseTarget) -> Probe:
         return Probe.CONNECTED
     except DBAPIError as exc:
         state = getattr(exc.orig, "sqlstate", None)
-        return Probe.DENIED if state == _DENIED else Probe.FAILED
+        # Only the fence's own refusal proves it; a host-based rule also answers 28000.
+        fenced = state == _DENIED and "is not permitted to log in" in str(exc.orig)
+        return Probe.DENIED if fenced else Probe.FAILED
     except Exception:
         return Probe.FAILED
     finally:

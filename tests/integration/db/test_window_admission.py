@@ -109,3 +109,15 @@ async def test_the_gate_fails_closed_when_the_state_is_unreadable(window: Cluste
             await DatabaseWindow(engine).current()
     finally:
         await engine.dispose()
+
+
+async def test_waiting_behind_a_pending_transition_reads_as_closed(window: Cluster) -> None:
+    # A transition holds the window lock: an admission that times out waiting for it is
+    # a refused window, not a database error.
+    await _set(window, "OPEN", new_epoch(), 2)
+    async with connect(window, "admin") as admin:
+        await admin.begin()
+        await admin.execute(text("SELECT pg_advisory_xact_lock(-7867086967871664290)"))
+        with pytest.raises(WindowClosedError, match="transition"):
+            await _bounded_select(window, "spa_worker", Admission.NORMAL)
+        await admin.rollback()

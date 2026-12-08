@@ -29,6 +29,8 @@ ADMISSION_OPTION = "spa_window_admission"
 _ADMIT = text("SELECT spa.window_admit(:startup)")
 _READ = text("SELECT state FROM spa.window_state")
 _REFUSED = "SPA03"
+_WAITED = frozenset({"55P03", "57014"})
+"""Lock or statement timeout while waiting for the window lock: a transition holds it."""
 
 
 class Admission(StrEnum):
@@ -54,8 +56,11 @@ async def admit(connection: AsyncConnection) -> None:
     try:
         await connection.execute(_ADMIT, {"startup": mode == Admission.STARTUP})
     except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) == _REFUSED:
+        state = getattr(exc.orig, "sqlstate", None)
+        if state == _REFUSED:
             raise WindowClosedError(f"window refused: {_state_named(exc)}") from None
+        if state in _WAITED:
+            raise WindowClosedError("window refused: a transition is in progress") from None
         raise
 
 

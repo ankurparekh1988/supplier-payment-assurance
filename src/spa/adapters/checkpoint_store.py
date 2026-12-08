@@ -27,7 +27,8 @@ import asyncio
 import hashlib
 import json
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -227,22 +228,29 @@ class CheckpointStore:
         self.archives = archives
         self.status = status
 
-    async def put_archive(self, epoch: UUID, generation: UUID, path: Path) -> StoredArchive:
+    async def put_archive(
+        self, epoch: UUID, generation: UUID, path: Path, expected_sha256: str
+    ) -> StoredArchive:
         """Upload a new archive; an existing name is refused.
 
         Args:
             epoch (UUID): The window.
             generation (UUID): The checkpoint.
             path (Path): The archive file.
+            expected_sha256 (str): The manifest's hash; checked before anything is sent,
+                because a create-only blob can't be corrected afterwards.
 
         Returns:
             StoredArchive: What was stored.
 
         Raises:
+            ProofError: If the file isn't the archive the manifest describes.
             StoreConflictError: If that archive already exists.
         """
         name = _archive_name(epoch, generation)
         sha256, size = await asyncio.to_thread(_sha256, path)
+        if sha256 != expected_sha256:
+            raise ProofError("the archive doesn't match its manifest; nothing uploaded")
         with path.open("rb") as handle:
             try:
                 blob = self.archives.get_blob_client(name)
@@ -339,16 +347,18 @@ class CheckpointStore:
         return proof
 
 
-def open_store(settings: StoreSettings) -> tuple[BlobServiceClient, CheckpointStore]:
-    """Build the store from settings: Entra in Azure, the emulator locally.
+@asynccontextmanager
+async def open_store(settings: StoreSettings) -> AsyncIterator[CheckpointStore]:
+    """Provide the store from settings: Entra in Azure, the emulator locally.
 
     Args:
         settings (StoreSettings): Validated settings.
 
-    Returns:
-        tuple[BlobServiceClient, CheckpointStore]: The service (close it) and the store.
+    Yields:
+        CheckpointStore: The store; its client and credential close on exit.
     """
     options: dict[str, Any] = {"api_version": API_VERSION, "retry_total": 2}
+    credential = None
     if settings.connection is not None:
         service = BlobServiceClient.from_connection_string(
             settings.connection.get_secret_value(), **options
@@ -358,11 +368,15 @@ def open_store(settings: StoreSettings) -> tuple[BlobServiceClient, CheckpointSt
             DatabaseAuthMode(settings.auth), settings.azure_client_id, settings.azure_tenant_id
         )
         service = BlobServiceClient(str(settings.account_url), credential=credential, **options)
-    store = CheckpointStore(
-        service.get_container_client(settings.archives),
-        service.get_container_client(settings.status),
-    )
-    return service, store
+    try:
+        async with service:
+            yield CheckpointStore(
+                service.get_container_client(settings.archives),
+                service.get_container_client(settings.status),
+            )
+    finally:
+        if credential is not None:
+            await credential.close()
 
 
 def _resources(path: Path) -> list[str]:
@@ -379,6 +393,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         step.add_argument("--generation", type=UUID, required=True)
         step.add_argument("--manifest", type=Path, required=True)
     put.add_argument("--archive", type=Path, required=True)
+    record.add_argument("--stored", type=Path, required=True, help="what put wrote")
     record.add_argument("--resources", type=Path, required=True)
     check = steps.add_parser("check")
     check.add_argument("--epoch", type=UUID, required=True)
@@ -397,23 +412,29 @@ async def _step(args: argparse.Namespace, store: CheckpointStore) -> str:
     ):
         raise ProofError("the manifest is for another checkpoint")
     if args.step == "put":
-        stored = await store.put_archive(args.epoch, args.generation, args.archive)
-        if stored.sha256 != manifest["sha256"]:
-            raise ProofError("the archive doesn't match its manifest")
+        stored = await store.put_archive(
+            args.epoch, args.generation, args.archive, str(manifest["sha256"])
+        )
         await store.put_manifest(args.epoch, args.generation, json.dumps(manifest, indent=2))
+        # What was uploaded, for record: the proof binds this blob and no other.
+        written = args.archive.with_name(args.archive.name + ".stored.json")
+        await asyncio.to_thread(_write_new, written, json.dumps(asdict(stored)))
         return f"stored {stored.name} ({stored.size} bytes)"
-    # record: after restore verification, against the archive as stored now.
-    name = _archive_name(args.epoch, args.generation)
-    properties = await store.archive_properties(name)
-    if properties.size != manifest["size"]:
-        raise ProofError("the stored archive's size differs from its manifest")
-    stored = StoredArchive(
-        name,
-        str(properties.etag),
-        getattr(properties, "version_id", None),
-        str(manifest["sha256"]),
-        int(manifest["size"]),
-    )
+    # record: after restore verification, and only for the very blob put uploaded.
+    stored = StoredArchive(**json.loads(await asyncio.to_thread(args.stored.read_text)))
+    if stored.name != _archive_name(args.epoch, args.generation) or (
+        stored.sha256,
+        stored.size,
+    ) != (manifest["sha256"], manifest["size"]):
+        raise ProofError("the stored archive isn't the one the manifest describes")
+    properties = await store.archive_properties(stored.name)
+    version = getattr(properties, "version_id", None)
+    if (
+        str(properties.etag) != stored.etag
+        or properties.size != stored.size
+        or (stored.version_id is not None and version != stored.version_id)
+    ):
+        raise ProofError("the archive changed since it was stored")
     resources = await asyncio.to_thread(_resources, args.resources)
     if not resources:
         raise ProofError("an empty resource inventory proves nothing")
@@ -428,9 +449,13 @@ async def _step(args: argparse.Namespace, store: CheckpointStore) -> str:
     return f"proof recorded for epoch {proof.epoch}, {len(resources)} resource(s)"
 
 
+def _write_new(path: Path, content: str) -> None:
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write(content)
+
+
 async def _run(args: argparse.Namespace) -> str:
-    service, store = open_store(StoreSettings())
-    async with service:
+    async with open_store(StoreSettings()) as store:
         return await _step(args, store)
 
 

@@ -32,9 +32,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,8 +61,9 @@ MANIFEST_VERSION = 1
 
 # A list of grantee:privilege pairs, sorted, for one ACL (PUBLIC named as such).
 _ACL = (
-    "coalesce((SELECT string_agg(v, ',' ORDER BY v) FROM (SELECT CASE a.grantee WHEN 0 "
-    "THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' "
+    "coalesce((SELECT string_agg(v, ',' ORDER BY v COLLATE \"C\") "
+    "FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END "
+    "|| ':' || a.privilege_type || ':' "
     "|| a.is_grantable::text AS v FROM aclexplode({acl}) AS a) AS q), '')"
 )
 _CATALOG = text(
@@ -97,8 +101,9 @@ _CATALOG = text(
              || pol.polcmd::text || ' ' || pol.polpermissive::text || ' '
              || coalesce(pg_get_expr(pol.polqual, pol.polrelid), '') || ' '
              || coalesce(pg_get_expr(pol.polwithcheck, pol.polrelid), '') || ' '
-             || coalesce((SELECT string_agg(v, ',' ORDER BY v) FROM (SELECT CASE r WHEN 0
-                 THEN 'PUBLIC' ELSE r::regrole::text END AS v FROM unnest(pol.polroles) AS r)
+             || coalesce((SELECT string_agg(v, ',' ORDER BY v COLLATE "C")
+                 FROM (SELECT CASE r WHEN 0 THEN 'PUBLIC' ELSE r::regrole::text END AS v
+                 FROM unnest(pol.polroles) AS r)
                  AS q), '')
         FROM pg_policy pol JOIN pg_class c ON c.oid = pol.polrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(:s)
@@ -124,6 +129,8 @@ _TABLES = text(
     "WHERE n.nspname = ANY(:s) AND c.relkind IN ('r', 'p') ORDER BY 1, 2"
 )
 _HEAD = text("SELECT version_num FROM spa.alembic_version")
+_OUTBOX_STATUS = text("SELECT status, count(*) FROM spa.outbox GROUP BY status")
+_LEASED = text("SELECT count(*) FROM spa.outbox WHERE lease_owner IS NOT NULL")
 _WINDOW = text("SELECT state, epoch FROM spa.window_state")
 _IDENTITY = text(
     "SELECT current_user, r.rolbypassrls, r.rolsuper FROM pg_roles r WHERE r.rolname = current_user"
@@ -131,6 +138,14 @@ _IDENTITY = text(
 _OBJECTS = text(
     "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = ANY(:s)"
+)
+
+
+_SCHEMA_RIGHTS = (
+    f"GRANT CREATE, USAGE ON SCHEMA {', '.join(SCHEMAS)} TO {', '.join(FUNCTION_OWNERS)}"
+)
+_SCHEMA_RIGHTS_BACK = (
+    f"REVOKE CREATE, USAGE ON SCHEMA {', '.join(SCHEMAS)} FROM {', '.join(FUNCTION_OWNERS)}"
 )
 
 
@@ -166,6 +181,8 @@ class Manifest:
         size (int): The archive's size in bytes.
         counts (dict[str, int]): Every table's row count, every tenant.
         catalog (str): SHA-256 over the security-relevant catalog.
+        invariants (dict[str, int]): Outbox rows by status, and leased rows.
+        tool (str): The ``pg_dump`` that wrote the archive.
         keys (dict[str, str]): Key fingerprints, never the keys.
         version (int): The manifest format.
     """
@@ -178,6 +195,8 @@ class Manifest:
     size: int
     counts: dict[str, int]
     catalog: str
+    invariants: dict[str, int] = field(default_factory=dict)
+    tool: str = ""
     keys: dict[str, str] = field(default_factory=dict)
     version: int = MANIFEST_VERSION
 
@@ -234,8 +253,25 @@ async def catalog_fingerprint(connection: AsyncConnection) -> str:
     Returns:
         str: SHA-256, hex.
     """
+    # Pinned, so every name is printed schema-qualified whatever the session's path, and
+    # sorted here by code point rather than by the database's collation.
+    await connection.execute(text("SELECT set_config('search_path', 'pg_catalog', true)"))
     rows = (await connection.execute(_CATALOG, {"s": list(SCHEMAS)})).scalars().all()
-    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+
+
+async def invariants(connection: AsyncConnection) -> dict[str, int]:
+    """Count the state a restore must carry over exactly: outbox rows by status, leases.
+
+    Args:
+        connection (AsyncConnection): As ``spa_checkpoint``, which sees every tenant.
+
+    Returns:
+        dict[str, int]: ``outbox.<status>`` and ``outbox.leased`` counts.
+    """
+    found = {f"outbox.{s}": int(n) for s, n in await connection.execute(_OUTBOX_STATUS)}
+    found["outbox.leased"] = int(await connection.scalar(_LEASED) or 0)
+    return found
 
 
 async def table_counts(connection: AsyncConnection) -> dict[str, int]:
@@ -325,7 +361,9 @@ async def dump(
             snapshot = await connection.scalar(text("SELECT pg_export_snapshot()"))
             head = str(await connection.scalar(_HEAD))
             counts = await table_counts(connection)
+            held = await invariants(connection)
             catalog = await catalog_fingerprint(connection)
+            tool = await _tool_version(tools)
             # The snapshot stays exported while this transaction is open: pg_dump reads it.
             sha256, size = await _run_dump(target, out, str(snapshot), tools)
             await connection.rollback()
@@ -340,8 +378,18 @@ async def dump(
         size=size,
         counts=counts,
         catalog=catalog,
+        invariants=held,
+        tool=tool,
         keys=key_fingerprints(keys),
     )
+
+
+async def _tool_version(tools: PgTools) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *tools.prefix, "pg_dump", "--version", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    out, _ = await process.communicate()
+    return out.decode("utf-8", "replace").strip()[:100]
 
 
 async def _run_dump(
@@ -364,26 +412,41 @@ async def _run_dump(
     process = await asyncio.create_subprocess_exec(
         *command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
     )
+    assert process.stdout is not None and process.stderr is not None  # noqa: S101 - piped
+    # Read alongside stdout, so a chatty stderr can't fill its pipe and stall the dump.
+    errors = asyncio.create_task(process.stderr.read())
     try:
-        assert process.stdout is not None  # noqa: S101 - piped above
         while chunk := await process.stdout.read(CHUNK):
             digest.update(chunk)
             size += len(chunk)
             await asyncio.to_thread(handle.write, chunk)
-        _, errors = await process.communicate()
-    finally:
+        await process.wait()
+    except BaseException:
+        # Cancelled or failed mid-stream: no process left running, no partial archive.
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
         await asyncio.to_thread(handle.close)
+        await asyncio.to_thread(out.unlink, True)
+        errors.cancel()
+        raise
+    await asyncio.to_thread(handle.close)
+    stderr = await errors
     if process.returncode != 0 or size == 0:
         await asyncio.to_thread(out.unlink, True)
-        raise CheckpointError(f"pg_dump failed: {_first_error(errors)}")
+        raise CheckpointError(f"pg_dump failed: {_first_error(stderr)}")
     return digest.hexdigest(), size
 
 
+_QUOTED = re.compile(r'"[^"]*"|\([^)]*\)=\([^)]*\)')
+
+
 def _first_error(stderr: bytes) -> str:
-    # pg_dump's messages name objects and SQLSTATE-like reasons, never data or passwords.
+    # The first error line only, with quoted values and key=value details blanked: a
+    # restore's COPY error can quote row data, which must never reach a log.
     for line in stderr.decode("utf-8", "replace").splitlines():
         if "error" in line.lower():
-            return line.strip()[:300]
+            return _QUOTED.sub("<value>", line.strip())[:300]
     return "no message"
 
 
@@ -448,38 +511,70 @@ async def restore(
             async with connection.begin():
                 if await connection.scalar(_OBJECTS, {"s": list(SCHEMAS)}):
                     raise CheckpointError(f"database {database} isn't empty")
-                admin_role = str(await connection.scalar(text("SELECT current_user")))
-            await _grant_owners(connection, admin_role)
+            await _grant_owners(connection)
+            restored = False
             try:
                 async with connection.begin():
                     await provision(connection, {})
                 await _restore_archive(connection, admin, database, archive, tools)
+                restored = True
             finally:
-                await _revoke_owners(connection, admin_role)
+                # A fresh connection: the first one sat idle through pg_restore and may
+                # have been dropped. Anything still left is reported by qualify. After a
+                # complete restore the schema rights were already taken back and the
+                # archive's own schema grants applied again; they must stay.
+                async with _fresh(admin, database) as fresh:
+                    try:
+                        if not restored and await _schemas_exist(fresh):
+                            await _as(fresh, MIGRATOR, _SCHEMA_RIGHTS_BACK)
+                    finally:
+                        await _revoke_owners(fresh)
     finally:
         await engine.dispose()
 
 
-async def _grant_owners(connection: AsyncConnection, admin_role: str) -> None:
+@asynccontextmanager
+async def _fresh(admin: DatabaseTarget, database: str) -> AsyncIterator[AsyncConnection]:
+    engine = create_async_engine(
+        admin.url.set(database=database), connect_args=dict(admin.connect_args), poolclass=NullPool
+    )
+    try:
+        async with engine.connect() as connection:
+            yield connection
+    finally:
+        await engine.dispose()
+
+
+async def _schemas_exist(connection: AsyncConnection) -> bool:
+    async with connection.begin():
+        found = await connection.scalar(
+            text("SELECT count(*) FROM pg_namespace WHERE nspname = ANY(:s)"), {"s": list(SCHEMAS)}
+        )
+    return bool(found == len(SCHEMAS))
+
+
+async def _grant_owners(connection: AsyncConnection) -> None:
     async with connection.begin():
         for owner in OWNERS:
-            # Fixed role names; SET only, so the administrator gains nothing by inheritance.
+            # Fixed role names, and CURRENT_USER rather than the administrator's name, which
+            # in Azure may need quoting. SET only: nothing is gained by inheritance.
             await connection.exec_driver_sql(
-                f"GRANT {owner} TO {admin_role} WITH SET TRUE, INHERIT FALSE, ADMIN FALSE"
+                f"GRANT {owner} TO CURRENT_USER WITH SET TRUE, INHERIT FALSE, ADMIN FALSE"
             )
 
 
-async def _revoke_owners(connection: AsyncConnection, admin_role: str) -> None:
+async def _revoke_owners(connection: AsyncConnection) -> None:
     async with connection.begin():
         for owner in OWNERS:
-            await connection.exec_driver_sql(f"REVOKE {owner} FROM {admin_role}")
+            await connection.exec_driver_sql(f"REVOKE {owner} FROM CURRENT_USER")
 
 
 async def _restore_archive(
     connection: AsyncConnection, admin: DatabaseTarget, database: str, archive: Path, tools: PgTools
 ) -> None:
-    env = await _tool_env(admin)
-    listing = (await _run([*tools.prefix, "pg_restore", "--list"], env, archive)).decode()
+    listing = (
+        await _run([*tools.prefix, "pg_restore", "--list"], await _tool_env(admin), archive)
+    ).decode()
     entries = [line for line in listing.splitlines() if line and not line.startswith(";")]
     owned_acls = {
         owner: [e for e in entries if " ACL " in e and e.endswith(f" {owner}")]
@@ -488,25 +583,17 @@ async def _restore_archive(
     excluded = {e for acls in owned_acls.values() for e in acls}
     main = [e for e in entries if " SCHEMA - " not in e and e not in excluded]
     schema_acls = [e for e in entries if " ACL - SCHEMA " in e]
-    owners = ", ".join(FUNCTION_OWNERS)
     # The owners take objects over in schemas they otherwise can't create in, and must
-    # see their schema to grant on their functions. Taken back below.
-    await _as(
-        connection, MIGRATOR, f"GRANT CREATE, USAGE ON SCHEMA {', '.join(SCHEMAS)} TO {owners}"
-    )
-    try:
-        await _pg_restore(admin, database, archive, main, MIGRATOR, tools, env)
-        for owner, acls in owned_acls.items():
-            if acls:
-                await _pg_restore(admin, database, archive, acls, owner, tools, env)
-    finally:
-        await _as(
-            connection,
-            MIGRATOR,
-            f"REVOKE CREATE, USAGE ON SCHEMA {', '.join(SCHEMAS)} FROM {owners}",
-        )
-    # Whatever the archive granted on the schemas stands exactly as it did.
-    await _pg_restore(admin, database, archive, schema_acls, MIGRATOR, tools, env)
+    # see their schema to grant on their functions. Taken back by the caller, then the
+    # archive's own schema grants are applied again, so they stand exactly as dumped.
+    await _as(connection, MIGRATOR, _SCHEMA_RIGHTS)
+    await _pg_restore(admin, database, archive, main, MIGRATOR, tools)
+    for owner, acls in owned_acls.items():
+        if acls:
+            await _pg_restore(admin, database, archive, acls, owner, tools)
+    async with _fresh(admin, database) as fresh:
+        await _as(fresh, MIGRATOR, _SCHEMA_RIGHTS_BACK)
+    await _pg_restore(admin, database, archive, schema_acls, MIGRATOR, tools)
 
 
 async def _as(connection: AsyncConnection, role: str, statement: str) -> None:
@@ -522,7 +609,6 @@ async def _pg_restore(
     entries: Sequence[str],
     role: str,
     tools: PgTools,
-    env: Mapping[str, str],
 ) -> None:
     # pg_restore reads a list file and a seekable archive, so both are written to
     # temporary files where the tools run (which may be inside a container), then removed.
@@ -531,10 +617,12 @@ async def _pg_restore(
         'f=$(mktemp) && trap \'rm -f "$f" "$f.l"\' EXIT && cat > "$f" && '
         f'printf \'%s\' "$SPA_RESTORE_LIST" > "$f.l" && '
         f'pg_restore --exit-on-error --single-transaction --role={role} -L "$f.l" '
-        + " ".join(_connection_args(admin.url, tools, database))
+        + " ".join(shlex.quote(a) for a in _connection_args(admin.url, tools, database))
         + ' "$f"'
     )
-    await _run([*tools.prefix, "sh", "-c", script], {**env, "SPA_RESTORE_LIST": listing}, archive)
+    # Each run gets a current token: a long restore may outlive the previous one.
+    env = {**await _tool_env(admin), "SPA_RESTORE_LIST": listing}
+    await _run([*tools.prefix, "sh", "-c", script], env, archive)
 
 
 async def verify(target: DatabaseTarget, database: str, manifest: Manifest) -> None:
@@ -564,6 +652,9 @@ async def verify(target: DatabaseTarget, database: str, manifest: Manifest) -> N
                     raise CheckpointError(
                         f"{row.nspname}.{row.relname}: row-level security not forced"
                     )
+            if (held := await invariants(connection)) != manifest.invariants:
+                differing = sorted(set(held.items()) ^ set(manifest.invariants.items()))
+                raise CheckpointError(f"outbox state differs: {differing[0][0]}")
             counts = await table_counts(connection)
             if counts != manifest.counts:
                 differing = sorted(set(counts.items()) ^ set(manifest.counts.items()))

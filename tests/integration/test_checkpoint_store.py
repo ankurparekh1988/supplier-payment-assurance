@@ -68,9 +68,13 @@ def archive(tmp_path: Path) -> Path:
     return path
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 async def _proof(store: CheckpointStore, archive: Path) -> Proof:
     epoch, generation = new_epoch(), new_epoch()
-    stored = await store.put_archive(epoch, generation, archive)
+    stored = await store.put_archive(epoch, generation, archive, _sha(archive))
     return Proof.for_archive(
         stored,
         epoch=epoch,
@@ -89,10 +93,10 @@ async def test_a_recorded_proof_checks_out(store: CheckpointStore, archive: Path
 
 async def test_an_archive_is_never_overwritten(store: CheckpointStore, archive: Path) -> None:
     epoch, generation = new_epoch(), new_epoch()
-    first = await store.put_archive(epoch, generation, archive)
+    first = await store.put_archive(epoch, generation, archive, _sha(archive))
     await asyncio.to_thread(archive.write_bytes, b"something else")
     with pytest.raises(StoreConflictError):
-        await store.put_archive(epoch, generation, archive)
+        await store.put_archive(epoch, generation, archive, _sha(archive))
     assert (await store.archive_properties(first.name)).etag == first.etag
 
 
@@ -181,9 +185,46 @@ async def test_the_close_steps_put_record_and_check_through_the_cli(
         return await asyncio.to_thread(checkpoint_store.main, list(argv))
 
     assert await step(*check) == 1  # nothing proved yet
+    stored = tmp_path / "c.dump.stored.json"
+    record = ["record", *ids, "--stored", str(stored), "--resources", str(resources)]
     assert await step("put", *ids, "--archive", str(archive)) == 0
     assert await step("put", *ids, "--archive", str(archive)) == 1  # create-only
-    assert await step("record", *ids, "--resources", str(resources)) == 0
+    assert await step(*record) == 0
     assert await step(*check) == 0
     await asyncio.to_thread(resources.write_text, RESOURCES[0])
     assert await step(*check) == 1  # a different inventory
+
+
+async def test_an_archive_that_differs_from_its_manifest_is_never_uploaded(
+    store: CheckpointStore, archive: Path
+) -> None:
+    epoch, generation = new_epoch(), new_epoch()
+    with pytest.raises(ProofError, match="manifest"):
+        await store.put_archive(epoch, generation, archive, "0" * 64)
+    assert [b async for b in store.archives.list_blobs()] == []
+
+
+async def test_a_blob_replaced_after_it_was_stored_is_never_proved(
+    store: CheckpointStore, archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    epoch, generation = new_epoch(), new_epoch()
+    files = await asyncio.to_thread(_close_files, archive, tmp_path, epoch, generation)
+    manifest, resources = files
+    monkeypatch.setenv("SPA_STORE_CONNECTION", EMULATOR)
+    monkeypatch.setenv("SPA_STORE_ARCHIVES", store.archives.container_name)
+    monkeypatch.setenv("SPA_STORE_STATUS", store.status.container_name)
+    ids = ["--epoch", str(epoch), "--generation", str(generation), "--manifest", str(manifest)]
+    stored = tmp_path / "c.dump.stored.json"
+
+    async def step(*argv: str) -> int:
+        return await asyncio.to_thread(checkpoint_store.main, list(argv))
+
+    assert await step("put", *ids, "--archive", str(archive)) == 0
+    # Same size, different bytes, written behind the close step's back.
+    size = (await asyncio.to_thread(archive.stat)).st_size
+    name = f"{epoch}/{generation}.dump"
+    await store.archives.upload_blob(name, b"x" * size, overwrite=True)
+    record = ["record", *ids, "--stored", str(stored), "--resources", str(resources)]
+    assert await step(*record) == 1
+    with pytest.raises(ProofError, match="no proof"):
+        await store.check_proof(epoch, inventory_hash(RESOURCES))

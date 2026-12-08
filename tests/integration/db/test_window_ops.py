@@ -231,3 +231,9 @@ async def test_obligations_dispose_of_due_staging_before_access(
     finally:
         await engine.dispose()
     assert result.overdue == 0 and result.failed == 0
+
+
+async def test_a_refusal_for_any_other_reason_proves_nothing(fenced: Cluster) -> None:
+    url = fenced.url("spa_worker")
+    target = password_target(url.set(password=None).render_as_string(), "not-the-password")
+    assert await window.probe_login(target) is Probe.FAILED
