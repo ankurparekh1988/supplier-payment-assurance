@@ -33,7 +33,8 @@ import asyncio
 import hashlib
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -72,6 +73,8 @@ WINDOW_LOCK_KEY = _lock_key("spa.window")
 
 _READ = text("SELECT state, epoch, seq FROM spa.window_state")
 _HOLD = text(f"SELECT pg_catalog.pg_advisory_xact_lock_shared({WINDOW_LOCK_KEY})")
+_HOLD_SESSION = text(f"SELECT pg_catalog.pg_advisory_lock_shared({WINDOW_LOCK_KEY})")
+_RELEASE_SESSION = text(f"SELECT pg_catalog.pg_advisory_unlock_shared({WINDOW_LOCK_KEY})")
 _OUTSIDE_MEMBERS = text(
     "SELECT m.rolname || ' in ' || r.rolname FROM pg_catalog.pg_auth_members am "
     "JOIN pg_catalog.pg_roles r ON r.oid = am.roleid "
@@ -392,9 +395,26 @@ async def reconcile(connection: AsyncConnection, epoch: UUID) -> int:
         return await _per_tenant(connection, _CLEAR)
 
 
-async def _check_restoring(engine: AsyncEngine, epoch: UUID) -> None:
-    async with engine.connect() as connection, connection.begin():
-        await _require_restoring(connection, epoch, "obligations")
+@asynccontextmanager
+async def _holding_restore(engine: AsyncEngine, epoch: UUID) -> AsyncIterator[None]:
+    # The window's shared lock, held by one session from the state check through every
+    # sweep, so no transition (which takes it exclusive) can commit in between. Session
+    # level, so no transaction stays open while the sweeps run on their own connections.
+    async with engine.connect() as holder:
+        session = await holder.execution_options(isolation_level="AUTOCOMMIT")
+        await session.execute(_HOLD_SESSION)
+        try:
+            current = await read(session)
+            if current.state is not WindowState.RESTORING or current.epoch != epoch:
+                raise WindowOrderError(
+                    f"obligations: only in RESTORING for epoch {epoch}; "
+                    f"the window is {current.state}"
+                )
+            yield
+        finally:
+            held = await session.scalar(_RELEASE_SESSION)
+        if not held:
+            raise WindowOrderError("obligations: the window lock was lost during the sweep")
 
 
 async def apply_obligations(engine: AsyncEngine, directory: Path, epoch: UUID) -> StagingPruned:
@@ -405,8 +425,9 @@ async def apply_obligations(engine: AsyncEngine, directory: Path, epoch: UUID) -
     nothing about when rows go. Erasure obligation files aren't produced by anything in
     CP1; any file present is one this code can't apply, so the start refuses.
 
-    Only while the window is RESTORING in this epoch, checked before each sweep: the
-    sweep doesn't ask the gate, so it must never run against a live window.
+    Only while the window is RESTORING in this epoch, held so from the check through the
+    last sweep: the sweep doesn't ask the gate, so it must never run against a live
+    window.
 
     Args:
         engine (AsyncEngine): As ``spa_migrator``.
@@ -420,17 +441,17 @@ async def apply_obligations(engine: AsyncEngine, directory: Path, epoch: UUID) -
         WindowOrderError: Outside this epoch's RESTORING, for an obligation file, or
             staging still overdue or failing after the bounded number of sweeps.
     """
-    await _check_restoring(engine, epoch)
-    names = await asyncio.to_thread(lambda: sorted(p.name for p in directory.iterdir()))
-    if pending := names:
-        raise WindowOrderError(f"obligations: can't apply {pending[0]}; start refused")
-    # The gate is never asked: sweep() is the restore's own path.
-    pruner = StagingPruner(PostgresStagingStore(engine), Gate(UnconfiguredWindow(), RunMode.NORMAL))
-    for _ in range(OBLIGATION_RUNS):
-        await _check_restoring(engine, epoch)
-        result = await pruner.sweep()
-        if not result.overdue and not result.failed:
-            return result
+    async with _holding_restore(engine, epoch):
+        names = await asyncio.to_thread(lambda: sorted(p.name for p in directory.iterdir()))
+        if pending := names:
+            raise WindowOrderError(f"obligations: can't apply {pending[0]}; start refused")
+        # The gate is never asked: sweep() is the restore's own path.
+        store = PostgresStagingStore(engine)
+        pruner = StagingPruner(store, Gate(UnconfiguredWindow(), RunMode.NORMAL))
+        for _ in range(OBLIGATION_RUNS):
+            result = await pruner.sweep()
+            if not result.overdue and not result.failed:
+                return result
     raise WindowOrderError(
         f"obligations: {result.overdue} manifest(s) overdue, {result.failed} failed"
     )

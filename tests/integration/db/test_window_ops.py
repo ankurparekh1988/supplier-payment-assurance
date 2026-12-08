@@ -4,6 +4,7 @@ Runs the real functions against a provisioned database: the migrator for transit
 leases and obligations, the administrator for login fences and the session cut.
 """
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,10 +12,12 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.app.lifecycle import WindowState
+from spa.app.staging import StagingPruned
 from spa.db import window
 from spa.db.auth import password_target
 from spa.db.window import Probe, WindowOrderError
@@ -336,3 +339,37 @@ async def test_a_refusal_for_any_other_reason_proves_nothing(fenced: Cluster) ->
     url = fenced.url("spa_worker")
     target = password_target(url.set(password=None).render_as_string(), "not-the-password")
     assert await window.probe_login(target) is Probe.FAILED
+
+
+async def test_open_waits_until_the_obligations_sweep_has_finished(
+    fenced: Cluster, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    epoch = await _restoring_with_startup_logins(fenced)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class PausedSweep:
+        """Stops inside the sweep, where the restore's rows would be written."""
+
+        def __init__(self, *_: object) -> None:
+            pass
+
+        async def sweep(self) -> StagingPruned:
+            entered.set()
+            await release.wait()
+            return StagingPruned(rows=0, verified=0, expired=0, overdue=0, failed=0)
+
+    monkeypatch.setattr(window, "StagingPruner", PausedSweep)
+    sweeping = asyncio.create_task(_obligations(fenced, tmp_path, epoch))
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        async with connect(fenced, "spa_migrator") as migrator:
+            await migrator.exec_driver_sql("SET lock_timeout = '300ms'")
+            await migrator.commit()
+            # The transition can't commit while the sweep holds the restore.
+            with pytest.raises(DBAPIError) as waited:
+                await window.advance(migrator, WindowState.OPEN, epoch)
+        assert getattr(waited.value.orig, "sqlstate", None) == "55P03"
+    finally:
+        release.set()
+        await sweeping
+    assert (await _advance(fenced, WindowState.OPEN, epoch)).state is WindowState.OPEN
