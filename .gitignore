@@ -33,3 +33,11 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Terraform: providers, local state and plans never belong in the repository.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+backend_override.tf
+crash.log

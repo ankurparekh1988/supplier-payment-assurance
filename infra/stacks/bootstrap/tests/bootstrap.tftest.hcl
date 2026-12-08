@@ -1,0 +1,189 @@
+# The bootstrap with mock providers: names, identities, scopes and retention. Nothing reaches Azure.
+mock_provider "azurerm" {
+  mock_data "azurerm_client_config" {
+    defaults = {
+      subscription_id = "00000000-0000-0000-0000-000000000001"
+      tenant_id       = "00000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  # Well-formed IDs, as the provider parses them.
+  mock_resource "azurerm_resource_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock" }
+  }
+  mock_resource "azurerm_storage_account" {
+    defaults = {
+      id                    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock"
+      primary_blob_endpoint = "https://stmock.blob.core.windows.net/"
+    }
+  }
+  mock_resource "azurerm_storage_container" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock/blobServices/default/containers/mock" }
+  }
+  mock_resource "azurerm_user_assigned_identity" {
+    defaults = {
+      id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mock"
+      principal_id = "00000000-0000-0000-0000-0000000000a1"
+      client_id    = "00000000-0000-0000-0000-0000000000c1"
+    }
+  }
+  mock_resource "azurerm_monitor_action_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Insights/actionGroups/ag-mock" }
+  }
+}
+mock_provider "random" {}
+
+override_resource {
+  target = random_string.suffix
+  values = { result = "abc123" }
+}
+
+variables {
+  github_repository    = "owner/supplier-payment-assurance"
+  github_owner_id      = 1
+  github_repository_id = 2
+  operator_object_id   = "00000000-0000-0000-0000-000000000003"
+  alert_email          = "owner@example.com"
+  monthly_budget       = 40
+}
+
+run "layout" {
+  command = apply
+
+  assert {
+    condition = (
+      azurerm_resource_group.bootstrap.name == "rg-spa-bootstrap-uks"
+      && azurerm_resource_group.window.name == "rg-spa-dev-uks"
+    )
+    error_message = "The persistent and window resource groups have their fixed names."
+  }
+
+  assert {
+    condition = alltrue([
+      for group in [azurerm_resource_group.bootstrap, azurerm_resource_group.window] :
+      group.tags["project"] == "spa" && group.tags["managed-by"] == "terraform"
+    ])
+    error_message = "Every group carries the project and managed-by tags."
+  }
+
+  assert {
+    condition     = toset(keys(module.data.container_ids)) == toset(["window-checkpoints", "checkpoint-status", "reference-data"])
+    error_message = "The data account holds exactly the checkpoint, status and reference containers."
+  }
+
+  assert {
+    condition     = toset(keys(module.state.extra_container_ids)) == toset(["release-manifests"])
+    error_message = "Release manifests are kept with the state."
+  }
+}
+
+run "one_subject_per_identity" {
+  command = apply
+
+  assert {
+    condition     = toset(keys(module.identity)) == toset(["plan", "deploy", "migrate", "checkpoint", "reaper", "cost"])
+    error_message = "Exactly the six workflow identities exist."
+  }
+
+  assert {
+    condition = alltrue([
+      for role, identity in module.identity :
+      length(identity.federated_subjects) == 1
+    ])
+    error_message = "Each identity trusts exactly one subject."
+  }
+
+  assert {
+    condition = (
+      module.identity["deploy"].federated_subjects["dev-infra"] == "repo:owner@1/supplier-payment-assurance@2:environment:dev-infra"
+      && module.identity["checkpoint"].federated_subjects["dev-checkpoint"] == "repo:owner@1/supplier-payment-assurance@2:environment:dev-checkpoint"
+    )
+    error_message = "Subjects use the immutable owner and repository IDs and one environment each."
+  }
+
+  assert {
+    condition = length(distinct(flatten([
+      for identity in module.identity : values(identity.federated_subjects)
+    ]))) == 6
+    error_message = "No two identities share a subject."
+  }
+}
+
+run "scoped_rights" {
+  command = apply
+
+  assert {
+    condition = (
+      azurerm_role_assignment.plan_state_lease.scope == module.state.container_id
+      && toset([for a in azurerm_role_assignment.plan_reader : a.role_definition_name]) == toset(["Reader"])
+    )
+    error_message = "gh-plan reads, and writes only the state container (for the lease)."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in azurerm_role_assignment.window_contributor :
+      a.scope == azurerm_resource_group.window.id
+    ])
+    error_message = "Deploy and reaper change the window group only."
+  }
+
+  assert {
+    condition = (
+      toset([for a in azurerm_role_assignment.checkpoint_writer : a.scope]) == toset([
+        module.data.container_ids["window-checkpoints"], module.data.container_ids["checkpoint-status"],
+      ])
+      && toset([for a in azurerm_role_assignment.reaper_status_reader : a.role_definition_name]) == toset(["Storage Blob Data Reader"])
+      && azurerm_role_assignment.migrate_checkpoint_reader.role_definition_name == "Storage Blob Data Reader"
+    )
+    error_message = "Only gh-checkpoint writes checkpoints and proofs; the reaper and migrator only read."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in azurerm_role_assignment.cost :
+      contains(["Reader", "Cost Management Reader"], a.role_definition_name)
+    ])
+    error_message = "gh-cost only reads."
+  }
+}
+
+run "delegation_is_limited" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for a in azurerm_role_assignment.window_constrained_rbac_admin : (
+        strcontains(a.condition, "7f951dda-4ed3-4680-a7ca-43fe172d538d")
+        && strcontains(a.condition, "'ServicePrincipal'")
+        # Owner, Contributor and User Access Administrator are never delegable.
+        && !strcontains(a.condition, "8e3af657-a8ff-443c-a75c-2fe8c4bcb635")
+        && !strcontains(a.condition, "b24988ac-6180-42a0-ab88-20f7382dd24c")
+        && !strcontains(a.condition, "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9")
+      )
+    ])
+    error_message = "Role assignment rights cover only the allow-listed roles, for service principals."
+  }
+}
+
+run "retention" {
+  command = apply
+
+  assert {
+    condition = (
+      module.data.storage_account_name == "stspadataabc123"
+      && module.ledger.storage_account_name == "stspaldgabc123"
+    )
+    error_message = "Persistent accounts get their names from the shared suffix."
+  }
+}
+
+run "checkpoint_retention_is_fixed" {
+  command = plan
+
+  variables {
+    checkpoint_retention_days = 30
+  }
+
+  expect_failures = [var.checkpoint_retention_days]
+}

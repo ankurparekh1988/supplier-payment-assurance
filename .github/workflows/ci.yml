@@ -22,6 +22,7 @@ env:
   TRIVY_URL: https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
   TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
   UV_VERSION: 0.13.10
+  TF_VERSION: 1.16.4
   # Every uv command runs against the committed lockfile and fails if it is stale.
   UV_LOCKED: "1"
 
@@ -121,6 +122,43 @@ jobs:
           uv run pip-audit --strict --disable-pip --vulnerability-service osv \
             -r "$RUNNER_TEMP/requirements.txt"
 
+  infra:
+    name: infrastructure checks
+    # Offline only: mock providers, no backend, no cloud credentials.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Lock-bypass lint
+        run: bash scripts/ci/lock_bypass_lint.sh
+      - name: Deploy guard
+        run: bash scripts/tests/deploy-guard-test.sh
+      - name: Format
+        run: terraform fmt -check -recursive infra
+      - name: Validate deployments
+        run: |
+          for dir in infra/deployments/*/; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+      - name: Stack tests (mock providers)
+        run: |
+          for dir in infra/stacks/*/; do
+            [[ -d "$dir/tests" ]] || continue
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
+
   web:
     name: web checks
     runs-on: ubuntu-24.04
@@ -182,7 +220,7 @@ jobs:
     # skipped, cancelled or failed all fail the gate.
     name: ci-gate
     if: always()
-    needs: [secrets, python, python-audit, web, image]
+    needs: [secrets, python, python-audit, infra, web, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -191,4 +229,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          echo "$RESULTS" | jq -e 'length == 5 and all(. == "success")' > /dev/null
+          echo "$RESULTS" | jq -e 'length == 6 and all(. == "success")' > /dev/null
