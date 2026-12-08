@@ -80,6 +80,11 @@ def _verified(**change: Any) -> Records:
             None,
             Records(source={"source": "restored", "epoch": PRIOR}, verified=None),
         ),  # incomplete pin
+        # The pinned source's epoch, but not closed: a new window starts only from CLOSED.
+        (3, f"window OPEN epoch={PRIOR} seq=9", SOURCE),
+        (3, f"window CLOSING epoch={PRIOR} seq=9", SOURCE),
+        (3, f"window OPEN epoch={PRIOR} seq=9", VERIFIED),
+        (3, f"window CLOSING epoch={PRIOR} seq=9", VERIFIED),
     ],
 )
 def test_anything_else_refuses(relations: int, state: str | None, records: Records) -> None:

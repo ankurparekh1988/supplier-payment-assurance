@@ -128,7 +128,10 @@ def decide(
         if not verified:
             raise PhaseError("begin-restore ran without a verified restore record")
         return "start"
-    # CLOSED: the restored checkpoint (or the first window's empty migration), not yet begun.
+    # A new window starts only from CLOSED: the restored checkpoint (or the first window's
+    # empty migration), not yet begun.
+    if current != "CLOSED":
+        raise PhaseError(f"the database's window is {current}, not CLOSED ({state})")
     if source == "first":
         if current_epoch != "None":
             raise PhaseError(f"a first window holds another window's state ({state})")
