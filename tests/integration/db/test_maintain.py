@@ -271,3 +271,35 @@ async def _raw_rows(env: Env) -> tuple[float, int, int]:
         "FROM pg_class c WHERE c.oid = CAST('spa.raw_row' AS regclass)",
     )
     return (row.reltuples, row.relpages, row.committed)
+
+
+async def test_hosted_maintenance_refuses_a_database_in_another_window(env: Env) -> None:
+    # The hosted path's own check, run through the shared core on the local server; the
+    # Azure endpoint, Entra login and TLS are proven on the real server.
+    from spa.db.maintain import HostedTarget, _run
+    from spa.domain.ids import new_epoch
+
+    target, url = owner_target(env)
+    current, other = new_epoch(), new_epoch()
+    async with connect(env.cluster, "admin", database=DATABASE) as admin:
+        await admin.execute(
+            text("UPDATE spa.window_state SET state = 'OPEN', epoch = :e, seq = 2"), {"e": current}
+        )
+        await admin.commit()
+    try:
+        hosted = HostedTarget("local", target.host, target.port, target.database, other)
+        with pytest.raises(MaintenanceRefusedError, match="another window"):
+            await _run("normalize", hosted, url, {})
+        done = await _run(
+            "normalize",
+            HostedTarget("local", target.host, target.port, target.database, current),
+            url,
+            {},
+        )
+        assert [m.relation for m in done] == list(STAGES["normalize"])
+    finally:
+        async with connect(env.cluster, "admin", database=DATABASE) as admin:
+            await admin.execute(
+                text("UPDATE spa.window_state SET state = 'CLOSED', epoch = NULL, seq = 0")
+            )
+            await admin.commit()
