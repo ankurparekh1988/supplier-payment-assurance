@@ -8,6 +8,7 @@ membership is reported and left alone, never repaired or dropped.
 """
 
 import asyncio
+import re
 import sys
 from collections.abc import Mapping
 
@@ -19,11 +20,49 @@ from spa.db.auth import database_target
 from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
 from spa.settings import ProvisionSettings
 
-_UNSAFE_ATTRIBUTES = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication", "rolbypassrls")
+_UNSAFE_ATTRIBUTES = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication")
 
 
 class ProvisionError(RuntimeError):
     """The cluster holds a role, membership or schema this project won't accept."""
+
+
+_OBJECT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UNMAPPED = frozenset({"spa_scanner"})
+"""Login roles that never get an Entra principal in CP1: no credential means no login."""
+
+
+async def label_entra_principals(
+    connection: AsyncConnection, principals: Mapping[str, str]
+) -> None:
+    """Map login roles to their Entra identities on Azure Database for PostgreSQL.
+
+    Azure stores the mapping as a ``pgaadauth`` security label on the role; the role keeps
+    the attributes provisioning gave it. Everything is validated before any statement
+    runs, so a bad entry changes nothing.
+
+    Args:
+        connection (AsyncConnection): An administrator connection, inside a transaction.
+        principals (Mapping[str, str]): Login role name to the identity's object id.
+
+    Raises:
+        ProvisionError: For a role that isn't a mappable login role, or an object id that
+            isn't a lower-case UUID.
+    """
+    logins = {role.name for role in ROLES if role.login}
+    for role, object_id in principals.items():
+        if role not in logins:
+            raise ProvisionError(f"{role} is not a login role")
+        if role in _UNMAPPED:
+            raise ProvisionError(f"{role} is fenced: it gets no Entra principal")
+        if not _OBJECT_ID.fullmatch(object_id):
+            raise ProvisionError(f"the object id for {role} must be a lower-case UUID")
+    for role, object_id in principals.items():
+        # Both values were checked against fixed patterns above, so plain formatting is safe.
+        await connection.exec_driver_sql(
+            f'SECURITY LABEL FOR "pgaadauth" ON ROLE {role} '
+            f"IS 'aadauth,oid={object_id},type=service'"
+        )
 
 
 async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -> None:
@@ -62,7 +101,7 @@ async def _create_or_verify_roles(connection: AsyncConnection) -> None:
     rows = (
         await connection.execute(
             text(
-                "SELECT rolname, rolcanlogin, " + ", ".join(_UNSAFE_ATTRIBUTES) + " "
+                "SELECT rolname, rolcanlogin, rolbypassrls, " + ", ".join(_UNSAFE_ATTRIBUTES) + " "
                 "FROM pg_catalog.pg_roles WHERE rolname = ANY(:names)"
             ),
             {"names": sorted(ROLE_NAMES)},
@@ -72,17 +111,23 @@ async def _create_or_verify_roles(connection: AsyncConnection) -> None:
     for role in ROLES:
         row = existing.get(role.name)
         if row is None:
-            login = "LOGIN" if role.login else "NOLOGIN"
+            login = "LOGIN" if role.login and not role.fenced_at_rest else "NOLOGIN"
+            bypass = "BYPASSRLS" if role.bypassrls else "NOBYPASSRLS"
             await connection.exec_driver_sql(
                 f"CREATE ROLE {role.name} {login} NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                "NOREPLICATION NOBYPASSRLS INHERIT"
+                f"NOREPLICATION {bypass} INHERIT"
             )
             continue
         unsafe = [attribute for attribute in _UNSAFE_ATTRIBUTES if row[attribute]]
-        if row["rolcanlogin"] != role.login:
+        if row["rolbypassrls"] and not role.bypassrls:
+            unsafe.append("rolbypassrls")
+        # A login role may be fenced; a NOLOGIN role must never log in.
+        if row["rolcanlogin"] and not role.login:
             unsafe.append("rolcanlogin")
         if unsafe:
             raise ProvisionError(f"role {role.name} has unsafe attributes: {unsafe}")
+        if role.bypassrls and not row["rolbypassrls"]:
+            raise ProvisionError(f"role {role.name} must bypass row-level security")
 
 
 async def _set_password(connection: AsyncConnection, role: str, password: str) -> None:
@@ -166,6 +211,7 @@ async def _run(settings: ProvisionSettings) -> None:
         try:
             async with engine.begin() as connection:
                 await provision(connection, settings.role_passwords())
+                await label_entra_principals(connection, settings.entra_principal_ids())
         finally:
             await engine.dispose()
 

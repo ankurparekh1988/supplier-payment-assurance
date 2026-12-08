@@ -386,6 +386,10 @@ class ProvisionSettings(_DatabaseIdentity):
         worker_password (SecretStr | None): Password for ``spa_worker``.
         scanner_password (SecretStr | None): Password for ``spa_scanner``.
         dispatcher_password (SecretStr | None): Password for ``spa_dispatcher``.
+        checkpoint_password (SecretStr | None): Password for ``spa_checkpoint`` (local
+            only; it stays NOLOGIN until the checkpoint step unfences it).
+        entra_principals (str | None): Hosted only: ``role=object-id`` pairs, comma
+            separated, mapping login roles to their Entra identities.
     """
 
     model_config = SettingsConfigDict(
@@ -397,6 +401,34 @@ class ProvisionSettings(_DatabaseIdentity):
     worker_password: SecretStr | None = None
     scanner_password: SecretStr | None = None
     dispatcher_password: SecretStr | None = None
+    checkpoint_password: SecretStr | None = None
+    entra_principals: str | None = None
+
+    @model_validator(mode="after")
+    def _password_or_entra(self) -> "ProvisionSettings":
+        if both := sorted(set(self.role_passwords()) & set(self.entra_principal_ids())):
+            raise ValueError(f"{', '.join(both)}: set a password or an Entra principal, not both")
+        return self
+
+    def entra_principal_ids(self) -> dict[str, str]:
+        """Parse ``SPA_PROVISION_ENTRA_PRINCIPALS`` (``role=object-id,...``), hosted only.
+
+        Returns:
+            dict[str, str]: Login role name to the identity's object id. Validated when
+                applied, before any statement runs.
+
+        Raises:
+            ValueError: If an entry isn't ``role=object-id`` or a role repeats.
+        """
+        mapping: dict[str, str] = {}
+        for entry in (self.entra_principals or "").split(","):
+            if not entry.strip():
+                continue
+            role, separator, object_id = entry.strip().partition("=")
+            if not separator or not role or role in mapping:
+                raise ValueError("SPA_PROVISION_ENTRA_PRINCIPALS entries are role=object-id")
+            mapping[role] = object_id
+        return mapping
 
     def role_passwords(self) -> dict[str, str]:
         """Return the supplied login-role passwords, keyed by role name.
@@ -410,5 +442,6 @@ class ProvisionSettings(_DatabaseIdentity):
             "spa_worker": self.worker_password,
             "spa_scanner": self.scanner_password,
             "spa_dispatcher": self.dispatcher_password,
+            "spa_checkpoint": self.checkpoint_password,
         }
         return {role: secret.get_secret_value() for role, secret in supplied.items() if secret}

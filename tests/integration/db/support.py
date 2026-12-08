@@ -26,7 +26,14 @@ from spa.db import context
 from spa.db.provision import provision
 
 ADMIN_URL = os.environ.get("SPA_TEST_DATABASE_URL", "")
-LOGINS = ("spa_migrator", "spa_app", "spa_worker", "spa_scanner", "spa_dispatcher")
+LOGINS = (
+    "spa_migrator",
+    "spa_app",
+    "spa_worker",
+    "spa_scanner",
+    "spa_dispatcher",
+    "spa_checkpoint",
+)
 TEST_DATABASES = frozenset(
     {
         "spa_rls_it",

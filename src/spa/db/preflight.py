@@ -30,18 +30,19 @@ def check(connection: Connection) -> None:
 
     rows = connection.execute(
         text(
-            "SELECT rolname, rolcanlogin, rolsuper OR rolcreaterole OR rolcreatedb "
-            "OR rolreplication OR rolbypassrls AS unsafe "
+            "SELECT rolname, rolcanlogin, rolbypassrls, rolsuper OR rolcreaterole "
+            "OR rolcreatedb OR rolreplication AS unsafe "
             "FROM pg_catalog.pg_roles WHERE rolname = ANY(:names)"
         ),
         {"names": [role.name for role in ROLES]},
     ).all()
-    found = {name: (login, unsafe) for name, login, unsafe in rows}
+    found = {name: (login, bypass, unsafe) for name, login, bypass, unsafe in rows}
     for role in ROLES:
         if role.name not in found:
             raise PreflightError(f"role {role.name} is missing; {_HINT}")
-        login, unsafe = found[role.name]
-        if unsafe or login != role.login:
+        login, bypass, unsafe = found[role.name]
+        # A fenced (NOLOGIN) login role is safe; only the registry's role bypasses RLS.
+        if unsafe or (login and not role.login) or bypass != role.bypassrls:
             raise PreflightError(f"role {role.name} has unsafe attributes; {_HINT}")
 
     _check_memberships(connection)

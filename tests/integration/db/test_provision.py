@@ -67,6 +67,26 @@ async def admin_sql(cluster: Cluster) -> AsyncIterator[list[str]]:
             "role spa_agent_ro has unsafe attributes",
         ),
         (
+            "ALTER ROLE spa_app BYPASSRLS",
+            "ALTER ROLE spa_app NOBYPASSRLS",
+            "role spa_app has unsafe attributes",
+        ),
+        (
+            "ALTER ROLE spa_checkpoint CREATEDB",
+            "ALTER ROLE spa_checkpoint NOCREATEDB",
+            "role spa_checkpoint has unsafe attributes",
+        ),
+        (
+            "ALTER ROLE spa_checkpoint NOBYPASSRLS",
+            "ALTER ROLE spa_checkpoint BYPASSRLS",
+            "role spa_checkpoint must bypass row-level security",
+        ),
+        (
+            "GRANT spa_app TO spa_checkpoint",
+            "REVOKE spa_app FROM spa_checkpoint",
+            "unexpected membership: spa_checkpoint in spa_app",
+        ),
+        (
             "GRANT pg_read_all_data TO spa_app",
             "REVOKE pg_read_all_data FROM spa_app",
             "unexpected membership: spa_app in pg_read_all_data",
@@ -124,3 +144,24 @@ def test_the_cli_never_prints_passwords(cluster: Cluster) -> None:
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert secret not in output and "wrong-admin-password" not in output
+
+
+async def test_the_checkpoint_role_is_the_only_one_bypassing_rls_and_is_fenced(
+    cluster: Cluster,
+) -> None:
+    async with connect(cluster, "admin") as admin:
+        found = await rows(
+            admin,
+            "SELECT rolname, rolcanlogin FROM pg_roles "
+            "WHERE rolbypassrls AND rolname LIKE 'spa\\_%' ORDER BY 1",
+        )
+    assert found == [("spa_checkpoint", False)]
+
+
+async def test_a_fenced_login_role_is_accepted(cluster: Cluster, admin_sql: list[str]) -> None:
+    # The window fences runtime logins with NOLOGIN while it is closed; that is safe.
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_app NOLOGIN")
+        await admin.commit()
+    admin_sql.append("ALTER ROLE spa_app LOGIN")
+    await _provision(cluster)
