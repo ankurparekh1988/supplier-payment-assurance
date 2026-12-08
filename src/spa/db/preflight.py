@@ -27,7 +27,21 @@ def check(connection: Connection) -> None:
     current, session = connection.execute(text("SELECT current_user, session_user")).one()
     if current != "spa_migrator" or session != "spa_migrator":
         raise PreflightError(f"migrations must log in as spa_migrator, not {session}")
+    check_catalog(connection)
 
+
+def check_catalog(connection: Connection) -> None:
+    """Verify roles, memberships, ownership, effective privileges and grant options.
+
+    Reads only the catalog, so any role may run it (``spa.db.qualify`` does, as the
+    administrator).
+
+    Args:
+        connection (Connection): Any connection to the application database.
+
+    Raises:
+        PreflightError: Naming the first problem found and how to fix it.
+    """
     rows = connection.execute(
         text(
             "SELECT rolname, rolcanlogin, rolbypassrls, rolsuper OR rolcreaterole "
