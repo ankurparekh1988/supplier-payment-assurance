@@ -161,6 +161,14 @@ run "scoped_rights" {
     condition     = azurerm_role_assignment.cost_status_reader.role_definition_name == "Storage Blob Data Reader"
     error_message = "gh-cost reads proofs only, for the checkpoint notices."
   }
+
+  assert {
+    condition = (
+      toset(keys(azurerm_role_assignment.release_manifest_reader)) == toset(["plan", "cost"])
+      && alltrue([for a in azurerm_role_assignment.release_manifest_reader : a.role_definition_name == "Storage Blob Data Reader" && a.scope == module.state.extra_container_ids["release-manifests"]])
+    )
+    error_message = "gh-plan (the open's resume pin) and gh-cost (window days) only read the release manifests."
+  }
 }
 
 run "delegation_is_limited" {

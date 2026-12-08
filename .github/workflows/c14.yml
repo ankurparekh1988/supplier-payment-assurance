@@ -1,0 +1,109 @@
+name: c14
+
+# The cost report, as gh-cost (read only): run daily by cost-report, before every destroy as a
+# usage snapshot, and before a window opens or reactivates as its gate. The month's execution
+# ledger travels between runs as the newest c14-ledger-<month> artifact; one report at a time.
+on:
+  workflow_call:
+    inputs:
+      snapshot:
+        description: Before a destroy, measure and mark the window final; never fails on findings.
+        type: boolean
+        default: false
+      gate-expires-at:
+        description: Gate a window open or reactivation until this time (UTC); fails unless it may.
+        type: string
+        default: ""
+    outputs:
+      stop:
+        description: At the stop line, stop triggers and ingress now.
+        value: ${{ jobs.report.outputs.stop }}
+      may-open:
+        description: A window may open or reactivate.
+        value: ${{ jobs.report.outputs.may-open }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    environment: dev-cost
+    timeout-minutes: 20
+    concurrency:
+      group: spa-cost-ledger
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    outputs:
+      stop: ${{ steps.report.outputs.stop }}
+      may-open: ${{ steps.report.outputs.may_open }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This month's ledger so far
+        id: ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="c14-ledger-$(date -u +%Y-%m)"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .id // empty')"
+          mkdir -p "$RUNNER_TEMP/ledger-in"
+          if [[ -n "$id" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/ledger.zip"
+            unzip -o -q "$RUNNER_TEMP/ledger.zip" -d "$RUNNER_TEMP/ledger-in"
+          else
+            echo "No ledger yet this month: the report says whether that leaves anything unknown."
+          fi
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Report
+        id: report
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          GATE: ${{ inputs.gate-expires-at }}
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+        run: |
+          args=(--subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+                --window-group "${{ vars.SPA_WINDOW_RESOURCE_GROUP }}"
+                --bootstrap-group "${{ vars.SPA_BOOTSTRAP_RESOURCE_GROUP }}"
+                --data-account "${{ vars.SPA_DATA_ACCOUNT }}"
+                --state-account "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")"
+                --out "$RUNNER_TEMP/cost")
+          if [[ -f "$RUNNER_TEMP/ledger-in/ledger.json" ]]; then
+            args+=(--ledger-in "$RUNNER_TEMP/ledger-in/ledger.json")
+          fi
+          if [[ "$SNAPSHOT" == "true" ]]; then
+            args+=(--snapshot)
+          elif [[ -n "$GATE" ]]; then
+            args+=(--gate-expires-at "$GATE")
+          fi
+          status=0
+          python3 -m scripts.cost.c14 "${args[@]}" || status=$?
+          jq -r '"stop=\(.stop)", "may_open=\(.may_open)"' "$RUNNER_TEMP/cost/status.json" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/cost/cost-report.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ steps.ledger.outputs.name }}
+          path: ${{ runner.temp }}/cost/ledger.json
+          retention-days: 90
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cost-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cost/cost-report.md
+          retention-days: 90
+          if-no-files-found: warn

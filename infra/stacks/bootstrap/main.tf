@@ -310,6 +310,17 @@ resource "azurerm_role_assignment" "state_writer" {
   principal_type       = "ServicePrincipal"
 }
 
+# A resumed open reads its window's records (image, restore pin); the cost report counts window
+# days from the applies. Read only.
+resource "azurerm_role_assignment" "release_manifest_reader" {
+  for_each = toset(["plan", "cost"])
+
+  scope                = module.state.extra_container_ids["release-manifests"]
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = module.identity[each.key].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
 # Each apply or destroy writes its release manifest; rollback reads the previous one.
 resource "azurerm_role_assignment" "release_manifests" {
   for_each = toset(["deploy", "reaper"])

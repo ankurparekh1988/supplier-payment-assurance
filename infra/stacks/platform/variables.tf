@@ -125,12 +125,6 @@ variable "daily_schedule" {
   default     = "30 2 * * *"
 }
 
-variable "job_timeout_seconds" {
-  description = "Longest a job execution may run."
-  type        = number
-  default     = 1800
-}
-
 variable "failed_execution_metric" {
   description = "Container Apps job metric counting executions by status; confirmed on the live environment."
   type        = string

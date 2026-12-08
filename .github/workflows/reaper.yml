@@ -3,32 +3,31 @@ name: reaper
 # Hourly, best effort, not a cost cap: the attended timed stop remains. For a window group
 # still holding resources past its expires_at, it deletes only when the recorded proof is for
 # the same epoch, verified, its archive and manifest unchanged, and its inventory equal to the
-# live resources; then it plans a destroy and applies it only if the plan deletes exactly that
-# inventory. Anything absent, unreadable, stale, mismatched or unknown: no deletion, an issue
-# for attended escalation, repeated every run. It has no database access.
+# live resources; the destroy then re-reads all of that immediately before applying, and
+# applies only a plan that deletes exactly that inventory. Anything absent, unreadable, stale,
+# mismatched or unknown (a partly destroyed window included): no deletion, and an issue for
+# attended escalation, repeated every run. It has no database access.
 on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-# Not in the operations group at workflow level: GitHub keeps one pending run per group and
-# cancels it for a newer one, so a scheduled reaper would replace the owner's waiting close.
-# It stands back whenever another operation is running or waiting, and only its destroy
-# joins the group.
+# The operations queue, at workflow level like every other operation: a queued run waits its
+# turn and replaces nothing, and every check below runs inside the serialized run.
+concurrency:
+  group: spa-dev-operations
+  queue: max
 
 permissions:
   contents: read
   id-token: write
+  actions: read
 
 jobs:
   due:
     runs-on: ubuntu-24.04
     environment: dev-reaper
     timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-      actions: read
     outputs:
       due: ${{ steps.due.outputs.due }}
       epoch: ${{ steps.due.outputs.epoch }}
@@ -52,23 +51,16 @@ jobs:
           SPA_STORE_AUTH: entra-oidc
           SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_REAPER }}
           SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$(bash scripts/window/other-operations.sh)" != "0" ]]; then
-            echo "Another window operation is running or waiting: the reaper stands back this hour."
-            echo "due=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          az resource list --resource-group "$RG" -o json > "$RUNNER_TEMP/live.json"
+          az resource list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/live.json"
           if [[ "$(jq 'length' "$RUNNER_TEMP/live.json")" == "0" ]]; then
             echo "The window group is empty: nothing to do."
             echo "due=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          epochs="$(jq -r '[.[].tags.window_epoch // empty] | unique | .[]' "$RUNNER_TEMP/live.json")"
-          expiries="$(jq -r '[.[].tags.expires_at // empty] | unique | .[]' "$RUNNER_TEMP/live.json")"
-          untagged="$(jq '[.[] | select(.tags.window_epoch == null)] | length' "$RUNNER_TEMP/live.json")"
-          if [[ "$(wc -w <<< "$epochs")" != "1" || "$(wc -w <<< "$expiries")" != "1" || "$untagged" != "0" ]]; then
+          epochs="$(jq -r '[.[] | .tags.window_epoch // "untagged"] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          expiries="$(jq -r '[.[] | .tags.expires_at // "untagged"] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          if [[ "$(wc -w <<< "$epochs")" != "1" || "$(wc -w <<< "$expiries")" != "1" || "$epochs" == "untagged" || "$expiries" == "untagged" ]]; then
             echo "::error::The window group holds resources without exactly one epoch and expiry. Escalating."
             exit 1
           fi
@@ -78,7 +70,7 @@ jobs:
             exit 0
           fi
           echo "Window $epochs expired at $expiries and still holds resources."
-          jq -r '.[].id' "$RUNNER_TEMP/live.json" > "$RUNNER_TEMP/inventory.txt"
+          bash scripts/window/live-inventory.sh "$RG" "$epochs" "$RUNNER_TEMP/inventory.txt"
           # Same epoch, verified, archive and manifest unchanged, inventory equal to the live one.
           uv run --no-sync python -m spa.adapters.checkpoint_store check \
             --epoch "$epochs" --resources "$RUNNER_TEMP/inventory.txt"
@@ -86,7 +78,7 @@ jobs:
             echo "due=true"
             echo "epoch=$epochs"
             echo "expires_at=$expiries"
-            echo "inventory=$(jq -c '[.[].id]' "$RUNNER_TEMP/live.json")"
+            echo "inventory=$(jq -R . "$RUNNER_TEMP/inventory.txt" | jq -sc .)"
           } >> "$GITHUB_OUTPUT"
 
   context:
@@ -97,27 +89,24 @@ jobs:
   destroy:
     needs: [due, context]
     if: needs.due.outputs.due == 'true'
-    concurrency:
-      group: spa-dev-operations
-      cancel-in-progress: false
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
       deployment: platform
       stage: destroy
       destroy: true
-      proof-check: true
       apply-as: reaper
       epoch: ${{ needs.due.outputs.epoch }}
-      expected-deletions: ${{ needs.due.outputs.inventory }}
+      # The state's inventory: the apply checks it equals the live one and the proof's.
+      expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
       vars: >-
         {"window_epoch": "${{ needs.due.outputs.epoch }}", "expires_at": "${{ needs.due.outputs.expires_at }}",
          "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
 
   escalate:
-    # Any failure or unknown: no deletion happened; the owner is asked, every run.
+    # Any failure or unknown: the owner is asked, every run, told only what the run shows.
     needs: [due, context, destroy]
-    if: failure()
+    if: failure() || cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -128,10 +117,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DESTROY: ${{ needs.destroy.result }}
         run: |
           title="Reaper: window not deleted, attended action needed"
+          if [[ "$DESTROY" == "failure" || "$DESTROY" == "cancelled" ]]; then
+            state="The destroy started and didn't finish: some resources may be gone. Read the live inventory before anything else."
+          else
+            state="No destroy ran."
+          fi
           number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
-          body="The reaper didn't delete the window's resources: $RUN. Nothing was deleted. Close the window attended, or record why it must stay."
+          body="$state $RUN Close the window attended, or record why it must stay."
           if [[ -n "$number" ]]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
           else

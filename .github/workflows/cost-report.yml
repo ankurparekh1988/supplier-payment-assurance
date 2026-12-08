@@ -1,13 +1,15 @@
 name: cost-report
 
-# C14, daily: month-to-date cost per project resource and meter (deleted ones included), billed
-# window days, Container Apps usage against the allowance, data freshness, resources past
-# their expiry and checkpoint notices. Read only, as gh-cost. Reports are kept as evidence;
-# anything needing action fails the run and opens or updates an issue. A schedule can be
-# late or skipped: the manual daily check and the weekly entry are the fallback.
+# C14, twice a day: cost per project resource and meter (deleted ones included) and the rest
+# of the subscription, the management meter, cumulative window days and replica-seconds, data
+# freshness, resources past expiry and checkpoint notices; and checkpoints kept past their
+# retention. At the stop line it deactivates the window (no ingress, no triggers) after the
+# owner approves; nothing reactivates without a fresh report with headroom. Anything needing
+# the owner fails the run and opens or updates an issue. A schedule can be late or skipped:
+# the attended daily check and the weekly entry remain.
 on:
   schedule:
-    - cron: "40 6 * * *"
+    - cron: "40 6,18 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,34 +18,67 @@ permissions:
 
 jobs:
   report:
+    uses: ./.github/workflows/c14.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+
+  retention:
+    # Off-window too: every checkpoint blob, version and soft-deleted copy past its 35 days
+    # (plus the lifecycle's grace) is listed for the owner's recorded disposition. As gh-reaper,
+    # the identity that already reads the checkpoints.
     runs-on: ubuntu-24.04
-    environment: dev-cost
-    timeout-minutes: 15
+    environment: dev-reaper
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
+          client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Report
+      - name: Checkpoints past retention
         run: |
-          python3 -m scripts.cost.c14 --subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}" \
-            --window-group "${{ vars.SPA_WINDOW_RESOURCE_GROUP }}" \
-            --data-account "${{ vars.SPA_DATA_ACCOUNT }}" --out "$RUNNER_TEMP/cost"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: cost-report-${{ github.run_id }}
-          path: ${{ runner.temp }}/cost/cost-report.md
-          retention-days: 90
-          if-no-files-found: warn
+          az storage blob list --auth-mode login --only-show-errors --account-name "${{ vars.SPA_DATA_ACCOUNT }}" \
+            --container-name window-checkpoints --include vd --num-results "*" -o json > "$RUNNER_TEMP/blobs.json"
+          python3 - "$RUNNER_TEMP/blobs.json" <<'PY'
+          import json, sys
+          from datetime import UTC, datetime
+          from scripts.cost.c14 import overdue_checkpoints
+          overdue = overdue_checkpoints(json.load(open(sys.argv[1])), datetime.now(UTC))
+          for blob in overdue:
+              print(f"::error::kept past retention: {blob}")
+          sys.exit(1 if overdue else 0)
+          PY
+
+  context:
+    needs: report
+    if: always() && needs.report.outputs.stop == 'true'
+    uses: ./.github/workflows/window-context.yml
+
+  stop:
+    # The 80% line: no ingress, no triggers, after the owner approves (dev-infra), in the
+    # operations queue. Attended work continues only within the measured headroom (E4).
+    needs: context
+    concurrency:
+      group: spa-dev-operations
+      queue: max
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      stage: deactivate
+      epoch: ${{ needs.context.outputs.epoch }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
 
   escalate:
-    needs: report
-    if: failure()
+    needs: [report, retention, context, stop]
+    if: always() && (contains(needs.*.result, 'failure') || needs.report.outputs.stop == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

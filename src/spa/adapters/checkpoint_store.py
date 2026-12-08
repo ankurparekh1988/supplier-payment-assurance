@@ -485,6 +485,9 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     put.add_argument("--archive", type=Path, required=True)
     record.add_argument("--stored", type=Path, required=True, help="what put wrote")
     record.add_argument("--resources", type=Path, required=True)
+    record.add_argument(
+        "--verified-at", type=_aware, help="when verification passed (default: now)"
+    )
     check = steps.add_parser("check")
     check.add_argument("--epoch", type=UUID, required=True)
     check.add_argument("--resources", type=Path, required=True)
@@ -538,8 +541,10 @@ async def _step(args: argparse.Namespace, store: CheckpointStore) -> str:
         generation=args.generation,
         resource_ids=resources,
         created_at=_aware(manifest["created_at"]),
-        verified_at=datetime.now(UTC),
+        verified_at=args.verified_at or datetime.now(UTC),
     )
+    # Recorded after the cut, so it carries verification's own time, which must be in order.
+    proof.check_consistent(datetime.now(UTC))
     await store.record_proof(proof)
     return f"proof recorded for epoch {proof.epoch}, {len(resources)} resource(s)"
 

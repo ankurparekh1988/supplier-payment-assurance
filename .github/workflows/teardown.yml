@@ -1,19 +1,21 @@
 name: teardown
 
-# Destroys a closed window's resources when its close recorded the proof but didn't finish the
-# destroy. The same guard as the close: the recorded proof for this epoch, checked immediately
-# before the apply, and a plan that deletes exactly the proved inventory. There is no override:
-# without a proof nothing is deleted, and the owner is escalated to.
+# Destroys a closed window's resources when its close recorded the proof but didn't start or
+# finish the destroy. The same guard as the close: the recorded proof for this epoch, and the
+# live epoch and inventory read again immediately before the apply, all equal to the plan's
+# deletions. A destroy that stopped partway no longer matches its proof, so this refuses it;
+# finishing one is the attended recovery in docs/deployment.md. No override exists.
 on:
   workflow_dispatch:
 
 concurrency:
   group: spa-dev-operations
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
   id-token: write
+  actions: read
 
 jobs:
   context:
@@ -27,7 +29,6 @@ jobs:
       deployment: platform
       stage: destroy
       destroy: true
-      proof-check: true
       epoch: ${{ needs.context.outputs.epoch }}
       expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
       vars: >-

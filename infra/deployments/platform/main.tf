@@ -21,7 +21,6 @@ module "platform" {
   entra_allowed_tenants   = var.entra_allowed_tenants
   sweep_schedule          = var.sweep_schedule
   daily_schedule          = var.daily_schedule
-  job_timeout_seconds     = var.job_timeout_seconds
   failed_execution_metric = var.failed_execution_metric
   alert_email             = var.alert_email
 }

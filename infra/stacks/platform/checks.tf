@@ -1,21 +1,7 @@
-# The environment stays on the Consumption plan: no dedicated workload profiles, no virtual
-# network, no private endpoints. Any of those would bill while idle, which the window's cost
-# model doesn't allow. Checked on every plan; the A1 snapshot checks the live environment.
-check "consumption_only" {
-  assert {
-    condition = (
-      length(azurerm_container_app_environment.this.workload_profile) == 0
-      && azurerm_container_app_environment.this.infrastructure_subnet_id == null
-      && azurerm_container_app_environment.this.internal_load_balancer_enabled != true
-    )
-    error_message = "The Container Apps environment must be Consumption-only: no workload profiles, subnet or internal load balancer."
-  }
-}
-
 # A failed maintenance execution (a sweep or poison publication that didn't complete) pages
 # the owner. The metric's name and dimension are confirmed on the live environment before
-# the alert is relied on; a nonterminal row's age has no metric yet and is checked by the
-# workflow's drain instead.
+# the alert is relied on. A nonterminal row's age has no metric: its bounded attended check
+# is an owner decision (docs/deployment.md).
 resource "azurerm_monitor_metric_alert" "failed_sweep" {
   count = local.with_image ? 1 : 0
 

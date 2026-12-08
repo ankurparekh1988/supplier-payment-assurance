@@ -5,7 +5,7 @@
 # - The platform changes only in the deployment pipeline, signed in with GitHub's OIDC token,
 #   after the environment's approval.
 # - The bootstrap is the owner's, from a workstation, and only while the window's resource
-#   group holds no resources.
+#   group holds no resources and every window workflow is disabled with nothing running.
 # - Nothing ever skips or breaks the state lease.
 #
 # This guards against mistakes, not against an Owner determined to bypass it: Azure RBAC is
@@ -69,6 +69,42 @@ window_group_empty() {
   fi
 }
 
+# The workflows that sign in to Azure on a schedule or a dispatch.
+OPERATION_WORKFLOWS=(window-open.yml window-close.yml teardown.yml maintain.yml reaper.yml cost-report.yml)
+
+# Succeeds when every window workflow is disabled and no run in the repository is active or
+# waiting, read from GitHub: an empty group alone doesn't stop a queued open from starting
+# mid-change.
+operations_paused() {
+  local repo="${TF_VAR_github_repository:-}" workflow state status count
+  if [[ -z "$repo" ]]; then
+    echo "TF_VAR_github_repository isn't set, so the workflows can't be confirmed paused. Nothing was changed." >&2
+    return 1
+  fi
+  for workflow in "${OPERATION_WORKFLOWS[@]}"; do
+    if ! state="$(gh api "repos/$repo/actions/workflows/$workflow" --jq '.state' 2>/dev/null)"; then
+      echo "Couldn't read $workflow from GitHub. Nothing was changed." >&2
+      return 1
+    fi
+    state="${state//[[:space:]]/}"
+    if [[ "$state" != "disabled_manually" ]]; then
+      echo "$workflow is $state: disable every window workflow (gh workflow disable) first. Nothing was changed." >&2
+      return 1
+    fi
+  done
+  for status in in_progress queued waiting pending requested; do
+    if ! count="$(gh api "repos/$repo/actions/runs?status=$status&per_page=1" --jq '.total_count' 2>/dev/null)"; then
+      echo "Couldn't list the repository's runs. Nothing was changed." >&2
+      return 1
+    fi
+    count="${count//[[:space:]]/}"
+    if [[ "$count" != "0" ]]; then
+      echo "$count run(s) $status: wait for them to finish. Nothing was changed." >&2
+      return 1
+    fi
+  done
+}
+
 # Succeeds when 'terraform <args>' may run for the deployment from here.
 # Usage: may_change_environment <deployment> <terraform arguments...>
 may_change_environment() {
@@ -86,7 +122,7 @@ may_change_environment() {
       echo "The bootstrap is applied by the owner, never by a pipeline. Nothing was changed." >&2
       return 1
     fi
-    window_group_empty
+    window_group_empty && operations_paused
     return
   fi
   in_pipeline && return 0

@@ -1,8 +1,9 @@
 name: window-context
 
-# Reads the open window back from what is deployed, never from input: its epoch and expiry
-# (the resources' tags), its image digest, and the platform outputs (state, read under the
-# lease). Read only, as gh-plan.
+# Reads the window back from what is deployed, never from input: its epoch and expiry (the
+# resources' tags), its image digest, whether it is active (ingress or job triggers), and the
+# platform outputs (state). Read only, as gh-plan. Any error reading Azure fails: unknown is
+# never taken for absent.
 on:
   workflow_call:
     outputs:
@@ -12,6 +13,9 @@ on:
         value: ${{ jobs.read.outputs.expires_at }}
       digest:
         value: ${{ jobs.read.outputs.digest }}
+      active:
+        description: The API has ingress or a job has a non-manual trigger.
+        value: ${{ jobs.read.outputs.active }}
       outputs:
         description: The platform's Terraform outputs (JSON).
         value: ${{ jobs.read.outputs.outputs }}
@@ -29,6 +33,7 @@ jobs:
       epoch: ${{ steps.read.outputs.epoch }}
       expires_at: ${{ steps.read.outputs.expires_at }}
       digest: ${{ steps.read.outputs.digest }}
+      active: ${{ steps.read.outputs.active }}
       outputs: ${{ steps.read.outputs.outputs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,24 +52,33 @@ jobs:
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
         run: |
-          epochs="$(az resource list --resource-group "$RG" --query "[?tags.window_epoch].tags.window_epoch" -o tsv | sort -u)"
-          expiries="$(az resource list --resource-group "$RG" --query "[?tags.expires_at].tags.expires_at" -o tsv | sort -u)"
-          if [[ "$(printf '%s\n' "$epochs" | sed '/^$/d' | wc -l)" -ne 1 || "$(printf '%s\n' "$expiries" | sed '/^$/d' | wc -l)" -ne 1 ]]; then
-            echo "::error::The window group doesn't hold exactly one window's resources"; exit 1
+          az resource list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/live.json"
+          epochs="$(jq -r '[.[] | .tags.window_epoch // "untagged"] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          expiries="$(jq -r '[.[] | .tags.expires_at // "untagged"] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          if [[ "$(wc -w <<< "$epochs")" != "1" || "$(wc -w <<< "$expiries")" != "1" || "$epochs" == "untagged" || "$expiries" == "untagged" ]]; then
+            echo "::error::The window group doesn't hold exactly one window's tagged resources"; exit 1
           fi
           outputs="$(scripts/terraform.sh platform output -json | jq -c 'with_entries(.value |= .value)')"
           [[ "$(jq -r '.hosted_target.epoch' <<< "$outputs")" == "$epochs" ]] \
             || { echo "::error::State and the deployed resources disagree on the epoch"; exit 1; }
-          # A partly destroyed window may have no app left; its destroy then needs no image.
+          # A partly destroyed window may have no app left; then it has no image or ingress.
           api="$(jq -r '.api_name // empty' <<< "$outputs")"
-          image=""
-          if [[ -n "$api" ]]; then
-            image="$(az containerapp show --name "$api" --resource-group "$RG" \
-              --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)"
+          image="" ingress=""
+          if [[ -n "$api" ]] && jq -e --arg n "$api" 'any(.[]; .name == $n)' "$RUNNER_TEMP/live.json" >/dev/null; then
+            az containerapp show --name "$api" --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/api.json"
+            image="$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/api.json")"
+            ingress="$(jq -r '.properties.configuration.ingress // empty' "$RUNNER_TEMP/api.json")"
+          fi
+          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
+          active=false
+          if [[ -n "$ingress" || "$triggers" != "0" ]]; then
+            active=true
           fi
           {
             echo "epoch=$epochs"
             echo "expires_at=$expiries"
             echo "digest=${image##*@}"
+            echo "active=$active"
             echo "outputs=$outputs"
           } >> "$GITHUB_OUTPUT"

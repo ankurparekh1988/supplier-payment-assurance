@@ -1,102 +1,224 @@
-"""The C14 cost report's arithmetic and the conditions that need the owner."""
+"""The C14 cost report: the query it sends, its arithmetic, and what needs the owner."""
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from scripts.cost.c14 import CostRow, Report, rows_from_query, summarize
+import pytest
+from scripts.cost.c14 import (
+    CostRow,
+    Execution,
+    QueryError,
+    Report,
+    billed_days,
+    fetch_rows,
+    merge_ledger,
+    overdue_checkpoints,
+    query_body,
+    replica_seconds,
+    rows_from_query,
+    summarize,
+    window_intervals,
+)
 
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
-APP = "/subscriptions/s/resourcegroups/rg-spa-dev-uks/providers/microsoft.app/jobs/caj-spa-worker"
-STATE = (
-    "/subscriptions/s/resourcegroups/rg-spa-bootstrap-uks/providers/microsoft.storage/"
-    "storageaccounts/st"
-)
+WINDOW, BOOT = "rg-spa-dev-uks", "rg-spa-bootstrap-uks"
+APP = f"/subscriptions/s/resourcegroups/{WINDOW}/providers/microsoft.app/jobs/caj-spa-worker"
+ENV = f"/subscriptions/s/resourcegroups/{WINDOW}/providers/microsoft.app/managedenvironments/cae"
+STATE = f"/subscriptions/s/resourcegroups/{BOOT}/providers/microsoft.storage/storageaccounts/st"
+OTHER = "/subscriptions/s/resourcegroups/rg-other/providers/microsoft.web/sites/x"
+COLUMNS = [
+    {"name": n} for n in ("Cost", "UsageQuantity", "UsageDate", "ResourceId", "Meter", "Currency")
+]
 
 
 def _row(
-    resource: str, day: int, cost: float, meter: str = "Standard Storage", quantity: float = 0.0
+    resource: str, day: int, cost: float | None, meter: str = "Storage", qty: float = 0.0
 ) -> CostRow:
-    group = resource.split("/")[4]
-    return CostRow(resource, group, meter, date(2026, 12, day), cost, quantity)
+    return CostRow(resource, meter, date(2026, 12, day), cost, qty, "CAD")
 
 
-def _summary(
-    rows: list[CostRow],
-    resources: list[dict[str, Any]] | None = None,
-    proof_expiries: dict[str, datetime] | None = None,
-) -> Report:
-    return summarize(
-        rows,
-        window_group="rg-spa-dev-uks",
-        resources=resources or [],
-        proof_expiries=proof_expiries or {},
-        now=NOW,
-    )
+def _summary(rows: list[CostRow], **kwargs: Any) -> Report:
+    defaults: dict[str, Any] = {
+        "project_groups": (WINDOW, BOOT),
+        "resources": [],
+        "proof_expiries": {},
+        "used_seconds": 0.0,
+        "window_days": 0,
+        "now": NOW,
+    }
+    return summarize(rows, **(defaults | kwargs))
 
 
-def test_query_rows_are_read_by_column_name() -> None:
-    columns = [
-        {"name": n}
-        for n in (
-            "Cost",
-            "UsageQuantity",
-            "UsageDate",
-            "ResourceId",
-            "ResourceGroupName",
-            "Meter",
-            "Currency",
-        )
-    ]
-    [row] = rows_from_query(
-        columns,
-        [[1.5, 3600, 20261227, APP.upper(), "RG-SPA-DEV-UKS", "Standard vCPU Active Usage", "CAD"]],
-    )
-    assert row == CostRow(
-        APP, "rg-spa-dev-uks", "Standard vCPU Active Usage", date(2026, 12, 27), 1.5, 3600.0
-    )
+def test_the_query_groups_by_at_most_two_dimensions_and_filters_nothing() -> None:
+    body = query_body(date(2026, 12, 28))
+    assert [g["name"] for g in body["dataset"]["grouping"]] == ["ResourceId", "Meter"]
+    assert "filter" not in body["dataset"]  # deleted and untagged resources are still reported
+    assert body["timePeriod"]["from"] == "2026-12-01T00:00:00Z"
+
+
+def test_every_page_is_read_with_the_same_query() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+    pages = {
+        "/first": {
+            "properties": {
+                "columns": COLUMNS,
+                "rows": [[1, 0, 20261201, APP, "m", "CAD"]],
+                "nextLink": "/second",
+            }
+        },
+        "/second": {
+            "properties": {
+                "columns": COLUMNS,
+                "rows": [[2, 0, 20261202, APP, "m", "CAD"]],
+                "nextLink": None,
+            }
+        },
+    }
+
+    def post(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append((url, body))
+        return pages[url]
+
+    rows = fetch_rows(post, "/first", {"q": 1})
+    assert [r.cost for r in rows] == [1.0, 2.0]
+    assert sent == [("/first", {"q": 1}), ("/second", {"q": 1})]
+
+
+def test_rows_are_read_by_column_name_and_a_missing_value_stays_unknown() -> None:
+    [row] = rows_from_query(COLUMNS, [[None, 3600, 20261227, APP.upper(), "vCPU", "CAD"]])
+    assert row == CostRow(APP, "vCPU", date(2026, 12, 27), None, 3600.0, "CAD")
+    assert row.resource_group == WINDOW
+
+
+def test_a_missing_column_refuses_the_whole_query() -> None:
+    with pytest.raises(QueryError):
+        rows_from_query(COLUMNS[:-1], [])
 
 
 def test_cost_is_totalled_by_resource_and_meter_deleted_ones_included() -> None:
     report = _summary([_row(APP, 27, 1.0), _row(APP, 27, 0.5), _row(STATE, 27, 0.25)])
-    assert round(report.total, 2) == 1.75
-    assert report.by_resource[APP] == {"Standard Storage": 1.5}
+    assert report.total == pytest.approx(1.75)
+    assert report.by_resource[APP] == {"Storage": 1.5}
     assert report.problems == []
 
 
-def test_window_days_count_only_billed_days_in_the_window_group() -> None:
-    rows = [_row(APP, day, 0.1) for day in range(1, 12)] + [_row(STATE, 5, 9.0), _row(APP, 13, 0.0)]
-    report = _summary([*rows, _row(APP, 27, 0.1)])
-    assert report.window_days == 12
-    assert any("billed window days" in p for p in report.problems)
+def test_spend_outside_the_project_groups_is_reported_as_unattributed() -> None:
+    report = _summary([_row(APP, 27, 1.0), _row(OTHER, 27, 0.4), _row("", 27, 0.1)])
+    assert report.unattributed == pytest.approx(0.5)
+    assert report.total == pytest.approx(1.0)
 
 
-def test_replica_seconds_come_from_the_vcpu_meter_and_stop_at_80_percent() -> None:
-    under = _summary([_row(APP, 27, 0.0, "Standard vCPU Active Usage", 159_999.0)])
-    at = _summary([_row(APP, 27, 0.0, "Standard vCPU Active Usage", 160_000.0)])
-    assert under.replica_seconds == 639_996.0 and under.problems == []
-    assert any("stop line" in p for p in at.problems)
+@pytest.mark.parametrize(
+    ("rows", "needle"),
+    [
+        ([_row(APP, 27, None)], "unknown cost"),
+        (
+            [_row(APP, 27, 1.0), CostRow(STATE, "m", date(2026, 12, 27), 1.0, 0.0, "USD")],
+            "currencies",
+        ),
+        ([_row(APP, 20, 1.0)], "stale"),
+        ([], "stale"),
+    ],
+)
+def test_unknown_or_inconsistent_data_needs_the_owner(rows: list[CostRow], needle: str) -> None:
+    report = _summary(rows)
+    assert any(needle in p for p in report.problems)
+    assert not report.may_open
 
 
-def test_stale_or_missing_cost_data_needs_the_owner() -> None:
-    assert any("stale or missing" in p for p in _summary([]).problems)
-    assert any("stale" in p for p in _summary([_row(APP, 25, 0.1)]).problems)
+def test_a_positive_management_meter_stops_new_windows_even_at_zero_cost() -> None:
+    report = _summary([_row(APP, 27, 1.0), _row(ENV, 27, 0.0, "Environment Management Hour", 3.0)])
+    assert any("management" in p for p in report.problems)
+    assert not report.may_open
 
 
-def test_a_resource_past_its_expiry_needs_the_owner() -> None:
+def test_replica_seconds_come_from_executions_and_the_api_replicas_metric() -> None:
+    start = NOW - timedelta(hours=1)
+    executions = [
+        Execution("maintenance", "m-1", start, start + timedelta(seconds=40)),
+        Execution("worker", "w-1", start, None),  # still running: counted to now
+    ]
+    points: list[dict[str, Any]] = [
+        {"maximum": 1},
+        {"maximum": 0},
+        {"maximum": None},
+        {"maximum": 1},
+    ]
+    assert replica_seconds(executions, points, NOW) == 40 + 3600 + 2 * 60
+
+
+def test_the_ledger_keeps_executions_the_platform_no_longer_lists() -> None:
+    start = NOW - timedelta(days=2)
+    old = [Execution("maintenance", "m-1", start, start + timedelta(seconds=30))]
+    fresh = [Execution("maintenance", "m-2", NOW - timedelta(hours=1), NOW)]
+    merged, gaps = merge_ledger(old, fresh, listed_cap=100)
+    assert {e.name for e in merged} == {"m-1", "m-2"} and gaps == []
+
+
+def test_a_full_listing_newer_than_the_ledger_is_a_gap() -> None:
+    old = [Execution("maintenance", "m-0", NOW - timedelta(days=3), NOW - timedelta(days=3))]
+    fresh = [
+        Execution("maintenance", f"m-{i}", NOW - timedelta(minutes=i), NOW - timedelta(minutes=i))
+        for i in range(1, 101)
+    ]
+    _, gaps = merge_ledger(old, fresh, listed_cap=100)
+    assert gaps == ["maintenance"]
+
+
+def test_the_stop_line_stops_triggers_and_ingress() -> None:
+    report = _summary([_row(APP, 27, 1.0)], used_seconds=640_000.0)
+    assert report.stop and not report.may_open
+
+
+def test_window_days_are_counted_from_every_window_this_month() -> None:
+    manifests = [
+        {"epoch": "a", "stage": "base", "applied_at": "2026-12-02T10:00:00Z"},
+        {"epoch": "a", "stage": "destroy", "applied_at": "2026-12-04T01:00:00Z"},
+        {"epoch": "b", "stage": "base", "applied_at": "2026-12-27T10:00:00Z"},
+    ]
+    intervals = window_intervals(manifests, live_epochs={"b"}, now=NOW)
+    assert billed_days(intervals, date(2026, 12, 1)) == 3 + 2
+
+
+def test_a_window_that_ended_without_a_record_is_unknown() -> None:
+    manifests = [{"epoch": "a", "stage": "base", "applied_at": "2026-12-02T10:00:00Z"}]
+    with pytest.raises(QueryError):
+        window_intervals(manifests, live_epochs=set(), now=NOW)
+
+
+def test_opening_must_fit_the_cumulative_days() -> None:
+    rows = [_row(APP, 27, 1.0)]
+    assert _summary(rows, window_days=7, requested_days=3).may_open
+    report = _summary(rows, window_days=7, requested_days=4)
+    assert not report.may_open and any("10" in p for p in report.problems)
+
+
+def test_resources_past_expiry_and_checkpoint_notices() -> None:
     resources = [
-        {"id": APP, "tags": {"expires_at": "2026-12-28T08:00:00Z"}},
+        {"id": APP, "tags": {"expires_at": "2026-12-27T00:00:00Z"}},
         {"id": STATE, "tags": {}},
     ]
-    report = _summary([_row(APP, 27, 0.1)], resources=resources)
+    report = _summary(
+        [_row(APP, 27, 1.0)], resources=resources, proof_expiries={"e": NOW + timedelta(hours=12)}
+    )
     assert report.past_expiry == [APP]
+    assert report.notices and "1 day" in report.notices[0]
 
 
-def test_checkpoints_get_notices_seven_days_and_one_day_before_expiry() -> None:
-    expiries = {
-        "a": NOW + timedelta(days=6),
-        "b": NOW + timedelta(hours=20),
-        "c": NOW + timedelta(days=20),
-    }
-    report = _summary([_row(APP, 27, 0.1)], proof_expiries=expiries)
-    assert [n.split()[3] for n in report.notices] == ["b", "a"]
-    assert "within 1 day" in report.notices[0] and "within 7 day" in report.notices[1]
+def test_checkpoints_past_retention_are_overdue_after_the_lifecycle_grace() -> None:
+    def blob(name: str, age_days: int, version: str | None = None) -> dict[str, Any]:
+        created = (NOW - timedelta(days=age_days)).isoformat()
+        return {"name": name, "versionId": version, "properties": {"creationTime": created}}
+
+    blobs = [
+        blob("e1/g1.dump", 38),
+        blob("e1/g1.dump", 38, "v1"),
+        blob("e2/g2.dump", 36),  # within the lifecycle's grace
+        blob("stray.bin", 0),
+    ]
+    overdue = overdue_checkpoints(blobs, NOW)
+    assert overdue == [
+        "e1/g1.dump (current)",
+        "e1/g1.dump (version v1)",
+        "stray.bin (not a checkpoint)",
+    ]

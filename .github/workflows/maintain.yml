@@ -1,9 +1,11 @@
 name: maintain
 
-# Hosted maintenance of one stage's relations (spa.db.maintain --hosted), owner-dispatched.
-# The target comes only from the deployment outputs, never typed in; the module refuses any
-# other server, database or epoch, and a password or a runtime identity. As spa_migrator,
-# through gh-migrate's OIDC token. Same checks, limits and no-retry as locally.
+# Hosted maintenance of one stage's relations (spa.db.maintain --hosted), owner-dispatched, in
+# the operations queue. Quiesced first: the window is deactivated (no ingress, no triggers),
+# nothing may still run, and the live epoch must be the state's; then maintenance runs once
+# as spa_migrator, with the target taken only from the deployment outputs. An active window is
+# reactivated afterwards only on a fresh cost report with headroom. Any failure leaves the
+# window deactivated, attended. Same checks, limits and no-retry as locally.
 on:
   workflow_dispatch:
     inputs:
@@ -15,11 +17,12 @@ on:
 
 concurrency:
   group: spa-dev-operations
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
   id-token: write
+  actions: read
 
 jobs:
   approve:
@@ -34,8 +37,55 @@ jobs:
     needs: approve
     uses: ./.github/workflows/window-context.yml
 
-  maintain:
+  deactivate:
     needs: context
+    if: needs.context.outputs.active == 'true'
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      stage: deactivate
+      epoch: ${{ needs.context.outputs.epoch }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+
+  quiesce:
+    # Nothing runs, nothing can start, and this is still the window the outputs describe.
+    needs: [context, deactivate]
+    if: always() && needs.context.result == 'success' && (needs.deactivate.result == 'success' || needs.deactivate.result == 'skipped')
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Quiesced, and the same window
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
+          api="$(jq -r '.api_name' "$RUNNER_TEMP/outputs.json")"
+          ingress="$(az containerapp show --name "$api" --resource-group "$RG" --only-show-errors -o json | jq -r '.properties.configuration.ingress // empty')"
+          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
+          if [[ -n "$ingress" || "$triggers" != "0" ]]; then
+            echo "::error::The window still has ingress or job triggers"; exit 1
+          fi
+          bash scripts/window/drain.sh "$RG" "$RUNNER_TEMP/outputs.json" 1800
+
+  maintain:
+    needs: [context, quiesce]
+    if: always() && needs.quiesce.result == 'success'
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 30
@@ -61,3 +111,28 @@ jobs:
           # Exactly the five keys the module accepts, from the deployment outputs.
           jq '.hosted_target' "$RUNNER_TEMP/outputs.json" > "$RUNNER_TEMP/target.json"
           uv run --no-sync python -m spa.db.maintain --stage "$STAGE" --hosted "$RUNNER_TEMP/target.json"
+
+  gate:
+    # Reactivation is a restart: only with measured headroom and the days left.
+    needs: [context, maintain]
+    if: always() && needs.maintain.result == 'success' && needs.context.outputs.active == 'true'
+    uses: ./.github/workflows/c14.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    with:
+      gate-expires-at: ${{ needs.context.outputs.expires_at }}
+
+  reactivate:
+    needs: [context, gate]
+    if: always() && needs.gate.result == 'success' && needs.gate.outputs.may-open == 'true'
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      stage: activate
+      epoch: ${{ needs.context.outputs.epoch }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": true, "image_digest": "${{ needs.context.outputs.digest }}"}

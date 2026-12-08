@@ -1,29 +1,39 @@
-"""The daily cost report (C14): what the project spent, per resource and meter, and what needs
-the owner now.
+"""The cost report (C14): what the project spent and used this month, and what needs the owner.
 
 It reports:
-- month-to-date cost for every project resource, deleted ones included, with each meter
-  (the meter-to-resource mapping);
-- billed window days this month, and Container Apps usage against the allowance;
-- the data's freshness;
-- project resources still present past their ``expires_at``;
-- checkpoints expiring within 7 days and within 1 day.
+- month-to-date cost per resource and meter for the project's groups, deleted resources
+  included (the query is by resource ID, not by tag), and the rest of the subscription's
+  spend as unattributed;
+- the Container Apps management meter: any positive quantity stops new windows;
+- billed window days this month, cumulative across windows, from the release manifests;
+- Container Apps replica-seconds: job executions' start and end times plus the API's
+  ``Replicas`` metric, kept in a monthly ledger so executions the platform stops listing,
+  and windows already deleted, still count;
+- the data's freshness, currency and any unknown value;
+- project resources past their ``expires_at`` and checkpoint expiry notices.
 
-Exit status 1 when anything needs action (the workflow then fails and alerts). Read only,
-as gh-cost: Reader and Cost Management Reader on the subscription, and Blob Data Reader on
-the proofs.
+``--snapshot`` runs before a destroy: it measures, marks the window's ledger entries final
+and always exits 0, since a measurement must never keep a proved window running; a window
+that ended this month without a final snapshot is UNKNOWN to every later report.
 
-Usage: python scripts/cost/c14.py --subscription <id> --window-group <name>
-       --data-account <name> --out <directory>
+``--gate-expires-at`` asks whether a window may open (or be reactivated) until then: fresh,
+known data, no management charge, under the stop line and within 10 billed days. Unknown is
+no. The run fails (exit 1) when anything needs the owner; ``status.json`` carries ``stop``
+(stop triggers and ingress now) and ``may_open``. Read only, as gh-cost.
+
+Usage: python -m scripts.cost.c14 --subscription <id> --window-group <name>
+       --bootstrap-group <name> --data-account <name> --state-account <name> --out <dir>
+       [--ledger-in <ledger.json>] [--gate-expires-at <UTC time> | --snapshot]
 """
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,10 +41,19 @@ from typing import Any
 WINDOW_DAYS_PER_MONTH = 10
 REPLICA_SECONDS_ALLOWANCE = 800_000
 REPLICA_SECONDS_STOP = 640_000  # 80%: stop triggers and ingress
-VCPU_PER_REPLICA = 0.25
 STALE_AFTER = timedelta(days=2)
 NOTICE_DAYS = (7, 1)
-QUERY_API = "2023-11-01"
+RETENTION = timedelta(days=35)
+LIFECYCLE_GRACE = timedelta(days=2)  # the lifecycle policy runs asynchronously
+MANAGEMENT_METER = "environment management"
+LISTED_CAP = 100  # executions the platform lists per job
+QUERY_API = "2025-03-01"
+REQUIRED_COLUMNS = ("cost", "usagequantity", "usagedate", "resourceid", "meter", "currency")
+_CHECKPOINT = re.compile(r"^[^/]+/[^/]+\.(dump|manifest\.json)$")
+
+
+class QueryError(Exception):
+    """The data can't be trusted to be complete; the report is UNKNOWN."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,20 +61,43 @@ class CostRow:
     """One day of one meter on one resource.
 
     Attributes:
-        resource_id (str): The resource, lower case.
-        resource_group (str): Its group, lower case.
+        resource_id (str): The resource, lower case; empty when the charge has none.
         meter (str): The meter's name.
         usage_date (date): The usage day.
-        cost (float): Cost in the billing currency.
-        quantity (float): Usage in the meter's unit.
+        cost (float | None): Cost in the billing currency; None when not reported.
+        quantity (float | None): Usage in the meter's unit; None when not reported.
+        currency (str): The billing currency.
     """
 
     resource_id: str
-    resource_group: str
     meter: str
     usage_date: date
-    cost: float
-    quantity: float
+    cost: float | None
+    quantity: float | None
+    currency: str
+
+    @property
+    def resource_group(self) -> str:
+        """The resource's group, from its ID; empty when it has none."""
+        parts = self.resource_id.split("/")
+        return parts[4] if len(parts) > 4 and parts[3] == "resourcegroups" else ""
+
+
+@dataclass(frozen=True, slots=True)
+class Execution:
+    """One job execution, as listed.
+
+    Attributes:
+        job (str): The job's name.
+        name (str): The execution's name.
+        start (datetime): When it started.
+        end (datetime | None): When it ended; None while it runs.
+    """
+
+    job: str
+    name: str
+    start: datetime
+    end: datetime | None
 
 
 @dataclass(slots=True)
@@ -63,17 +105,22 @@ class Report:
     """What the report says.
 
     Attributes:
-        total (float): Month-to-date cost.
+        total (float): Month-to-date cost in the project's groups.
+        unattributed (float): The subscription's other spend this month.
+        currency (str): The billing currency.
         by_resource (dict[str, dict[str, float]]): Cost per resource, per meter.
-        window_days (int): Days this month with cost in the window group.
+        window_days (int): Billed window days this month, with any window being gated.
         replica_seconds (float): Container Apps replica-seconds this month.
         latest_usage (date | None): The newest usage day in the data.
         past_expiry (list[str]): Project resources still present past their expiry.
         notices (list[str]): Checkpoints expiring soon.
         problems (list[str]): What needs the owner now.
+        stop (bool): Stop triggers and ingress now.
     """
 
     total: float = 0.0
+    unattributed: float = 0.0
+    currency: str = ""
     by_resource: dict[str, dict[str, float]] = field(default_factory=dict)
     window_days: int = 0
     replica_seconds: float = 0.0
@@ -81,12 +128,49 @@ class Report:
     past_expiry: list[str] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    stop: bool = False
+
+    @property
+    def may_open(self) -> bool:
+        """A window may open or reactivate: nothing unknown, nothing over a limit."""
+        return not self.problems and not self.stop
+
+
+def query_body(today: date) -> dict[str, Any]:
+    """The month-to-date query: by resource and meter (two dimensions, the API's maximum).
+
+    Args:
+        today (date): The report's day (UTC).
+
+    Returns:
+        dict[str, Any]: The request body.
+    """
+    return {
+        "type": "ActualCost",
+        "timeframe": "Custom",
+        "timePeriod": {"from": f"{today:%Y-%m}-01T00:00:00Z", "to": f"{today:%Y-%m-%d}T23:59:59Z"},
+        "dataset": {
+            "granularity": "Daily",
+            "aggregation": {
+                "cost": {"name": "Cost", "function": "Sum"},
+                "usageQuantity": {"name": "UsageQuantity", "function": "Sum"},
+            },
+            "grouping": [
+                {"type": "Dimension", "name": "ResourceId"},
+                {"type": "Dimension", "name": "Meter"},
+            ],
+        },
+    }
+
+
+def _number(value: Any) -> float | None:
+    return None if value is None or value == "" else float(value)
 
 
 def rows_from_query(
     columns: Sequence[Mapping[str, Any]], rows: Iterable[Sequence[Any]]
 ) -> list[CostRow]:
-    """Read Cost Management query rows by column name.
+    """Read query rows by column name.
 
     Args:
         columns (Sequence[Mapping[str, Any]]): The query's column descriptions.
@@ -94,79 +178,260 @@ def rows_from_query(
 
     Returns:
         list[CostRow]: The rows.
+
+    Raises:
+        QueryError: When a column the report needs is missing.
     """
     index = {str(column["name"]).lower(): i for i, column in enumerate(columns)}
+    if missing := [c for c in REQUIRED_COLUMNS if c not in index]:
+        raise QueryError(f"the query returned no {', '.join(missing)} column")
     found = []
     for row in rows:
         day = str(row[index["usagedate"]])
         found.append(
             CostRow(
-                resource_id=str(row[index["resourceid"]]).lower(),
-                resource_group=str(row[index["resourcegroupname"]]).lower(),
+                resource_id=str(row[index["resourceid"]] or "").lower(),
                 meter=str(row[index["meter"]]),
                 usage_date=date(int(day[:4]), int(day[4:6]), int(day[6:8])),
-                cost=float(row[index["cost"]]),
-                quantity=float(row[index["usagequantity"]]),
+                cost=_number(row[index["cost"]]),
+                quantity=_number(row[index["usagequantity"]]),
+                currency=str(row[index["currency"]] or ""),
             )
         )
     return found
 
 
+def fetch_rows(
+    post: Callable[[str, dict[str, Any]], dict[str, Any]], url: str, body: dict[str, Any]
+) -> list[CostRow]:
+    """Read every page: each next link is posted with the same query.
+
+    Args:
+        post (Callable[[str, dict[str, Any]], dict[str, Any]]): Sends one request.
+        url (str): The first page's URL.
+        body (dict[str, Any]): The query.
+
+    Returns:
+        list[CostRow]: All rows.
+    """
+    columns: Sequence[Mapping[str, Any]] = []
+    rows: list[Sequence[Any]] = []
+    next_url: str | None = url
+    while next_url:
+        page = post(next_url, body)["properties"]
+        columns = page["columns"]
+        rows.extend(page["rows"])
+        next_url = page.get("nextLink")
+    return rows_from_query(columns, rows)
+
+
+def replica_seconds(
+    executions: Iterable[Execution], api_points: Iterable[Mapping[str, Any]], now: datetime
+) -> float:
+    """Replica-seconds: each job execution (one replica) plus the API's per-minute replicas.
+
+    Args:
+        executions (Iterable[Execution]): Job executions; a running one counts to now.
+        api_points (Iterable[Mapping[str, Any]]): The ``Replicas`` metric, one-minute maxima;
+            a minute without a sample had no replica.
+        now (datetime): The time of the report.
+
+    Returns:
+        float: Replica-seconds.
+    """
+    jobs = sum(((e.end or now) - e.start).total_seconds() for e in executions)
+    return jobs + 60.0 * sum(float(p.get("maximum") or 0) for p in api_points)
+
+
+def merge_ledger(
+    ledger: Sequence[Execution], listed: Sequence[Execution], *, listed_cap: int = LISTED_CAP
+) -> tuple[list[Execution], list[str]]:
+    """Add what the platform lists now to the month's ledger.
+
+    Args:
+        ledger (Sequence[Execution]): Executions recorded by earlier reports.
+        listed (Sequence[Execution]): Executions listed now (the newest, up to a cap per job).
+        listed_cap (int): How many the platform lists per job at most.
+
+    Returns:
+        tuple[list[Execution], list[str]]: The merged ledger, and the jobs whose listing is
+            full and newer than anything recorded: executions may have been missed.
+    """
+    merged = {(e.job, e.name): e for e in ledger}
+    merged.update({(e.job, e.name): e for e in listed})
+    gaps = []
+    for job in sorted({e.job for e in listed}):
+        shown = [e for e in listed if e.job == job]
+        known = [e.start for e in ledger if e.job == job]
+        if len(shown) >= listed_cap and (not known or min(e.start for e in shown) > max(known)):
+            gaps.append(job)
+    return sorted(merged.values(), key=lambda e: (e.start, e.job, e.name)), gaps
+
+
+def _utc(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def window_intervals(
+    manifests: Iterable[Mapping[str, Any]], *, live_epochs: set[str], now: datetime
+) -> dict[str, tuple[datetime, datetime]]:
+    """Each window's lifetime, from its first apply to its destroy (or now, while live).
+
+    Args:
+        manifests (Iterable[Mapping[str, Any]]): Release manifests (epoch, stage, applied_at).
+        live_epochs (set[str]): Epochs whose resources exist now.
+        now (datetime): The time of the report.
+
+    Returns:
+        dict[str, tuple[datetime, datetime]]: Start and end per epoch.
+
+    Raises:
+        QueryError: For a window that is gone without a destroy record.
+    """
+    applies: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for manifest in manifests:
+        applies[str(manifest["epoch"])].append(manifest)
+    intervals = {}
+    for epoch, records in applies.items():
+        start = min(_utc(str(r["applied_at"])) for r in records)
+        ends = [_utc(str(r["applied_at"])) for r in records if r.get("stage") == "destroy"]
+        if epoch in live_epochs:
+            intervals[epoch] = (start, now)
+        elif ends:
+            intervals[epoch] = (start, max(ends))
+        else:
+            raise QueryError(f"window {epoch} is gone with no destroy record: its days are unknown")
+    for epoch in live_epochs - applies.keys():
+        raise QueryError(f"window {epoch} is live with no release manifest")
+    return intervals
+
+
+def billed_days(intervals: Mapping[str, tuple[datetime, datetime]], month: date) -> int:
+    """Distinct UTC days of the month that any window touched.
+
+    Args:
+        intervals (Mapping[str, tuple[datetime, datetime]]): Window lifetimes.
+        month (date): Any day of the month.
+
+    Returns:
+        int: Billed window days.
+    """
+    days = set()
+    for start, end in intervals.values():
+        day = start.date()
+        while day <= end.date():
+            if (day.year, day.month) == (month.year, month.month):
+                days.add(day)
+            day += timedelta(days=1)
+    return len(days)
+
+
+def overdue_checkpoints(
+    blobs: Iterable[Mapping[str, Any]], now: datetime, *, grace: timedelta = LIFECYCLE_GRACE
+) -> list[str]:
+    """Checkpoint blobs, versions or soft-deleted copies kept past their retention.
+
+    Args:
+        blobs (Iterable[Mapping[str, Any]]): ``az storage blob list --include vd`` entries.
+        now (datetime): The time of the check.
+        grace (timedelta): Allowance for the asynchronous lifecycle policy.
+
+    Returns:
+        list[str]: Each overdue or unexpected blob, for attended disposition.
+    """
+    overdue = []
+    for blob in blobs:
+        name = str(blob["name"])
+        if blob.get("deleted"):
+            what = "soft-deleted"
+        elif blob.get("versionId") and not blob.get("isCurrentVersion"):
+            what = f"version {blob['versionId']}"
+        else:
+            what = "current"
+        if not _CHECKPOINT.match(name):
+            overdue.append(f"{name} (not a checkpoint)")
+            continue
+        created = _utc(str((blob.get("properties") or {})["creationTime"]))
+        if now > created + RETENTION + grace:
+            overdue.append(f"{name} ({what})")
+    return overdue
+
+
 def summarize(
     rows: Sequence[CostRow],
     *,
-    window_group: str,
+    project_groups: Sequence[str],
     resources: Sequence[Mapping[str, Any]],
     proof_expiries: Mapping[str, datetime],
+    used_seconds: float,
+    window_days: int,
     now: datetime,
+    requested_days: int = 0,
+    unknowns: Sequence[str] = (),
 ) -> Report:
     """Build the report.
 
     Args:
-        rows (Sequence[CostRow]): Month-to-date cost rows.
-        window_group (str): The window's resource group.
-        resources (Sequence[Mapping[str, Any]]): Live project resources (``id`` and ``tags``).
+        rows (Sequence[CostRow]): Month-to-date cost rows, the whole subscription.
+        project_groups (Sequence[str]): The project's resource groups.
+        resources (Sequence[Mapping[str, Any]]): Live project resources (``id``, ``tags``).
         proof_expiries (Mapping[str, datetime]): Each proved checkpoint's epoch and expiry.
+        used_seconds (float): Replica-seconds this month.
+        window_days (int): Billed window days this month.
         now (datetime): The time of the report (UTC).
+        requested_days (int): Further days a window being gated would add.
+        unknowns (Sequence[str]): Measurements that couldn't be completed.
 
     Returns:
-        Report: The report; ``problems`` lists what needs action.
+        Report: The report; ``problems`` lists what needs the owner.
     """
-    report = Report()
+    report = Report(window_days=window_days, replica_seconds=used_seconds)
+    groups = {g.lower() for g in project_groups}
     by_resource: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    window_dates = set()
-    vcpu_seconds = 0.0
+    currencies, unknown_cost = set(), 0
     for row in rows:
-        report.total += row.cost
-        by_resource[row.resource_id][row.meter] += row.cost
-        if row.resource_group == window_group.lower() and row.cost > 0:
-            window_dates.add(row.usage_date)
-        if "vcpu" in row.meter.lower() and "/microsoft.app/" in row.resource_id:
-            vcpu_seconds += row.quantity
+        currencies.add(row.currency)
+        if row.cost is None:
+            unknown_cost += 1
+        if MANAGEMENT_METER in row.meter.lower() and (
+            (row.cost or 0) > 0 or (row.quantity or 0) > 0
+        ):
+            report.problems.append(
+                f"management meter positive on {row.resource_id or 'an unnamed resource'} "
+                f"({row.usage_date}): stop new windows, close attended, price the fallback"
+            )
         if report.latest_usage is None or row.usage_date > report.latest_usage:
             report.latest_usage = row.usage_date
+        if row.resource_group in groups:
+            report.total += row.cost or 0.0
+            by_resource[row.resource_id][row.meter] += row.cost or 0.0
+        else:
+            report.unattributed += row.cost or 0.0
     report.by_resource = {r: dict(m) for r, m in by_resource.items()}
-    report.window_days = len(window_dates)
-    # Each replica runs 0.25 vCPU, so the vCPU-seconds meter gives replica-seconds.
-    report.replica_seconds = vcpu_seconds / VCPU_PER_REPLICA
-
+    report.currency = ",".join(sorted(currencies))
+    if unknown_cost:
+        report.problems.append(f"{unknown_cost} row(s) with unknown cost")
+    if len(currencies) > 1:
+        report.problems.append(f"two or more billing currencies: {report.currency}")
     if report.latest_usage is None or now.date() - report.latest_usage > STALE_AFTER:
         report.problems.append(
             f"cost data is stale or missing (latest usage {report.latest_usage})"
         )
-    if report.window_days > WINDOW_DAYS_PER_MONTH:
+    report.problems += [f"replica-seconds unknown: {u}" for u in unknowns]
+    if window_days + requested_days > WINDOW_DAYS_PER_MONTH:
         report.problems.append(
-            f"{report.window_days} billed window days this month, over {WINDOW_DAYS_PER_MONTH}"
+            f"{window_days + requested_days} billed window days this month "
+            f"(with {requested_days} requested), over {WINDOW_DAYS_PER_MONTH}"
         )
-    if report.replica_seconds >= REPLICA_SECONDS_STOP:
+    if used_seconds >= REPLICA_SECONDS_STOP:
+        report.stop = True
         report.problems.append(
-            f"{report.replica_seconds:,.0f} replica-seconds: at the stop line "
-            f"({REPLICA_SECONDS_STOP:,} of {REPLICA_SECONDS_ALLOWANCE:,}); "
-            "stop triggers and ingress"
+            f"{used_seconds:,.0f} replica-seconds: at the stop line ({REPLICA_SECONDS_STOP:,} "
+            f"of {REPLICA_SECONDS_ALLOWANCE:,}); stop triggers and ingress, measure headroom (E4)"
         )
     for resource in resources:
         expires = (resource.get("tags") or {}).get("expires_at")
-        if expires and datetime.fromisoformat(str(expires).replace("Z", "+00:00")) <= now:
+        if expires and _utc(str(expires)) <= now:
             report.past_expiry.append(str(resource["id"]))
     if report.past_expiry:
         report.problems.append(
@@ -178,7 +443,7 @@ def summarize(
             if left <= timedelta(days=days):
                 report.notices.append(
                     f"checkpoint of window {epoch} expires {expires_at:%Y-%m-%d %H:%M} UTC "
-                    f"(within {days} day(s))"
+                    f"(within {days} day(s)): record its disposition"
                 )
                 break
     return report
@@ -197,12 +462,13 @@ def render(report: Report, now: datetime) -> str:
     lines = [
         f"# Cost report {now:%Y-%m-%d %H:%M} UTC",
         "",
-        f"- Month to date: **{report.total:.2f}**",
+        f"- Month to date, project: **{report.total:.2f} {report.currency}**",
+        f"- Elsewhere in the subscription (unattributed): {report.unattributed:.2f}",
         f"- Billed window days: {report.window_days} of {WINDOW_DAYS_PER_MONTH}",
         f"- Container Apps: {report.replica_seconds:,.0f} replica-seconds of "
-        f"{REPLICA_SECONDS_ALLOWANCE:,} "
-        f"(stop at {REPLICA_SECONDS_STOP:,})",
+        f"{REPLICA_SECONDS_ALLOWANCE:,} (stop at {REPLICA_SECONDS_STOP:,})",
         f"- Latest usage day in the data: {report.latest_usage}",
+        f"- May open or reactivate a window: {'yes' if report.may_open else 'no'}",
         "",
         "## Needs action" if report.problems else "## Nothing needs action",
         *(f"- {problem}" for problem in report.problems),
@@ -227,55 +493,66 @@ def _az(*args: str) -> Any:
     return json.loads(out.stdout or "null")
 
 
-def _query(subscription: str, today: date) -> list[CostRow]:
-    body = {
-        "type": "ActualCost",
-        "timeframe": "Custom",
-        "timePeriod": {"from": f"{today:%Y-%m}-01T00:00:00Z", "to": f"{today:%Y-%m-%d}T23:59:59Z"},
-        "dataset": {
-            "granularity": "Daily",
-            "aggregation": {
-                "cost": {"name": "Cost", "function": "Sum"},
-                "usageQuantity": {"name": "UsageQuantity", "function": "Sum"},
-            },
-            "grouping": [
-                {"type": "Dimension", "name": "ResourceId"},
-                {"type": "Dimension", "name": "ResourceGroupName"},
-                {"type": "Dimension", "name": "Meter"},
-            ],
-            "filter": {"tags": {"name": "project", "operator": "In", "values": ["spa"]}},
-        },
-    }
-    url = (
-        f"/subscriptions/{subscription}/providers/Microsoft.CostManagement/query"
-        f"?api-version={QUERY_API}"
-    )
-    columns: list[Mapping[str, Any]] = []
-    rows: list[Sequence[Any]] = []
-    while url:  # every page
-        page = _az("rest", "--method", "post", "--url", url, "--body", json.dumps(body))
-        columns = page["properties"]["columns"]
-        rows.extend(page["properties"]["rows"])
-        url = page["properties"].get("nextLink") or ""
-    return rows_from_query(columns, rows)
+def _post(url: str, body: dict[str, Any]) -> dict[str, Any]:
+    return dict(_az("rest", "--method", "post", "--url", url, "--body", json.dumps(body)))
 
 
-def _proof_expiries(account: str, directory: Path) -> dict[str, datetime]:
+def _blobs(account: str, container: str, directory: Path) -> list[Any]:
     names = _az(
         "storage", "blob", "list", "--auth-mode", "login", "--account-name", account,
-        "--container-name", "checkpoint-status", "--query", "[].name",
+        "--container-name", container, "--query", "[].name",
     )  # fmt: skip
-    expiries = {}
+    found = []
     for name in names or []:
-        target = directory / "proofs" / name
+        target = directory / container / name
         target.parent.mkdir(parents=True, exist_ok=True)
         _az(
             "storage", "blob", "download", "--auth-mode", "login", "--account-name", account,
-            "--container-name", "checkpoint-status", "--name", name, "--file", str(target),
+            "--container-name", container, "--name", name, "--file", str(target),
         )  # fmt: skip
-        proof = json.loads(target.read_text())
-        expiries[str(proof["epoch"])] = datetime.fromisoformat(str(proof["expires_at"]))
-    return expiries
+        found.append(json.loads(target.read_text(encoding="utf-8")))
+    return found
+
+
+def _listed(group: str, month_start: datetime) -> tuple[list[Execution], list[Any]]:
+    executions: list[Execution] = []
+    points: list[dict[str, Any]] = []
+    for job in (
+        _az("containerapp", "job", "list", "--resource-group", group, "--query", "[].name") or []
+    ):
+        for item in (
+            _az(
+                "containerapp", "job", "execution", "list", "--name", job, "--resource-group", group
+            )
+            or []
+        ):
+            props = item["properties"]
+            end = props.get("endTime")
+            executions.append(
+                Execution(job, item["name"], _utc(props["startTime"]), _utc(end) if end else None)
+            )
+    for app in _az("containerapp", "list", "--resource-group", group, "--query", "[].id") or []:
+        metric = _az(
+            "monitor", "metrics", "list", "--resource", app, "--metric", "Replicas",
+            "--interval", "PT1M", "--aggregation", "Maximum",
+            "--start-time", month_start.isoformat(), "--end-time", datetime.now(UTC).isoformat(),
+        )  # fmt: skip
+        for series in metric["value"][0]["timeseries"]:
+            points.extend({"app": app, **p} for p in series["data"])
+    return executions, points
+
+
+def _ledger(path: Path | None, month: str) -> tuple[list[Execution], dict[str, float], set[str]]:
+    if path is None or not path.exists():
+        return [], {}, set()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data["month"] != month:
+        return [], {}, set()
+    executions = [
+        Execution(e["job"], e["name"], _utc(e["start"]), _utc(e["end"]) if e["end"] else None)
+        for e in data["executions"]
+    ]
+    return executions, {k: float(v) for k, v in data["api"].items()}, set(data["finals"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -285,29 +562,103 @@ def main(argv: list[str] | None = None) -> int:
         argv (list[str] | None): Arguments; defaults to the process's.
 
     Returns:
-        int: 0 when nothing needs action, 1 otherwise.
+        int: 0 when nothing needs the owner, 1 otherwise.
     """
     parser = argparse.ArgumentParser(prog="c14")
-    parser.add_argument("--subscription", required=True)
-    parser.add_argument("--window-group", required=True)
-    parser.add_argument("--data-account", required=True)
+    for name in (
+        "--subscription",
+        "--window-group",
+        "--bootstrap-group",
+        "--data-account",
+        "--state-account",
+    ):
+        parser.add_argument(name, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ledger-in", type=Path)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--gate-expires-at")
+    which.add_argument("--snapshot", action="store_true")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     now = datetime.now(UTC)
+    month = f"{now:%Y-%m}"
+    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
     args.out.mkdir(parents=True, exist_ok=True)
-    rows = _query(args.subscription, now.date())
+    unknowns: list[str] = []
+
+    url = (
+        f"/subscriptions/{args.subscription}/providers/Microsoft.CostManagement/query"
+        f"?api-version={QUERY_API}"
+    )
+    rows = fetch_rows(_post, url, query_body(now.date()))
     resources = _az("resource", "list", "--tag", "project=spa") or []
+    live = {
+        str((r.get("tags") or {}).get("window_epoch"))
+        for r in resources
+        if str(r["id"]).lower().split("/")[4:5] == [args.window_group.lower()]
+    } - {"None"}
+    proofs = _blobs(args.data_account, "checkpoint-status", args.out)
+    manifests = [
+        m for m in _blobs(args.state_account, "release-manifests", args.out) if "stage" in m
+    ]
+
+    try:
+        intervals = window_intervals(manifests, live_epochs=live, now=now)
+    except QueryError as exc:
+        unknowns.append(str(exc))
+        intervals = {}
+    days = billed_days(intervals, now.date())
+    requested = 0
+    if args.gate_expires_at:
+        planned = dict(intervals) | {"gated": (now, _utc(args.gate_expires_at))}
+        requested = billed_days(planned, now.date()) - days
+
+    ledger, api, finals = _ledger(args.ledger_in, month)
+    # A window that ended this month can no longer list its executions: only its final
+    # snapshot, taken just before its destroy, has them.
+    unknowns += [
+        f"window {epoch} ended with no final usage snapshot"
+        for epoch, (_, end) in sorted(intervals.items())
+        if month_start <= end < now and epoch not in finals
+    ]
+    if args.snapshot:
+        finals |= live
+    listed, points = _listed(args.window_group, month_start) if live else ([], [])
+    ledger, gaps = merge_ledger(ledger, listed)
+    unknowns += [f"{job}: executions may have been missed (listing full)" for job in gaps]
+    for app in {p["app"] for p in points}:
+        api[app] = max(
+            api.get(app, 0.0), replica_seconds([], [p for p in points if p["app"] == app], now)
+        )
+    used = replica_seconds(ledger, [], now) + sum(api.values())
+
     report = summarize(
         rows,
-        window_group=args.window_group,
+        project_groups=(args.window_group, args.bootstrap_group),
         resources=resources,
-        proof_expiries=_proof_expiries(args.data_account, args.out),
+        proof_expiries={str(p["epoch"]): _utc(str(p["expires_at"])) for p in proofs},
+        used_seconds=used,
+        window_days=days,
         now=now,
+        requested_days=requested,
+        unknowns=unknowns,
+    )
+    ledger_out = {
+        "month": month,
+        "executions": [
+            asdict(e) | {"start": e.start.isoformat(), "end": e.end.isoformat() if e.end else None}
+            for e in ledger
+        ],
+        "api": api,
+        "finals": sorted(finals),
+    }
+    (args.out / "ledger.json").write_text(json.dumps(ledger_out, indent=1), encoding="utf-8")
+    (args.out / "status.json").write_text(
+        json.dumps({"stop": report.stop, "may_open": report.may_open}), encoding="utf-8"
     )
     markdown = render(report, now)
     (args.out / "cost-report.md").write_text(markdown, encoding="utf-8")
     print(markdown)
-    return 1 if report.problems else 0
+    return 0 if args.snapshot else (1 if report.problems else 0)
 
 
 if __name__ == "__main__":
