@@ -115,7 +115,7 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; not yet run on Azure |
-| Azure infrastructure and deployment | Planned; nothing is deployed |
+| Azure infrastructure and deployment: Terraform for the persistent bootstrap and the per-window platform, window open and close workflows, reaper and daily cost report ([deployment](docs/deployment.md)) | **Implemented**, validated offline (mock-provider tests, deploy guard); nothing is applied or deployed |
 
 ## Performance and scalability
 
