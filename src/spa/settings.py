@@ -50,6 +50,37 @@ def decode_key(value: SecretStr | None, name: str) -> bytes:
     return key
 
 
+def _queue_target(
+    connection: SecretStr | None,
+    account_url: str | None,
+    mode: DatabaseAuthMode,
+    *,
+    required: bool,
+) -> None:
+    # One queue target: the local connection string, or the account URL with the
+    # process's managed identity (the same one its database login uses).
+    if (
+        (connection is not None
+        and account_url is not None)
+        or (required and connection is None and account_url is None)
+    ):
+        raise ValueError("set exactly one of SPA_QUEUE_CONNECTION and SPA_QUEUE_ACCOUNT_URL")
+    if account_url is None:
+        return
+    parts = urlsplit(account_url)
+    host = parts.hostname or ""
+    if (
+        parts.scheme != "https"
+        or not host.endswith(".queue.core.windows.net")
+        or parts.path.strip("/")
+    ):
+        raise ValueError("SPA_QUEUE_ACCOUNT_URL must be https://<account>.queue.core.windows.net")
+    if mode is not DatabaseAuthMode.ENTRA_MI:
+        raise ValueError(
+            "SPA_QUEUE_ACCOUNT_URL needs SPA_DATABASE_AUTH=entra-mi (the same identity)"
+        )
+
+
 def _queue_name(value: str) -> str:
     if not _QUEUE_NAME.fullmatch(value):
         raise ValueError("queue names are 3-63 lower-case letters, digits and single hyphens")
@@ -196,6 +227,7 @@ class Settings(_DatabaseIdentity):
     entra_access_auth_time: bool = False
     pseudonym_key: SecretStr | None = None
     queue_connection: SecretStr | None = None
+    queue_account_url: str | None = None
     queue_work: str = "spa-work"
     envelope_key: SecretStr | None = None
     window_state: WindowStateSource | None = None
@@ -206,6 +238,7 @@ class Settings(_DatabaseIdentity):
         "entra_allowed_tenants",
         "pseudonym_key",
         "queue_connection",
+        "queue_account_url",
         "envelope_key",
         "window_state",
         mode="before",
@@ -223,11 +256,26 @@ class Settings(_DatabaseIdentity):
     @model_validator(mode="after")
     def _fast_path_all_or_nothing(self) -> "Settings":
         # The API holds the envelope key only to publish after commit (R23 Q1).
-        if (self.queue_connection is None) != (self.envelope_key is None):
-            raise ValueError("set both SPA_QUEUE_CONNECTION and SPA_ENVELOPE_KEY, or neither")
+        _queue_target(
+            self.queue_connection, self.queue_account_url, self.database_auth, required=False
+        )
+        if self.queue_configured != (self.envelope_key is not None):
+            raise ValueError(
+                "set a queue (SPA_QUEUE_CONNECTION or SPA_QUEUE_ACCOUNT_URL) and "
+                "SPA_ENVELOPE_KEY, or neither"
+            )
         if self.envelope_key is not None:
             decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
         return self
+
+    @property
+    def queue_configured(self) -> bool:
+        """Whether the post-commit fast path has a queue.
+
+        Returns:
+            bool: True when a connection string or account URL is set.
+        """
+        return self.queue_connection is not None or self.queue_account_url is not None
 
     @model_validator(mode="after")
     def _auth_all_or_nothing(self) -> "Settings":
@@ -334,13 +382,17 @@ class JobSettings(DatabaseJobSettings):
     Everything here is required: a job never starts half-configured.
 
     Attributes:
-        queue_connection (SecretStr): Storage connection string. Never logged.
+        queue_connection (SecretStr | None): Storage connection string (local). Never
+            logged.
+        queue_account_url (str | None): The queue account URL (Azure), used with the
+            job's managed identity. Exactly one of the two is set.
         queue_work (str): The work queue's name.
         queue_poison (str): The poison queue's name.
         envelope_key (SecretStr): Base64 key, at least 32 bytes. No default.
     """
 
-    queue_connection: SecretStr
+    queue_connection: SecretStr | None = None
+    queue_account_url: str | None = None
     queue_work: str = "spa-work"
     queue_poison: str = "spa-poison"
     envelope_key: SecretStr
@@ -352,6 +404,9 @@ class JobSettings(DatabaseJobSettings):
 
     @model_validator(mode="after")
     def _check_key(self) -> "JobSettings":
+        _queue_target(
+            self.queue_connection, self.queue_account_url, self.database_auth, required=True
+        )
         decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
         if self.queue_work == self.queue_poison:
             raise ValueError("the work and poison queues must differ")

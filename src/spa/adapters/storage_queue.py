@@ -8,11 +8,15 @@ queue outage costs a bounded time and never multiplies attempts unseen.
 """
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
-from typing import Final, Self
+from typing import Any, Final, Self
 
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError, HttpResponseError
+from azure.identity.aio import ManagedIdentityCredential
 from azure.storage.queue.aio import QueueClient
 
 from spa.app.queue import QueueMessage, QueueUnavailableError, ReceiptLostError
@@ -49,6 +53,19 @@ class StorageQueue:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
+        """Close the client and its transport."""
+        await self._client.close()
+
+    @property
+    def url(self) -> str:
+        """The queue's URL (no credential in it).
+
+        Returns:
+            str: The URL.
+        """
+        return str(self._client.url)
+
+    async def close(self) -> None:
         """Close the client and its transport."""
         await self._client.close()
 
@@ -187,6 +204,58 @@ class _guard:  # noqa: N801 - used as a lower-case context manager
             raise QueueUnavailableError(type(exc).__name__) from None
 
 
+_CLIENT_OPTIONS: Final[dict[str, Any]] = {
+    "api_version": API_VERSION,
+    "message_encode_policy": None,
+    "message_decode_policy": None,
+    "retry_total": 2,
+    "connection_timeout": 3,
+    "read_timeout": 5,
+}
+
+
+def open_queue_url(account_url: str, name: str, credential: AsyncTokenCredential) -> StorageQueue:
+    """Build a queue client on the account URL with an Entra credential (Azure).
+
+    Args:
+        account_url (str): ``https://<account>.queue.core.windows.net``.
+        name (str): Queue name.
+        credential (AsyncTokenCredential): The process's managed identity.
+
+    Returns:
+        StorageQueue: Close it with ``async with`` or :meth:`StorageQueue.close`.
+    """
+    return StorageQueue(QueueClient(account_url, name, credential=credential, **_CLIENT_OPTIONS))
+
+
+@asynccontextmanager
+async def queue_opener(
+    connection: str | None, account_url: str | None, client_id: str | None
+) -> AsyncIterator[Callable[[str], StorageQueue]]:
+    """Provide a way to open named queues, for the process's lifetime.
+
+    Exactly one of ``connection`` (local Azurite) and ``account_url`` (Azure, with the
+    managed identity ``client_id`` names) is set; settings validation guarantees it.
+
+    Args:
+        connection (str | None): A storage connection string.
+        account_url (str | None): The queue account URL.
+        client_id (str | None): The managed identity's client id.
+
+    Yields:
+        Callable[[str], StorageQueue]: Opens a queue by name.
+    """
+    if connection is not None:
+        yield lambda name: open_queue(connection, name)
+        return
+    # One credential for every queue client of the process, closed with it.
+    credential = ManagedIdentityCredential(client_id=client_id)
+    try:
+        yield lambda name: open_queue_url(account_url or "", name, credential)
+    finally:
+        await credential.close()
+
+
 def open_queue(connection_string: str, name: str) -> StorageQueue:
     """Build a queue client with pinned API version, no encoding and bounded retries.
 
@@ -197,14 +266,5 @@ def open_queue(connection_string: str, name: str) -> StorageQueue:
     Returns:
         StorageQueue: Close it with ``async with`` or ``__aexit__``.
     """
-    client = QueueClient.from_connection_string(
-        connection_string,
-        name,
-        api_version=API_VERSION,
-        message_encode_policy=None,
-        message_decode_policy=None,
-        retry_total=2,
-        connection_timeout=3,
-        read_timeout=5,
-    )
+    client = QueueClient.from_connection_string(connection_string, name, **_CLIENT_OPTIONS)
     return StorageQueue(client)

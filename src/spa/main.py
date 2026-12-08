@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
-from spa.adapters.storage_queue import open_queue
+from spa.adapters.storage_queue import queue_opener
 from spa.api.app import CaseProvider, IdentityProvider, RecoveryProvider, create_app
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
@@ -94,15 +94,18 @@ def recovery_provider(settings: Settings, slot: EngineSlot | None = None) -> Rec
     """
     gate = _gate(settings, slot or EngineSlot())
     key = settings.envelope_key_bytes()
-    connection = settings.queue_connection
+    connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
 
     @asynccontextmanager
     async def provide(identity: IdentityService) -> AsyncIterator[RecoveryService]:
-        if key is None or connection is None:
+        if key is None or not settings.queue_configured:
             # No queue: replayed work waits for the dispatcher's sweep.
             yield RecoveryService(identity, gate)
             return
-        async with open_queue(connection.get_secret_value(), settings.queue_work) as work:
+        async with (
+            queue_opener(connection, settings.queue_account_url, settings.azure_client_id) as queue,
+            queue(settings.queue_work) as work,
+        ):
             yield RecoveryService(identity, gate, FastPath(work, key))
 
     return provide

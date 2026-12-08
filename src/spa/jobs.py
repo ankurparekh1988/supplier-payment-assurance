@@ -71,7 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
-from spa.adapters.storage_queue import open_queue
+from spa.adapters.storage_queue import queue_opener
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
@@ -463,19 +463,22 @@ async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
-    connection = settings.queue_connection.get_secret_value()
+    connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
     key = settings.envelope_key_bytes()
-    async with identity_engine(
-        settings.database_url.get_secret_value(),
-        settings.auth(),
-        admission=_admission(settings.window_state, mode),
-    ) as engine:
+    async with (
+        identity_engine(
+            settings.database_url.get_secret_value(),
+            settings.auth(),
+            admission=_admission(settings.window_state, mode),
+        ) as engine,
+        queue_opener(connection, settings.queue_account_url, settings.azure_client_id) as queue,
+    ):
         gate = _window(settings.window_state, engine, mode)
         await require_identity(engine, _IDENTITY[command])
         if command == "dispatch":
             async with (
-                open_queue(connection, settings.queue_work) as work,
-                open_queue(connection, settings.queue_poison) as poison,
+                queue(settings.queue_work) as work,
+                queue(settings.queue_poison) as poison,
             ):
                 dispatcher = Dispatcher(PostgresDispatchStore(engine), work, poison, key, gate)
                 job = Job.MAINTENANCE_REPUBLISH if startup else Job.PUBLISH_SWEEP
@@ -488,7 +491,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
             # Not available on Windows event loops; Ctrl+C still ends the process there.
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, stop.set)
-        async with open_queue(connection, settings.queue_work) as work:
+        async with queue(settings.queue_work) as work:
             consumer = Consumer(PostgresWorkerStore(engine), work, key, HANDLERS, gate, timings)
             await consume(consumer, work, stop, timings.visibility, once=args.once)
         return 0
