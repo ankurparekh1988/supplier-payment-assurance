@@ -1,6 +1,6 @@
 """Typed identifiers and deterministic fixture IDs."""
 
-import os
+import secrets
 import time
 from typing import NewType
 from uuid import UUID, uuid4, uuid5
@@ -28,7 +28,7 @@ def new_epoch() -> UUID:
         UUID: 48 bits of Unix milliseconds, then version, variant and 74 random bits.
     """
     milliseconds = time.time_ns() // 1_000_000
-    random = int.from_bytes(os.urandom(10), "big")
+    random = int.from_bytes(secrets.token_bytes(10), "big")
     value = (milliseconds & (1 << 48) - 1) << 80 | random & ((1 << 80) - 1)
     value = value & ~(0xF << 76) | 0x7 << 76  # version 7
     value = value & ~(0x3 << 62) | 0x2 << 62  # RFC 4122 variant

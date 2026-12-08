@@ -15,29 +15,38 @@ reuses a token until five minutes before it expires. TLS verifies the server cer
 and host name against the system trust store.
 """
 
-import asyncio
-import json
-import os
 import ssl
-import time
-import urllib.parse
-import urllib.request
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from azure.core.credentials_async import AsyncTokenCredential
-from azure.identity.aio import ClientAssertionCredential, ManagedIdentityCredential
 from sqlalchemy import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
-DATABASE_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
-"""The Entra scope Azure Database for PostgreSQL accepts."""
-REFRESH_MARGIN_SECONDS = 300
-OIDC_AUDIENCE = "api://AzureADTokenExchange"
-OIDC_TIMEOUT_SECONDS = 10
+from spa.adapters import azure_identity
+from spa.adapters.azure_identity import (
+    DATABASE_SCOPE,
+    REFRESH_MARGIN_SECONDS,
+    AsyncTokenCredential,
+    TokenPassword,
+    github_oidc_assertion,
+)
+
+__all__ = [
+    "DATABASE_SCOPE",
+    "REFRESH_MARGIN_SECONDS",
+    "DatabaseAuth",
+    "DatabaseAuthMode",
+    "DatabaseTarget",
+    "TokenPassword",
+    "database_target",
+    "database_url_with_password",
+    "entra_credential",
+    "github_oidc_assertion",
+    "password_target",
+]
 
 
 class DatabaseAuthMode(StrEnum):
@@ -102,46 +111,6 @@ def database_url_with_password(database_url: str, password: str | None) -> URL:
     return url if password is None else url.set(password=password)
 
 
-class TokenPassword:
-    """An asyncpg password callable that returns a current Entra token."""
-
-    def __init__(
-        self, credential: AsyncTokenCredential, *, clock: Callable[[], float] = time.time
-    ) -> None:
-        """Keep the credential; nothing is requested until the first connect.
-
-        Args:
-            credential (AsyncTokenCredential): Issues the identity's tokens.
-            clock (Callable[[], float]): Seconds since the epoch; tests inject one.
-        """
-        self._credential = credential
-        self._clock = clock
-        self._token: str | None = None
-        self._expires_on = 0.0
-        self._lock = asyncio.Lock()
-
-    def __repr__(self) -> str:
-        """Never show the token.
-
-        Returns:
-            str: A redacted form.
-        """
-        return "TokenPassword(<redacted>)"
-
-    async def __call__(self) -> str:
-        """Return a token valid for at least five more minutes.
-
-        Returns:
-            str: The access token.
-        """
-        # One request at a time: a burst of new connections shares one refresh.
-        async with self._lock:
-            if self._token is None or self._clock() >= self._expires_on - REFRESH_MARGIN_SECONDS:
-                issued = await self._credential.get_token(DATABASE_SCOPE)
-                self._token, self._expires_on = issued.token, float(issued.expires_on)
-            return self._token
-
-
 def tls_context() -> ssl.SSLContext:
     """Verify the server's certificate chain and host name against the system CAs.
 
@@ -149,42 +118,6 @@ def tls_context() -> ssl.SSLContext:
         ssl.SSLContext: The context.
     """
     return ssl.create_default_context()
-
-
-def _no_redirect_opener() -> urllib.request.OpenerDirector:
-    class _Refuse(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *_: Any, **__: Any) -> None:
-            return None  # the token request is never sent anywhere else
-
-    return urllib.request.build_opener(_Refuse)
-
-
-def github_oidc_assertion() -> str:
-    """Fetch this workflow run's OIDC token for the Entra token exchange.
-
-    Returns:
-        str: The signed assertion.
-
-    Raises:
-        RuntimeError: Outside a workflow with ``id-token: write``, or on any failure.
-            The message never includes a token.
-    """
-    url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
-    bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    if not url or not bearer:
-        raise RuntimeError("GitHub OIDC isn't available to this process")
-    audience = urllib.parse.urlencode({"audience": OIDC_AUDIENCE})
-    request = urllib.request.Request(  # noqa: S310 - the runner's own https endpoint
-        f"{url}&{audience}", headers={"Authorization": f"Bearer {bearer}"}
-    )
-    try:
-        with _no_redirect_opener().open(request, timeout=OIDC_TIMEOUT_SECONDS) as response:
-            value = json.loads(response.read())["value"]
-    except Exception:
-        raise RuntimeError("GitHub OIDC token request failed") from None
-    if not isinstance(value, str) or not value:
-        raise RuntimeError("GitHub OIDC token request failed")
-    return value
 
 
 def entra_credential(
@@ -204,11 +137,9 @@ def entra_credential(
         ValueError: For password mode.
     """
     if mode is DatabaseAuthMode.ENTRA_MI:
-        return ManagedIdentityCredential(client_id=client_id)
+        return azure_identity.managed_identity(client_id)
     if mode is DatabaseAuthMode.ENTRA_OIDC:
-        return ClientAssertionCredential(
-            tenant_id=tenant_id or "", client_id=client_id or "", func=github_oidc_assertion
-        )
+        return azure_identity.workflow_identity(tenant_id, client_id)
     raise ValueError("password mode has no Entra credential")
 
 

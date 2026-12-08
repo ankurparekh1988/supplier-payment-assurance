@@ -9,7 +9,7 @@ import pytest
 from azure.core.credentials import AccessToken
 from pydantic import ValidationError
 
-from spa.db import auth
+from spa.adapters import azure_identity
 from spa.db.auth import (
     DATABASE_SCOPE,
     REFRESH_MARGIN_SECONDS,
@@ -123,7 +123,7 @@ async def test_the_managed_identity_credential_names_the_client_and_nothing_else
         made.append(kwargs)
         return FakeCredential([0.0])
 
-    monkeypatch.setattr(auth, "ManagedIdentityCredential", managed)
+    monkeypatch.setattr(azure_identity, "ManagedIdentityCredential", managed)
     async with database_target(URL, DatabaseAuth(DatabaseAuthMode.ENTRA_MI, client_id=CLIENT)):
         pass
     assert made == [{"client_id": CLIENT}]
@@ -138,7 +138,7 @@ async def test_the_oidc_credential_names_tenant_and_client_and_uses_the_github_a
         made.append(kwargs)
         return FakeCredential([0.0])
 
-    monkeypatch.setattr(auth, "ClientAssertionCredential", assertion)
+    monkeypatch.setattr(azure_identity, "ClientAssertionCredential", assertion)
     oidc = DatabaseAuth(DatabaseAuthMode.ENTRA_OIDC, client_id=CLIENT, tenant_id=TENANT)
     async with database_target(URL, oidc):
         pass
@@ -149,7 +149,7 @@ async def test_a_credential_this_module_made_is_closed_on_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     credential = FakeCredential([0.0])
-    monkeypatch.setattr(auth, "ManagedIdentityCredential", lambda **_: credential)
+    monkeypatch.setattr(azure_identity, "ManagedIdentityCredential", lambda **_: credential)
     async with database_target(URL, DatabaseAuth(DatabaseAuthMode.ENTRA_MI, client_id=CLIENT)):
         pass
     assert credential.closed is True
@@ -181,7 +181,7 @@ def test_the_github_assertion_asks_for_the_exchange_audience_without_redirects(
         "ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.actions.example/x?api-version=2.0"
     )
     monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
-    monkeypatch.setattr(auth, "_no_redirect_opener", Opener)
+    monkeypatch.setattr(azure_identity, "_no_redirect_opener", Opener)
 
     assert github_oidc_assertion() == "the-assertion"
     assert seen["url"] == (
