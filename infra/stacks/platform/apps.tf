@@ -1,0 +1,310 @@
+# Consumption only: no workload profiles, no virtual network, no private endpoints, no
+# maintenance configuration. Enforced by the apps' precondition below.
+resource "azurerm_container_app_environment" "this" {
+  name                       = "cae-${var.name_prefix}-${var.environment}"
+  resource_group_name        = data.azurerm_resource_group.window.name
+  location                   = local.location
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.this.id
+  tags                       = local.tags
+}
+
+locals {
+  # Apps and jobs exist only once the tested image has been imported; they run only that digest.
+  with_image = var.image_digest != null
+  image      = local.with_image ? "${azurerm_container_registry.this.login_server}/${var.image_repository}@${var.image_digest}" : null
+
+  database_host = azurerm_postgresql_flexible_server.this.fqdn
+
+  common_env = {
+    SPA_DATABASE_AUTH     = "entra-mi"
+    SPA_WINDOW_STATE      = "database"
+    SPA_QUEUE_ACCOUNT_URL = azurerm_storage_account.window.primary_queue_endpoint
+    SPA_QUEUE_WORK        = var.queue_work
+  }
+
+  jobs = {
+    worker = {
+      identity = "worker"
+      # One batch per execution, then exit: the scaler starts another while messages wait.
+      command  = ["python", "-m", "spa.jobs", "consume", "--once"]
+      trigger  = "event"
+      schedule = null
+      timeout  = 300
+    }
+    maintenance = {
+      identity = "maintenance"
+      command  = ["python", "-m", "spa.jobs", "dispatch"]
+      trigger  = "schedule"
+      schedule = var.sweep_schedule
+      timeout  = 60 # the cost register's sweep bound
+    }
+    daily = {
+      identity = "worker"
+      command  = ["python", "-m", "spa.jobs", "prune"]
+      trigger  = "schedule"
+      schedule = var.daily_schedule
+      timeout  = 300
+    }
+    # The window start's one controlled run: the republish sweep in startup mode. A fixed
+    # command, so nothing is overridden when it is started.
+    startup = {
+      identity = "maintenance"
+      command  = ["python", "-m", "spa.jobs", "dispatch", "--startup"]
+      trigger  = "manual"
+      schedule = null
+      timeout  = 300
+    }
+  }
+
+  # Before activation every job is manual: the open workflow starts the startup job once, and
+  # nothing else runs. The startup job is always manual.
+  job_trigger = {
+    for name, job in local.jobs : name => var.activated ? job.trigger : "manual"
+  }
+}
+
+resource "azurerm_container_app" "api" {
+  count = local.with_image ? 1 : 0
+
+  name                         = "ca-${var.name_prefix}-api"
+  resource_group_name          = data.azurerm_resource_group.window.name
+  container_app_environment_id = azurerm_container_app_environment.this.id
+  revision_mode                = "Single"
+  tags                         = local.tags
+
+  lifecycle {
+    # Anything but Consumption bills while idle; no app is created or activated on one.
+    precondition {
+      condition = (
+        length(azurerm_container_app_environment.this.workload_profile) == 0
+        && azurerm_container_app_environment.this.infrastructure_subnet_id == null
+        && azurerm_container_app_environment.this.internal_load_balancer_enabled != true
+      )
+      error_message = "The Container Apps environment must be Consumption-only: no workload profiles, subnet or internal load balancer."
+    }
+  }
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.runtime["api"].id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.this.login_server
+    identity = azurerm_user_assigned_identity.runtime["api"].id
+  }
+
+  secret {
+    name                = "pseudonym-key"
+    identity            = azurerm_user_assigned_identity.runtime["api"].id
+    key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.pseudonym_secret_name}"
+  }
+
+  secret {
+    name                = "envelope-key"
+    identity            = azurerm_user_assigned_identity.runtime["api"].id
+    key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.envelope_secret_name}"
+  }
+
+  # No ingress until the activation apply, after OPEN: nothing can reach the API before it.
+  dynamic "ingress" {
+    for_each = var.activated ? [1] : []
+    content {
+      external_enabled = true
+      target_port      = 8000
+      transport        = "http"
+
+      traffic_weight {
+        latest_revision = true
+        percentage      = 100
+      }
+    }
+  }
+
+  template {
+    # Without ingress there is no scale trigger, so it stays at zero until activation; its
+    # login is fenced until after OPEN in any case.
+    min_replicas = 0
+    max_replicas = 1
+
+    container {
+      name   = "api"
+      image  = local.image
+      cpu    = 0.25
+      memory = "0.5Gi"
+
+      dynamic "env" {
+        for_each = merge(local.common_env, {
+          SPA_DATABASE_URL          = "postgresql+asyncpg://spa_app@${local.database_host}:5432/${var.database_name}"
+          SPA_AZURE_CLIENT_ID       = azurerm_user_assigned_identity.runtime["api"].client_id
+          SPA_ENTRA_API_CLIENT_ID   = var.entra_api_client_id
+          SPA_ENTRA_SPA_CLIENT_ID   = var.entra_spa_client_id
+          SPA_ENTRA_ALLOWED_TENANTS = var.entra_allowed_tenants
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      env {
+        name        = "SPA_PSEUDONYM_KEY"
+        secret_name = "pseudonym-key"
+      }
+
+      env {
+        name        = "SPA_ENVELOPE_KEY"
+        secret_name = "envelope-key"
+      }
+    }
+  }
+}
+
+resource "azurerm_container_app_job" "this" {
+  for_each = { for name, job in local.jobs : name => job if local.with_image }
+
+  name                         = "caj-${var.name_prefix}-${each.key}"
+  resource_group_name          = data.azurerm_resource_group.window.name
+  location                     = local.location
+  container_app_environment_id = azurerm_container_app_environment.this.id
+  replica_timeout_in_seconds   = each.value.timeout
+  replica_retry_limit          = 0
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.runtime[each.value.identity].id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.this.login_server
+    identity = azurerm_user_assigned_identity.runtime[each.value.identity].id
+  }
+
+  secret {
+    name                = "envelope-key"
+    identity            = azurerm_user_assigned_identity.runtime[each.value.identity].id
+    key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.envelope_secret_name}"
+  }
+
+  dynamic "manual_trigger_config" {
+    for_each = local.job_trigger[each.key] == "manual" ? [1] : []
+    content {
+      parallelism              = 1
+      replica_completion_count = 1
+    }
+  }
+
+  dynamic "schedule_trigger_config" {
+    for_each = local.job_trigger[each.key] == "schedule" ? [1] : []
+    content {
+      cron_expression          = each.value.schedule
+      parallelism              = 1
+      replica_completion_count = 1
+    }
+  }
+
+  dynamic "event_trigger_config" {
+    for_each = local.job_trigger[each.key] == "event" ? [1] : []
+    content {
+      parallelism              = 1
+      replica_completion_count = 1
+
+      scale {
+        min_executions              = 0
+        max_executions              = 1
+        polling_interval_in_seconds = 30
+
+        rules {
+          name             = "work-queue"
+          custom_rule_type = "azure-queue"
+          metadata = {
+            accountName = azurerm_storage_account.window.name
+            queueName   = var.queue_work
+            queueLength = "1"
+          }
+          identity_id = azurerm_user_assigned_identity.runtime[each.value.identity].id
+        }
+      }
+    }
+  }
+
+  template {
+    container {
+      name    = each.key
+      image   = local.image
+      command = each.value.command
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      dynamic "env" {
+        for_each = merge(local.common_env, {
+          SPA_DATABASE_URL    = "postgresql+asyncpg://${local.runtime[each.value.identity].role}@${local.database_host}:5432/${var.database_name}"
+          SPA_AZURE_CLIENT_ID = azurerm_user_assigned_identity.runtime[each.value.identity].client_id
+          SPA_QUEUE_POISON    = var.queue_poison
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      env {
+        name        = "SPA_ENVELOPE_KEY"
+        secret_name = "envelope-key"
+      }
+    }
+  }
+}
+
+# A managed identity signs in only from inside Azure, so the proof that a fenced runtime login is
+# refused runs here: one fixed job per identity, its own role, nothing overridden at start.
+resource "azurerm_container_app_job" "probe" {
+  for_each = { for name, runtime in local.runtime : name => runtime if local.with_image }
+
+  name                         = "caj-${var.name_prefix}-probe-${each.key}"
+  resource_group_name          = data.azurerm_resource_group.window.name
+  location                     = local.location
+  container_app_environment_id = azurerm_container_app_environment.this.id
+  replica_timeout_in_seconds   = 120
+  replica_retry_limit          = 0
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.runtime[each.key].id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.this.login_server
+    identity = azurerm_user_assigned_identity.runtime[each.key].id
+  }
+
+  manual_trigger_config {
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  template {
+    container {
+      name    = "probe"
+      image   = local.image
+      command = ["python", "-m", "spa.db.window", "probe-login"]
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      env {
+        name  = "SPA_DATABASE_URL"
+        value = "postgresql+asyncpg://${each.value.role}@${local.database_host}:5432/${var.database_name}"
+      }
+      env {
+        name  = "SPA_DATABASE_AUTH"
+        value = "entra-mi"
+      }
+      env {
+        name  = "SPA_AZURE_CLIENT_ID"
+        value = azurerm_user_assigned_identity.runtime[each.key].client_id
+      }
+    }
+  }
+}

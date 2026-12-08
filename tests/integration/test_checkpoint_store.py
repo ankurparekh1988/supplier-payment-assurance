@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -306,3 +306,54 @@ async def test_a_blob_replaced_after_it_was_stored_is_never_proved(
     assert await step(*record) == 1
     with pytest.raises(ProofError, match="no proof"):
         await store.check_proof(epoch, inventory_hash(RESOURCES))
+
+
+async def _put_and_record(
+    store: CheckpointStore, archive: Path, folder: Path, verified: Callable[[datetime], datetime]
+) -> tuple[UUID, datetime, int]:
+    epoch, generation = new_epoch(), new_epoch()
+    manifest, resources = await asyncio.to_thread(_close_files, archive, folder, epoch, generation)
+    created = datetime.fromisoformat(json.loads(manifest.read_text())["created_at"])
+    ids = ["--epoch", str(epoch), "--generation", str(generation), "--manifest", str(manifest)]
+    stored = folder / "c.dump.stored.json"
+    put = ["put", *ids, "--archive", str(archive)]
+    assert await asyncio.to_thread(checkpoint_store.main, put) == 0
+    at = verified(created)
+    record = ["record", *ids, "--stored", str(stored), "--resources", str(resources)]
+    record += ["--verified-at", at.isoformat()]
+    return epoch, at, await asyncio.to_thread(checkpoint_store.main, record)
+
+
+@pytest.fixture
+def cli_store(store: CheckpointStore, monkeypatch: pytest.MonkeyPatch) -> CheckpointStore:
+    monkeypatch.setenv("SPA_STORE_CONNECTION", EMULATOR)
+    monkeypatch.setenv("SPA_STORE_ARCHIVES", store.archives.container_name)
+    monkeypatch.setenv("SPA_STORE_STATUS", store.status.container_name)
+    return store
+
+
+async def test_the_record_carries_the_time_verification_passed(
+    cli_store: CheckpointStore, archive: Path, tmp_path: Path
+) -> None:
+    # The proof is recorded only after the cut, so it states when verification passed.
+    epoch, at, status = await _put_and_record(cli_store, archive, tmp_path, lambda created: created)
+    assert status == 0
+    raw = await (await cli_store.status.download_blob(f"{epoch}.json")).readall()
+    assert Proof.from_json(raw).verified_at == at
+
+
+@pytest.mark.parametrize(
+    "verified",
+    [lambda _: datetime.now(UTC) + timedelta(hours=1), lambda created: created - timedelta(days=1)],
+    ids=["ahead", "before the dump"],
+)
+async def test_a_verified_time_out_of_order_is_refused(
+    cli_store: CheckpointStore,
+    archive: Path,
+    tmp_path: Path,
+    verified: Callable[[datetime], datetime],
+) -> None:
+    epoch, _, status = await _put_and_record(cli_store, archive, tmp_path, verified)
+    assert status == 1
+    with pytest.raises(ProofError, match="no proof"):
+        await cli_store.check_proof(epoch, inventory_hash(RESOURCES))

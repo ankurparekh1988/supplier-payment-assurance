@@ -1,0 +1,284 @@
+name: terraform
+
+# One plan of record and its apply, for the window workflows. The plan runs as gh-plan and
+# holds the state lease; the saved plan is shown in full for the approver, encrypted, kept a
+# day, and applied unchanged by the approving identity in its own environment. An ordinary
+# plan deletes, replaces or forgets nothing. A destroy deletes exactly the proved inventory:
+# just before its apply, the live epoch and inventory are read again and must equal the
+# state's, the proof's and the plan's. The caller holds the spa-dev-operations queue.
+on:
+  workflow_call:
+    inputs:
+      deployment:
+        description: The deployment (platform).
+        type: string
+        required: true
+      stage:
+        description: Which apply in the calling run (base, apps, activate, deactivate, destroy).
+        type: string
+        required: true
+      vars:
+        description: JSON object of Terraform variables (non-secret).
+        type: string
+        required: true
+      destroy:
+        description: Plan a destroy (always proof-checked).
+        type: boolean
+        default: false
+      apply-as:
+        description: Who applies (deploy or reaper), with its environment.
+        type: string
+        default: deploy
+      epoch:
+        description: The window's epoch.
+        type: string
+        required: true
+      expected-deletions:
+        description: For a destroy, the JSON array of resource IDs from state it must delete, exactly.
+        type: string
+        default: "[]"
+      gate-at:
+        description: For a billable apply (base, activate), when its cost gate reported (UTC).
+        type: string
+        default: ""
+    outputs:
+      outputs:
+        description: The deployment's Terraform outputs (JSON), after the apply.
+        value: ${{ jobs.apply.outputs.outputs }}
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read # the usage snapshot reads the month's ledger artifact
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 20
+    outputs:
+      plan-hash: ${{ steps.plan.outputs.hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+          vars: ${{ inputs.vars }}
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Plan (takes the state lease), and check what it deletes
+        id: plan
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          DESTROY: ${{ inputs.destroy }}
+          EXPECTED: ${{ inputs.expected-deletions }}
+          EPOCH: ${{ inputs.epoch }}
+          DEPLOYMENT: ${{ inputs.deployment }}
+          STAGE: ${{ inputs.stage }}
+        run: |
+          args=(plan -input=false -out="$RUNNER_TEMP/tf.plan")
+          if [[ "$DESTROY" == "true" ]]; then
+            args+=(-destroy)
+          fi
+          scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"
+          cd "infra/deployments/$DEPLOYMENT"
+          terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
+          if [[ "$DESTROY" == "true" ]]; then
+            jq -r '.[]' <<< "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
+            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" destroy "$RUNNER_TEMP/plan.json" \
+              "$RUNNER_TEMP/inventory.txt" --epoch "$EPOCH"
+          else
+            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" ordinary "$RUNNER_TEMP/plan.json"
+          fi
+          # The whole plan for the approver (sensitive values are redacted by Terraform).
+          terraform show -no-color "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.txt"
+          if (( $(wc -c < "$RUNNER_TEMP/plan.txt") > 900000 )); then
+            echo "::error::The plan is too large to show for review; stop and review it attended."; exit 1
+          fi
+          {
+            echo "## $DEPLOYMENT $STAGE plan"
+            echo '```'
+            cat "$RUNNER_TEMP/plan.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "hash=$(sha256sum "$RUNNER_TEMP/tf.plan" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Encrypt the plan (it can hold sensitive values)
+        env:
+          PLAN_KEY: ${{ secrets.PLAN_ENCRYPTION_KEY }}
+        run: |
+          [[ -n "$PLAN_KEY" ]] || { echo "::error::PLAN_ENCRYPTION_KEY is missing"; exit 1; }
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PLAN_KEY \
+            -in "$RUNNER_TEMP/tf.plan" -out "$RUNNER_TEMP/tf.plan.enc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not per attempt: re-running only a failed apply finds the plan that was reviewed.
+          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
+          path: ${{ runner.temp }}/tf.plan.enc
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  usage:
+    # Before a destroy: the window's job executions and API replicas into the month's ledger,
+    # since they can't be listed once the resources are gone. Measures only; never blocks.
+    needs: plan
+    if: inputs.destroy
+    uses: ./.github/workflows/c14.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    with:
+      snapshot: true
+      purpose: snapshot-${{ inputs.stage }}
+
+  apply:
+    needs: [plan, usage]
+    # A failed measurement is recorded as unknown by the next report; it never keeps a
+    # proved window running.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.usage.result != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    # Approval: dev-infra (deploy) or dev-reaper (reaper).
+    environment: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
+    timeout-minutes: 90
+    outputs:
+      outputs: ${{ steps.outputs.outputs.json }}
+    env:
+      ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+          vars: ${{ inputs.vars }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
+          path: ${{ runner.temp }}
+      - name: Decrypt and check the plan is the one reviewed
+        env:
+          PLAN_KEY: ${{ secrets.PLAN_ENCRYPTION_KEY }}
+          EXPECTED: ${{ needs.plan.outputs.plan-hash }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PLAN_KEY \
+            -in "$RUNNER_TEMP/tf.plan.enc" -out "$RUNNER_TEMP/tf.plan"
+          [[ "$(sha256sum "$RUNNER_TEMP/tf.plan" | cut -d' ' -f1)" == "$EXPECTED" ]] \
+            || { echo "::error::The plan changed after it was made"; exit 1; }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: ./.github/actions/python-tools
+        if: inputs.destroy
+      - name: Immediately before the destroy, live = state = proof = plan
+        if: inputs.destroy
+        env:
+          EXPECTED: ${{ inputs.expected-deletions }}
+          EPOCH: ${{ inputs.epoch }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          DEPLOYMENT: ${{ inputs.deployment }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ env.ARM_CLIENT_ID }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          # Names are reused across windows, so the live epoch tag is read again, not assumed.
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
+          jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | sort -u > "$RUNNER_TEMP/state.txt"
+          if ! diff "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live.txt"; then
+            echo "::error::The live resources differ from the state's inventory. Nothing is deleted; escalate."; exit 1
+          fi
+          uv run --no-sync python -m spa.adapters.checkpoint_store check \
+            --epoch "$EPOCH" --resources "$RUNNER_TEMP/live.txt"
+          scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
+          python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/live.txt" --epoch "$EPOCH"
+      - name: Immediately before any other apply, still this window, in time, with fresh headroom
+        if: ${{ !inputs.destroy }}
+        env:
+          EPOCH: ${{ inputs.epoch }}
+          STAGE: ${{ inputs.stage }}
+          VARS_JSON: ${{ inputs.vars }}
+          GATE_AT: ${{ inputs.gate-at }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+        run: |
+          now="$(date -u +%s)"
+          # Switching off is always allowed; anything else needs the window unexpired.
+          if [[ "$STAGE" != "deactivate" ]]; then
+            expires="$(date -u -d "$(jq -r '.expires_at' <<< "$VARS_JSON")" +%s)"
+            (( now < expires )) || { echo "::error::The window expired while this apply waited: close it"; exit 1; }
+          fi
+          # A billable apply needs its cost gate's report from the last 30 minutes: approval
+          # latency must not stand in for headroom.
+          if [[ "$STAGE" == "base" || "$STAGE" == "activate" ]]; then
+            [[ -n "$GATE_AT" ]] || { echo "::error::A billable apply without its cost gate"; exit 1; }
+            age=$(( now - $(date -u -d "$GATE_AT" +%s) ))
+            (( age >= 0 && age <= 1800 )) \
+              || { echo "::error::The cost gate is ${age}s old; re-run for a fresh report"; exit 1; }
+          fi
+          # The queue may have run a close or another open since the caller read the window:
+          # every live resource carries this epoch, and only the base apply may find none.
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
+          if [[ "$STAGE" != "base" && ! -s "$RUNNER_TEMP/live.txt" ]]; then
+            echo "::error::Window $EPOCH has no resources left: nothing is applied"; exit 1
+          fi
+      - name: Record the apply attempt (counts toward window days even if it fails)
+        id: started
+        if: ${{ !inputs.destroy }}
+        env:
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+        run: |
+          jq -n --arg epoch "${{ inputs.epoch }}" --arg stage "${{ inputs.stage }}" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{epoch: $epoch, stage: $stage, kind: "apply-start", started_at: $at}' > "$RUNNER_TEMP/start.json"
+          az storage blob upload --auth-mode login --only-show-errors \
+            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
+            --name "${{ inputs.epoch }}/apply-start-${{ inputs.stage }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
+            --file "$RUNNER_TEMP/start.json" --overwrite false
+      - name: Apply the saved plan (takes the state lease)
+        run: scripts/terraform.sh "${{ inputs.deployment }}" apply -input=false "$RUNNER_TEMP/tf.plan"
+      - name: A failed apply that left nothing ends the window's day count
+        # Otherwise its recorded attempt would stay unknown: resources it left are live and
+        # counted; none left means its interval ends now. An unreadable group records nothing.
+        if: ${{ !inputs.destroy && (failure() || cancelled()) && steps.started.outcome == 'success' }}
+        env:
+          EPOCH: ${{ inputs.epoch }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+        run: |
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
+          if [[ -s "$RUNNER_TEMP/after.txt" ]]; then
+            echo "The window holds resources: they are counted while live."; exit 0
+          fi
+          jq -n --arg epoch "$EPOCH" --arg stage "${{ inputs.stage }}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{epoch: $epoch, stage: $stage, kind: "apply-ended-empty", ended_at: $at}' > "$RUNNER_TEMP/ended.json"
+          az storage blob upload --auth-mode login --only-show-errors \
+            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
+            --name "$EPOCH/apply-ended-empty-${{ inputs.stage }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
+            --file "$RUNNER_TEMP/ended.json" --overwrite false
+      - name: Release manifest
+        working-directory: infra/deployments/${{ inputs.deployment }}
+        env:
+          VARS_JSON: ${{ inputs.vars }}
+          TERRAFORM_SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+          APPROVAL_ENVIRONMENT: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/window/release-manifest.sh" \
+            "${{ inputs.deployment }}" "${{ inputs.stage }}" "$RUNNER_TEMP/tf.plan" "${{ inputs.epoch }}"
+      - name: Outputs
+        id: outputs
+        working-directory: infra/deployments/${{ inputs.deployment }}
+        run: |
+          {
+            echo "json<<OUTPUTS_EOF"
+            terraform output -json | jq -c 'with_entries(.value |= .value)'
+            echo "OUTPUTS_EOF"
+          } >> "$GITHUB_OUTPUT"

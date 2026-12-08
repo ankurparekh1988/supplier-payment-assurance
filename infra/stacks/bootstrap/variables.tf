@@ -1,0 +1,81 @@
+variable "location" {
+  description = "Azure region."
+  type        = string
+  default     = "uksouth"
+}
+
+variable "location_short" {
+  description = "Short region code used in names."
+  type        = string
+  default     = "uks"
+}
+
+variable "name_prefix" {
+  description = "Prefix for every resource name."
+  type        = string
+  default     = "spa"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,7}$", var.name_prefix))
+    error_message = "Use 2-8 lowercase letters or digits, starting with a letter."
+  }
+}
+
+variable "environment" {
+  description = "The window environment."
+  type        = string
+  default     = "dev"
+}
+
+variable "github_repository" {
+  description = "GitHub repository (owner/name) whose workflows may sign in."
+  type        = string
+}
+
+variable "github_owner_id" {
+  description = "Numeric ID of the repository owner, for immutable OIDC subjects."
+  type        = number
+}
+
+variable "github_repository_id" {
+  description = "Numeric ID of the repository, for immutable OIDC subjects."
+  type        = number
+}
+
+variable "operator_object_id" {
+  description = "Entra object ID of the owner who applies this stack."
+  type        = string
+}
+
+variable "alert_email" {
+  description = "Where budget and anomaly alerts go."
+  type        = string
+}
+
+variable "monthly_budget" {
+  description = "Monthly budget for the subscription, in its billing currency."
+  type        = number
+}
+
+variable "state_retention_days" {
+  description = "Days deleted or overwritten state can be recovered."
+  type        = number
+  default     = 30
+}
+
+variable "checkpoint_retention_days" {
+  description = "Days a checkpoint archive and its manifest are kept from creation."
+  type        = number
+  default     = 35
+
+  validation {
+    condition     = var.checkpoint_retention_days == 35
+    error_message = "Checkpoint retention is 35 days; the deletion proof expires with it."
+  }
+}
+
+variable "tags" {
+  description = "Extra tags for every resource."
+  type        = map(string)
+  default     = {}
+}

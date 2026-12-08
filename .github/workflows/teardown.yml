@@ -1,0 +1,36 @@
+name: teardown
+
+# Destroys a closed window's resources when its close recorded the proof but didn't start or
+# finish the destroy. The same guard as the close: the recorded proof for this epoch, and the
+# live epoch and inventory read again immediately before the apply, all equal to the plan's
+# deletions. A destroy that stopped partway no longer matches its proof, so this refuses it;
+# finishing one is the attended recovery in docs/deployment.md. No override exists.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: spa-dev-operations
+  queue: max
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  context:
+    uses: ./.github/workflows/window-context.yml
+
+  destroy:
+    needs: context
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      stage: destroy
+      destroy: true
+      epoch: ${{ needs.context.outputs.epoch }}
+      expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
