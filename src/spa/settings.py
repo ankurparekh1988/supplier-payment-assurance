@@ -366,6 +366,10 @@ class JobSettings(DatabaseJobSettings):
         return decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
 
 
+class ProbeSettings(_DatabaseIdentity):
+    """An identity whose fence is being proved (``SPA_DATABASE_*``): it should be refused."""
+
+
 class MigratorSettings(_DatabaseIdentity):
     """The migration identity (``spa_migrator``), from ``SPA_MIGRATOR_DATABASE_*``."""
 
