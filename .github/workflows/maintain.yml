@@ -1,0 +1,54 @@
+name: maintain
+
+# Hosted maintenance of one stage's relations (spa.db.maintain --hosted), owner-dispatched.
+# The target comes only from the deployment outputs, never typed in; the module refuses any
+# other server, database or epoch, and a password or a runtime identity. As spa_migrator,
+# through gh-migrate's OIDC token. Same checks, limits and no-retry as locally.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Which stage's relations to maintain.
+        type: choice
+        options: [normalize, resolve, detect, cases]
+        required: true
+
+concurrency:
+  group: spa-dev-operations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  context:
+    uses: ./.github/workflows/window-context.yml
+
+  maintain:
+    needs: context
+    runs-on: ubuntu-24.04
+    environment: dev-migrate
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Maintain
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          STAGE: ${{ inputs.stage }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
+          # Exactly the five keys the module accepts, from the deployment outputs.
+          jq '.hosted_target' "$RUNNER_TEMP/outputs.json" > "$RUNNER_TEMP/target.json"
+          uv run --no-sync python -m spa.db.maintain --stage "$STAGE" --hosted "$RUNNER_TEMP/target.json"
