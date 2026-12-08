@@ -7,8 +7,11 @@ just the first:
 - the migration preflight's catalog checks (roles, attributes, memberships, ownership,
   effective privileges, default privileges, grant options);
 - row-level security enabled and forced on every tenant table;
-- the checkpoint role's grants exactly: USAGE on the application schemas, SELECT on
-  every relation and nothing else, no function EXECUTE;
+- the checkpoint role's effective privileges exactly (direct, through PUBLIC or any
+  other path): USAGE on the application schemas, SELECT on every relation and nothing
+  else, no function EXECUTE;
+- nothing in the application schemas granted to PUBLIC: relations, columns, functions
+  (their default ACL included) and the schemas themselves;
 - exactly the expected roles able to log in at this step;
 - no role outside the project holding SET or INHERIT on a project role (a restore's
   temporary membership left behind);
@@ -41,28 +44,53 @@ _UNFORCED = text(
     "AND a.attname = 'tenant_id' AND NOT a.attisdropped) "
     "AND NOT (c.relrowsecurity AND c.relforcerowsecurity) ORDER BY 1"
 )
+# Effective privileges, however held: direct, through PUBLIC, or on a column.
 _CHECKPOINT_RELATIONS = text(
-    "SELECT n.nspname || '.' || c.relname AS name, "
-    "has_table_privilege(:r, c.oid, 'SELECT') AS can_select, "
-    "ARRAY(SELECT a.privilege_type FROM aclexplode(c.relacl) AS a "
-    "      WHERE a.grantee = CAST(:r AS regrole) AND a.privilege_type <> 'SELECT' "
-    "      ORDER BY 1) AS extra "
-    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = ANY(:s) AND c.relkind IN ('r', 'p', 'v', 'm', 'S') ORDER BY 1"
-)
-_CHECKPOINT_COLUMNS = text(
-    "SELECT n.nspname || '.' || c.relname || '.' || att.attname || ' ' || a.privilege_type "
-    "FROM pg_attribute att JOIN pg_class c ON c.oid = att.attrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "CROSS JOIN LATERAL aclexplode(att.attacl) AS a "
-    "WHERE n.nspname = ANY(:s) AND a.grantee = CAST(:r AS regrole) ORDER BY 1"
+    """
+    SELECT n.nspname || '.' || c.relname AS name,
+           CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(:r, c.oid, 'SELECT')
+                ELSE has_table_privilege(:r, c.oid, 'SELECT') END AS can_select,
+           ARRAY(SELECT p FROM unnest(CASE WHEN c.relkind = 'S'
+                                           THEN ARRAY['USAGE', 'UPDATE']
+                                           ELSE ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+                                                      'REFERENCES', 'TRIGGER'] END) AS p
+                  WHERE CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(:r, c.oid, p)
+                             WHEN p IN ('INSERT', 'UPDATE', 'REFERENCES')
+                             THEN has_any_column_privilege(:r, c.oid, p)
+                             ELSE has_table_privilege(:r, c.oid, p) END
+                  ORDER BY 1) AS extra
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = ANY(:s) AND c.relkind IN ('r', 'p', 'v', 'm', 'S') ORDER BY 1
+    """
 )
 _CHECKPOINT_FUNCTIONS = text(
     "SELECT n.nspname || '.' || p.proname || '(' "
     "|| oidvectortypes(p.proargtypes) || ')' FROM pg_proc p "
     "JOIN pg_namespace n ON n.oid = p.pronamespace "
-    "CROSS JOIN LATERAL aclexplode(p.proacl) AS a "
-    "WHERE n.nspname = ANY(:s) AND a.grantee = CAST(:r AS regrole) ORDER BY 1"
+    "WHERE n.nspname = ANY(:s) AND has_function_privilege(:r, p.oid, 'EXECUTE') ORDER BY 1"
+)
+# A function with no ACL yet carries the default one, which lets PUBLIC execute it.
+_PUBLIC = text(
+    """
+    SELECT 'PUBLIC: ' || a.privilege_type || ' on ' || x.name FROM (
+      SELECT n.nspname || '.' || c.relname AS name, c.relacl AS acl
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = ANY(:s)
+      UNION ALL
+      SELECT n.nspname || '.' || c.relname || '.' || att.attname, att.attacl
+        FROM pg_attribute att JOIN pg_class c ON c.oid = att.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = ANY(:s) AND att.attacl IS NOT NULL
+      UNION ALL
+      SELECT n.nspname || '.' || p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
+             coalesce(p.proacl, acldefault('f', p.proowner))
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = ANY(:s)
+      UNION ALL
+      SELECT 'schema ' || n.nspname, n.nspacl FROM pg_namespace n WHERE n.nspname = ANY(:s)
+    ) AS x CROSS JOIN LATERAL aclexplode(x.acl) AS a
+    WHERE a.grantee = 0 ORDER BY 1
+    """
 )
 _CHECKPOINT_SCHEMAS = text(
     "SELECT n.nspname, has_schema_privilege(:r, n.oid, 'USAGE') AS usage, "
@@ -118,8 +146,7 @@ async def qualify(connection: AsyncConnection, logins: frozenset[str]) -> list[s
             problems.append(f"{CHECKPOINT}: no SELECT on {row.name}")
         for privilege in row.extra:
             problems.append(f"{CHECKPOINT}: {privilege} on {row.name}")
-    for grant in (await connection.execute(_CHECKPOINT_COLUMNS, params)).scalars():
-        problems.append(f"{CHECKPOINT}: column grant {grant}")
+    problems.extend((await connection.execute(_PUBLIC, params)).scalars())
     for function in (await connection.execute(_CHECKPOINT_FUNCTIONS, params)).scalars():
         problems.append(f"{CHECKPOINT}: EXECUTE on {function}")
     for row in (await connection.execute(_CHECKPOINT_SCHEMAS, params)).all():

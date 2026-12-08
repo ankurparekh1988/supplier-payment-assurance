@@ -1,102 +1,46 @@
 """The checkpoint round trip on a real server, with a non-superuser administrator.
 
-The administrator here is ``NOSUPERUSER CREATEDB CREATEROLE BYPASSRLS`` with ADMIN (not
-SET or INHERIT) on the project roles, which is how PostgreSQL 16 leaves the role that
-created them. That models Azure's administrator; it isn't Azure qualification, which
-happens on the real server. The PostgreSQL client tools run inside the database
-container (``SPA_TEST_PG_CONTAINER``), the same 16.x build as the server.
+The administrator and the tools are set up in ``checkpoint_env``.
 """
 
-import os
-import secrets
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import make_url, text
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.pool import NullPool
 
-from spa.db.auth import DatabaseTarget, password_target
+from spa.db import checkpoint as checkpoint_module
+from spa.db.auth import DatabaseTarget
 from spa.db.checkpoint import CheckpointError, Manifest, PgTools, dump, restore, verify
+from spa.db.qualify import qualify
 from spa.db.roles import FUNCTION_OWNERS
 from spa.domain.ids import new_epoch
-from tests.integration.db.support import (
-    ADMIN_URL,
-    Cluster,
-    connect,
-    drop_database,
-    recreate_database,
-    require_database,
-    run,
+from tests.integration.db.checkpoint_env import (
+    ADMIN,
+    KEYS,
+    QUOTED,
+    RESTORED,
+    checkpoint_admin,  # noqa: F401 - fixture
+    pg_tools,  # noqa: F401 - fixture
+    window_closed,
 )
+from tests.integration.db.checkpoint_env import superuser as _superuser
+from tests.integration.db.checkpoint_env import target as _target
+from tests.integration.db.support import Cluster, connect, recreate_database, require_database
 
 require_database()
 pytestmark = pytest.mark.integration
 
-ADMIN = "spa-test-admin"  # a name that needs quoting, as an Entra administrator's may
-QUOTED = f'"{ADMIN}"'
-RESTORED = "spa_restore_it"
-OWNERS = ("spa_migrator", *FUNCTION_OWNERS)
-KEYS = {"pseudonym": b"p" * 32, "envelope": b"e" * 32}
-
-
-@pytest.fixture(scope="module")
-def tools() -> PgTools:
-    container = os.environ.get("SPA_TEST_PG_CONTAINER")
-    if not container:
-        if os.environ.get("SPA_REQUIRE_INTEGRATION") == "1":
-            raise RuntimeError("SPA_TEST_PG_CONTAINER is required in CI")
-        pytest.skip("SPA_TEST_PG_CONTAINER not set")
-    passed = ("PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT", "SPA_RESTORE_LIST")
-    flags = [arg for name in passed for arg in ("-e", name)]
-    return PgTools(("docker", "exec", "-i", *flags, container), ("127.0.0.1", 5432))
-
-
-async def _superuser(cluster: Cluster, *statements: str, database: str | None = None) -> None:
-    async with connect(cluster, "admin", database=database) as admin:
-        for statement in statements:
-            await admin.exec_driver_sql(statement)
-        await admin.commit()
-
-
-@pytest.fixture(scope="module")
-def admin(cluster: Cluster) -> Iterator[DatabaseTarget]:
-    password = secrets.token_urlsafe(24)
-    run(
-        _superuser(
-            cluster,
-            f"DROP ROLE IF EXISTS {QUOTED}",
-            f"CREATE ROLE {QUOTED} LOGIN NOSUPERUSER CREATEDB CREATEROLE BYPASSRLS "
-            f"PASSWORD '{password}'",
-            f"GRANT {', '.join(OWNERS)} TO {QUOTED} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
-        )
-    )
-    url = make_url(ADMIN_URL).set(username=ADMIN, password=None)
-    yield password_target(url.render_as_string(), password)
-    run(drop_database(RESTORED))
-    run(_superuser(cluster, f"DROP OWNED BY {QUOTED}", f"DROP ROLE {QUOTED}"))
-
-
-def _target(cluster: Cluster, role: str) -> DatabaseTarget:
-    url = cluster.url(role)
-    return password_target(url.set(password=None).render_as_string(), url.password)
-
 
 @pytest.fixture
 async def closed(cluster: Cluster) -> AsyncIterator[UUID]:
-    """The window CLOSED in a fresh epoch, the checkpoint role unfenced meanwhile."""
-    epoch = new_epoch()
-    await _superuser(
-        cluster,
-        f"UPDATE spa.window_state SET state = 'CLOSED', epoch = '{epoch}', seq = 4",
-        "ALTER ROLE spa_checkpoint LOGIN",
-    )
-    yield epoch
-    await _superuser(
-        cluster,
-        "ALTER ROLE spa_checkpoint NOLOGIN",
-        "UPDATE spa.window_state SET state = 'CLOSED', epoch = NULL, seq = 0",
-    )
+    """The window CLOSED in a fresh epoch: runtime logins fenced, the checkpoint role not."""
+    async with window_closed(cluster) as epoch:
+        yield epoch
+    await _superuser(cluster, "UPDATE spa.window_state SET state = 'CLOSED', epoch = NULL, seq = 0")
 
 
 async def _empty_restore_target(cluster: Cluster) -> None:
@@ -253,9 +197,6 @@ async def test_verification_finds_what_a_restore_lost(
 async def test_the_administrator_provisions_a_new_database_and_keeps_no_membership(
     cluster: Cluster, admin: DatabaseTarget
 ) -> None:
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-
     from spa.db.provision import provision
 
     await _empty_restore_target(cluster)
@@ -291,3 +232,114 @@ def test_tool_errors_never_carry_row_values() -> None:
     message = _first_error(stderr)
     assert "12,34" not in message and "secret-row" not in message
     assert message.startswith("pg_restore: error: COPY failed")
+
+
+_MEMBERSHIPS = (
+    "SELECT r.rolname, g.rolname, m.admin_option, m.inherit_option, m.set_option "
+    "FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid "
+    "JOIN pg_roles g ON g.oid = m.grantor "
+    "WHERE m.member = CAST(quote_ident(CAST(:a AS text)) AS regrole) ORDER BY 1, 2"
+)
+
+
+async def _administrator_grants(cluster: Cluster) -> list[tuple[object, ...]]:
+    async with connect(cluster, "admin") as connection:
+        return [tuple(r) for r in await connection.execute(text(_MEMBERSHIPS), {"a": ADMIN})]
+
+
+async def test_the_administrators_own_grants_are_exactly_as_before_a_restore(
+    cluster: Cluster, checkpoint: tuple[Path, Manifest], admin: DatabaseTarget, tools: PgTools
+) -> None:
+    archive, manifest = checkpoint
+    before = await _administrator_grants(cluster)
+    assert before and all(r[2] and not r[3] and not r[4] for r in before)  # ADMIN only
+    await _empty_restore_target(cluster)
+    await restore(admin, RESTORED, archive, manifest, KEYS, tools)
+    assert await _administrator_grants(cluster) == before
+
+
+async def test_a_lost_connection_mid_restore_still_gives_every_membership_back(
+    cluster: Cluster,
+    checkpoint: tuple[Path, Manifest],
+    admin: DatabaseTarget,
+    tools: PgTools,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive, manifest = checkpoint
+    before = await _administrator_grants(cluster)
+
+    async def dropped(connection: AsyncConnection, *_: object) -> None:
+        # The owners got their schema rights, then the server dropped this connection.
+        await checkpoint_module._as(connection, "spa_migrator", checkpoint_module._SCHEMA_RIGHTS)
+        async with connection.begin():  # as the restore does: no transaction left open
+            pid = await connection.scalar(text("SELECT pg_backend_pid()"))
+        await _superuser(cluster, f"SELECT pg_terminate_backend({pid})")
+        raise CheckpointError("pg_restore failed: simulated")
+
+    monkeypatch.setattr(checkpoint_module, "_restore_archive", dropped)
+    await _empty_restore_target(cluster)
+    with pytest.raises(CheckpointError, match="simulated"):
+        await restore(admin, RESTORED, archive, manifest, KEYS, tools)
+    assert await _administrator_grants(cluster) == before
+    async with connect(cluster, "admin", database=RESTORED) as connection:
+        create = await connection.scalar(
+            text(
+                "SELECT bool_or(has_schema_privilege(o, 'spa', 'CREATE')) "
+                "FROM unnest(CAST(:o AS text[])) o"
+            ),
+            {"o": list(FUNCTION_OWNERS)},
+        )
+    assert create is False, "an owner kept its temporary schema rights"
+
+
+async def test_a_membership_that_cant_be_given_back_is_reported_and_blocks_opening(
+    cluster: Cluster,
+    checkpoint: tuple[Path, Manifest],
+    admin: DatabaseTarget,
+    tools: PgTools,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive, manifest = checkpoint
+    revoke = checkpoint_module._revoke_owners
+
+    async def unreachable(_: AsyncConnection) -> None:
+        raise OSError("server unreachable")
+
+    monkeypatch.setattr(checkpoint_module, "_revoke_owners", unreachable)
+    await _empty_restore_target(cluster)
+    try:
+        with pytest.raises(CheckpointError, match="temporary memberships may remain"):
+            await restore(admin, RESTORED, archive, manifest, KEYS, tools)
+        async with connect(cluster, "admin") as connection:
+            problems = await qualify(connection, frozenset())
+        assert any(f"{ADMIN} in spa_migrator" in p for p in problems), problems
+    finally:
+        # The operator's remediation: the administrator gives them back itself.
+        engine = create_async_engine(
+            admin.url, connect_args=dict(admin.connect_args), poolclass=NullPool
+        )
+        try:
+            async with engine.connect() as connection:
+                await revoke(connection)
+        finally:
+            await engine.dispose()
+
+
+async def test_the_restore_never_runs_while_a_runtime_login_can_log_in(
+    cluster: Cluster, checkpoint: tuple[Path, Manifest], admin: DatabaseTarget, tools: PgTools
+) -> None:
+    archive, manifest = checkpoint
+    before = await _administrator_grants(cluster)
+    await _superuser(cluster, "ALTER ROLE spa_worker LOGIN")
+    await _empty_restore_target(cluster)
+    with pytest.raises(CheckpointError, match="spa_worker can log in"):
+        await restore(admin, RESTORED, archive, manifest, KEYS, tools)
+    assert await _administrator_grants(cluster) == before
+
+
+async def test_verification_runs_only_as_the_checkpoint_role(
+    cluster: Cluster, checkpoint: tuple[Path, Manifest]
+) -> None:
+    _, manifest = checkpoint
+    with pytest.raises(CheckpointError, match="spa_checkpoint"):
+        await verify(_target(cluster, "spa_migrator"), "spa", manifest)

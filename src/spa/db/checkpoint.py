@@ -9,18 +9,20 @@ never written as a partial archive. The archive is written to a new file only; a
 existing one is never replaced.
 
 **Restore** (the administrator, into an empty database): the archive's SHA-256 and the
-key fingerprints are checked first. Provisioning creates the schemas, owned by the
-migrator. The administrator gets ``SET`` (never ``INHERIT``) on the actual object owners
-for the restore only; objects, data and post-data load as ``spa_migrator``, each
-function owner restores the grants it made, and the temporary schema rights the owners
-need while that happens are revoked and the archive's schema grants re-applied. Data
-loads before post-data (constraints, triggers, row-level security), so no trigger is
-disabled. The memberships are revoked whatever happens.
+key fingerprints are checked first. Provisioning (hosted: it never unfences, and refuses
+while a runtime login can log in) creates the schemas, owned by the migrator. The
+administrator gets ``SET`` (never ``INHERIT``) on the actual object owners for the
+restore only; objects, data and post-data load as ``spa_migrator``, each function owner
+restores the grants it made, and the temporary schema rights the owners need while that
+happens are revoked and the archive's schema grants re-applied. Data loads before
+post-data (constraints, triggers, row-level security), so no trigger is disabled. The
+memberships are revoked whatever happens, over a fresh connection; if even that fails
+the restore says so, and the window can't open until an operator removes them.
 
-**Verify** (``spa_checkpoint``): the schema head, every table's exact row count, forced
-RLS on every tenant table, and the catalog fingerprint (owners, grants, column grants,
-default privileges, policies, triggers, function bodies and security) against the
-manifest.
+**Verify** (``spa_checkpoint``, the same identity check as the dump): the schema head,
+every table's exact row count, forced RLS on every tenant table, and the catalog
+fingerprint (owners, grants, column grants, default privileges, policies, triggers,
+function bodies and security) against the manifest.
 
 PostgreSQL client tools are invoked through :class:`PgTools`; in Azure they are the
 runner's PostgreSQL 16 client. Logs and errors name steps, tables and counts only.
@@ -48,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.db.auth import DatabaseTarget, TokenPassword, database_target
-from spa.db.provision import provision
+from spa.db.provision import ProvisionError, provision
 from spa.db.roles import FUNCTION_OWNERS, SCHEMAS
 from spa.settings import CheckpointSettings, KeySettings, ProvisionSettings
 
@@ -352,9 +354,7 @@ async def dump(
     )
     try:
         async with engine.connect() as connection:
-            role, bypass, superuser = (await connection.execute(_IDENTITY)).one()
-            if role != "spa_checkpoint" or not bypass or superuser:
-                raise CheckpointError("the dump must run as spa_checkpoint")
+            await _require_checkpoint_role(connection, "dump")
             state, current = (await connection.execute(_WINDOW)).one()
             if state != "CLOSED" or current != epoch:
                 raise CheckpointError(f"the window must be CLOSED in epoch {epoch}")
@@ -382,6 +382,12 @@ async def dump(
         tool=tool,
         keys=key_fingerprints(keys),
     )
+
+
+async def _require_checkpoint_role(connection: AsyncConnection, step: str) -> None:
+    role, bypass, superuser = (await connection.execute(_IDENTITY)).one()
+    if role != "spa_checkpoint" or not bypass or superuser:
+        raise CheckpointError(f"the {step} must run as spa_checkpoint")
 
 
 async def _tool_version(tools: PgTools) -> str:
@@ -472,7 +478,14 @@ async def _run(command: Sequence[str], env: Mapping[str, str], archive: Path) ->
         process = await asyncio.create_subprocess_exec(
             *command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(env)
         )
-        out, errors = await process.communicate()
+        try:
+            out, errors = await process.communicate()
+        except BaseException:
+            # A cancelled or failed step leaves no tool running behind it.
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            raise
     if process.returncode != 0:
         raise CheckpointError(f"PostgreSQL tool step failed: {_first_error(errors)}")
     return out
@@ -515,22 +528,35 @@ async def restore(
             restored = False
             try:
                 async with connection.begin():
-                    await provision(connection, {})
+                    await provision(connection, {}, hosted=True)
                 await _restore_archive(connection, admin, database, archive, tools)
                 restored = True
+            except ProvisionError as exc:
+                raise CheckpointError(f"provisioning refused: {exc}") from None
             finally:
-                # A fresh connection: the first one sat idle through pg_restore and may
-                # have been dropped. Anything still left is reported by qualify. After a
-                # complete restore the schema rights were already taken back and the
-                # archive's own schema grants applied again; they must stay.
-                async with _fresh(admin, database) as fresh:
-                    try:
-                        if not restored and await _schemas_exist(fresh):
-                            await _as(fresh, MIGRATOR, _SCHEMA_RIGHTS_BACK)
-                    finally:
-                        await _revoke_owners(fresh)
+                await _give_back(admin, database, restored=restored)
     finally:
         await engine.dispose()
+
+
+async def _give_back(admin: DatabaseTarget, database: str, *, restored: bool) -> None:
+    # A fresh connection: the first one sat idle through pg_restore and may have been
+    # dropped. After a complete restore the schema rights were already taken back and the
+    # archive's own schema grants applied again; they must stay.
+    try:
+        async with _fresh(admin, database) as fresh:
+            try:
+                if not restored and await _schemas_exist(fresh):
+                    await _as(fresh, MIGRATOR, _SCHEMA_RIGHTS_BACK)
+            finally:
+                await _revoke_owners(fresh)
+    except Exception as exc:
+        # Never retried here: qualify names what is left, and OPEN refuses until an
+        # operator removes it.
+        raise CheckpointError(
+            "the administrator's temporary memberships may remain; "
+            "the window can't open until an operator removes them"
+        ) from exc
 
 
 @asynccontextmanager
@@ -645,6 +671,7 @@ async def verify(target: DatabaseTarget, database: str, manifest: Manifest) -> N
     )
     try:
         async with engine.connect() as connection:
+            await _require_checkpoint_role(connection, "verification")
             if (head := str(await connection.scalar(_HEAD))) != manifest.schema_head:
                 raise CheckpointError(f"schema head {head}, not {manifest.schema_head}")
             for row in (await connection.execute(_TABLES, {"s": list(SCHEMAS)})).all():
