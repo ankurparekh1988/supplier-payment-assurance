@@ -166,8 +166,10 @@ async def database_target(
         DatabaseTarget: The URL and driver arguments.
 
     Raises:
-        ValueError: In an Entra mode, if the URL carries a password. The message never
-            includes the URL.
+        ValueError: In an Entra mode, if the URL carries a password, isn't the asyncpg
+            driver, names no host, or has query parameters (the driver reads them, so
+            they could move the connection or turn TLS off). The message never includes
+            the URL.
     """
     url = database_url_with_password(
         database_url.render_as_string(hide_password=False)
@@ -180,6 +182,8 @@ async def database_target(
         return
     if url.password is not None:
         raise ValueError("an Entra database URL must not carry a password")
+    if url.drivername != "postgresql+asyncpg" or not url.host or url.query:
+        raise ValueError("an Entra database URL names its host, asyncpg and nothing else")
     owned = credential is None
     active = _credential(auth) if credential is None else credential
     try:

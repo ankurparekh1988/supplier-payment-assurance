@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -72,15 +73,24 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-async def _proof(store: CheckpointStore, archive: Path) -> Proof:
+MANIFEST = b'{"generation": "g"}'
+
+
+async def _proof(
+    store: CheckpointStore, archive: Path, *, created_at: datetime | None = None
+) -> Proof:
     epoch, generation = new_epoch(), new_epoch()
     stored = await store.put_archive(epoch, generation, archive, _sha(archive))
+    manifest = await store.put_manifest(epoch, generation, MANIFEST)
+    now = datetime.now(UTC)
     return Proof.for_archive(
         stored,
+        manifest,
         epoch=epoch,
         generation=generation,
         resource_ids=RESOURCES,
-        verified_at=datetime.now(UTC),
+        created_at=created_at or now,
+        verified_at=now,
     )
 
 
@@ -144,6 +154,73 @@ async def test_an_expired_proof_is_refused(store: CheckpointStore, archive: Path
         await store.check_proof(proof.epoch, inventory_hash(RESOURCES), now=later)
 
 
+async def test_a_late_verification_never_extends_retention(
+    store: CheckpointStore, archive: Path
+) -> None:
+    # Dumped 34 days ago, verified only now: retention still runs from the dump.
+    created = datetime.now(UTC) - timedelta(days=34)
+    proof = await _proof(store, archive, created_at=created)
+    assert proof.expires_at == created + checkpoint_store.RETENTION
+    await store.record_proof(proof)
+    in_two_days = datetime.now(UTC) + timedelta(days=2)
+    with pytest.raises(ProofError, match="expired"):
+        await store.check_proof(proof.epoch, inventory_hash(RESOURCES), now=in_two_days)
+
+
+async def test_a_missing_manifest_is_refused(store: CheckpointStore, archive: Path) -> None:
+    proof = await _proof(store, archive)
+    await store.record_proof(proof)
+    await store.archives.delete_blob(proof.manifest)
+    with pytest.raises(ProofError, match="manifest missing"):
+        await store.check_proof(proof.epoch, inventory_hash(RESOURCES))
+
+
+async def test_a_replaced_manifest_is_refused(store: CheckpointStore, archive: Path) -> None:
+    proof = await _proof(store, archive)
+    await store.record_proof(proof)
+    await store.archives.upload_blob(proof.manifest, b'{"generation": "h"}', overwrite=True)
+    with pytest.raises(ProofError, match="manifest changed"):
+        await store.check_proof(proof.epoch, inventory_hash(RESOURCES))
+
+
+async def _recorded_as(store: CheckpointStore, proof: Proof) -> None:
+    # Written behind the record step's back, as a damaged or forged status blob would be.
+    await store.status.upload_blob(f"{proof.epoch}.json", proof.to_json().encode())
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        # Another window's archive, under this epoch's proof.
+        (lambda p: {"archive": f"{new_epoch()}/{p.generation}.dump"}, "canonical"),
+        (lambda p: {"manifest": f"{p.epoch}/{new_epoch()}.manifest.json"}, "canonical"),
+        (lambda p: {"verified_at": datetime.now(UTC) + timedelta(hours=1)}, "future"),
+        (
+            lambda p: {
+                "verified_at": p.verified_at - timedelta(hours=1),
+                "created_at": p.verified_at - timedelta(minutes=30),
+            },
+            "before",
+        ),
+        (lambda p: {"expires_at": p.expires_at + timedelta(days=30)}, "retention"),
+    ],
+)
+async def test_an_inconsistent_proof_is_refused(
+    store: CheckpointStore, archive: Path, change: Any, message: str
+) -> None:
+    proof = await _proof(store, archive)
+    await _recorded_as(store, replace(proof, **change(proof)))
+    with pytest.raises(ProofError, match=message):
+        await store.check_proof(proof.epoch, inventory_hash(RESOURCES))
+
+
+async def test_a_malformed_proof_is_refused(store: CheckpointStore) -> None:
+    epoch = new_epoch()
+    await store.status.upload_blob(f"{epoch}.json", b'{"epoch": "x"}')
+    with pytest.raises(ProofError, match="unreadable"):
+        await store.check_proof(epoch, inventory_hash(RESOURCES))
+
+
 def test_the_inventory_hash_ignores_order_and_case() -> None:
     shuffled = tuple(r.upper() for r in reversed(RESOURCES))
     assert inventory_hash(shuffled) == inventory_hash(RESOURCES)
@@ -160,6 +237,7 @@ def _close_files(archive: Path, folder: Path, epoch: UUID, generation: UUID) -> 
                 "generation": str(generation),
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "size": len(data),
+                "created_at": datetime.now(UTC).isoformat(),
             }
         )
     )

@@ -38,6 +38,7 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 import sys
 import time
 from collections.abc import Mapping
@@ -53,7 +54,14 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from spa.db.auth import DatabaseAuth, DatabaseAuthMode, DatabaseTarget, database_target
+from spa.adapters.azure_identity import AsyncTokenCredential
+from spa.db.auth import (
+    DatabaseAuth,
+    DatabaseAuthMode,
+    DatabaseTarget,
+    TokenPassword,
+    database_target,
+)
 from spa.db.migrate import alembic_config
 from spa.db.readiness import database_url_with_password
 from spa.db.roles import ROLES
@@ -408,19 +416,27 @@ async def maintain(stage: Stage, target: Target, url: URL) -> list[Maintained]:
 
 
 async def maintain_hosted(
-    stage: Stage, target: HostedTarget, database: DatabaseTarget, auth: DatabaseAuth
+    stage: Stage,
+    target: HostedTarget,
+    database_url: str,
+    auth: DatabaseAuth,
+    *,
+    credential: AsyncTokenCredential | None = None,
 ) -> list[Maintained]:
     """Maintain the stage's relations on the approved Azure server, or refuse.
 
     The same checks, VACUUMs, deadline, postcondition and no-retry path as
     :func:`maintain`; only the target and the authentication differ, and the database
-    must be in the window the target names.
+    must be in the window the target names. The driver arguments are built here from
+    the checked configuration, never taken from the caller.
 
     Args:
         stage (Stage): The stage whose relations to maintain.
         target (HostedTarget): From :func:`load_hosted_target`.
-        database (DatabaseTarget): The migrator's Entra connection target.
+        database_url (str): The migrator's configured URL.
         auth (DatabaseAuth): The migrator's authentication (``entra-oidc``).
+        credential (AsyncTokenCredential | None): Tests only: a stand-in for the
+            workflow's credential.
 
     Returns:
         list[Maintained]: One entry per relation, in the stage's order.
@@ -429,8 +445,33 @@ async def maintain_hosted(
         MaintenanceRefusedError: A check failed before any VACUUM.
         MaintenanceFailedError: As for :func:`maintain`.
     """
-    _check_hosted_configuration(database.url, target, auth)
-    return await _run(stage, target, database.url, database.connect_args)
+    try:
+        url = database_url_with_password(database_url, None)
+    except ValueError:
+        raise MaintenanceRefusedError("the configured connection is malformed") from None
+    _check_hosted_configuration(url, target, auth)
+    async with database_target(url, auth, credential=credential) as database:
+        _check_hosted_driver(database, target)
+        return await _run(stage, target, database.url, database.connect_args)
+
+
+def _check_hosted_driver(database: DatabaseTarget, target: HostedTarget) -> None:
+    # Exactly a per-connect token and a verifying TLS context reach the driver; nothing
+    # that could change the host, the database or the certificate check.
+    args = database.connect_args
+    tls = args.get("ssl")
+    if (
+        set(args) != {"password", "ssl"}
+        or not isinstance(args["password"], TokenPassword)
+        or not isinstance(tls, ssl.SSLContext)
+        or tls.verify_mode is not ssl.CERT_REQUIRED
+        or not tls.check_hostname
+        or (database.url.host, database.url.port, database.url.database)
+        != (target.host, target.port, target.database)
+    ):
+        raise MaintenanceRefusedError(
+            "hosted maintenance connects only by a token over verified TLS"
+        )
 
 
 async def _run(
@@ -500,9 +541,9 @@ def main(argv: list[str] | None = None) -> int:
 async def _hosted(
     stage: Stage, target: HostedTarget, settings: MigratorSettings
 ) -> list[Maintained]:
-    auth = settings.auth()
-    async with database_target(settings.database_url.get_secret_value(), auth) as database:
-        return await maintain_hosted(stage, target, database, auth)
+    return await maintain_hosted(
+        stage, target, settings.database_url.get_secret_value(), settings.auth()
+    )
 
 
 if __name__ == "__main__":

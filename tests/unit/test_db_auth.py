@@ -102,6 +102,31 @@ async def test_entra_mode_supplies_a_per_connect_token_over_verified_tls() -> No
     assert credential.closed is False
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Query parameters the driver reads would move the connection elsewhere.
+        "postgresql+asyncpg://spa_app@db.example/spa?host=10.0.0.5",
+        "postgresql+asyncpg://spa_app@db.example/spa?sslmode=disable",
+        "postgresql+asyncpg://spa_app@db.example/spa?database=10.0.0.5",
+        "postgresql+psycopg://spa_app@db.example/spa",
+        "postgresql+asyncpg://spa_app@/spa",  # no host: a socket or an environment default
+    ],
+)
+async def test_entra_mode_refuses_a_url_that_could_redirect_the_connection(url: str) -> None:
+    entra = DatabaseAuth(DatabaseAuthMode.ENTRA_MI, client_id=CLIENT)
+    with pytest.raises(ValueError) as caught:
+        async with database_target(url, entra, credential=FakeCredential([0.0])):
+            pass
+    assert "10.0.0.5" not in str(caught.value)
+
+
+async def test_password_mode_keeps_its_local_url_as_given() -> None:
+    local = "postgresql+asyncpg://spa_app@127.0.0.1:5432/spa?host=127.0.0.1"
+    async with database_target(local, DatabaseAuth(DatabaseAuthMode.PASSWORD, "pw")) as target:
+        assert dict(target.url.query) == {"host": "127.0.0.1"}
+
+
 async def test_entra_mode_refuses_a_url_that_carries_a_password() -> None:
     entra = DatabaseAuth(DatabaseAuthMode.ENTRA_MI, client_id=CLIENT)
     with pytest.raises(ValueError, match="must not carry a password") as caught:

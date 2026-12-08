@@ -4,15 +4,18 @@ The close step stores the archive under ``<epoch>/<generation>.dump`` and its ma
 beside it, both create-only (``If-None-Match: *``), so an accepted copy is never
 replaced. After the archive has been restored and verified, it records the **proof**:
 ``<epoch>.json`` in the status container, also create-only. The proof binds the epoch,
-the generation, the archive's identity (name, ETag, version id when versioning is on,
-size, and the SHA-256 computed over its bytes when it was dumped), and the window's
-resource inventory (the sorted resource ids and their hash).
+the generation, the identity of both the archive and its manifest (canonical name, ETag,
+version id when versioning is on, size, and the SHA-256 of the bytes uploaded), the
+checkpoint's creation time, and the window's resource inventory (the sorted resource ids
+and their hash). Retention, and so the proof's expiry, runs from the checkpoint's
+creation: verifying late never extends it.
 
 :meth:`CheckpointStore.check_proof` is what the guarded destroy and the reaper run
-immediately before deleting anything. It refuses a missing, unreadable, expired or
-mismatched proof, and an archive whose identity changed or that is gone. It reads the
-archive's properties, never its content: the hash came from the dump and was proven by
-the restore.
+immediately before deleting anything. It refuses a missing, unreadable, expired,
+inconsistent or mismatched proof, a name other than the canonical one for its epoch and
+generation, and an archive or manifest whose identity changed or that is gone. It reads
+properties, never content: the hashes were taken at upload and the restore proved the
+archive's.
 
 Residual: Blob Data Contributor can still replace a blob outside these calls, and
 ``CanNotDelete`` doesn't protect blob data. A replacement changes the ETag, so it is
@@ -58,7 +61,7 @@ class ProofError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class StoredArchive:
-    """An archive as stored.
+    """A blob as stored: the archive, or its manifest.
 
     Attributes:
         name (str): The blob name.
@@ -100,10 +103,16 @@ class Proof:
         version_id (str | None): Its version id when proved, if any.
         sha256 (str): Its SHA-256, from the dump.
         size (int): Its size.
+        manifest (str): The manifest's blob name.
+        manifest_etag (str): Its ETag when proved.
+        manifest_version_id (str | None): Its version id when proved, if any.
+        manifest_sha256 (str): SHA-256 of the manifest bytes uploaded.
+        manifest_size (int): Its size.
         resource_ids (tuple[str, ...]): The window's resources, sorted.
         inventory (str): Their hash.
+        created_at (datetime): When the checkpoint was dumped (its manifest's time).
         verified_at (datetime): When the restore verification passed.
-        expires_at (datetime): When the archive's retention ends.
+        expires_at (datetime): When the archive's retention ends: creation + retention.
     """
 
     epoch: UUID
@@ -113,8 +122,14 @@ class Proof:
     version_id: str | None
     sha256: str
     size: int
+    manifest: str
+    manifest_etag: str
+    manifest_version_id: str | None
+    manifest_sha256: str
+    manifest_size: int
     resource_ids: tuple[str, ...]
     inventory: str
+    created_at: datetime
     verified_at: datetime
     expires_at: datetime
 
@@ -122,19 +137,23 @@ class Proof:
     def for_archive(
         cls,
         stored: StoredArchive,
+        manifest: StoredArchive,
         *,
         epoch: UUID,
         generation: UUID,
         resource_ids: Sequence[str],
+        created_at: datetime,
         verified_at: datetime,
     ) -> "Proof":
-        """Build the proof for a verified archive.
+        """Build the proof for a verified archive and its manifest.
 
         Args:
             stored (StoredArchive): The archive.
+            manifest (StoredArchive): Its manifest.
             epoch (UUID): The window.
             generation (UUID): The checkpoint.
             resource_ids (Sequence[str]): The window's resources.
+            created_at (datetime): When the checkpoint was dumped.
             verified_at (datetime): When verification passed.
 
         Returns:
@@ -148,10 +167,16 @@ class Proof:
             version_id=stored.version_id,
             sha256=stored.sha256,
             size=stored.size,
+            manifest=manifest.name,
+            manifest_etag=manifest.etag,
+            manifest_version_id=manifest.version_id,
+            manifest_sha256=manifest.sha256,
+            manifest_size=manifest.size,
             resource_ids=tuple(sorted(resource_ids)),
             inventory=inventory_hash(resource_ids),
+            created_at=created_at,
             verified_at=verified_at,
-            expires_at=verified_at + RETENTION,
+            expires_at=created_at + RETENTION,
         )
 
     def to_json(self) -> str:
@@ -165,6 +190,7 @@ class Proof:
             epoch=str(self.epoch),
             generation=str(self.generation),
             resource_ids=list(self.resource_ids),
+            created_at=self.created_at.isoformat(),
             verified_at=self.verified_at.isoformat(),
             expires_at=self.expires_at.isoformat(),
         )
@@ -185,25 +211,70 @@ class Proof:
         """
         try:
             data: dict[str, Any] = json.loads(raw)
-            return cls(
+            proof = cls(
                 epoch=UUID(data["epoch"]),
                 generation=UUID(data["generation"]),
                 archive=str(data["archive"]),
                 etag=str(data["etag"]),
-                version_id=data["version_id"],
+                version_id=_optional(data["version_id"]),
                 sha256=str(data["sha256"]),
                 size=int(data["size"]),
-                resource_ids=tuple(data["resource_ids"]),
+                manifest=str(data["manifest"]),
+                manifest_etag=str(data["manifest_etag"]),
+                manifest_version_id=_optional(data["manifest_version_id"]),
+                manifest_sha256=str(data["manifest_sha256"]),
+                manifest_size=int(data["manifest_size"]),
+                resource_ids=tuple(str(r) for r in data["resource_ids"]),
                 inventory=str(data["inventory"]),
-                verified_at=datetime.fromisoformat(data["verified_at"]),
-                expires_at=datetime.fromisoformat(data["expires_at"]),
+                created_at=_aware(data["created_at"]),
+                verified_at=_aware(data["verified_at"]),
+                expires_at=_aware(data["expires_at"]),
             )
         except (KeyError, TypeError, ValueError):
             raise ProofError("unreadable proof") from None
+        return proof
+
+    def check_consistent(self, now: datetime) -> None:
+        """Refuse a proof whose own fields don't agree.
+
+        Args:
+            now (datetime): The current time.
+
+        Raises:
+            ProofError: Naming the inconsistency.
+        """
+        if (self.archive, self.manifest) != (
+            _archive_name(self.epoch, self.generation),
+            _manifest_name(self.epoch, self.generation),
+        ):
+            raise ProofError("the proof names a blob other than its canonical checkpoint")
+        if self.verified_at > now or self.created_at > now:
+            raise ProofError("the proof is dated in the future")
+        if self.created_at > self.verified_at:
+            raise ProofError("the checkpoint must be created before it is verified")
+        if self.expires_at != self.created_at + RETENTION:
+            raise ProofError("the proof's expiry isn't the checkpoint's retention")
+
+
+def _optional(value: object) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise TypeError("expected a string or null")
+    return value
+
+
+def _aware(value: object) -> datetime:
+    parsed = datetime.fromisoformat(str(value))
+    if parsed.tzinfo is None:
+        raise ValueError("a proof's times carry their offset")
+    return parsed
 
 
 def _archive_name(epoch: UUID, generation: UUID) -> str:
     return f"{epoch}/{generation}.dump"
+
+
+def _manifest_name(epoch: UUID, generation: UUID) -> str:
+    return f"{epoch}/{generation}.manifest.json"
 
 
 def _sha256(path: Path) -> tuple[str, int]:
@@ -259,22 +330,30 @@ class CheckpointStore:
                 raise StoreConflictError(f"{name} already exists") from None
         return StoredArchive(name, str(result["etag"]), result.get("version_id"), sha256, size)
 
-    async def put_manifest(self, epoch: UUID, generation: UUID, manifest: str) -> None:
+    async def put_manifest(self, epoch: UUID, generation: UUID, manifest: bytes) -> StoredArchive:
         """Upload the archive's manifest beside it, create-only.
 
         Args:
             epoch (UUID): The window.
             generation (UUID): The checkpoint.
-            manifest (str): The manifest JSON.
+            manifest (bytes): The manifest file's bytes, exactly.
+
+        Returns:
+            StoredArchive: What was stored.
 
         Raises:
             StoreConflictError: If it already exists.
         """
-        name = f"{epoch}/{generation}.manifest.json"
+        name = _manifest_name(epoch, generation)
         try:
-            await self.archives.upload_blob(name, manifest.encode(), overwrite=False)
+            blob = self.archives.get_blob_client(name)
+            result = await blob.upload_blob(manifest, overwrite=False)
         except ResourceExistsError:
             raise StoreConflictError(f"{name} already exists") from None
+        sha256 = hashlib.sha256(manifest).hexdigest()
+        return StoredArchive(
+            name, str(result["etag"]), result.get("version_id"), sha256, len(manifest)
+        )
 
     async def archive_properties(self, name: str) -> BlobProperties:
         """Read an archive's properties, not its content.
@@ -325,26 +404,37 @@ class CheckpointStore:
         except AzureError as exc:
             raise ProofError(f"proof unreadable ({type(exc).__name__})") from None
         proof = Proof.from_json(raw)
+        current = now or datetime.now(UTC)
         if proof.epoch != epoch:
             raise ProofError("the proof is for another epoch")
+        proof.check_consistent(current)
         if proof.inventory != inventory or inventory_hash(proof.resource_ids) != inventory:
             raise ProofError("the resource inventory differs from the proof")
-        if (now or datetime.now(UTC)) >= proof.expires_at:
+        if current >= proof.expires_at:
             raise ProofError("the proof has expired with its archive")
+        archive = StoredArchive(proof.archive, proof.etag, proof.version_id, "", proof.size)
+        await self._unchanged(archive, "archive")
+        manifest = StoredArchive(
+            proof.manifest, proof.manifest_etag, proof.manifest_version_id, "", proof.manifest_size
+        )
+        await self._unchanged(manifest, "manifest")
+        return proof
+
+    async def _unchanged(self, stored: StoredArchive, what: str) -> None:
+        # Properties only: the content hashes were taken at upload.
         try:
-            properties = await self.archive_properties(proof.archive)
+            properties = await self.archive_properties(stored.name)
         except ResourceNotFoundError:
-            raise ProofError("archive missing") from None
+            raise ProofError(f"{what} missing") from None
         except AzureError as exc:
-            raise ProofError(f"archive unreadable ({type(exc).__name__})") from None
+            raise ProofError(f"{what} unreadable ({type(exc).__name__})") from None
         version = getattr(properties, "version_id", None)
         if (
-            str(properties.etag) != proof.etag
-            or properties.size != proof.size
-            or (proof.version_id is not None and version != proof.version_id)
+            str(properties.etag) != stored.etag
+            or properties.size != stored.size
+            or (stored.version_id is not None and version != stored.version_id)
         ):
-            raise ProofError("archive changed since it was proved")
-        return proof
+            raise ProofError(f"{what} changed since it was stored")
 
 
 @asynccontextmanager
@@ -406,7 +496,8 @@ async def _step(args: argparse.Namespace, store: CheckpointStore) -> str:
         resources = await asyncio.to_thread(_resources, args.resources)
         proof = await store.check_proof(args.epoch, inventory_hash(resources))
         return f"proof holds: epoch {proof.epoch} generation {proof.generation}"
-    manifest = json.loads(await asyncio.to_thread(args.manifest.read_text))
+    raw_manifest = await asyncio.to_thread(args.manifest.read_bytes)
+    manifest = json.loads(raw_manifest)
     if manifest.get("epoch") != str(args.epoch) or manifest.get("generation") != str(
         args.generation
     ):
@@ -415,34 +506,38 @@ async def _step(args: argparse.Namespace, store: CheckpointStore) -> str:
         stored = await store.put_archive(
             args.epoch, args.generation, args.archive, str(manifest["sha256"])
         )
-        await store.put_manifest(args.epoch, args.generation, json.dumps(manifest, indent=2))
-        # What was uploaded, for record: the proof binds this blob and no other.
+        # The manifest file's own bytes, so its hash is the local file's.
+        stored_manifest = await store.put_manifest(args.epoch, args.generation, raw_manifest)
+        # What was uploaded, for record: the proof binds these blobs and no others.
         written = args.archive.with_name(args.archive.name + ".stored.json")
-        await asyncio.to_thread(_write_new, written, json.dumps(asdict(stored)))
-        return f"stored {stored.name} ({stored.size} bytes)"
-    # record: after restore verification, and only for the very blob put uploaded.
-    stored = StoredArchive(**json.loads(await asyncio.to_thread(args.stored.read_text)))
+        uploaded = {"archive": asdict(stored), "manifest": asdict(stored_manifest)}
+        await asyncio.to_thread(_write_new, written, json.dumps(uploaded))
+        return f"stored {stored.name} ({stored.size} bytes) and its manifest"
+    # record: after restore verification, and only for the very blobs put uploaded.
+    uploaded = json.loads(await asyncio.to_thread(args.stored.read_text))
+    stored = StoredArchive(**uploaded["archive"])
+    stored_manifest = StoredArchive(**uploaded["manifest"])
     if stored.name != _archive_name(args.epoch, args.generation) or (
         stored.sha256,
         stored.size,
     ) != (manifest["sha256"], manifest["size"]):
         raise ProofError("the stored archive isn't the one the manifest describes")
-    properties = await store.archive_properties(stored.name)
-    version = getattr(properties, "version_id", None)
-    if (
-        str(properties.etag) != stored.etag
-        or properties.size != stored.size
-        or (stored.version_id is not None and version != stored.version_id)
+    if stored_manifest.name != _manifest_name(args.epoch, args.generation) or (
+        stored_manifest.sha256 != hashlib.sha256(raw_manifest).hexdigest()
     ):
-        raise ProofError("the archive changed since it was stored")
+        raise ProofError("the stored manifest isn't this manifest")
+    await store._unchanged(stored, "archive")
+    await store._unchanged(stored_manifest, "manifest")
     resources = await asyncio.to_thread(_resources, args.resources)
     if not resources:
         raise ProofError("an empty resource inventory proves nothing")
     proof = Proof.for_archive(
         stored,
+        stored_manifest,
         epoch=args.epoch,
         generation=args.generation,
         resource_ids=resources,
+        created_at=_aware(manifest["created_at"]),
         verified_at=datetime.now(UTC),
     )
     await store.record_proof(proof)

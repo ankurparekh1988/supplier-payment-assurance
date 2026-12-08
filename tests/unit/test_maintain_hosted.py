@@ -6,15 +6,17 @@ engine exists.
 """
 
 import json
+import ssl
 from pathlib import Path
 from typing import Any, NoReturn
 from uuid import uuid4
 
 import pytest
+from azure.core.credentials import AccessToken
 from sqlalchemy.engine import make_url
 
 from spa.db import maintain
-from spa.db.auth import DatabaseAuth, DatabaseAuthMode, DatabaseTarget
+from spa.db.auth import DatabaseAuth, DatabaseAuthMode, DatabaseTarget, TokenPassword, tls_context
 from spa.db.maintain import HostedTarget, MaintenanceRefusedError, load_hosted_target
 from spa.domain.ids import new_epoch
 
@@ -99,9 +101,71 @@ def no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_configuration_that_isnt_exactly_the_target_is_refused_before_connecting(
     no_engine: None, url: Any, auth: DatabaseAuth
 ) -> None:
+    configured = url.render_as_string(hide_password=False)
     with pytest.raises(MaintenanceRefusedError) as refused:
-        await maintain.maintain_hosted("normalize", TARGET, DatabaseTarget(url), auth)
+        await maintain.maintain_hosted("normalize", TARGET, configured, auth, credential=Token())
     assert "never-shown" not in str(refused.value) and "10.0.0.5" not in str(refused.value)
+
+
+class Token:
+    async def get_token(self, *_: str, **__: Any) -> AccessToken:
+        return AccessToken("t", 2**40)
+
+    async def close(self) -> None:
+        pass
+
+    async def __aenter__(self) -> "Token":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+
+async def test_the_engine_gets_only_a_per_connect_token_over_verified_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def created(url: Any, **kwargs: Any) -> NoReturn:
+        seen.update(url=url, **kwargs)
+        raise RuntimeError("stop before connecting")
+
+    monkeypatch.setattr(maintain, "create_async_engine", created)
+    with pytest.raises(RuntimeError, match="stop before connecting"):
+        await maintain.maintain_hosted(
+            "normalize", TARGET, URL.render_as_string(), OIDC, credential=Token()
+        )
+    assert (seen["url"].host, seen["url"].port, seen["url"].database) == (FQDN, 5432, "spa")
+    assert set(seen["connect_args"]) == {"password", "ssl"}
+    assert isinstance(seen["connect_args"]["password"], TokenPassword)
+
+
+def _unverified() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _token() -> TokenPassword:
+    return TokenPassword(Token())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"password": "plain", "ssl": tls_context()},
+        {"password": _token(), "ssl": False},
+        {"password": _token(), "ssl": _unverified()},
+        {"password": _token(), "ssl": tls_context(), "host": "10.0.0.5"},
+        {"password": _token()},
+    ],
+)
+def test_driver_arguments_other_than_a_token_over_verified_tls_are_refused(
+    args: dict[str, Any],
+) -> None:
+    with pytest.raises(MaintenanceRefusedError, match="token over verified TLS"):
+        maintain._check_hosted_driver(DatabaseTarget(URL, args), TARGET)
 
 
 def test_hosted_and_local_targets_are_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
