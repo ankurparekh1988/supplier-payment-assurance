@@ -1,0 +1,124 @@
+name: reaper
+
+# Hourly, best effort, not a cost cap: the attended timed stop remains. For a window group
+# still holding resources past its expires_at, it deletes only when the recorded proof is for
+# the same epoch, verified, its archive and manifest unchanged, and its inventory equal to the
+# live resources; then it plans a destroy and applies it only if the plan deletes exactly that
+# inventory. Anything absent, unreadable, stale, mismatched or unknown: no deletion, an issue
+# for attended escalation, repeated every run. It has no database access.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: spa-dev-operations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  due:
+    runs-on: ubuntu-24.04
+    environment: dev-reaper
+    timeout-minutes: 15
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+      epoch: ${{ steps.due.outputs.epoch }}
+      expires_at: ${{ steps.due.outputs.expires_at }}
+      inventory: ${{ steps.due.outputs.inventory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Past its expiry, with a proof that matches what is live?
+        id: due
+        env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_REAPER }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          az resource list --resource-group "$RG" -o json > "$RUNNER_TEMP/live.json"
+          if [[ "$(jq 'length' "$RUNNER_TEMP/live.json")" == "0" ]]; then
+            echo "The window group is empty: nothing to do."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          epochs="$(jq -r '[.[].tags.window_epoch // empty] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          expiries="$(jq -r '[.[].tags.expires_at // empty] | unique | .[]' "$RUNNER_TEMP/live.json")"
+          untagged="$(jq '[.[] | select(.tags.window_epoch == null)] | length' "$RUNNER_TEMP/live.json")"
+          if [[ "$(wc -w <<< "$epochs")" != "1" || "$(wc -w <<< "$expiries")" != "1" || "$untagged" != "0" ]]; then
+            echo "::error::The window group holds resources without exactly one epoch and expiry. Escalating."
+            exit 1
+          fi
+          if [[ "$(date -u +%s)" -lt "$(date -u -d "$expiries" +%s)" ]]; then
+            echo "Window $epochs runs until $expiries: nothing to do."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Window $epochs expired at $expiries and still holds resources."
+          jq -r '.[].id' "$RUNNER_TEMP/live.json" > "$RUNNER_TEMP/inventory.txt"
+          # Same epoch, verified, archive and manifest unchanged, inventory equal to the live one.
+          uv run --no-sync python -m spa.adapters.checkpoint_store check \
+            --epoch "$epochs" --resources "$RUNNER_TEMP/inventory.txt"
+          {
+            echo "due=true"
+            echo "epoch=$epochs"
+            echo "expires_at=$expiries"
+            echo "inventory=$(jq -c '[.[].id]' "$RUNNER_TEMP/live.json")"
+          } >> "$GITHUB_OUTPUT"
+
+  context:
+    needs: due
+    if: needs.due.outputs.due == 'true'
+    uses: ./.github/workflows/window-context.yml
+
+  destroy:
+    needs: [due, context]
+    if: needs.due.outputs.due == 'true'
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      destroy: true
+      proof-check: true
+      apply-as: reaper
+      epoch: ${{ needs.due.outputs.epoch }}
+      expected-deletions: ${{ needs.due.outputs.inventory }}
+      vars: >-
+        {"window_epoch": "${{ needs.due.outputs.epoch }}", "expires_at": "${{ needs.due.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+
+  escalate:
+    # Any failure or unknown: no deletion happened; the owner is asked, every run.
+    needs: [due, context, destroy]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the escalation issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Reaper: window not deleted, attended action needed"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          body="The reaper didn't delete the window's resources: $RUN. Nothing was deleted. Close the window attended, or record why it must stay."
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

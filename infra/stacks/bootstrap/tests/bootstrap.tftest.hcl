@@ -146,6 +146,11 @@ run "scoped_rights" {
     ])
     error_message = "gh-cost only reads."
   }
+
+  assert {
+    condition     = azurerm_role_assignment.cost_status_reader.role_definition_name == "Storage Blob Data Reader"
+    error_message = "gh-cost reads proofs only, for the checkpoint notices."
+  }
 }
 
 run "delegation_is_limited" {

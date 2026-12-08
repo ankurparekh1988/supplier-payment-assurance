@@ -1,0 +1,65 @@
+name: cost-report
+
+# C14, daily: month-to-date cost per project resource and meter (deleted ones included), billed
+# window days, Container Apps usage against the allowance, data freshness, resources past
+# their expiry and checkpoint notices. Read only, as gh-cost. Reports are kept as evidence;
+# anything needing action fails the run and opens or updates an issue. A schedule can be
+# late or skipped: the manual daily check and the weekly entry are the fallback.
+on:
+  schedule:
+    - cron: "40 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    environment: dev-cost
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Report
+        run: |
+          python3 -m scripts.cost.c14 --subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}" \
+            --window-group "${{ vars.SPA_WINDOW_RESOURCE_GROUP }}" \
+            --data-account "${{ vars.SPA_DATA_ACCOUNT }}" --out "$RUNNER_TEMP/cost"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cost-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/cost/cost-report.md
+          retention-days: 90
+          if-no-files-found: warn
+
+  escalate:
+    needs: report
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the cost issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Cost report: action needed"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          body="The cost report needs the owner, or couldn't be made: $RUN."
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

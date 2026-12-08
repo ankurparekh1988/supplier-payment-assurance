@@ -262,6 +262,14 @@ resource "azurerm_role_assignment" "cost" {
   principal_type       = "ServicePrincipal"
 }
 
+# The cost report's checkpoint notices read each proof's expiry; nothing else.
+resource "azurerm_role_assignment" "cost_status_reader" {
+  scope                = module.data.container_ids["checkpoint-status"]
+  role_definition_name = "Storage Blob Data Reader"
+  principal_id         = module.identity["cost"].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
 # --- Spending -----------------------------------------------------------------------------------
 
 module "cost_guardrail" {
