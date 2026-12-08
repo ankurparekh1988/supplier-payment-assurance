@@ -49,13 +49,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: On main, from main
+      - name: On main, from main, one revision
         env:
           SHA: ${{ inputs.sha }}
         run: |
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::Dispatch from main only"; exit 1; }
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Give the full commit SHA"; exit 1; }
-          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::$SHA isn't on main"; exit 1; }
+          # The image and the workflow's own tooling (migrations, restore, verify) are the same
+          # commit. Deploying an older commit is a rollback: its own reviewed procedure.
+          [[ "$SHA" == "$GITHUB_SHA" ]] \
+            || { echo "::error::Deploy the commit this run is from ($GITHUB_SHA), not $SHA"; exit 1; }
       - name: CI passed for that commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -290,6 +293,7 @@ jobs:
       deployment: platform
       stage: base
       epoch: ${{ needs.epoch.outputs.epoch }}
+      gate-at: ${{ needs.gate.outputs.reported-at }}
       vars: >-
         {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
          "activated": false, "image_digest": ${{ needs.epoch.outputs.base_digest || 'null' }}}
@@ -300,9 +304,13 @@ jobs:
     environment: dev-infra
     timeout-minutes: 20
     permissions:
+      contents: read
       id-token: write
       packages: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
@@ -322,16 +330,16 @@ jobs:
             --username "$GITHUB_ACTOR" --password "$GH_TOKEN"
           az acr manifest show --registry "$registry" --name "supplier-payment-assurance@$DIGEST" --query 'digest' -o tsv \
             | grep -qx "$DIGEST" || { echo "::error::The imported digest doesn't match"; exit 1; }
-      - name: Keys from the environment's secrets, granted per secret
+      - name: Keys from the environment's secrets, set once, granted per secret
         env:
           OUTPUTS: ${{ needs.base.outputs.outputs }}
-          PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
-          ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
         run: |
           vault="$(jq -r '.key_vault_name' <<< "$OUTPUTS")"
           vault_id="$(az keyvault show --name "$vault" --query id -o tsv)"
-          az keyvault secret set --vault-name "$vault" --name spa-pseudonym-key --value "$PSEUDONYM_KEY" --output none
-          az keyvault secret set --vault-name "$vault" --name spa-envelope-key --value "$ENVELOPE_KEY" --output none
+          # Set on the first run only; a re-run finds exactly those versions or stops.
+          bash scripts/window/vault-keys.sh "$vault" ensure
           grant() {
             az role assignment create --role "Key Vault Secrets User" --assignee-object-id "$1" \
               --assignee-principal-type ServicePrincipal --scope "$vault_id/secrets/$2" --output none
@@ -401,6 +409,8 @@ jobs:
           RECORDED: ${{ needs.epoch.outputs.source_record }}
           FIRST_WINDOW: ${{ inputs.first_window }}
           SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
           SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
           SPA_STORE_AUTH: entra-oidc
           SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
@@ -431,6 +441,11 @@ jobs:
               mode=(--first)
             fi
             record="$(uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/checkpoint" "${mode[@]}")"
+            if [[ "$FIRST_WINDOW" == "true" ]]; then
+              # The first window pins its keys too: a re-run must find the same ones.
+              record="$(jq -c --argjson k "$(uv run --no-sync python -m scripts.window.keys fingerprint)" \
+                '. + {key_fingerprints: $k}' <<< "$record")"
+            fi
             # Pinned before anything is restored: a re-run restores this one or nothing.
             printf '%s' "$record" > "$RUNNER_TEMP/source.json"
             az storage blob upload --auth-mode login --only-show-errors --account-name "$account" \
@@ -441,6 +456,25 @@ jobs:
             echo "source=$(jq -r '.source' <<< "$record")"
             echo "record=$(jq -c . <<< "$record")"
           } >> "$GITHUB_OUTPUT"
+      - name: The environment's keys are the ones this window's data was made with
+        # Every phase: a resumed start never continues under rotated keys.
+        env:
+          RECORD: ${{ steps.source.outputs.record }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$RECORD" > "$RUNNER_TEMP/pin.json"
+          if [[ "$(jq -r '.source' "$RUNNER_TEMP/pin.json")" == "first" ]]; then
+            uv run --no-sync python -m scripts.window.keys check --record "$RUNNER_TEMP/pin.json"
+          else
+            rm -rf "$RUNNER_TEMP/keys"
+            uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/keys" --pin "$RUNNER_TEMP/pin.json" >/dev/null
+            uv run --no-sync python -m scripts.window.keys check --manifest "$RUNNER_TEMP/keys/manifest.json"
+          fi
       - name: Restore the pinned checkpoint into the empty database
         if: needs.phase.outputs.phase == 'restore' && steps.source.outputs.source == 'restored'
         env:
@@ -674,6 +708,12 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: The vault still holds the window's keys, unrotated
+        env:
+          OUTPUTS: ${{ needs.apps.outputs.outputs }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+        run: bash scripts/window/vault-keys.sh "$(jq -r '.key_vault_name' <<< "$OUTPUTS")" check
       - name: Qualified; then the startup logins, qualified
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
@@ -770,6 +810,7 @@ jobs:
       deployment: platform
       stage: activate
       epoch: ${{ needs.epoch.outputs.epoch }}
+      gate-at: ${{ needs.activate-gate.outputs.reported-at }}
       vars: >-
         {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
          "activated": true, "image_digest": "${{ needs.epoch.outputs.digest }}"}

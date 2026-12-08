@@ -70,7 +70,7 @@ window_group_empty() {
 }
 
 # The workflows that sign in to Azure on a schedule or a dispatch.
-OPERATION_WORKFLOWS=(window-open.yml window-close.yml teardown.yml maintain.yml reaper.yml cost-report.yml)
+OPERATION_WORKFLOWS=(window-open.yml window-close.yml teardown.yml maintain.yml reaper.yml cost-report.yml nonterminal-check.yml)
 
 # Succeeds when every window workflow is disabled and no run in the repository is active or
 # waiting, read from GitHub: an empty group alone doesn't stop a queued open from starting

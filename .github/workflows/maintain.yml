@@ -134,6 +134,7 @@ jobs:
       deployment: platform
       stage: activate
       epoch: ${{ needs.context.outputs.epoch }}
+      gate-at: ${{ needs.gate.outputs.reported-at }}
       vars: >-
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
          "activated": true, "image_digest": "${{ needs.context.outputs.digest }}"}

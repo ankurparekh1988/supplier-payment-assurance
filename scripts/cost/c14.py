@@ -28,6 +28,7 @@ Usage: python -m scripts.cost.c14 --subscription <id> --window-group <name>
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -45,12 +46,13 @@ STALE_AFTER = timedelta(days=2)
 FRESHNESS_LOOKBACK = timedelta(days=3)
 NOTICE_DAYS = (7, 1)
 RETENTION = timedelta(days=35)
-LIFECYCLE_GRACE = timedelta(days=2)  # the lifecycle policy runs asynchronously
+SOFT_DELETE = timedelta(days=1)  # E3.2: soft-deleted copies may outlive retention by a day
 MANAGEMENT_METER = "environment management"
-LISTED_CAP = 100  # executions the platform lists per job
+LISTED_CAP = 100  # the most recent executions Container Apps keeps per job
+API_MAX_REPLICAS = 1  # the API's max_replicas: an unsampled minute counts as this many
 QUERY_API = "2025-03-01"
 REQUIRED_COLUMNS = ("cost", "usagequantity", "usagedate", "resourceid", "meter", "currency")
-_CHECKPOINT = re.compile(r"^[^/]+/[^/]+\.(dump|manifest\.json)$")
+_CHECKPOINT = re.compile(r"^([^/]+/[^/]+)\.(dump|manifest\.json)$")
 
 
 class QueryError(Exception):
@@ -230,21 +232,186 @@ def fetch_rows(
 
 
 def replica_seconds(
-    executions: Iterable[Execution], api_points: Iterable[Mapping[str, Any]], now: datetime
+    executions: Iterable[Execution],
+    api_points: Iterable[Mapping[str, Any]],
+    now: datetime,
+    *,
+    since: datetime | None = None,
 ) -> float:
-    """Replica-seconds: each job execution (one replica) plus the API's per-minute replicas.
+    """Replica-seconds: each job execution (one replica) plus given per-minute API replicas.
 
     Args:
         executions (Iterable[Execution]): Job executions; a running one counts to now.
-        api_points (Iterable[Mapping[str, Any]]): The ``Replicas`` metric, one-minute maxima;
-            a minute without a sample had no replica.
+        api_points (Iterable[Mapping[str, Any]]): Per-minute replica counts (``maximum``).
         now (datetime): The time of the report.
+        since (datetime | None): Count only time after this (the month's start).
 
     Returns:
         float: Replica-seconds.
     """
-    jobs = sum(((e.end or now) - e.start).total_seconds() for e in executions)
+    jobs = 0.0
+    for e in executions:
+        start = max(e.start, since) if since else e.start
+        jobs += max(((e.end or now) - start).total_seconds(), 0.0)
     return jobs + 60.0 * sum(float(p.get("maximum") or 0) for p in api_points)
+
+
+def api_seconds(
+    created: datetime, points: Iterable[Mapping[str, Any]], now: datetime, since: datetime
+) -> float:
+    """The API's replica-seconds from its ``Replicas`` metric, conservatively.
+
+    Every whole minute from the app's creation (or the month's start) to now counts: a sampled
+    minute at its maximum, an unsampled or null minute at the app's replica limit, never zero.
+
+    Args:
+        created (datetime): When this app (this window's, though its ID repeats) was created.
+        points (Iterable[Mapping[str, Any]]): One-minute samples (``timeStamp``, ``maximum``).
+        now (datetime): The time of the report.
+        since (datetime): The month's start.
+
+    Returns:
+        float: Replica-seconds, an upper bound where samples are missing.
+
+    Raises:
+        QueryError: For a sample that can't be a replica count.
+    """
+    start = max(created, since).replace(second=0, microsecond=0)
+    minutes = max(int((now - start).total_seconds() // 60), 0)
+    known: dict[int, float] = {}
+    for point in points:
+        value = point.get("maximum")
+        if value is None:
+            continue
+        number = float(value)
+        if not math.isfinite(number) or number < 0:
+            raise QueryError(f"the API's Replicas metric holds {value!r}")
+        index = int((_utc(str(point["timeStamp"])) - start).total_seconds() // 60)
+        if 0 <= index < minutes:
+            known[index] = number
+    return 60.0 * sum(known.get(i, float(API_MAX_REPLICAS)) for i in range(minutes))
+
+
+@dataclass(slots=True)
+class Ledger:
+    """The month's usage record, carried between reports.
+
+    Attributes:
+        month (str): ``YYYY-MM``.
+        executions (list[Execution]): Every job execution seen this month.
+        api (dict[str, float]): API replica-seconds per ``<epoch>|<app>``.
+        finals (set[str]): Windows whose final snapshot was complete.
+        unknown (list[str]): Why the month's usage can't be fully known; never cleared.
+    """
+
+    month: str
+    executions: list[Execution]
+    api: dict[str, float]
+    finals: set[str]
+    unknown: list[str]
+
+    @classmethod
+    def empty(cls, month: str) -> "Ledger":
+        """A month with nothing recorded yet.
+
+        Args:
+            month (str): ``YYYY-MM``.
+
+        Returns:
+            Ledger: The ledger.
+        """
+        return cls(month, [], {}, set(), [])
+
+    def to_json(self) -> str:
+        """Serialize.
+
+        Returns:
+            str: JSON.
+        """
+        executions = [
+            asdict(e) | {"start": e.start.isoformat(), "end": e.end.isoformat() if e.end else None}
+            for e in self.executions
+        ]
+        return json.dumps(
+            {"month": self.month, "executions": executions, "api": self.api,
+             "finals": sorted(self.finals), "unknown": self.unknown},
+            indent=1,
+        )  # fmt: skip
+
+    @classmethod
+    def from_json(cls, raw: str) -> "Ledger":
+        """Parse.
+
+        Args:
+            raw (str): JSON.
+
+        Returns:
+            Ledger: The ledger.
+        """
+        data = json.loads(raw)
+        executions = [
+            Execution(e["job"], e["name"], _utc(e["start"]), _utc(e["end"]) if e["end"] else None)
+            for e in data["executions"]
+        ]
+        api = {k: float(v) for k, v in data["api"].items()}
+        return cls(data["month"], executions, api, set(data["finals"]), list(data["unknown"]))
+
+
+def update_usage(
+    ledger: Ledger,
+    listed: Sequence[Execution],
+    apps: Mapping[str, tuple[datetime, Sequence[Mapping[str, Any]]]],
+    live: set[str],
+    now: datetime,
+    *,
+    snapshot: bool = False,
+) -> Ledger:
+    """Add what is listed now; anything that can't be known stays unknown for the month.
+
+    Args:
+        ledger (Ledger): The month so far.
+        listed (Sequence[Execution]): Executions listed now.
+        apps (Mapping[str, tuple[datetime, Sequence[Mapping[str, Any]]]]): Each live API's
+            creation time and ``Replicas`` samples.
+        live (set[str]): Epochs whose resources exist now.
+        now (datetime): The time of the report.
+        snapshot (bool): A final snapshot before a destroy: the window is final only if this
+            and everything before it is complete.
+
+    Returns:
+        Ledger: The updated ledger.
+    """
+    since = datetime.strptime(ledger.month, "%Y-%m").replace(tzinfo=UTC)
+    executions, gaps = merge_ledger(ledger.executions, listed)
+    found = [f"{job}: executions may have been missed (listing full)" for job in gaps]
+    found += [
+        f"{e.job}/{e.name}: impossible times"
+        for e in listed
+        if (e.end or now) < e.start or e.start > now
+    ]
+    api = dict(ledger.api)
+    if apps and len(live) != 1:
+        found.append("API replicas can't be attributed to one window")
+    else:
+        for app, (created, points) in apps.items():
+            key = f"{next(iter(live))}|{app}"
+            try:
+                api[key] = max(api.get(key, 0.0), api_seconds(created, points, now, since))
+            except QueryError as exc:
+                found.append(str(exc))
+    unknown = list(ledger.unknown)
+    for reason in found:
+        if not any(entry.endswith(reason) for entry in unknown):
+            unknown.append(f"{now:%Y-%m-%d %H:%M} {reason}")
+    finals = set(ledger.finals)
+    if snapshot:
+        if unknown:
+            unknown += [
+                f"{now:%Y-%m-%d %H:%M} window {e}: final snapshot incomplete" for e in sorted(live)
+            ]
+        else:
+            finals |= live
+    return Ledger(ledger.month, executions, api, finals, unknown)
 
 
 def merge_ledger(
@@ -297,8 +464,14 @@ def window_intervals(
         applies[str(manifest["epoch"])].append(manifest)
     intervals = {}
     for epoch, records in applies.items():
-        start = min(_utc(str(r["applied_at"])) for r in records)
-        ends = [_utc(str(r["applied_at"])) for r in records if r.get("stage") == "destroy"]
+        # From the first apply attempt (its marker is written before the apply starts), so a
+        # failed apply that still created something, or one crossing midnight, is counted.
+        start = min(_utc(str(r.get("applied_at") or r["started_at"])) for r in records)
+        ends = [
+            _utc(str(r["applied_at"]))
+            for r in records
+            if r.get("stage") == "destroy" and r.get("applied_at")
+        ]
         if epoch in live_epochs:
             intervals[epoch] = (start, now)
         elif ends:
@@ -357,17 +530,24 @@ def days_over_limit(
 
 
 def overdue_checkpoints(
-    blobs: Iterable[Mapping[str, Any]], now: datetime, *, grace: timedelta = LIFECYCLE_GRACE
+    blobs: Iterable[Mapping[str, Any]],
+    created: Mapping[str, datetime | None],
+    now: datetime,
 ) -> list[str]:
-    """Checkpoint blobs, versions or soft-deleted copies kept past their retention.
+    """Checkpoint blobs, versions or soft-deleted copies kept past their retention deadline.
+
+    The deadline is the checkpoint's own creation (its manifest's ``created_at``) plus 35 days,
+    and one more day for a soft-deleted copy (E3.2). Upload time never extends it, and the
+    lifecycle policy's delay is no allowance: anything past the deadline is reported.
 
     Args:
         blobs (Iterable[Mapping[str, Any]]): ``az storage blob list --include vd`` entries.
+        created (Mapping[str, datetime | None]): Each ``<epoch>/<generation>``'s creation time,
+            from its manifest; None when it couldn't be read.
         now (datetime): The time of the check.
-        grace (timedelta): Allowance for the asynchronous lifecycle policy.
 
     Returns:
-        list[str]: Each overdue or unexpected blob, for attended disposition.
+        list[str]: Each overdue, unattributable or unexpected blob, for attended disposition.
     """
     overdue = []
     for blob in blobs:
@@ -378,11 +558,14 @@ def overdue_checkpoints(
             what = f"version {blob['versionId']}"
         else:
             what = "current"
-        if not _CHECKPOINT.match(name):
+        match = _CHECKPOINT.match(name)
+        if match is None:
             overdue.append(f"{name} (not a checkpoint)")
             continue
-        created = _utc(str((blob.get("properties") or {})["creationTime"]))
-        if now > created + RETENTION + grace:
+        made = created.get(match.group(1))
+        if made is None:
+            overdue.append(f"{name} (creation unknown)")
+        elif now > made + RETENTION + (SOFT_DELETE if blob.get("deleted") else timedelta(0)):
             overdue.append(f"{name} ({what})")
     return overdue
 
@@ -423,6 +606,11 @@ def summarize(
         currencies.add(row.currency)
         if row.cost is None:
             unknown_cost += 1
+        if MANAGEMENT_METER in row.meter.lower() and (row.cost is None or row.quantity is None):
+            report.problems.append(
+                f"management meter value unknown on {row.resource_id or 'an unnamed resource'} "
+                f"({row.usage_date}): stop new windows until it is known"
+            )
         if MANAGEMENT_METER in row.meter.lower() and (
             (row.cost or 0) > 0 or (row.quantity or 0) > 0
         ):
@@ -443,6 +631,8 @@ def summarize(
     report.currency = ",".join(sorted(currencies))
     if unknown_cost:
         report.problems.append(f"{unknown_cost} row(s) with unknown cost")
+    if "" in currencies:
+        report.problems.append("billing currency unknown on some rows")
     if len(currencies) > 1:
         report.problems.append(f"two or more billing currencies: {report.currency}")
     if report.latest_usage is None or now.date() - report.latest_usage > STALE_AFTER:
@@ -450,6 +640,8 @@ def summarize(
             f"cost data is stale or missing (latest usage {report.latest_usage})"
         )
     report.problems += [f"replica-seconds unknown: {u}" for u in unknowns]
+    # Unknown headroom is no headroom: stop triggers and ingress, attended.
+    report.stop = bool(unknowns)
     if window_days > WINDOW_DAYS_PER_MONTH:
         report.problems.append(
             f"{window_days} billed window days this month, over {WINDOW_DAYS_PER_MONTH}"
@@ -546,9 +738,11 @@ def _blobs(account: str, container: str, directory: Path) -> list[Any]:
     return found
 
 
-def _listed(group: str, month_start: datetime) -> tuple[list[Execution], list[Any]]:
+def _listed(
+    group: str, month_start: datetime
+) -> tuple[list[Execution], dict[str, tuple[datetime, list[Any]]]]:
     executions: list[Execution] = []
-    points: list[dict[str, Any]] = []
+    apps: dict[str, tuple[datetime, list[Any]]] = {}
     for job in (
         _az("containerapp", "job", "list", "--resource-group", group, "--query", "[].name") or []
     ):
@@ -563,28 +757,19 @@ def _listed(group: str, month_start: datetime) -> tuple[list[Execution], list[An
             executions.append(
                 Execution(job, item["name"], _utc(props["startTime"]), _utc(end) if end else None)
             )
-    for app in _az("containerapp", "list", "--resource-group", group, "--query", "[].id") or []:
+    query = "[].{id: id, created: systemData.createdAt}"
+    for app in _az("containerapp", "list", "--resource-group", group, "--query", query) or []:
+        # This window's app only: the ID repeats every window, its creation time doesn't.
+        created = _utc(str(app["created"]))
         metric = _az(
-            "monitor", "metrics", "list", "--resource", app, "--metric", "Replicas",
+            "monitor", "metrics", "list", "--resource", app["id"], "--metric", "Replicas",
             "--interval", "PT1M", "--aggregation", "Maximum",
-            "--start-time", month_start.isoformat(), "--end-time", datetime.now(UTC).isoformat(),
+            "--start-time", max(created, month_start).isoformat(),
+            "--end-time", datetime.now(UTC).isoformat(),
         )  # fmt: skip
-        for series in metric["value"][0]["timeseries"]:
-            points.extend({"app": app, **p} for p in series["data"])
-    return executions, points
-
-
-def _ledger(path: Path | None, month: str) -> tuple[list[Execution], dict[str, float], set[str]]:
-    if path is None or not path.exists():
-        return [], {}, set()
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data["month"] != month:
-        return [], {}, set()
-    executions = [
-        Execution(e["job"], e["name"], _utc(e["start"]), _utc(e["end"]) if e["end"] else None)
-        for e in data["executions"]
-    ]
-    return executions, {k: float(v) for k, v in data["api"].items()}, set(data["finals"])
+        points = [p for series in metric["value"][0]["timeseries"] for p in series["data"]]
+        apps[str(app["id"])] = (created, points)
+    return executions, apps
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -649,28 +834,21 @@ def main(argv: list[str] | None = None) -> int:
         start = min([now, *(intervals[e][0] for e in live if e in intervals)])
         over = days_over_limit(others, start, _utc(args.gate_expires_at))
 
-    ledger, api, finals = _ledger(args.ledger_in, month)
-    # A window that ended this month can no longer list its executions: only its final
-    # snapshot, taken just before its destroy, has them.
+    ledger = Ledger.empty(month)
+    if args.ledger_in is not None and args.ledger_in.exists():
+        carried = Ledger.from_json(args.ledger_in.read_text(encoding="utf-8"))
+        ledger = carried if carried.month == month else ledger
+    listed, apps = _listed(args.window_group, month_start) if live else ([], {})
+    ledger = update_usage(ledger, listed, apps, live, now, snapshot=args.snapshot)
+    # A window that ended this month can no longer list its executions: only its complete
+    # final snapshot, taken just before its destroy, has them.
     unknowns += [
-        f"window {epoch} ended with no final usage snapshot"
+        f"window {epoch} ended with no complete final usage snapshot"
         for epoch, (_, end) in sorted(intervals.items())
-        if month_start <= end < now and epoch not in finals
+        if month_start <= end < now and epoch not in ledger.finals
     ]
-    if args.snapshot:
-        finals |= live
-    listed, points = _listed(args.window_group, month_start) if live else ([], [])
-    ledger, gaps = merge_ledger(ledger, listed)
-    unknowns += [f"{job}: executions may have been missed (listing full)" for job in gaps]
-    if points and len(live) != 1:
-        unknowns.append("API replicas can't be attributed to one window")
-    for app in {p["app"] for p in points}:
-        # Names are reused every window: each window's API is its own entry.
-        key = f"{next(iter(live))}|{app}" if len(live) == 1 else app
-        api[key] = max(
-            api.get(key, 0.0), replica_seconds([], [p for p in points if p["app"] == app], now)
-        )
-    used = replica_seconds(ledger, [], now) + sum(api.values())
+    unknowns += ledger.unknown
+    used = replica_seconds(ledger.executions, [], now, since=month_start) + sum(ledger.api.values())
 
     report = summarize(
         rows,
@@ -683,18 +861,17 @@ def main(argv: list[str] | None = None) -> int:
         unknowns=unknowns,
         over_limit=over,
     )
-    ledger_out = {
-        "month": month,
-        "executions": [
-            asdict(e) | {"start": e.start.isoformat(), "end": e.end.isoformat() if e.end else None}
-            for e in ledger
-        ],
-        "api": api,
-        "finals": sorted(finals),
-    }
-    (args.out / "ledger.json").write_text(json.dumps(ledger_out, indent=1), encoding="utf-8")
+    (args.out / "ledger.json").write_text(ledger.to_json(), encoding="utf-8")
     (args.out / "status.json").write_text(
-        json.dumps({"stop": report.stop, "may_open": report.may_open}), encoding="utf-8"
+        json.dumps(
+            {
+                "stop": report.stop,
+                "may_open": report.may_open,
+                "live": bool(live),
+                "reported_at": f"{now:%Y-%m-%dT%H:%M:%SZ}",
+            }
+        ),
+        encoding="utf-8",
     )
     markdown = render(report, now)
     (args.out / "cost-report.md").write_text(markdown, encoding="utf-8")

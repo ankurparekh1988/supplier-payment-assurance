@@ -139,6 +139,8 @@ jobs:
         run: bash scripts/ci/lock_bypass_lint.sh
       - name: Deploy guard
         run: bash scripts/tests/deploy-guard-test.sh
+      - name: Window key continuity
+        run: bash scripts/tests/vault-keys-test.sh
       - name: Format
         run: terraform fmt -check -recursive infra
       - name: Validate deployments

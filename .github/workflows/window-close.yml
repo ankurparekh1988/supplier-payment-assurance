@@ -191,6 +191,12 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: The vault still holds the window's keys, unrotated, before they're used for the dump
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+        run: bash scripts/window/vault-keys.sh "$(jq -r '.key_vault_name' <<< "$OUTPUTS")" check
       - name: The checkpoint role may log in, for the dump
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}

@@ -1,12 +1,26 @@
 """A re-run open resumes from what the database and the window's records show, or refuses."""
 
+from typing import Any
+
 import pytest
 from scripts.window.phase import PhaseError, Records, decide
 
 E = "019b0000-0000-7000-8000-00000000000e"
 PRIOR = "019b0000-0000-7000-8000-000000000001"
-SOURCE = Records(source={"source": "restored", "epoch": PRIOR}, verified=None)
-VERIFIED = Records(source=SOURCE.source, verified={"epoch": E})
+PINNED: dict[str, Any] = {
+    "source": "restored",
+    "epoch": PRIOR,
+    "generation": "019b0000-0000-7000-8000-0000000000aa",
+    "proof_sha256": "a" * 64,
+}
+PROOF_OF_VERIFY: dict[str, Any] = {
+    "epoch": E,
+    "source": PINNED,
+    "verified_at": "2026-12-20T10:00:00Z",
+    "run": "https://github.com/o/r/actions/runs/1/attempts/1",
+}
+SOURCE = Records(source=PINNED, verified=None)
+VERIFIED = Records(source=PINNED, verified=PROOF_OF_VERIFY)
 FIRST = Records(source={"source": "first"}, verified=None)
 NONE = Records(source=None, verified=None)
 
@@ -27,6 +41,10 @@ def test_resumable_phases(relations: int, state: str | None, records: Records, p
     assert decide(E, relations, state, records) == phase
 
 
+def _verified(**change: Any) -> Records:
+    return Records(source=PINNED, verified=PROOF_OF_VERIFY | change)
+
+
 @pytest.mark.parametrize(
     ("relations", "state", "records"),
     [
@@ -40,6 +58,28 @@ def test_resumable_phases(relations: int, state: str | None, records: Records, p
         (3, None, NONE),  # relations, but no window state: unknown contents
         (0, None, Records(source={"source": "unknown"}, verified=None)),
         (3, "something else", VERIFIED),
+        # Evidence that contradicts what is there, or itself, stops the run.
+        (0, None, VERIFIED),  # verified, yet the database is empty
+        (3, f"window CLOSED epoch={PRIOR} seq=9", _verified(source=PINNED | {"generation": "x"})),
+        (
+            3,
+            f"window CLOSED epoch={PRIOR} seq=9",
+            _verified(source=PINNED | {"proof_sha256": "b" * 64}),
+        ),
+        (3, f"window CLOSED epoch={PRIOR} seq=9", _verified(epoch=PRIOR)),
+        (3, f"window CLOSED epoch={PRIOR} seq=9", _verified(verified_at="yesterday")),
+        (3, f"window CLOSED epoch={PRIOR} seq=9", _verified(run="")),
+        (
+            3,
+            f"window RESTORING epoch={E} seq=1",
+            Records(source={"source": "first"}, verified=PROOF_OF_VERIFY),
+        ),
+        (3, f"window CLOSED epoch={PRIOR} seq=9", Records(source=None, verified=PROOF_OF_VERIFY)),
+        (
+            0,
+            None,
+            Records(source={"source": "restored", "epoch": PRIOR}, verified=None),
+        ),  # incomplete pin
     ],
 )
 def test_anything_else_refuses(relations: int, state: str | None, records: Records) -> None:

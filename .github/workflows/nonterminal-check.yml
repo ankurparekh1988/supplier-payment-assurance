@@ -1,0 +1,111 @@
+name: nonterminal-check
+
+# The owner-approved, attended stand-in for a nonterminal-age alert. Every 15 minutes while a
+# window is active, the sweep's own check must have run: its scheduled execution succeeded in
+# the last 20 minutes, its log shows no outbox row nonterminal for more than 45 minutes
+# ("outbox.alert kind=nonterminal_overdue", from the dispatcher's metadata-only read), and its
+# alert query didn't fail. Lines carry counts only, no payload or tenant. A breach or an
+# unknown opens an issue at once; lost coverage (no recent sweep, logs unreadable) also
+# deactivates the window after the owner's approval. Read only otherwise, as gh-plan. A
+# schedule can be late: the attending owner checks these runs, or runs it by hand.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 10
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: check
+        env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$2"; }
+          ingress="$(az containerapp list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.ingress != null)] | length')"
+          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
+          if [[ "$ingress" == "0" && "$triggers" == "0" ]]; then
+            result inactive "No active window: nothing to monitor."; exit 0
+          fi
+          job="$(az containerapp job list --resource-group "$RG" --only-show-errors \
+            --query "[?ends_with(name, '-maintenance')].name" -o tsv)"
+          [[ "$(wc -w <<< "$job")" == "1" ]] || { result unknown "::error::No single sweep job"; exit 0; }
+          since="$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+          recent="$(az containerapp job execution list --name "$job" --resource-group "$RG" --only-show-errors -o json \
+            | jq --arg s "$since" '[.[] | select(.properties.status == "Succeeded" and .properties.startTime >= $s)] | length')"
+          [[ "$recent" != "0" ]] || { result unknown "::error::No successful sweep in the last 20 minutes"; exit 0; }
+          workspace="$(az monitor log-analytics workspace list --resource-group "$RG" --only-show-errors \
+            --query '[0].customerId' -o tsv)"
+          query="ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) | where ContainerJobName_s == '$job'"
+          query+=" | where Log_s has 'outbox.alert' | project Log_s"
+          if ! lines="$(az monitor log-analytics query --workspace "$workspace" --analytics-query "$query" \
+            --only-show-errors -o json)"; then
+            result unknown "::error::The sweep's log couldn't be read"; exit 0
+          fi
+          if jq -e 'any(.[]; .Log_s | contains("kind=nonterminal_overdue"))' <<< "$lines" >/dev/null; then
+            result breach "::error::An outbox row has been nonterminal for more than 45 minutes"; exit 0
+          fi
+          if jq -e 'any(.[]; .Log_s | contains("kind=alert_query_failed"))' <<< "$lines" >/dev/null; then
+            result unknown "::error::The sweep's nonterminal check failed"; exit 0
+          fi
+          result ok "Within 45 minutes: no overdue nonterminal row."
+
+  escalate:
+    needs: check
+    if: ${{ always() && needs.check.outputs.result != 'ok' && needs.check.outputs.result != 'inactive' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.check.outputs.result || 'unknown' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nonterminal outbox check: attended action needed"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          body="Result $RESULT: $RUN. Breach: investigate now. Unknown: coverage is lost and the window is being deactivated."
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+
+  context:
+    # Monitoring coverage can't be kept: the window stops safely.
+    needs: check
+    if: ${{ !cancelled() && (needs.check.outputs.result == 'unknown' || needs.check.result == 'failure') }}
+    uses: ./.github/workflows/window-context.yml
+
+  deactivate:
+    needs: context
+    concurrency:
+      group: spa-dev-operations
+      queue: max
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      stage: deactivate
+      epoch: ${{ needs.context.outputs.epoch }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}

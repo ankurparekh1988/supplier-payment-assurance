@@ -7,6 +7,7 @@ import pytest
 from scripts.cost.c14 import (
     CostRow,
     Execution,
+    Ledger,
     QueryError,
     Report,
     billed_days,
@@ -18,6 +19,7 @@ from scripts.cost.c14 import (
     replica_seconds,
     rows_from_query,
     summarize,
+    update_usage,
     window_intervals,
 )
 
@@ -209,23 +211,52 @@ def test_resources_past_expiry_and_checkpoint_notices() -> None:
     assert report.notices and "1 day" in report.notices[0]
 
 
-def test_checkpoints_past_retention_are_overdue_after_the_lifecycle_grace() -> None:
-    def blob(name: str, age_days: int, version: str | None = None) -> dict[str, Any]:
-        created = (NOW - timedelta(days=age_days)).isoformat()
-        return {"name": name, "versionId": version, "properties": {"creationTime": created}}
+def test_retention_runs_from_the_checkpoints_own_creation_not_its_upload() -> None:
+    created = {"e1/g1": NOW - timedelta(days=35, hours=1), "e2/g2": NOW - timedelta(days=34)}
+
+    def blob(name: str, version: str | None = None, deleted: bool = False) -> dict[str, Any]:
+        # Uploaded a day after the dump: the upload time must not extend retention.
+        upload = created[name.rsplit(".", 1)[0].removesuffix(".manifest")] + timedelta(days=1)
+        return {"name": name, "versionId": version, "deleted": deleted,
+                "properties": {"creationTime": upload.isoformat()}}  # fmt: skip
 
     blobs = [
-        blob("e1/g1.dump", 38),
-        blob("e1/g1.dump", 38, "v1"),
-        blob("e2/g2.dump", 36),  # within the lifecycle's grace
-        blob("stray.bin", 0),
+        blob("e1/g1.dump"),
+        blob("e1/g1.manifest.json", "v1"),
+        blob("e1/g1.dump", deleted=True),  # soft-deleted: a day longer is allowed
+        blob("e2/g2.dump"),
+        {"name": "e3/g3.dump", "properties": {"creationTime": NOW.isoformat()}},  # no manifest
+        {"name": "stray.bin", "properties": {"creationTime": NOW.isoformat()}},
     ]
-    overdue = overdue_checkpoints(blobs, NOW)
-    assert overdue == [
+    assert overdue_checkpoints(blobs, created | {"e3/g3": None}, NOW) == [
         "e1/g1.dump (current)",
-        "e1/g1.dump (version v1)",
+        "e1/g1.manifest.json (version v1)",
+        "e3/g3.dump (creation unknown)",
         "stray.bin (not a checkpoint)",
     ]
+
+
+def test_a_window_counts_from_its_first_apply_attempt_even_across_midnight() -> None:
+    records = [
+        {
+            "epoch": "a",
+            "stage": "base",
+            "kind": "apply-start",
+            "started_at": "2026-12-02T23:50:00Z",
+        },
+        {"epoch": "a", "stage": "base", "applied_at": "2026-12-03T00:20:00Z"},
+        {"epoch": "a", "stage": "destroy", "applied_at": "2026-12-04T01:00:00Z"},
+    ]
+    intervals = window_intervals(records, live_epochs=set(), now=NOW)
+    assert billed_days(intervals, date(2026, 12, 1)) == 3
+
+
+def test_an_apply_attempt_with_no_window_and_no_destroy_is_unknown() -> None:
+    records = [
+        {"epoch": "a", "stage": "base", "kind": "apply-start", "started_at": "2026-12-02T10:00:00Z"}
+    ]
+    with pytest.raises(QueryError):
+        window_intervals(records, live_epochs=set(), now=NOW)
 
 
 def test_early_in_a_month_the_query_reaches_back_for_freshness() -> None:
@@ -248,3 +279,78 @@ def test_a_gated_window_is_checked_in_every_month_it_touches() -> None:
     over = days_over_limit(used, late, datetime(2027, 1, 3, 9, tzinfo=UTC))
     assert over == ["2027-01: 12 billed window days with this window, over 10"]
     assert days_over_limit(used, late, datetime(2027, 1, 1, 9, tzinfo=UTC)) == []
+
+
+EPOCH = "019b0000-0000-7000-8000-00000000000e"
+MONTH_START = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def _listing(count: int, newest: datetime, job: str = "worker") -> list[Execution]:
+    return [
+        Execution(
+            job,
+            f"{job}-{newest:%H%M}-{i}",
+            newest - timedelta(minutes=i),
+            newest - timedelta(minutes=i),
+        )
+        for i in range(count)
+    ]
+
+
+def test_a_gap_stays_unknown_in_every_later_report() -> None:
+    first = update_usage(
+        Ledger.empty("2026-12"), _listing(5, NOW - timedelta(hours=3)), {}, {EPOCH}, NOW
+    )
+    gapped = update_usage(first, _listing(100, NOW - timedelta(minutes=1)), {}, {EPOCH}, NOW)
+    assert gapped.unknown
+    # A later listing that overlaps what was recorded doesn't make the missed executions known.
+    later = update_usage(gapped, _listing(100, NOW), {}, {EPOCH}, NOW)
+    assert later.unknown == gapped.unknown
+    assert Ledger.from_json(later.to_json()).unknown == later.unknown
+
+
+def test_an_incomplete_final_snapshot_never_marks_the_window_final() -> None:
+    gapped = update_usage(
+        Ledger.empty("2026-12"), _listing(100, NOW), {}, {EPOCH}, NOW, snapshot=True
+    )
+    assert EPOCH not in gapped.finals and gapped.unknown
+    clean = update_usage(Ledger.empty("2026-12"), _listing(3, NOW), {}, {EPOCH}, NOW, snapshot=True)
+    assert clean.finals == {EPOCH} and not clean.unknown
+
+
+def test_missing_replica_samples_count_at_the_upper_bound_not_zero() -> None:
+    created = NOW - timedelta(minutes=4)
+    points: list[dict[str, Any]] = [
+        {"timeStamp": (created + timedelta(minutes=m)).isoformat(), "maximum": value}
+        for m, value in ((0, 0), (1, None))
+    ]
+    ledger = update_usage(Ledger.empty("2026-12"), [], {"app": (created, points)}, {EPOCH}, NOW)
+    # Minutes 0-3: one known zero, three unsampled at one replica each.
+    assert ledger.api == {f"{EPOCH}|app": 180.0} and not ledger.unknown
+
+
+def test_an_impossible_metric_value_is_unknown() -> None:
+    created = NOW - timedelta(minutes=2)
+    points = [{"timeStamp": created.isoformat(), "maximum": -1}]
+    ledger = update_usage(Ledger.empty("2026-12"), [], {"app": (created, points)}, {EPOCH}, NOW)
+    assert ledger.unknown
+
+
+def test_executions_count_only_within_the_month() -> None:
+    late_november = Execution(
+        "daily", "d-1", MONTH_START - timedelta(seconds=100), MONTH_START + timedelta(seconds=50)
+    )
+    assert replica_seconds([late_november], [], NOW, since=MONTH_START) == 50
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        CostRow(ENV, "Environment Management Hour", date(2026, 12, 27), 0.0, None, "CAD"),
+        CostRow(APP, "Storage", date(2026, 12, 27), 1.0, 0.0, ""),
+    ],
+    ids=["management quantity missing", "currency missing"],
+)
+def test_missing_required_values_are_unknown_not_zero(row: CostRow) -> None:
+    report = _summary([_row(APP, 27, 1.0), row])
+    assert not report.may_open and any("unknown" in p for p in report.problems)

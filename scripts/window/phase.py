@@ -16,6 +16,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,43 @@ class Records:
     verified: dict[str, Any] | None
 
 
+_PIN_KEYS = ("epoch", "generation", "proof_sha256")
+
+
+def _verified(epoch: str, records: Records) -> bool:
+    """Whether the window's verified-restore record proves its pinned restore was verified.
+
+    Args:
+        epoch (str): This window's epoch.
+        records (Records): The window's restore records.
+
+    Returns:
+        bool: True when the record names this epoch and exactly the pinned source.
+
+    Raises:
+        PhaseError: For a record that is malformed or contradicts the pinned source.
+    """
+    source, verified = records.source or {}, records.verified
+    if source.get("source") == "restored" and not all(source.get(k) for k in _PIN_KEYS):
+        raise PhaseError(f"the pinned source is incomplete: {records.source}")
+    if verified is None:
+        return False
+    if source.get("source") != "restored":
+        raise PhaseError("a verified-restore record without a pinned restored source")
+    try:
+        at = datetime.fromisoformat(str(verified.get("verified_at")).replace("Z", "+00:00"))
+    except ValueError:
+        raise PhaseError("the verified-restore record has no valid time") from None
+    if (
+        verified.get("epoch") != epoch
+        or verified.get("source") != source
+        or at.tzinfo is None
+        or not str(verified.get("run") or "").startswith("https://")
+    ):
+        raise PhaseError("the verified-restore record contradicts this window's pinned source")
+    return True
+
+
 def decide(epoch: str, relations: int, state: str | None, records: Records) -> str:
     """Decide where this open resumes.
 
@@ -57,7 +95,10 @@ def decide(epoch: str, relations: int, state: str | None, records: Records) -> s
     source = (records.source or {}).get("source")
     if source not in (None, "first", "restored"):
         raise PhaseError(f"unreadable restore record: {records.source}")
+    verified = _verified(epoch, records)
     if relations == 0 and state is None:
+        if verified:
+            raise PhaseError("the restore was verified, yet the database is empty: attended")
         return "restore"
     match = _STATE.match(state or "")
     if match is None:
@@ -70,7 +111,7 @@ def decide(epoch: str, relations: int, state: str | None, records: Records) -> s
         )
     if source is None:
         raise PhaseError("the database holds data but this window recorded no restore source")
-    verified = source == "first" or (records.verified or {}).get("epoch") == epoch
+    verified = verified or source == "first"
     if current == "RESTORING":
         if current_epoch != epoch:
             raise PhaseError(f"the database is restoring another epoch ({current_epoch})")

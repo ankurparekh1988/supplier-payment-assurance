@@ -1,15 +1,16 @@
 name: cost-report
 
-# C14, twice a day: cost per project resource and meter (deleted ones included) and the rest
+# C14, hourly (Container Apps keeps only each job's 100 most recent executions): cost per project resource and meter (deleted ones included) and the rest
 # of the subscription, the management meter, cumulative window days and replica-seconds, data
 # freshness, resources past expiry and checkpoint notices; and checkpoints kept past their
-# retention. At the stop line it deactivates the window (no ingress, no triggers) after the
-# owner approves; nothing reactivates without a fresh report with headroom. Anything needing
+# retention. At the stop line, or when usage is unknown (including a report that failed), it
+# deactivates a live window (no ingress, no triggers) after the owner approves, and confirms
+# both are off; nothing reactivates without a fresh report with headroom. Anything needing
 # the owner fails the run and opens or updates an issue. A schedule can be late or skipped:
 # the attended daily check and the weekly entry remain.
 on:
   schedule:
-    - cron: "40 6,18 * * *"
+    - cron: "40 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,23 +42,48 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Checkpoints past retention
+      - name: Checkpoints past retention (35 days from each checkpoint's own creation)
+        env:
+          ACCOUNT: ${{ vars.SPA_DATA_ACCOUNT }}
         run: |
-          az storage blob list --auth-mode login --only-show-errors --account-name "${{ vars.SPA_DATA_ACCOUNT }}" \
+          az storage blob list --auth-mode login --only-show-errors --account-name "$ACCOUNT" \
             --container-name window-checkpoints --include vd --num-results "*" -o json > "$RUNNER_TEMP/blobs.json"
-          python3 - "$RUNNER_TEMP/blobs.json" <<'PY'
+          # Each checkpoint's creation, from its manifest; none readable is reported as unknown.
+          mkdir -p "$RUNNER_TEMP/manifests"
+          for prefix in $(jq -r '.[].name | select(test("^[^/]+/[^/]+\\.(dump|manifest\\.json)$")) | sub("\\.(dump|manifest\\.json)$"; "")' "$RUNNER_TEMP/blobs.json" | sort -u); do
+            exists="$(az storage blob exists --auth-mode login --only-show-errors --account-name "$ACCOUNT" \
+              --container-name window-checkpoints --name "$prefix.manifest.json" --query exists -o tsv)"
+            if [[ "$exists" == "true" ]]; then
+              az storage blob download --auth-mode login --only-show-errors --account-name "$ACCOUNT" \
+                --container-name window-checkpoints --name "$prefix.manifest.json" \
+                --file "$RUNNER_TEMP/manifests/${prefix//\//_}.json" >/dev/null
+            fi
+          done
+          python3 - "$RUNNER_TEMP/blobs.json" "$RUNNER_TEMP/manifests" <<'PY'
           import json, sys
           from datetime import UTC, datetime
+          from pathlib import Path
           from scripts.cost.c14 import overdue_checkpoints
-          overdue = overdue_checkpoints(json.load(open(sys.argv[1])), datetime.now(UTC))
+          blobs = json.load(open(sys.argv[1]))
+          created = {}
+          for blob in blobs:
+              prefix = blob["name"].rsplit(".dump", 1)[0].rsplit(".manifest.json", 1)[0]
+              path = Path(sys.argv[2]) / (prefix.replace("/", "_") + ".json")
+              created[prefix] = (
+                  datetime.fromisoformat(json.loads(path.read_text())["created_at"]) if path.exists() else None
+              )
+          overdue = overdue_checkpoints(blobs, created, datetime.now(UTC))
           for blob in overdue:
               print(f"::error::kept past retention: {blob}")
           sys.exit(1 if overdue else 0)
           PY
 
   context:
+    # At the line, unknown, or a report that couldn't be made, while a window may be live.
     needs: report
-    if: ${{ !cancelled() && needs.report.outputs.stop == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.report.outputs.live != 'false'
+          && (needs.report.outputs.stop == 'true' || needs.report.outputs.stop == '') }}
     uses: ./.github/workflows/window-context.yml
 
   stop:
@@ -77,8 +103,31 @@ jobs:
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
          "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
 
+  stopped:
+    # The stop is verified, not assumed: no ingress, no job trigger.
+    needs: stop
+    runs-on: ubuntu-24.04
+    environment: dev-cost
+    timeout-minutes: 10
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          ingress="$(az containerapp list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.ingress != null)] | length')"
+          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
+            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
+          [[ "$ingress" == "0" && "$triggers" == "0" ]] \
+            || { echo "::error::Still active after the stop: $ingress ingress, $triggers triggers"; exit 1; }
+          echo "Stopped: no ingress, every job manual"
+
   escalate:
-    needs: [report, retention, context, stop]
+    needs: [report, retention, context, stop, stopped]
     if: always() && (contains(needs.*.result, 'failure') || needs.report.outputs.stop == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
