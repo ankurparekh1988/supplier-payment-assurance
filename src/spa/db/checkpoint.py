@@ -30,14 +30,15 @@ runner's PostgreSQL 16 client. Logs and errors name steps, tables and counts onl
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -472,11 +473,15 @@ def archive_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-async def _run(command: Sequence[str], env: Mapping[str, str], archive: Path) -> bytes:
-    # The archive is streamed from its file, never held in memory.
-    with archive.open("rb") as source:
+async def _run(command: Sequence[str], env: Mapping[str, str], archive: Path | None) -> bytes:
+    # The archive, when given, is streamed from its file, never held in memory.
+    with archive.open("rb") if archive else contextlib.nullcontext() as source:
         process = await asyncio.create_subprocess_exec(
-            *command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(env)
+            *command,
+            stdin=subprocess.DEVNULL if source is None else source,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(env),
         )
         try:
             out, errors = await process.communicate()
@@ -636,19 +641,52 @@ async def _pg_restore(
     role: str,
     tools: PgTools,
 ) -> None:
-    # pg_restore reads a list file and a seekable archive, so both are written to
-    # temporary files where the tools run (which may be inside a container), then removed.
+    # pg_restore itself is the process started, never a shell around it, so a cancelled
+    # step ends (and reaps) the restore and not just a wrapper.
     listing = "\n".join(entries) + "\n"
-    script = (
-        'f=$(mktemp) && trap \'rm -f "$f" "$f.l"\' EXIT && cat > "$f" && '
-        f'printf \'%s\' "$SPA_RESTORE_LIST" > "$f.l" && '
-        f'pg_restore --exit-on-error --single-transaction --role={role} -L "$f.l" '
-        + " ".join(shlex.quote(a) for a in _connection_args(admin.url, tools, database))
-        + ' "$f"'
-    )
-    # Each run gets a current token: a long restore may outlive the previous one.
-    env = {**await _tool_env(admin), "SPA_RESTORE_LIST": listing}
-    await _run([*tools.prefix, "sh", "-c", script], env, archive)
+    async with _staged(tools, archive, listing) as (archive_path, list_path):
+        command = [
+            *tools.prefix,
+            "pg_restore",
+            "--exit-on-error",
+            "--single-transaction",
+            f"--role={role}",
+            "--use-list",
+            list_path,
+            *_connection_args(admin.url, tools, database),
+            archive_path,
+        ]
+        # Each run gets a current token: a long restore may outlive the previous one.
+        await _run(command, await _tool_env(admin), None)
+
+
+_STAGE = (
+    'umask 077 && d=$(mktemp -d) && cat > "$d/archive" && '
+    'printf \'%s\' "$SPA_RESTORE_LIST" > "$d/list" && printf \'%s\' "$d"'
+)
+
+
+@asynccontextmanager
+async def _staged(tools: PgTools, archive: Path, listing: str) -> AsyncIterator[tuple[str, str]]:
+    # pg_restore needs a list file and a seekable archive where it runs; both are gone
+    # afterwards, whatever happened.
+    if not tools.prefix:
+        # Here (the runner): the archive is read in place; only the list is written.
+        with tempfile.TemporaryDirectory(prefix="spa-restore-") as directory:
+            listed = Path(directory) / "list"
+            await asyncio.to_thread(listed.write_text, listing)
+            yield str(archive), str(listed)
+        return
+    # Elsewhere (the tests' database container): copied in, removed afterwards. Ending
+    # the launcher doesn't end a process inside the container; that is the test setup's
+    # limit, not the runner's.
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "SPA_"))}
+    env = {**base, "SPA_RESTORE_LIST": listing}
+    directory = (await _run([*tools.prefix, "sh", "-c", _STAGE], env, archive)).decode()
+    try:
+        yield f"{directory}/archive", f"{directory}/list"
+    finally:
+        await _run([*tools.prefix, "rm", "-rf", "--", directory], base, None)
 
 
 async def verify(target: DatabaseTarget, database: str, manifest: Manifest) -> None:
