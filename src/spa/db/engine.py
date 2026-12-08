@@ -1,12 +1,15 @@
 """The pooled runtime engine that request and job transactions use."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from spa.db.readiness import database_url_with_password
+from spa.db.auth import DatabaseAuth, DatabaseTarget, database_target
 
 
-def runtime_engine(database_url: str, password: str | None, *, pool_size: int = 5) -> AsyncEngine:
+def runtime_engine(target: DatabaseTarget, *, pool_size: int = 5) -> AsyncEngine:
     """Create the pooled engine for one runtime identity.
 
     Security settings are transaction-local, so a connection returned to the pool
@@ -15,21 +18,44 @@ def runtime_engine(database_url: str, password: str | None, *, pool_size: int = 
     an unknown state is never handed out again.
 
     Args:
-        database_url (str): Async PostgreSQL URL for the identity.
-        password (str | None): Password supplied separately from the URL, if any.
+        target (DatabaseTarget): The identity's URL and driver arguments (from
+            :func:`spa.db.auth.database_target`).
         pool_size (int): Connections kept open.
 
     Returns:
         AsyncEngine: The engine. The caller disposes it.
     """
     return create_async_engine(
-        database_url_with_password(database_url, password),
+        target.url,
+        connect_args=dict(target.connect_args),
         pool_size=pool_size,
         max_overflow=0,
         pool_reset_on_return="rollback",
         pool_pre_ping=True,
         hide_parameters=True,
     )
+
+
+@asynccontextmanager
+async def identity_engine(
+    database_url: str, auth: DatabaseAuth, *, pool_size: int = 5
+) -> AsyncIterator[AsyncEngine]:
+    """The pooled engine for one identity, with its credential, for the caller's lifetime.
+
+    Args:
+        database_url (str): Async PostgreSQL URL for the identity.
+        auth (DatabaseAuth): How the identity authenticates.
+        pool_size (int): Connections kept open.
+
+    Yields:
+        AsyncEngine: The engine, disposed (and its credential closed) on exit.
+    """
+    async with database_target(database_url, auth) as target:
+        engine = runtime_engine(target, pool_size=pool_size)
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
 
 async def require_identity(engine: AsyncEngine, role: str) -> None:

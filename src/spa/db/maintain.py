@@ -48,6 +48,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from spa.db.auth import DatabaseAuth, DatabaseAuthMode
 from spa.db.migrate import alembic_config
 from spa.db.readiness import database_url_with_password
 from spa.db.roles import ROLES
@@ -179,7 +180,7 @@ def code_head() -> str:
         str: The head revision.
     """
     head = ScriptDirectory.from_config(
-        alembic_config("postgresql+asyncpg://", None)
+        alembic_config("postgresql+asyncpg://", DatabaseAuth(DatabaseAuthMode.PASSWORD))
     ).get_current_head()
     return cast(str, head)
 

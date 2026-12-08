@@ -1,5 +1,7 @@
 """The jobs entry point: its arguments, its settings, and what a scheduler sees."""
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -238,9 +240,9 @@ async def test_no_case_build_follows_a_maintenance_refusal(
 ) -> None:
     built: list[object] = []
 
-    class Engine:
-        async def dispose(self) -> None:
-            return None
+    @contextlib.asynccontextmanager
+    async def engine(*args: object) -> AsyncIterator[object]:
+        yield object()
 
     class Builder:
         def __init__(self, *args: object) -> None:
@@ -258,7 +260,7 @@ async def test_no_case_build_follows_a_maintenance_refusal(
 
     monkeypatch.setenv("SPA_DATABASE_URL", "postgresql+asyncpg://spa_worker@localhost/spa")
     monkeypatch.setenv("SPA_WINDOW_STATE", "local-open")
-    monkeypatch.setattr(jobs, "runtime_engine", lambda *a: Engine())
+    monkeypatch.setattr(jobs, "identity_engine", engine)
     monkeypatch.setattr(jobs, "require_identity", identity)
     monkeypatch.setattr(jobs, "_detecting_job", refused)
     monkeypatch.setattr(jobs, "CaseBuilder", Builder)

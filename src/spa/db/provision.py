@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from spa.db.readiness import database_url_with_password
+from spa.db.auth import database_target
 from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
 from spa.settings import ProvisionSettings
 
@@ -155,17 +155,19 @@ async def _create_or_verify_schemas(connection: AsyncConnection) -> None:
 
 
 async def _run(settings: ProvisionSettings) -> None:
-    engine = create_async_engine(
-        database_url_with_password(settings.database_url.get_secret_value(), settings.password()),
-        poolclass=NullPool,
-        # Errors would otherwise print the bound values, passwords included.
-        hide_parameters=True,
-    )
-    try:
-        async with engine.begin() as connection:
-            await provision(connection, settings.role_passwords())
-    finally:
-        await engine.dispose()
+    async with database_target(settings.database_url.get_secret_value(), settings.auth()) as target:
+        engine = create_async_engine(
+            target.url,
+            connect_args=dict(target.connect_args),
+            poolclass=NullPool,
+            # Errors would otherwise print the bound values, passwords included.
+            hide_parameters=True,
+        )
+        try:
+            async with engine.begin() as connection:
+                await provision(connection, settings.role_passwords())
+        finally:
+            await engine.dispose()
 
 
 def main() -> int:

@@ -87,7 +87,7 @@ from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
-from spa.db.engine import require_identity, runtime_engine
+from spa.db.engine import identity_engine, require_identity
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
@@ -350,8 +350,7 @@ async def after_ingest(
 async def _database_job(args: argparse.Namespace) -> int:
     settings = DatabaseJobSettings()
     gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
-    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
-    try:
+    async with identity_engine(settings.database_url.get_secret_value(), settings.auth()) as engine:
         await require_identity(engine, _IDENTITY[args.command])
         if args.command == "prune":
 
@@ -370,8 +369,6 @@ async def _database_job(args: argparse.Namespace) -> int:
         if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
             status = built(await builder.run(args.tenant), args.tenant)
         return status
-    finally:
-        await engine.dispose()
 
 
 async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
@@ -451,10 +448,9 @@ async def _queue_job(args: argparse.Namespace) -> int:
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
     gate = Gate(window_provider(settings.window_state), mode)
-    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
     connection = settings.queue_connection.get_secret_value()
     key = settings.envelope_key_bytes()
-    try:
+    async with identity_engine(settings.database_url.get_secret_value(), settings.auth()) as engine:
         await require_identity(engine, _IDENTITY[command])
         if command == "dispatch":
             async with (
@@ -476,8 +472,6 @@ async def _queue_job(args: argparse.Namespace) -> int:
             consumer = Consumer(PostgresWorkerStore(engine), work, key, HANDLERS, gate, timings)
             await consume(consumer, work, stop, timings.visibility, once=args.once)
         return 0
-    finally:
-        await engine.dispose()
 
 
 async def _run(args: argparse.Namespace) -> int:

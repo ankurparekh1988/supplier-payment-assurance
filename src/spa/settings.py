@@ -16,6 +16,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from spa.db.auth import DatabaseAuth, DatabaseAuthMode
+
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
 # Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
 _QUEUE_NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9]){2,62}")
@@ -84,14 +86,19 @@ def require_async_postgres_url(value: SecretStr) -> SecretStr:
 
 
 class _DatabaseIdentity(BaseSettings):
-    """A database URL plus a separately supplied password.
+    """A database URL plus how this process authenticates to it.
 
     Attributes:
         database_url (SecretStr): Async PostgreSQL URL (``postgresql+asyncpg://...``).
             Kept secret so it never appears in reprs or logs.
         database_password (SecretStr | None): Password supplied separately from the URL,
             so it never has to be written into a URL (and needs no URL encoding). When
-            set, it replaces any password in ``database_url``.
+            set, it replaces any password in ``database_url``. Password mode only.
+        database_auth (DatabaseAuthMode): ``password`` (the default, local), ``entra-mi``
+            or ``entra-oidc``. Chosen explicitly; nothing falls back to another mode.
+        azure_client_id (str | None): The Entra identity's client id, required in the
+            Entra modes and refused in password mode.
+        azure_tenant_id (str | None): The directory id, required in ``entra-oidc`` mode.
     """
 
     # hide_input_in_errors: validation errors otherwise echo the raw value, which would
@@ -100,11 +107,42 @@ class _DatabaseIdentity(BaseSettings):
 
     database_url: SecretStr
     database_password: SecretStr | None = None
+    database_auth: DatabaseAuthMode = DatabaseAuthMode.PASSWORD
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
 
     @field_validator("database_url")
     @classmethod
     def _require_async_postgres(cls, value: SecretStr) -> SecretStr:
         return require_async_postgres_url(value)
+
+    @field_validator("database_password", "azure_client_id", "azure_tenant_id", mode="before")
+    @classmethod
+    def _unset_if_empty(cls, value: Any) -> Any:
+        # Compose passes unset variables through as empty strings.
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _auth_matches_mode(self) -> "_DatabaseIdentity":
+        prefix = str(self.model_config.get("env_prefix", ""))
+        if self.database_auth is DatabaseAuthMode.PASSWORD:
+            if self.azure_client_id is not None or self.azure_tenant_id is not None:
+                raise ValueError(
+                    f"{prefix}AZURE_* is set but {prefix}DATABASE_AUTH is password; "
+                    "set the mode explicitly"
+                )
+            return self
+        if (
+            self.database_password is not None
+            or urlsplit(self.database_url.get_secret_value()).password
+        ):
+            raise ValueError(f"{prefix}DATABASE_AUTH={self.database_auth} takes no password")
+        _canonical_uuid(self.azure_client_id, f"{prefix}AZURE_CLIENT_ID")
+        if self.database_auth is DatabaseAuthMode.ENTRA_OIDC:
+            _canonical_uuid(self.azure_tenant_id, f"{prefix}AZURE_TENANT_ID")
+        elif self.azure_tenant_id is not None:
+            raise ValueError(f"{prefix}AZURE_TENANT_ID is used only with entra-oidc")
+        return self
 
     def password(self) -> str | None:
         """Return the separately supplied password, if any.
@@ -113,6 +151,19 @@ class _DatabaseIdentity(BaseSettings):
             str | None: The password, or None to use the URL's own.
         """
         return self.database_password.get_secret_value() if self.database_password else None
+
+    def auth(self) -> DatabaseAuth:
+        """This identity's authentication, for :func:`spa.db.auth.database_target`.
+
+        Returns:
+            DatabaseAuth: The mode and what it needs.
+        """
+        return DatabaseAuth(
+            self.database_auth,
+            self.password(),
+            client_id=self.azure_client_id,
+            tenant_id=self.azure_tenant_id,
+        )
 
 
 class Settings(_DatabaseIdentity):

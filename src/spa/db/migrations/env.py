@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.db import preflight
+from spa.db.auth import database_target
 from spa.db.migrate import VERSION_SCHEMA
 
 
@@ -24,15 +25,21 @@ def _run(connection: Connection) -> None:
 
 
 async def _run_async() -> None:
-    engine = create_async_engine(
-        context.config.attributes["url"], poolclass=NullPool, hide_parameters=True
-    )
-    try:
-        async with engine.connect() as connection:
-            await connection.run_sync(_run)
-            await connection.commit()
-    finally:
-        await engine.dispose()
+    # The credential is created inside this event loop, which is the one that uses it.
+    attributes = context.config.attributes
+    async with database_target(attributes["url"], attributes["auth"]) as target:
+        engine = create_async_engine(
+            target.url,
+            connect_args=dict(target.connect_args),
+            poolclass=NullPool,
+            hide_parameters=True,
+        )
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(_run)
+                await connection.commit()
+        finally:
+            await engine.dispose()
 
 
 if context.is_offline_mode():

@@ -20,7 +20,7 @@ from spa.app.lifecycle import Gate, RunMode, window_provider
 from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe
 from spa.db.auth_store import PostgresAuthStore
-from spa.db.engine import runtime_engine
+from spa.db.engine import identity_engine
 from spa.db.readiness import postgres_readiness_probe
 from spa.settings import Settings
 
@@ -43,19 +43,18 @@ def identity_provider(settings: Settings) -> IdentityProvider | None:
     )
     pseudonyms = Pseudonyms(settings.pseudonym_key_bytes())
     database_url = settings.database_url.get_secret_value()
-    password = settings.password()
+    auth = settings.auth()
 
     @asynccontextmanager
     async def provide() -> AsyncIterator[IdentityService]:
-        engine = runtime_engine(database_url, password)
-        # No redirects: keys come only from the fixed authority URL.
-        client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
-        try:
-            verifier = EntraVerifier(config, https_fetch(client))
-            yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms)
-        finally:
-            await client.aclose()
-            await engine.dispose()
+        async with identity_engine(database_url, auth) as engine:
+            # No redirects: keys come only from the fixed authority URL.
+            client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
+            try:
+                verifier = EntraVerifier(config, https_fetch(client))
+                yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms)
+            finally:
+                await client.aclose()
 
     return provide
 
@@ -123,10 +122,10 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     log_to_stderr()
     resolved = settings if settings is not None else Settings()
     database_url = resolved.database_url.get_secret_value()
-    password = resolved.password()
+    auth = resolved.auth()
 
     def probe_provider() -> AbstractAsyncContextManager[ReadinessProbe]:
-        return postgres_readiness_probe(database_url, password)
+        return postgres_readiness_probe(database_url, auth)
 
     return create_app(
         probe_provider,
