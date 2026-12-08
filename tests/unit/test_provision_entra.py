@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from spa.db.provision import ProvisionError, label_entra_principals
+from spa.db.provision import (
+    ProvisionError,
+    _create_or_verify_roles,
+    label_entra_principals,
+    provision,
+)
 from spa.settings import ProvisionSettings
 
 APP = "0a000000-0000-4000-8000-00000000000a"
@@ -72,3 +77,32 @@ def test_a_role_gets_a_password_or_an_entra_mapping_never_both(
     monkeypatch.setenv("SPA_PROVISION_APP_PASSWORD", "s3cret")
     with pytest.raises(ValidationError, match="spa_app"):
         ProvisionSettings()
+
+
+class EmptyCluster(Recorder):
+    """A server where no project role exists yet."""
+
+    async def execute(self, *_: Any) -> Any:
+        class Result:
+            def mappings(self) -> list[Any]:
+                return []
+
+        return Result()
+
+
+@pytest.mark.parametrize(("hosted", "runtime"), [(True, "NOLOGIN"), (False, "LOGIN")])
+async def test_hosted_provisioning_creates_every_runtime_login_fenced(
+    hosted: bool, runtime: str
+) -> None:
+    connection = EmptyCluster()
+    await _create_or_verify_roles(connection, hosted=hosted)  # type: ignore[arg-type]
+    created = {s.split()[2]: s.split()[3] for s in connection.statements}
+    for role in ("spa_app", "spa_worker", "spa_dispatcher", "spa_scanner"):
+        assert created[role] == runtime, role
+    # The checkpoint role is fenced at rest everywhere; the migrator is the operator's.
+    assert (created["spa_checkpoint"], created["spa_migrator"]) == ("NOLOGIN", "LOGIN")
+
+
+async def test_hosted_provisioning_takes_no_passwords() -> None:
+    with pytest.raises(ValueError, match="hosted"):
+        await provision(Recorder(), {"spa_app": "x"}, hosted=True)  # type: ignore[arg-type]

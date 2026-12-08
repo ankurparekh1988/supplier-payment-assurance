@@ -94,15 +94,82 @@ async def test_a_restore_never_begins_while_a_runtime_role_can_log_in(fenced: Cl
         await _begin(fenced, new_epoch())
 
 
-@pytest.mark.parametrize("role", ["spa_app", "spa_scanner", "spa_checkpoint"])
-async def test_open_waits_until_only_the_startup_logins_are_enabled(
+async def test_a_partly_started_window_resumes_in_its_epoch_without_moving(
+    fenced: Cluster,
+) -> None:
+    epoch = new_epoch()
+    await _begin(fenced, epoch)
+    # Interrupted after the startup logins were enabled: the re-run resumes, no restart.
+    await _logins(fenced, ("spa_worker", "spa_dispatcher"), enabled=True)
+    resumed = await _begin(fenced, epoch)
+    assert (resumed.state, resumed.epoch, resumed.seq) == (WindowState.RESTORING, epoch, 1)
+
+
+@pytest.mark.parametrize("role", ["spa_app", "spa_scanner"])
+async def test_a_resume_refuses_while_a_role_that_starts_after_open_can_log_in(
     fenced: Cluster, role: str
 ) -> None:
     epoch = new_epoch()
     await _begin(fenced, epoch)
     await _admin_sql(fenced, f"ALTER ROLE {role} LOGIN")
     with pytest.raises(WindowOrderError, match=role):
+        await _begin(fenced, epoch)
+
+
+async def test_a_restoring_window_in_another_epoch_is_never_restarted(fenced: Cluster) -> None:
+    await _begin(fenced, new_epoch())
+    with pytest.raises(WindowOrderError, match="another epoch"):
+        await _begin(fenced, new_epoch())
+
+
+async def _restoring_with_startup_logins(cluster: Cluster) -> UUID:
+    epoch = new_epoch()
+    await _begin(cluster, epoch)
+    await _logins(cluster, ("spa_worker", "spa_dispatcher"), enabled=True)
+    return epoch
+
+
+@pytest.mark.parametrize("role", ["spa_app", "spa_scanner", "spa_checkpoint"])
+async def test_open_waits_until_only_the_startup_logins_are_enabled(
+    fenced: Cluster, role: str
+) -> None:
+    epoch = await _restoring_with_startup_logins(fenced)
+    await _admin_sql(fenced, f"ALTER ROLE {role} LOGIN")
+    with pytest.raises(WindowOrderError, match=role):
         await _advance(fenced, WindowState.OPEN, epoch)
+
+
+@pytest.mark.parametrize("missing", ["spa_worker", "spa_dispatcher"])
+async def test_open_needs_both_startup_logins(fenced: Cluster, missing: str) -> None:
+    epoch = await _restoring_with_startup_logins(fenced)
+    await _admin_sql(fenced, f"ALTER ROLE {missing} NOLOGIN")
+    with pytest.raises(WindowOrderError, match=f"{missing} can't log in"):
+        await _advance(fenced, WindowState.OPEN, epoch)
+
+
+async def test_open_refuses_while_a_checkpoint_session_remains(fenced: Cluster) -> None:
+    epoch = await _restoring_with_startup_logins(fenced)
+    await _admin_sql(fenced, "ALTER ROLE spa_checkpoint LOGIN")
+    async with connect(fenced, "spa_checkpoint") as checkpoint:
+        await checkpoint.execute(text("SELECT 1"))
+        await _admin_sql(fenced, "ALTER ROLE spa_checkpoint NOLOGIN")
+        # Fenced, but the session that verified the restore is still there: not cut.
+        with pytest.raises(WindowOrderError, match="spa_checkpoint=1"):
+            await _advance(fenced, WindowState.OPEN, epoch)
+
+
+async def test_open_refuses_while_a_temporary_membership_remains(fenced: Cluster) -> None:
+    epoch = await _restoring_with_startup_logins(fenced)
+    await _admin_sql(
+        fenced,
+        "CREATE ROLE spa_it_leftover NOLOGIN",
+        "GRANT spa_migrator TO spa_it_leftover WITH SET TRUE, INHERIT FALSE, ADMIN FALSE",
+    )
+    try:
+        with pytest.raises(WindowOrderError, match="spa_it_leftover in spa_migrator"):
+            await _advance(fenced, WindowState.OPEN, epoch)
+    finally:
+        await _admin_sql(fenced, "DROP ROLE spa_it_leftover")
 
 
 async def test_the_scanner_is_never_unfenced(fenced: Cluster) -> None:
@@ -187,15 +254,21 @@ async def test_a_fenced_identity_is_actually_denied_and_an_unfenced_one_is_not(
     assert await _probe(fenced, "spa_worker") is Probe.CONNECTED
 
 
-async def test_reconcile_clears_every_tenants_leases(fenced: Cluster) -> None:
+async def _lease_both(cluster: Cluster) -> None:
     await _admin_sql(
-        fenced,
+        cluster,
         "UPDATE spa.outbox SET lease_owner = 'w', lease_until = clock_timestamp() + "
         f"interval '5 minutes' WHERE id IN ('{OUTBOX_A}', '{OUTBOX_B}')",
     )
+
+
+async def test_reconcile_clears_every_tenants_leases(fenced: Cluster) -> None:
+    epoch = new_epoch()
+    await _set(fenced, "RESTORING", epoch, 1)
+    await _lease_both(fenced)
     async with connect(fenced, "spa_migrator") as migrator:
         assert await window.live_leases(migrator) == 2
-        assert await window.reconcile(migrator) == 2
+        assert await window.reconcile(migrator, epoch) == 2
         assert await window.live_leases(migrator) == 0
     async with connect(fenced, "admin") as admin:
         leased = await admin.scalar(
@@ -208,29 +281,55 @@ async def test_reconcile_clears_every_tenants_leases(fenced: Cluster) -> None:
     assert leased == 0
 
 
+@pytest.mark.parametrize("state", ["OPEN", "CLOSING", "CLOSED"])
+async def test_reconcile_changes_nothing_outside_the_restore(fenced: Cluster, state: str) -> None:
+    epoch = new_epoch()
+    await _set(fenced, state, epoch, 3)
+    await _lease_both(fenced)
+    async with connect(fenced, "spa_migrator") as migrator:
+        with pytest.raises(WindowOrderError, match="RESTORING"):
+            await window.reconcile(migrator, epoch)
+        assert await window.live_leases(migrator) == 2
+
+
+async def test_reconcile_refuses_another_epochs_restore(fenced: Cluster) -> None:
+    await _set(fenced, "RESTORING", new_epoch(), 1)
+    await _lease_both(fenced)
+    async with connect(fenced, "spa_migrator") as migrator:
+        with pytest.raises(WindowOrderError, match="RESTORING"):
+            await window.reconcile(migrator, new_epoch())
+        assert await window.live_leases(migrator) == 2
+
+
+async def _obligations(cluster: Cluster, directory: Path, epoch: UUID) -> object:
+    engine = create_async_engine(cluster.url("spa_migrator"), poolclass=NullPool)
+    try:
+        return await window.apply_obligations(engine, directory, epoch)
+    finally:
+        await engine.dispose()
+
+
 async def test_obligations_refuse_any_obligation_this_code_cannot_apply(
     fenced: Cluster, tmp_path: Path
 ) -> None:
+    epoch = new_epoch()
+    await _set(fenced, "RESTORING", epoch, 1)
     (tmp_path / "erasure-0001.json").write_text("{}")
-    url = fenced.url("spa_migrator")
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        with pytest.raises(WindowOrderError, match=r"erasure-0001\.json"):
-            await window.apply_obligations(engine, tmp_path)
-    finally:
-        await engine.dispose()
+    with pytest.raises(WindowOrderError, match=r"erasure-0001\.json"):
+        await _obligations(fenced, tmp_path, epoch)
 
 
-async def test_obligations_dispose_of_due_staging_before_access(
-    fenced: Cluster, tmp_path: Path
+@pytest.mark.parametrize("state", ["OPEN", "CLOSING", "CLOSED"])
+async def test_obligations_run_only_in_this_epochs_restore(
+    fenced: Cluster, tmp_path: Path, state: str
 ) -> None:
-    url = fenced.url("spa_migrator")
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        result = await window.apply_obligations(engine, tmp_path)
-    finally:
-        await engine.dispose()
-    assert result.overdue == 0 and result.failed == 0
+    epoch = new_epoch()
+    await _set(fenced, state, epoch, 3)
+    with pytest.raises(WindowOrderError, match="RESTORING"):
+        await _obligations(fenced, tmp_path, epoch)
+    await _set(fenced, "RESTORING", new_epoch(), 1)
+    with pytest.raises(WindowOrderError, match="RESTORING"):
+        await _obligations(fenced, tmp_path, epoch)
 
 
 async def test_a_refusal_for_any_other_reason_proves_nothing(fenced: Cluster) -> None:

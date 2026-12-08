@@ -64,6 +64,8 @@ ROLES = (
     Role("spa_window_owner", login=False),  # owns the window-state functions
 )
 ROLE_NAMES = frozenset(role.name for role in ROLES)
+RUNTIME_LOGINS = ("spa_app", "spa_dispatcher", "spa_scanner", "spa_worker")
+"""The window's runtime logins: fenced from creation in Azure, unfenced only by the window."""
 FUNCTION_OWNERS = ("spa_auth_owner", "spa_view_owner", "spa_case_currency", "spa_window_owner")
 """NOLOGIN roles that may own functions handed over by the migrator."""
 

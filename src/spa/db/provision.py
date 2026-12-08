@@ -5,6 +5,10 @@ Run with ``python -m spa.db.provision``, before migrations, with
 ``SPA_PROVISION_<ROLE>_PASSWORD``. It is safe to rerun: missing roles, memberships and
 schemas are created, and an existing role with unsafe attributes or an unexpected
 membership is reported and left alone, never repaired or dropped.
+
+Hosted (the administrator signs in with Entra): every runtime login is created NOLOGIN
+and only the window unfences it, so none can connect before it is fenced. An existing
+runtime login that can log in is refused, never switched off behind the window's back.
 """
 
 import asyncio
@@ -17,8 +21,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from spa.db.auth import database_target
-from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
+from spa.db.auth import DatabaseAuthMode, database_target
+from spa.db.roles import MEMBERSHIPS, ROLE_NAMES, ROLES, RUNTIME_LOGINS, SCHEMAS
 from spa.settings import ProvisionSettings
 
 _UNSAFE_ATTRIBUTES = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication")
@@ -66,7 +70,9 @@ async def label_entra_principals(
         )
 
 
-async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -> None:
+async def provision(
+    connection: AsyncConnection, passwords: Mapping[str, str], *, hosted: bool = False
+) -> None:
     """Create or verify every role, membership and schema, in the current database.
 
     Runs in the caller's transaction, so a failure leaves nothing half-applied.
@@ -76,17 +82,22 @@ async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -
             inside a transaction.
         passwords (Mapping[str, str]): Passwords to set, by login-role name. Roles not
             listed keep their current password.
+        hosted (bool): Azure: runtime logins are created NOLOGIN, and one that can log
+            in is refused. Identities sign in with Entra, so no passwords.
 
     Raises:
         ProvisionError: If an existing role is unsafe, a membership is unexpected, or a
             schema is owned by another role.
-        ValueError: If a password is given for an unknown or NOLOGIN role.
+        ValueError: If a password is given for an unknown or NOLOGIN role, or at all
+            when hosted.
     """
     logins = {role.name for role in ROLES if role.login}
     if unknown := set(passwords) - logins:
         raise ValueError(f"passwords given for non-login roles: {sorted(unknown)}")
+    if hosted and passwords:
+        raise ValueError("hosted provisioning takes no passwords: identities use Entra")
 
-    await _create_or_verify_roles(connection)
+    await _create_or_verify_roles(connection, hosted=hosted)
     await _verify_or_grant_memberships(connection)
     for role, password in passwords.items():
         await _set_password(connection, role, password)
@@ -102,7 +113,7 @@ async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -
         await connection.exec_driver_sql("RESET ROLE")
 
 
-async def _create_or_verify_roles(connection: AsyncConnection) -> None:
+async def _create_or_verify_roles(connection: AsyncConnection, *, hosted: bool) -> None:
     rows = (
         await connection.execute(
             text(
@@ -115,8 +126,9 @@ async def _create_or_verify_roles(connection: AsyncConnection) -> None:
     existing = {row["rolname"]: row for row in rows}
     for role in ROLES:
         row = existing.get(role.name)
+        fenced = role.fenced_at_rest or (hosted and role.name in RUNTIME_LOGINS)
         if row is None:
-            login = "LOGIN" if role.login and not role.fenced_at_rest else "NOLOGIN"
+            login = "LOGIN" if role.login and not fenced else "NOLOGIN"
             bypass = "BYPASSRLS" if role.bypassrls else "NOBYPASSRLS"
             await connection.exec_driver_sql(
                 f"CREATE ROLE {role.name} {login} NOSUPERUSER NOCREATEDB NOCREATEROLE "
@@ -133,6 +145,10 @@ async def _create_or_verify_roles(connection: AsyncConnection) -> None:
             raise ProvisionError(f"role {role.name} has unsafe attributes: {unsafe}")
         if role.bypassrls and not row["rolbypassrls"]:
             raise ProvisionError(f"role {role.name} must bypass row-level security")
+        if hosted and role.name in RUNTIME_LOGINS and row["rolcanlogin"]:
+            raise ProvisionError(
+                f"hosted: {role.name} can log in; only the window unfences a runtime login"
+            )
 
 
 async def _set_password(connection: AsyncConnection, role: str, password: str) -> None:
@@ -236,8 +252,10 @@ async def _run(settings: ProvisionSettings) -> None:
             hide_parameters=True,
         )
         try:
+            hosted = settings.auth().mode is not DatabaseAuthMode.PASSWORD
             async with engine.begin() as connection:
-                await provision(connection, settings.role_passwords())
+                await provision(connection, settings.role_passwords(), hosted=hosted)
+                # Same transaction: every runtime login is mapped while it is fenced.
                 await label_entra_principals(connection, settings.entra_principal_ids())
         finally:
             await engine.dispose()

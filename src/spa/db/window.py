@@ -4,11 +4,14 @@ The deployment workflow runs these in order; each step also checks, from the cat
 the preconditions it can see, so a step run out of order refuses instead of trusting the
 caller. Start (resumable; one epoch per window)::
 
-    begin-restore --epoch E     every runtime login and the checkpoint role fenced
-    obligations, reconcile      before any access
+    begin-restore --epoch E     every runtime login and the checkpoint role fenced; a
+                                re-run in the same epoch resumes (no second restore)
+    obligations, reconcile      only in RESTORING for epoch E, before any access
     logins --enable spa_worker spa_dispatcher
     (controlled startup jobs)
-    advance --to OPEN           the API, scanner and checkpoint role still fenced
+    advance --to OPEN           exactly the startup logins enabled; the API, scanner and
+                                checkpoint role fenced with no session; no temporary
+                                membership left by the restore
     logins --enable spa_app
 
 Close::
@@ -27,6 +30,7 @@ probed (``SPA_DATABASE_*``). Output names states, roles and counts only.
 
 import argparse
 import asyncio
+import hashlib
 import sys
 import time
 from collections.abc import Sequence
@@ -45,9 +49,9 @@ from spa.app.staging import StagingPruned, StagingPruner
 from spa.db import context
 from spa.db.auth import DatabaseTarget, database_target
 from spa.db.ingest import PostgresStagingStore
+from spa.db.roles import ROLE_NAMES, RUNTIME_LOGINS
 from spa.settings import MigratorSettings, ProbeSettings, ProvisionSettings
 
-RUNTIME_LOGINS = ("spa_app", "spa_dispatcher", "spa_scanner", "spa_worker")
 CHECKPOINT = "spa_checkpoint"
 UNFENCEABLE = frozenset({"spa_scanner"})
 """Login roles never unfenced in CP1: the scanner has no grants until its own work item."""
@@ -55,7 +59,26 @@ STARTUP_LOGINS = frozenset({"spa_worker", "spa_dispatcher"})
 CUT_TIMEOUT_SECONDS = 10.0
 OBLIGATION_RUNS = 20
 
+
+def _lock_key(name: str) -> int:
+    # Derived as every advisory key here is: SHA-256 over the length-prefixed name.
+    encoded = name.encode("utf-8")
+    digest = hashlib.sha256(len(encoded).to_bytes(4, "big") + encoded).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+WINDOW_LOCK_KEY = _lock_key("spa.window")
+"""The key migration 0009's transition (exclusive) and admission (shared) take."""
+
 _READ = text("SELECT state, epoch, seq FROM spa.window_state")
+_HOLD = text(f"SELECT pg_catalog.pg_advisory_xact_lock_shared({WINDOW_LOCK_KEY})")
+_OUTSIDE_MEMBERS = text(
+    "SELECT m.rolname || ' in ' || r.rolname FROM pg_catalog.pg_auth_members am "
+    "JOIN pg_catalog.pg_roles r ON r.oid = am.roleid "
+    "JOIN pg_catalog.pg_roles m ON m.oid = am.member "
+    "WHERE r.rolname = ANY(:r) AND NOT (m.rolname = ANY(:r)) "
+    "AND (am.set_option OR am.inherit_option) ORDER BY 1"
+)
 _TRANSITION = text("SELECT spa.window_transition(:seq, :target, :epoch)")
 _LOGINS = text("SELECT rolname FROM pg_catalog.pg_roles WHERE rolcanlogin AND rolname = ANY(:r)")
 _SESSIONS = text(
@@ -127,6 +150,11 @@ async def _require_fenced(connection: AsyncConnection, roles: Sequence[str], ste
 async def begin_restore(connection: AsyncConnection, epoch: UUID) -> Window:
     """CLOSED to RESTORING with this window's epoch, or resume it if already there.
 
+    A resume changes nothing: the caller sees RESTORING in its own epoch and carries on
+    from the step it reached, never restoring again. By then the startup logins may be
+    enabled, and the checkpoint role may be verifying the restore; the API and the
+    scanner never are.
+
     Args:
         connection (AsyncConnection): As ``spa_migrator``, outside a transaction.
         epoch (UUID): The window's epoch (UUID version 7), the same on every re-run.
@@ -135,11 +163,17 @@ async def begin_restore(connection: AsyncConnection, epoch: UUID) -> Window:
         Window: The state afterwards.
 
     Raises:
-        WindowOrderError: If a runtime login or the checkpoint role can log in.
+        WindowOrderError: If a role that must be fenced can log in, or the window is
+            RESTORING in another epoch.
     """
     async with connection.begin():
-        await _require_fenced(connection, (*RUNTIME_LOGINS, CHECKPOINT), "begin-restore")
         current = await read(connection)
+        if current.state is WindowState.RESTORING:
+            if current.epoch != epoch:
+                raise WindowOrderError("begin-restore: RESTORING in another epoch")
+            await _require_fenced(connection, ("spa_app", "spa_scanner"), "begin-restore")
+            return current
+        await _require_fenced(connection, (*RUNTIME_LOGINS, CHECKPOINT), "begin-restore")
         await connection.execute(
             _TRANSITION, {"seq": current.seq, "target": WindowState.RESTORING, "epoch": epoch}
         )
@@ -168,14 +202,42 @@ async def advance(connection: AsyncConnection, target: WindowState, epoch: UUID)
         if current.state is target and current.epoch == epoch:
             return current
         if target is WindowState.OPEN:
-            # OPEN is the last state change of the start; the API logs in only after it.
-            await _require_fenced(connection, ("spa_app", "spa_scanner", CHECKPOINT), "open")
+            await _require_startup(connection)
         elif target is WindowState.CLOSED:
             await _require_cut(connection)
         await connection.execute(
             _TRANSITION, {"seq": current.seq, "target": target, "epoch": epoch}
         )
         return await read(connection)
+
+
+async def _require_startup(connection: AsyncConnection) -> None:
+    # OPEN is the last state change of the start; the API logs in only after it. The
+    # checkpoint role verified the restore, so its cut is checked here too.
+    problems = []
+    enabled = set(await _enabled(connection, (*RUNTIME_LOGINS, CHECKPOINT)))
+    if extra := sorted(enabled - STARTUP_LOGINS):
+        problems.append(f"{', '.join(extra)} can still log in")
+    if missing := sorted(STARTUP_LOGINS - enabled):
+        problems.append(f"{', '.join(missing)} can't log in")
+    if sessions := await _sessions(connection, ("spa_app", "spa_scanner", CHECKPOINT)):
+        named = ", ".join(f"{r}={n}" for r, n in sorted(sessions.items()))
+        problems.append(f"session(s) remain: {named}")
+    names = sorted(ROLE_NAMES)
+    if left := (await connection.execute(_OUTSIDE_MEMBERS, {"r": names})).scalars().all():
+        problems.append(f"temporary membership(s) remain: {', '.join(left)}")
+    if problems:
+        raise WindowOrderError(f"open: {'; '.join(problems)}")
+
+
+async def _require_restoring(connection: AsyncConnection, epoch: UUID, step: str) -> None:
+    # Held to the end of the caller's transaction: no transition can happen meanwhile.
+    await connection.execute(_HOLD)
+    current = await read(connection)
+    if current.state is not WindowState.RESTORING or current.epoch != epoch:
+        raise WindowOrderError(
+            f"{step}: only in RESTORING for epoch {epoch}; the window is {current.state}"
+        )
 
 
 async def _require_cut(connection: AsyncConnection) -> None:
@@ -308,23 +370,34 @@ async def live_leases(connection: AsyncConnection) -> int:
         return await live_leases_in(connection)
 
 
-async def reconcile(connection: AsyncConnection) -> int:
+async def reconcile(connection: AsyncConnection, epoch: UUID) -> int:
     """Clear every outbox lease, so the next acquisition starts a new generation.
 
-    Restored state only, before access. There are no blob upload intents or document
-    operations to reconcile in CP1.
+    Restored state only, before access: refused unless the window is RESTORING in this
+    epoch, so a live window's leases are never touched. There are no blob upload
+    intents or document operations to reconcile in CP1.
 
     Args:
         connection (AsyncConnection): As ``spa_migrator``, outside a transaction.
+        epoch (UUID): The window being started.
 
     Returns:
         int: Leases cleared.
+
+    Raises:
+        WindowOrderError: Outside this epoch's RESTORING; nothing changed.
     """
     async with connection.begin():
+        await _require_restoring(connection, epoch, "reconcile")
         return await _per_tenant(connection, _CLEAR)
 
 
-async def apply_obligations(engine: AsyncEngine, directory: Path) -> StagingPruned:
+async def _check_restoring(engine: AsyncEngine, epoch: UUID) -> None:
+    async with engine.connect() as connection, connection.begin():
+        await _require_restoring(connection, epoch, "obligations")
+
+
+async def apply_obligations(engine: AsyncEngine, directory: Path, epoch: UUID) -> StagingPruned:
     """Apply the restore obligations, before any access, on every restore.
 
     Staged raw rows past their deadline (or verified) are disposed of exactly as the
@@ -332,23 +405,29 @@ async def apply_obligations(engine: AsyncEngine, directory: Path) -> StagingPrun
     nothing about when rows go. Erasure obligation files aren't produced by anything in
     CP1; any file present is one this code can't apply, so the start refuses.
 
+    Only while the window is RESTORING in this epoch, checked before each sweep: the
+    sweep doesn't ask the gate, so it must never run against a live window.
+
     Args:
         engine (AsyncEngine): As ``spa_migrator``.
         directory (Path): The obligation files downloaded for this restore.
+        epoch (UUID): The window being started.
 
     Returns:
         StagingPruned: The last sweep, with nothing overdue.
 
     Raises:
-        WindowOrderError: For an obligation file, or staging still overdue or failing
-            after the bounded number of sweeps.
+        WindowOrderError: Outside this epoch's RESTORING, for an obligation file, or
+            staging still overdue or failing after the bounded number of sweeps.
     """
+    await _check_restoring(engine, epoch)
     names = await asyncio.to_thread(lambda: sorted(p.name for p in directory.iterdir()))
     if pending := names:
         raise WindowOrderError(f"obligations: can't apply {pending[0]}; start refused")
     # The gate is never asked: sweep() is the restore's own path.
     pruner = StagingPruner(PostgresStagingStore(engine), Gate(UnconfiguredWindow(), RunMode.NORMAL))
     for _ in range(OBLIGATION_RUNS):
+        await _check_restoring(engine, epoch)
         result = await pruner.sweep()
         if not result.overdue and not result.failed:
             return result
@@ -373,9 +452,11 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     cutting = steps.add_parser("cut")
     cutting.add_argument("roles", nargs="+")
     steps.add_parser("leases")
-    steps.add_parser("reconcile")
+    reconciling = steps.add_parser("reconcile")
+    reconciling.add_argument("--epoch", type=UUID, required=True)
     obligations = steps.add_parser("obligations")
     obligations.add_argument("--dir", type=Path, required=True)
+    obligations.add_argument("--epoch", type=UUID, required=True)
     steps.add_parser("probe-login")
     return parser.parse_args(argv)
 
@@ -392,7 +473,7 @@ async def _connected(
         )
         try:
             if args.step == "obligations":
-                result = await apply_obligations(engine, args.dir)
+                result = await apply_obligations(engine, args.dir, args.epoch)
                 return f"obligations applied: staging rows={result.rows} overdue={result.overdue}"
             async with engine.connect() as connection:
                 return await _step(connection, args)
@@ -405,7 +486,12 @@ async def _step(connection: AsyncConnection, args: argparse.Namespace) -> str:
         async with connection.begin():
             w = await read(connection)
     elif args.step == "begin-restore":
+        async with connection.begin():
+            before = await read(connection)
         w = await begin_restore(connection, args.epoch)
+        # The workflow restores only on a fresh start, never on a resume.
+        resumed = " (resumed)" if before.state is WindowState.RESTORING else ""
+        return f"window {w.state} epoch={w.epoch} seq={w.seq}{resumed}"
     elif args.step == "advance":
         w = await advance(connection, WindowState(args.to), args.epoch)
     elif args.step == "logins":
@@ -420,7 +506,7 @@ async def _step(connection: AsyncConnection, args: argparse.Namespace) -> str:
             raise WindowOrderError(f"leases: {count} live lease(s)")
         return "leases: none live"
     else:
-        return f"reconciled: {await reconcile(connection)} lease(s) cleared"
+        return f"reconciled: {await reconcile(connection, args.epoch)} lease(s) cleared"
     return f"window {w.state} epoch={w.epoch} seq={w.seq}"
 
 
