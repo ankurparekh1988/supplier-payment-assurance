@@ -223,7 +223,7 @@ jobs:
   phase:
     # Where this run resumes (scripts/window/phase.py), or stop. As the migrator for the state.
     needs: [epoch, relations]
-    if: always() && needs.epoch.result == 'success' && needs.relations.result != 'failure' && needs.relations.result != 'cancelled'
+    if: ${{ !cancelled() && needs.epoch.result == 'success' && needs.relations.result != 'failure' && needs.relations.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 10
@@ -278,6 +278,7 @@ jobs:
       actions: read
     with:
       gate-expires-at: ${{ needs.epoch.outputs.expires_at }}
+      purpose: open-gate
 
   base:
     # Everything but the apps: they wait for the image to be in the registry.
@@ -513,7 +514,8 @@ jobs:
 
   cut-checkpoint:
     # Whatever the restore or verification did, even cancelled: the checkpoint role is fenced
-    # again, its sessions ended.
+    # again, its sessions ended. Then, before any state change of this run: nothing left
+    # running from an earlier attempt, and every runtime login fenced again.
     needs: [apps, restore, verify-restore]
     if: always() && needs.apps.result == 'success'
     runs-on: ubuntu-24.04
@@ -539,6 +541,16 @@ jobs:
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
           uv run --no-sync python -m spa.db.window cut spa_checkpoint
+      - name: Quiet, and every runtime login fenced (a resumed run may find them enabled)
+        env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
+        run: |
+          bash scripts/window/drain.sh "$RG" "$RUNNER_TEMP/outputs.json" 600
+          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window cut spa_app spa_worker spa_dispatcher spa_scanner
 
   probe-checkpoint:
     # An actual reconnect as spa_checkpoint must be refused by the fence itself.
@@ -570,7 +582,7 @@ jobs:
   record-verified:
     # The resume evidence: this window's restore verified, the role fenced again. Create-only.
     needs: [epoch, restore, verify-restore, probe-checkpoint]
-    if: always() && needs.verify-restore.result == 'success' && needs.probe-checkpoint.result == 'success'
+    if: ${{ !cancelled() && needs.verify-restore.result == 'success' && needs.probe-checkpoint.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 5
@@ -598,7 +610,7 @@ jobs:
     # resumes it), the restore obligations and lease reconcile, all before any runtime login.
     needs: [epoch, phase, apps, restore, probe-checkpoint, record-verified]
     if: >-
-      always() && needs.probe-checkpoint.result == 'success' && needs.restore.result == 'success'
+      !cancelled() && needs.probe-checkpoint.result == 'success' && needs.restore.result == 'success'
       && (needs.record-verified.result == 'success'
           || (needs.record-verified.result == 'skipped'
               && (needs.restore.outputs.source == 'first' || needs.phase.outputs.phase == 'start')))
@@ -645,11 +657,10 @@ jobs:
           uv run --no-sync python -m spa.db.window reconcile --epoch "$EPOCH"
 
   startup:
-    # Nothing left running from an earlier attempt; every runtime login fenced again; qualify
-    # before any runtime login; then only the worker and dispatcher log in, and the startup
-    # sweep runs once. Its outcome must be success.
+    # Qualify before any runtime login (every one was fenced again before start-state); then
+    # only the worker and dispatcher log in, and the startup sweep runs once. It must succeed.
     needs: [apps, start-state]
-    if: always() && needs.start-state.result == 'success'
+    if: ${{ !cancelled() && needs.start-state.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 30
@@ -663,18 +674,15 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Quiet, fenced, qualified; then the startup logins, qualified
+      - name: Qualified; then the startup logins, qualified
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          bash scripts/window/drain.sh "$RG" "$RUNNER_TEMP/outputs.json" 600
           source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window cut spa_app spa_worker spa_dispatcher spa_scanner
           uv run --no-sync python -m spa.db.qualify --logins ""
           uv run --no-sync python -m spa.db.window logins --enable spa_worker spa_dispatcher
           uv run --no-sync python -m spa.db.qualify --logins spa_worker,spa_dispatcher
@@ -687,7 +695,7 @@ jobs:
     # OPEN is the last state change: exactly the startup logins, the API, scanner and
     # checkpoint role fenced with no session, no membership left over from the restore.
     needs: [epoch, apps, startup]
-    if: always() && needs.startup.result == 'success'
+    if: ${{ !cancelled() && needs.startup.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 10
@@ -714,7 +722,7 @@ jobs:
 
   api-login:
     needs: [apps, open]
-    if: always() && needs.open.result == 'success'
+    if: ${{ !cancelled() && needs.open.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 10
@@ -742,7 +750,7 @@ jobs:
   activate-gate:
     # Activation starts billing compute: a fresh report again, with headroom.
     needs: [epoch, api-login]
-    if: always() && needs.api-login.result == 'success'
+    if: ${{ !cancelled() && needs.api-login.result == 'success' }}
     uses: ./.github/workflows/c14.yml
     permissions:
       contents: read
@@ -750,11 +758,12 @@ jobs:
       actions: read
     with:
       gate-expires-at: ${{ needs.epoch.outputs.expires_at }}
+      purpose: activate-gate
 
   activate:
     # Ingress and job triggers, last.
     needs: [epoch, activate-gate]
-    if: always() && needs.activate-gate.result == 'success' && needs.activate-gate.outputs.may-open == 'true'
+    if: ${{ !cancelled() && needs.activate-gate.result == 'success' && needs.activate-gate.outputs.may-open == 'true' }}
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:

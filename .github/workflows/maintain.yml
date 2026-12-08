@@ -53,7 +53,7 @@ jobs:
   quiesce:
     # Nothing runs, nothing can start, and this is still the window the outputs describe.
     needs: [context, deactivate]
-    if: always() && needs.context.result == 'success' && (needs.deactivate.result == 'success' || needs.deactivate.result == 'skipped')
+    if: ${{ !cancelled() && needs.context.result == 'success' && (needs.deactivate.result == 'success' || needs.deactivate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 40
@@ -85,7 +85,7 @@ jobs:
 
   maintain:
     needs: [context, quiesce]
-    if: always() && needs.quiesce.result == 'success'
+    if: ${{ !cancelled() && needs.quiesce.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 30
@@ -115,7 +115,7 @@ jobs:
   gate:
     # Reactivation is a restart: only with measured headroom and the days left.
     needs: [context, maintain]
-    if: always() && needs.maintain.result == 'success' && needs.context.outputs.active == 'true'
+    if: ${{ !cancelled() && needs.maintain.result == 'success' && needs.context.outputs.active == 'true' }}
     uses: ./.github/workflows/c14.yml
     permissions:
       contents: read
@@ -123,10 +123,11 @@ jobs:
       actions: read
     with:
       gate-expires-at: ${{ needs.context.outputs.expires_at }}
+      purpose: reactivate-gate
 
   reactivate:
     needs: [context, gate]
-    if: always() && needs.gate.result == 'success' && needs.gate.outputs.may-open == 'true'
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.may-open == 'true' }}
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:

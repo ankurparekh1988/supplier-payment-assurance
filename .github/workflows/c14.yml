@@ -14,6 +14,10 @@ on:
         description: Gate a window open or reactivation until this time (UTC); fails unless it may.
         type: string
         default: ""
+      purpose:
+        description: Names this call's report artifact; a run may call the report more than once.
+        type: string
+        default: report
     outputs:
       stop:
         description: At the stop line, stop triggers and ingress now.
@@ -103,7 +107,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cost-report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: cost-report-${{ inputs.purpose }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cost/cost-report.md
           retention-days: 90
           if-no-files-found: warn

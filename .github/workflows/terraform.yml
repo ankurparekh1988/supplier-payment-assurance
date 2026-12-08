@@ -112,10 +112,12 @@ jobs:
             -in "$RUNNER_TEMP/tf.plan" -out "$RUNNER_TEMP/tf.plan.enc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}-${{ github.run_attempt }}
+          # Not per attempt: re-running only a failed apply finds the plan that was reviewed.
+          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
           path: ${{ runner.temp }}/tf.plan.enc
           retention-days: 1
           if-no-files-found: error
+          overwrite: true
 
   usage:
     # Before a destroy: the window's job executions and API replicas into the month's ledger,
@@ -129,12 +131,13 @@ jobs:
       actions: read
     with:
       snapshot: true
+      purpose: snapshot-${{ inputs.stage }}
 
   apply:
     needs: [plan, usage]
     # A failed measurement is recorded as unknown by the next report; it never keeps a
     # proved window running.
-    if: always() && needs.plan.result == 'success' && needs.usage.result != 'cancelled'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.usage.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     # Approval: dev-infra (deploy) or dev-reaper (reaper).
     environment: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
@@ -153,7 +156,7 @@ jobs:
           vars: ${{ inputs.vars }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}-${{ github.run_attempt }}
+          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
           path: ${{ runner.temp }}
       - name: Decrypt and check the plan is the one reviewed
         env:
@@ -193,6 +196,19 @@ jobs:
             --epoch "$EPOCH" --resources "$RUNNER_TEMP/live.txt"
           scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
           python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/live.txt" --epoch "$EPOCH"
+      - name: Immediately before any other apply, still this window
+        if: ${{ !inputs.destroy }}
+        env:
+          EPOCH: ${{ inputs.epoch }}
+          STAGE: ${{ inputs.stage }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          # The queue may have run a close or another open since the caller read the window:
+          # every live resource carries this epoch, and only the base apply may find none.
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
+          if [[ "$STAGE" != "base" && ! -s "$RUNNER_TEMP/live.txt" ]]; then
+            echo "::error::Window $EPOCH has no resources left: nothing is applied"; exit 1
+          fi
       - name: Apply the saved plan (takes the state lease)
         run: scripts/terraform.sh "${{ inputs.deployment }}" apply -input=false "$RUNNER_TEMP/tf.plan"
       - name: Release manifest

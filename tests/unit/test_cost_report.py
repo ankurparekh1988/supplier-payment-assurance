@@ -10,6 +10,7 @@ from scripts.cost.c14 import (
     QueryError,
     Report,
     billed_days,
+    days_over_limit,
     fetch_rows,
     merge_ledger,
     overdue_checkpoints,
@@ -186,11 +187,14 @@ def test_a_window_that_ended_without_a_record_is_unknown() -> None:
         window_intervals(manifests, live_epochs=set(), now=NOW)
 
 
-def test_opening_must_fit_the_cumulative_days() -> None:
+def test_opening_must_fit_the_days_in_every_month() -> None:
     rows = [_row(APP, 27, 1.0)]
-    assert _summary(rows, window_days=7, requested_days=3).may_open
-    report = _summary(rows, window_days=7, requested_days=4)
-    assert not report.may_open and any("10" in p for p in report.problems)
+    assert _summary(rows, window_days=10).may_open
+    assert not _summary(rows, window_days=11).may_open
+    over = _summary(rows, over_limit=["2027-01: 12 billed window days with this window, over 10"])
+    assert not over.may_open and over.problems == [
+        "2027-01: 12 billed window days with this window, over 10"
+    ]
 
 
 def test_resources_past_expiry_and_checkpoint_notices() -> None:
@@ -222,3 +226,25 @@ def test_checkpoints_past_retention_are_overdue_after_the_lifecycle_grace() -> N
         "e1/g1.dump (version v1)",
         "stray.bin (not a checkpoint)",
     ]
+
+
+def test_early_in_a_month_the_query_reaches_back_for_freshness() -> None:
+    body = query_body(date(2026, 12, 1))
+    assert body["timePeriod"]["from"] == "2026-11-28T00:00:00Z"
+
+
+def test_last_months_rows_show_freshness_but_not_this_months_cost() -> None:
+    first = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    row = CostRow(APP, "Storage", date(2026, 11, 30), 2.0, 0.0, "CAD")
+    report = _summary([row], now=first)
+    assert report.total == 0.0 and report.latest_usage == date(2026, 11, 30)
+    assert report.problems == []
+
+
+def test_a_gated_window_is_checked_in_every_month_it_touches() -> None:
+    # Nine January days already planned elsewhere; a window from 30 December adds 1-3 January.
+    used = {"a": (datetime(2027, 1, 10, tzinfo=UTC), datetime(2027, 1, 18, 23, tzinfo=UTC))}
+    late = datetime(2026, 12, 30, 9, tzinfo=UTC)
+    over = days_over_limit(used, late, datetime(2027, 1, 3, 9, tzinfo=UTC))
+    assert over == ["2027-01: 12 billed window days with this window, over 10"]
+    assert days_over_limit(used, late, datetime(2027, 1, 1, 9, tzinfo=UTC)) == []

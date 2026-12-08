@@ -47,7 +47,8 @@ resource "azurerm_postgresql_flexible_server_database" "spa" {
 }
 
 # Container Apps on the Consumption plan have no fixed outbound address, so Azure services are
-# allowed, which also admits the workflow runners; every login still needs its own Entra token
+# allowed (an owner-accepted limitation, docs/deployment.md section 3; whether the workflow
+# runners get through is tested in the window); every login still needs its own Entra token
 # and a project role, and nothing authenticates by password.
 resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
   name             = "allow-azure-services"

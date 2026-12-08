@@ -26,7 +26,9 @@ and the identities) is the bootstrap's.
   - The bootstrap changes only from the owner's workstation, and only while the window group is empty and every window workflow is disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`).
 - **Approvals.** Every create, destroy and rollback is applied in `dev-infra`, after its required reviewer approves. A close and a hosted maintenance run start with a `dev-infra` approval before anything changes.
   - The plan is made first, by the read-only plan identity, and shown in full in the run's summary for the approver (Terraform redacts sensitive values).
-  - It is encrypted, kept for one day, and applied unchanged (its hash is checked).
+  - It is encrypted, kept for one day, and applied unchanged (its hash is checked). Re-running only a failed apply uses that same reviewed plan; if state moved meanwhile, Terraform refuses the stale plan.
+- **Every other apply re-reads the window** just before applying: every live resource must still carry the run's epoch, and only the base apply may find the group empty. A run queued behind a close or another open can't touch the newer window.
+- **Cancelling a run** stops everything except the cleanup steps (the checkpoint role's cut and probe, and the scratch copy's removal).
 - **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). An unexpected replacement is handled attended, never applied.
 - **Release manifests.** Each apply writes `release-manifests/<epoch>/<deployment>-<stage>-<run>-<attempt>.json`, create-only. It records what reproduces the apply:
   - the non-secret inputs themselves: the Terraform variables and the `TERRAFORM_SETTINGS` values;
@@ -163,13 +165,12 @@ The steps, in order:
    - The source is chosen and pinned before anything is restored: the newest proof by its own creation time, after every proof is read and checked (one unreadable proof stops the choice rather than falling back), unexpired, with its archive and manifest unchanged (`scripts/window/select_proof.py`). The first window instead asserts that nothing was ever proved.
    - The pinned checkpoint is downloaded once, its hashes checked, and restored into the empty database.
 9. **Verify the restore** (as `spa_checkpoint`): counts, outbox state, forced row-level security and the catalog against the pinned proof's manifest (downloaded alone).
-10. **Cut the checkpoint role:** NOLOGIN, then its sessions are ended, then a reconnect is proven refused. This runs whatever the restore or verification did.
+10. **Cut the checkpoint role:** NOLOGIN, then its sessions are ended, then a reconnect is proven refused. This runs whatever the restore or verification did. Then nothing may still run from an earlier attempt, and every runtime login is fenced again, before this run changes any state.
 11. **Record the verified restore** (`restore-verified.json`): the resume evidence.
 12. **Start state** (as the migrator).
     - The first window migrates to head; then `begin-restore` in this epoch, which resumes on a re-run.
     - Then the restore obligations and lease reconcile. CP1 produces no erasure obligation, so the obligations step is given an empty directory and refuses any file.
 13. **Startup** (as the administrator).
-    - Nothing left running from an earlier attempt; every runtime login fenced again.
     - Qualify with no runtime login; enable the worker and dispatcher logins; qualify again.
     - Run the `startup` job once: the republish sweep in startup mode, a fixed command. It must succeed.
 14. **OPEN:** the last state change.
@@ -211,14 +212,14 @@ A re-dispatched close before its proof resumes past the fence it already holds (
 The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
 
 - month-to-date cost per resource and meter for the project's two groups, from a query by resource ID and meter (deleted resources included), and the rest of the subscription's spend as unattributed;
-- the billing currency, the newest usage day, and any value the API didn't report (unknown, never zero);
+- the billing currency, the newest usage day (the query reaches three days back early in a month, without counting those days' cost), and any value the API didn't report (unknown, never zero);
 - the Container Apps management meter: any positive quantity stops new windows and is escalated, to close attended and price the fallback;
 - billed window days this month, cumulative across windows, from the release manifests (at most 10);
-- Container Apps replica-seconds this month: job executions' start and end times plus the API's per-minute `Replicas` metric. A ledger of executions travels between reports (the newest `c14-ledger-<month>` artifact), and every destroy first takes a final usage snapshot, so deleted windows still count. A window that ended without one, or a listing that may have dropped executions, makes the figure unknown;
+- Container Apps replica-seconds this month: job executions' start and end times plus the API's per-minute `Replicas` metric. A ledger of executions travels between reports (the newest `c14-ledger-<month>` artifact), and every destroy first takes a final usage snapshot (measurement only, never the cost query, so a throttled query can't lose it), so deleted windows still count. Each window's API usage is kept under its own epoch, since names repeat. A window that ended without one, or a listing that may have dropped executions, makes the figure unknown;
 - resources past their expiry, and checkpoint notices 7 days and 1 day before expiry for the owner's recorded disposition;
 - checkpoint blobs, versions and soft-deleted copies kept past their 35 days (plus two days for the lifecycle policy, which runs asynchronously and counts from upload).
 
-**The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, the requested days within the 10, no management charge. **At 640,000 (80% of 800,000)** the report deactivates the window (no ingress, no triggers) after the owner approves, in the operations queue; nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4).
+**The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, no management charge, and within 10 billed days in every month the window touches. **At 640,000 (80% of 800,000)** the report deactivates the window (no ingress, no triggers) after the owner approves, in the operations queue; nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4).
 
 Anything needing action fails the run and opens or updates an issue. If the schedule doesn't run, the owner checks costs manually that day and records it in the weekly entry.
 

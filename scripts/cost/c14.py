@@ -42,6 +42,7 @@ WINDOW_DAYS_PER_MONTH = 10
 REPLICA_SECONDS_ALLOWANCE = 800_000
 REPLICA_SECONDS_STOP = 640_000  # 80%: stop triggers and ingress
 STALE_AFTER = timedelta(days=2)
+FRESHNESS_LOOKBACK = timedelta(days=3)
 NOTICE_DAYS = (7, 1)
 RETENTION = timedelta(days=35)
 LIFECYCLE_GRACE = timedelta(days=2)  # the lifecycle policy runs asynchronously
@@ -145,10 +146,13 @@ def query_body(today: date) -> dict[str, Any]:
     Returns:
         dict[str, Any]: The request body.
     """
+    # Early in a month the last few days of the previous one show the data's freshness; only
+    # this month's rows count towards the totals.
+    start = min(today.replace(day=1), today - FRESHNESS_LOOKBACK)
     return {
         "type": "ActualCost",
         "timeframe": "Custom",
-        "timePeriod": {"from": f"{today:%Y-%m}-01T00:00:00Z", "to": f"{today:%Y-%m-%d}T23:59:59Z"},
+        "timePeriod": {"from": f"{start:%Y-%m-%d}T00:00:00Z", "to": f"{today:%Y-%m-%d}T23:59:59Z"},
         "dataset": {
             "granularity": "Daily",
             "aggregation": {
@@ -326,6 +330,32 @@ def billed_days(intervals: Mapping[str, tuple[datetime, datetime]], month: date)
     return len(days)
 
 
+def days_over_limit(
+    intervals: Mapping[str, tuple[datetime, datetime]], start: datetime, end: datetime
+) -> list[str]:
+    """Each month a window from start to end would push over its billed-day limit.
+
+    Args:
+        intervals (Mapping[str, tuple[datetime, datetime]]): Other windows' lifetimes.
+        start (datetime): When the gated window would start (or now, if it has).
+        end (datetime): Its expiry.
+
+    Returns:
+        list[str]: One line per month over the limit; empty when it fits.
+    """
+    planned = dict(intervals) | {"gated": (start, end)}
+    over, month = [], start.date().replace(day=1)
+    while month <= end.date():
+        days = billed_days(planned, month)
+        if days > WINDOW_DAYS_PER_MONTH:
+            over.append(
+                f"{month:%Y-%m}: {days} billed window days with this window, "
+                f"over {WINDOW_DAYS_PER_MONTH}"
+            )
+        month = (month + timedelta(days=32)).replace(day=1)
+    return over
+
+
 def overdue_checkpoints(
     blobs: Iterable[Mapping[str, Any]], now: datetime, *, grace: timedelta = LIFECYCLE_GRACE
 ) -> list[str]:
@@ -366,8 +396,8 @@ def summarize(
     used_seconds: float,
     window_days: int,
     now: datetime,
-    requested_days: int = 0,
     unknowns: Sequence[str] = (),
+    over_limit: Sequence[str] = (),
 ) -> Report:
     """Build the report.
 
@@ -379,8 +409,8 @@ def summarize(
         used_seconds (float): Replica-seconds this month.
         window_days (int): Billed window days this month.
         now (datetime): The time of the report (UTC).
-        requested_days (int): Further days a window being gated would add.
         unknowns (Sequence[str]): Measurements that couldn't be completed.
+        over_limit (Sequence[str]): Months a gated window would push over the day limit.
 
     Returns:
         Report: The report; ``problems`` lists what needs the owner.
@@ -402,6 +432,8 @@ def summarize(
             )
         if report.latest_usage is None or row.usage_date > report.latest_usage:
             report.latest_usage = row.usage_date
+        if (row.usage_date.year, row.usage_date.month) != (now.year, now.month):
+            continue
         if row.resource_group in groups:
             report.total += row.cost or 0.0
             by_resource[row.resource_id][row.meter] += row.cost or 0.0
@@ -418,11 +450,11 @@ def summarize(
             f"cost data is stale or missing (latest usage {report.latest_usage})"
         )
     report.problems += [f"replica-seconds unknown: {u}" for u in unknowns]
-    if window_days + requested_days > WINDOW_DAYS_PER_MONTH:
+    if window_days > WINDOW_DAYS_PER_MONTH:
         report.problems.append(
-            f"{window_days + requested_days} billed window days this month "
-            f"(with {requested_days} requested), over {WINDOW_DAYS_PER_MONTH}"
+            f"{window_days} billed window days this month, over {WINDOW_DAYS_PER_MONTH}"
         )
+    report.problems += list(over_limit)
     if used_seconds >= REPLICA_SECONDS_STOP:
         report.stop = True
         report.problems.append(
@@ -589,17 +621,20 @@ def main(argv: list[str] | None = None) -> int:
         f"/subscriptions/{args.subscription}/providers/Microsoft.CostManagement/query"
         f"?api-version={QUERY_API}"
     )
-    rows = fetch_rows(_post, url, query_body(now.date()))
     resources = _az("resource", "list", "--tag", "project=spa") or []
     live = {
         str((r.get("tags") or {}).get("window_epoch"))
         for r in resources
         if str(r["id"]).lower().split("/")[4:5] == [args.window_group.lower()]
     } - {"None"}
-    proofs = _blobs(args.data_account, "checkpoint-status", args.out)
-    manifests = [
-        m for m in _blobs(args.state_account, "release-manifests", args.out) if "stage" in m
-    ]
+    # A snapshot only measures: a throttled cost query must never lose the window's usage.
+    rows, proofs, manifests = [], [], []
+    if not args.snapshot:
+        rows = fetch_rows(_post, url, query_body(now.date()))
+        proofs = _blobs(args.data_account, "checkpoint-status", args.out)
+        manifests = [
+            m for m in _blobs(args.state_account, "release-manifests", args.out) if "stage" in m
+        ]
 
     try:
         intervals = window_intervals(manifests, live_epochs=live, now=now)
@@ -607,10 +642,12 @@ def main(argv: list[str] | None = None) -> int:
         unknowns.append(str(exc))
         intervals = {}
     days = billed_days(intervals, now.date())
-    requested = 0
+    over: list[str] = []
     if args.gate_expires_at:
-        planned = dict(intervals) | {"gated": (now, _utc(args.gate_expires_at))}
-        requested = billed_days(planned, now.date()) - days
+        # Every month the window would touch, this one and any after it.
+        others = {e: span for e, span in intervals.items() if e not in live}
+        start = min([now, *(intervals[e][0] for e in live if e in intervals)])
+        over = days_over_limit(others, start, _utc(args.gate_expires_at))
 
     ledger, api, finals = _ledger(args.ledger_in, month)
     # A window that ended this month can no longer list its executions: only its final
@@ -625,9 +662,13 @@ def main(argv: list[str] | None = None) -> int:
     listed, points = _listed(args.window_group, month_start) if live else ([], [])
     ledger, gaps = merge_ledger(ledger, listed)
     unknowns += [f"{job}: executions may have been missed (listing full)" for job in gaps]
+    if points and len(live) != 1:
+        unknowns.append("API replicas can't be attributed to one window")
     for app in {p["app"] for p in points}:
-        api[app] = max(
-            api.get(app, 0.0), replica_seconds([], [p for p in points if p["app"] == app], now)
+        # Names are reused every window: each window's API is its own entry.
+        key = f"{next(iter(live))}|{app}" if len(live) == 1 else app
+        api[key] = max(
+            api.get(key, 0.0), replica_seconds([], [p for p in points if p["app"] == app], now)
         )
     used = replica_seconds(ledger, [], now) + sum(api.values())
 
@@ -639,8 +680,8 @@ def main(argv: list[str] | None = None) -> int:
         used_seconds=used,
         window_days=days,
         now=now,
-        requested_days=requested,
         unknowns=unknowns,
+        over_limit=over,
     )
     ledger_out = {
         "month": month,
