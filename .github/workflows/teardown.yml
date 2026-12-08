@@ -1,0 +1,34 @@
+name: teardown
+
+# Destroys a closed window's resources when its close recorded the proof but didn't finish the
+# destroy. The same guard as the close: the recorded proof for this epoch, checked immediately
+# before the apply, and a plan that deletes exactly the proved inventory. There is no override:
+# without a proof nothing is deleted, and the owner is escalated to.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: spa-dev-operations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  context:
+    uses: ./.github/workflows/window-context.yml
+
+  destroy:
+    needs: context
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      destroy: true
+      proof-check: true
+      epoch: ${{ needs.context.outputs.epoch }}
+      expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}

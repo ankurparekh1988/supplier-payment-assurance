@@ -1,0 +1,356 @@
+name: window-close
+
+# Closes the hosted window: CLOSING first, deactivate, drain, cut and prove every runtime
+# login refused, CLOSED, checkpoint, restore-verify, proof, then destroy. A failure or an
+# unknown at any step before the proof means no destroy: the window stays up, attended.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: spa-dev-operations
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  context:
+    uses: ./.github/workflows/window-context.yml
+
+  closing:
+    # The admission fence: from here no new runtime transaction is admitted.
+    needs: context
+    runs-on: ubuntu-24.04
+    environment: dev-migrate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Advance to CLOSING
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window advance --to CLOSING --epoch "$EPOCH"
+
+  deactivate:
+    # No ingress, no triggers.
+    needs: [context, closing]
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      epoch: ${{ needs.context.outputs.epoch }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+
+  cut:
+    # Verified, not assumed: no API replica and no running job within the bounded drain; then
+    # every runtime login fenced, its sessions ended, and a real reconnect refused per identity.
+    needs: [context, deactivate]
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Drain (at most 30 minutes)
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          api="$(jq -r '.api_name' "$RUNNER_TEMP/outputs.json")"
+          deadline=$((SECONDS + 1800))
+          while :; do
+            replicas="$(az containerapp replica list --name "$api" --resource-group "$RG" --query 'length(@)' -o tsv)"
+            running=0
+            for job in $(jq -r '.job_names | to_entries[] | select(.key != "probe") | .value' "$RUNNER_TEMP/outputs.json"); do
+              n="$(az containerapp job execution list --name "$job" --resource-group "$RG" \
+                --query "[?properties.status=='Running'] | length(@)" -o tsv)"
+              running=$((running + n))
+            done
+            echo "API replicas: $replicas; running job executions: $running"
+            [[ "$replicas" == "0" && "$running" == "0" ]] && break
+            if (( SECONDS >= deadline )); then
+              echo "::error::Not drained after 30 minutes. The window stays up; escalate."; exit 1
+            fi
+            sleep 30
+          done
+      - name: Fence and end every runtime session
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
+        run: |
+          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window cut spa_app spa_worker spa_dispatcher spa_scanner
+      - name: A real reconnect is refused, per runtime identity
+        env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          probe="$(jq -r '.job_names.probe' "$RUNNER_TEMP/outputs.json")"
+          fqdn="$(jq -r '.hosted_target.fqdn' "$RUNNER_TEMP/outputs.json")"
+          database="$(jq -r '.hosted_target.database' "$RUNNER_TEMP/outputs.json")"
+          # The scanner has no Entra principal at all, so there is nothing to sign in as.
+          for role in spa_app spa_worker spa_dispatcher; do
+            client="$(jq -r ".runtime_client_ids.$role" "$RUNNER_TEMP/outputs.json")"
+            echo "probe as $role"
+            bash scripts/window/run-job.sh "$RG" "$probe" 300 --env-vars \
+              "SPA_DATABASE_URL=postgresql+asyncpg://$role@$fqdn:5432/$database" "SPA_AZURE_CLIENT_ID=$client"
+          done
+
+  closed:
+    # Zero live leases, then CLOSED: the transition itself refuses unless the cut holds.
+    needs: [context, cut]
+    runs-on: ubuntu-24.04
+    environment: dev-migrate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Advance to CLOSED
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window leases
+          uv run --no-sync python -m spa.db.window advance --to CLOSED --epoch "$EPOCH"
+
+  checkpoint-login:
+    needs: [context, closed]
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: The checkpoint role may log in, for the dump
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window logins --enable spa_checkpoint
+
+  dump:
+    # As spa_checkpoint: the full dump in an exported snapshot, then the archive and its
+    # manifest stored create-only. Only metadata (the manifest and what was stored) moves on.
+    needs: [context, checkpoint-login]
+    runs-on: ubuntu-24.04
+    environment: dev-checkpoint
+    timeout-minutes: 60
+    outputs:
+      generation: ${{ steps.dump.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Dump and store
+        id: dump
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
+          generation="$(uv run --no-sync python -c 'from spa.domain.ids import new_epoch; print(new_epoch())')"
+          mkdir -p "$RUNNER_TEMP/close"
+          archive="$RUNNER_TEMP/close/c.dump"
+          uv run --no-sync python -m spa.db.checkpoint dump --epoch "$EPOCH" --generation "$generation" --out "$archive"
+          uv run --no-sync python -m spa.adapters.checkpoint_store put --epoch "$EPOCH" --generation "$generation" \
+            --manifest "$archive.manifest.json" --archive "$archive"
+          echo "generation=$generation" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checkpoint-metadata
+          path: |
+            ${{ runner.temp }}/close/c.dump.manifest.json
+            ${{ runner.temp }}/close/c.dump.stored.json
+          retention-days: 7
+          if-no-files-found: error
+
+  restore-verify:
+    # The same archive, downloaded and restored into a scratch database by the administrator.
+    needs: [context, dump]
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Restore into spa_verify
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          GENERATION: ${{ needs.dump.outputs.generation }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
+          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
+          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
+          server="$(jq -r '.server_name' "$RUNNER_TEMP/outputs.json")"
+          mkdir -p "$RUNNER_TEMP/verify"
+          for blob in "$EPOCH/$GENERATION.dump:archive.dump" "$EPOCH/$GENERATION.manifest.json:manifest.json"; do
+            az storage blob download --auth-mode login --only-show-errors --account-name "${{ vars.SPA_DATA_ACCOUNT }}" \
+              --container-name window-checkpoints --name "${blob%%:*}" --file "$RUNNER_TEMP/verify/${blob#*:}" >/dev/null
+          done
+          az postgres flexible-server db delete --resource-group "$RG" --server-name "$server" --database-name spa_verify --yes --only-show-errors 2>/dev/null || true
+          az postgres flexible-server db create --resource-group "$RG" --server-name "$server" --database-name spa_verify --only-show-errors --output none
+          uv run --no-sync python -m spa.db.checkpoint restore \
+            --archive "$RUNNER_TEMP/verify/archive.dump" --manifest "$RUNNER_TEMP/verify/manifest.json" --database spa_verify
+
+  proof:
+    # As spa_checkpoint: verify the restored copy, then record the proof for exactly this
+    # window's inventory. Only then may anything be deleted.
+    needs: [context, dump, restore-verify]
+    runs-on: ubuntu-24.04
+    environment: dev-checkpoint
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checkpoint-metadata
+          path: ${{ runner.temp }}/close
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify, then record the proof
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          EPOCH: ${{ needs.context.outputs.epoch }}
+          GENERATION: ${{ needs.dump.outputs.generation }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.checkpoint verify \
+            --manifest "$RUNNER_TEMP/close/c.dump.manifest.json" --database spa_verify
+          jq -r '.inventory[]' "$RUNNER_TEMP/outputs.json" > "$RUNNER_TEMP/inventory.txt"
+          uv run --no-sync python -m spa.adapters.checkpoint_store record --epoch "$EPOCH" --generation "$GENERATION" \
+            --manifest "$RUNNER_TEMP/close/c.dump.manifest.json" --stored "$RUNNER_TEMP/close/c.dump.stored.json" \
+            --resources "$RUNNER_TEMP/inventory.txt"
+
+  checkpoint-cut:
+    # The checkpoint role fenced again and its scratch copy gone, whatever the proof did.
+    needs: [context, checkpoint-login, proof]
+    if: always() && needs.checkpoint-login.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Cut the checkpoint role, drop spa_verify
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window cut spa_checkpoint
+          az postgres flexible-server db delete --resource-group "$RG" \
+            --server-name "$(jq -r '.server_name' "$RUNNER_TEMP/outputs.json")" --database-name spa_verify --yes --only-show-errors
+
+  destroy:
+    # Only on the proof just recorded, checked again immediately before the apply, and only
+    # the inventoried resources: never the window's resource group.
+    needs: [context, proof, checkpoint-cut]
+    uses: ./.github/workflows/terraform.yml
+    secrets: inherit
+    with:
+      deployment: platform
+      destroy: true
+      proof-check: true
+      epoch: ${{ needs.context.outputs.epoch }}
+      expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
+      vars: >-
+        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
+         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}

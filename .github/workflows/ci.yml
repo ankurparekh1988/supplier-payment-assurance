@@ -207,6 +207,16 @@ jobs:
           SPA_LOCAL_APP_PASSWORD="$(openssl rand -hex 24)"
           export SPA_LOCAL_DB_PASSWORD SPA_LOCAL_MIGRATOR_PASSWORD SPA_LOCAL_APP_PASSWORD
           bash scripts/ci/smoke.sh
+      - name: Keep the tested image (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save spa-api:local | gzip > "$RUNNER_TEMP/spa-api.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/spa-api.tar.gz
+          retention-days: 1
+          if-no-files-found: error
       - name: Stop stack
         if: always()
         env:
@@ -214,6 +224,45 @@ jobs:
           SPA_LOCAL_MIGRATOR_PASSWORD: unused-for-teardown
           SPA_LOCAL_APP_PASSWORD: unused-for-teardown
         run: docker compose down --volumes
+
+  publish:
+    # Main only, after every gate: push exactly the image that was scanned and smoke-tested,
+    # and attest it, so a window deploys only an attested digest from this repository's CI.
+    name: publish image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [secrets, python, python-audit, infra, web, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}
+      - name: Push the tested image
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          loaded="$(gunzip -c "$RUNNER_TEMP/spa-api.tar.gz" | docker load --quiet | sed 's/^Loaded image: //')"
+          id="$(docker image inspect --format '{{.Id}}' "$loaded")"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag "$loaded" "$image:$GITHUB_SHA"
+          [[ "$(docker image inspect --format '{{.Id}}' "$image:$GITHUB_SHA")" == "$id" ]] || exit 1
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push --quiet "$image:$GITHUB_SHA"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest##*@}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
   ci-gate:
     # The single required status check. Fails unless every job above succeeded:

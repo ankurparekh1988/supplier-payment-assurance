@@ -27,9 +27,13 @@ on:
         type: string
         required: true
       expected-deletions:
-        description: For a destroy, the newline-separated resource IDs it must delete, exactly.
+        description: For a destroy, the JSON array of resource IDs it must delete, exactly.
         type: string
         default: ""
+      proof-check:
+        description: Check the window's deletion proof immediately before applying (destroys).
+        type: boolean
+        default: false
     outputs:
       outputs:
         description: The deployment's Terraform outputs (JSON), after the apply.
@@ -73,7 +77,7 @@ jobs:
           terraform show -no-color "$RUNNER_TEMP/tf.plan" | tail -n 40
           if [[ "$DESTROY" == "true" ]]; then
             # A destroy deletes exactly the proved inventory, nothing more or less.
-            printf '%s\n' "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
+            jq -r '.[]' <<< "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
             terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
             python3 "$GITHUB_WORKSPACE/scripts/window/destroy_scope.py" "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/inventory.txt"
           fi
@@ -126,6 +130,20 @@ jobs:
           client-id: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: ./.github/actions/python-tools
+        if: inputs.proof-check
+      - name: The deletion proof holds, immediately before the destroy
+        if: inputs.proof-check
+        env:
+          EXPECTED: ${{ inputs.expected-deletions }}
+          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
+          SPA_STORE_AUTH: entra-oidc
+          SPA_STORE_AZURE_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          jq -r '.[]' <<< "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
+          uv run --no-sync python -m spa.adapters.checkpoint_store check \
+            --epoch "${{ inputs.epoch }}" --resources "$RUNNER_TEMP/inventory.txt"
       - name: Apply the saved plan (takes the state lease)
         env:
           ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}

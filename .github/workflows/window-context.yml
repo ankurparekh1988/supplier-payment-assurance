@@ -1,0 +1,70 @@
+name: window-context
+
+# Reads the open window back from what is deployed, never from input: its epoch and expiry
+# (the resources' tags), its image digest, and the platform outputs (state, read under the
+# lease). Read only, as gh-plan.
+on:
+  workflow_call:
+    outputs:
+      epoch:
+        value: ${{ jobs.read.outputs.epoch }}
+      expires_at:
+        value: ${{ jobs.read.outputs.expires_at }}
+      digest:
+        value: ${{ jobs.read.outputs.digest }}
+      outputs:
+        description: The platform's Terraform outputs (JSON).
+        value: ${{ jobs.read.outputs.outputs }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 10
+    outputs:
+      epoch: ${{ steps.read.outputs.epoch }}
+      expires_at: ${{ steps.read.outputs.expires_at }}
+      digest: ${{ steps.read.outputs.digest }}
+      outputs: ${{ steps.read.outputs.outputs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: read
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          epochs="$(az resource list --resource-group "$RG" --query "[?tags.window_epoch].tags.window_epoch" -o tsv | sort -u)"
+          expiries="$(az resource list --resource-group "$RG" --query "[?tags.expires_at].tags.expires_at" -o tsv | sort -u)"
+          if [[ "$(printf '%s\n' "$epochs" | sed '/^$/d' | wc -l)" -ne 1 || "$(printf '%s\n' "$expiries" | sed '/^$/d' | wc -l)" -ne 1 ]]; then
+            echo "::error::The window group doesn't hold exactly one window's resources"; exit 1
+          fi
+          outputs="$(scripts/terraform.sh platform output -json | jq -c 'with_entries(.value |= .value)')"
+          [[ "$(jq -r '.hosted_target.epoch' <<< "$outputs")" == "$epochs" ]] \
+            || { echo "::error::State and the deployed resources disagree on the epoch"; exit 1; }
+          # A partly destroyed window may have no app left; its destroy then needs no image.
+          api="$(jq -r '.api_name // empty' <<< "$outputs")"
+          image=""
+          if [[ -n "$api" ]]; then
+            image="$(az containerapp show --name "$api" --resource-group "$RG" \
+              --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)"
+          fi
+          {
+            echo "epoch=$epochs"
+            echo "expires_at=$expiries"
+            echo "digest=${image##*@}"
+            echo "outputs=$outputs"
+          } >> "$GITHUB_OUTPUT"
