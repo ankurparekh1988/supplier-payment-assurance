@@ -194,6 +194,33 @@ run "imported_not_activated" {
   }
 }
 
+run "fixed_startup_and_probes" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    activated    = true
+  }
+
+  assert {
+    condition = (
+      jsonencode(azurerm_container_app_job.this["startup"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "dispatch", "--startup"])
+      && length(azurerm_container_app_job.this["startup"].manual_trigger_config) == 1
+    )
+    error_message = "The startup sweep is a fixed command and stays manual even when the window is active."
+  }
+
+  assert {
+    condition = (
+      toset(keys(azurerm_container_app_job.probe)) == toset(["api", "worker", "maintenance"])
+      && [for e in azurerm_container_app_job.probe["api"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_app@psql-mock.postgres.database.azure.com:5432/spa"
+      && [for e in azurerm_container_app_job.probe["maintenance"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_dispatcher@psql-mock.postgres.database.azure.com:5432/spa"
+      && alltrue([for name, job in azurerm_container_app_job.probe : length(job.identity[0].identity_ids) == 1])
+    )
+    error_message = "One probe per runtime identity, each with only its own identity and role."
+  }
+}
+
 run "activated" {
   command = apply
 

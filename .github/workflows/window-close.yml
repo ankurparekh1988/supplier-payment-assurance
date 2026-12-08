@@ -15,7 +15,16 @@ permissions:
   id-token: write
 
 jobs:
+  approve:
+    # Nothing changes before the owner approves this close.
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 5
+    steps:
+      - run: echo "Close approved"
+
   context:
+    needs: approve
     uses: ./.github/workflows/window-context.yml
 
   closing:
@@ -43,7 +52,13 @@ jobs:
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window advance --to CLOSING --epoch "$EPOCH"
+          state="$(uv run --no-sync python -m spa.db.window state)"
+          # A re-dispatched close resumes past the fence it already holds.
+          if [[ "$state" == "window CLOSING epoch=$EPOCH "* || "$state" == "window CLOSED epoch=$EPOCH "* ]]; then
+            echo "Already past OPEN in this epoch: $state"
+          else
+            uv run --no-sync python -m spa.db.window advance --to CLOSING --epoch "$EPOCH"
+          fi
 
   deactivate:
     # No ingress, no triggers.
@@ -52,6 +67,7 @@ jobs:
     secrets: inherit
     with:
       deployment: platform
+      stage: deactivate
       epoch: ${{ needs.context.outputs.epoch }}
       vars: >-
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
@@ -85,9 +101,9 @@ jobs:
           while :; do
             replicas="$(az containerapp replica list --name "$api" --resource-group "$RG" --query 'length(@)' -o tsv)"
             running=0
-            for job in $(jq -r '.job_names | to_entries[] | select(.key != "probe") | .value' "$RUNNER_TEMP/outputs.json"); do
+            for job in $(jq -r '.job_names | to_entries[] | select(.key | startswith("probe-") | not) | .value' "$RUNNER_TEMP/outputs.json"); do
               n="$(az containerapp job execution list --name "$job" --resource-group "$RG" \
-                --query "[?properties.status=='Running'] | length(@)" -o tsv)"
+                --query "[?properties.status=='Running' || properties.status=='Processing'] | length(@)" -o tsv)"
               running=$((running + n))
             done
             echo "API replicas: $replicas; running job executions: $running"
@@ -109,15 +125,10 @@ jobs:
         env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
         run: |
-          probe="$(jq -r '.job_names.probe' "$RUNNER_TEMP/outputs.json")"
-          fqdn="$(jq -r '.hosted_target.fqdn' "$RUNNER_TEMP/outputs.json")"
-          database="$(jq -r '.hosted_target.database' "$RUNNER_TEMP/outputs.json")"
           # The scanner has no Entra principal at all, so there is nothing to sign in as.
           for role in spa_app spa_worker spa_dispatcher; do
-            client="$(jq -r ".runtime_client_ids.$role" "$RUNNER_TEMP/outputs.json")"
             echo "probe as $role"
-            bash scripts/window/run-job.sh "$RG" "$probe" 300 --env-vars \
-              "SPA_DATABASE_URL=postgresql+asyncpg://$role@$fqdn:5432/$database" "SPA_AZURE_CLIENT_ID=$client"
+            bash scripts/window/run-job.sh "$RG" "$(jq -r ".job_names[\"probe-$role\"]" "$RUNNER_TEMP/outputs.json")" 300
           done
 
   closed:
@@ -339,14 +350,41 @@ jobs:
           az postgres flexible-server db delete --resource-group "$RG" \
             --server-name "$(jq -r '.server_name' "$RUNNER_TEMP/outputs.json")" --database-name spa_verify --yes --only-show-errors
 
+  probe-checkpoint:
+    # An actual reconnect as spa_checkpoint must be refused before anything is destroyed.
+    needs: [context, checkpoint-cut]
+    runs-on: ubuntu-24.04
+    environment: dev-checkpoint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Probe (DENIED, or nothing is destroyed)
+        env:
+          OUTPUTS: ${{ needs.context.outputs.outputs }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m spa.db.window probe-login
+
   destroy:
     # Only on the proof just recorded, checked again immediately before the apply, and only
     # the inventoried resources: never the window's resource group.
-    needs: [context, proof, checkpoint-cut]
+    needs: [context, proof, checkpoint-cut, probe-checkpoint]
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
       deployment: platform
+      stage: destroy
       destroy: true
       proof-check: true
       epoch: ${{ needs.context.outputs.epoch }}

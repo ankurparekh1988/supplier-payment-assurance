@@ -25,5 +25,11 @@ provider "azurerm" {
   storage_use_azuread             = true
   resource_provider_registrations = "none"
 
-  features {}
+  features {
+    # Otherwise Application Insights adds its own alert rule and action group to the window
+    # group, outside state: the window's inventory would never match what is live.
+    application_insights {
+      disable_generated_rule = true
+    }
+  }
 }

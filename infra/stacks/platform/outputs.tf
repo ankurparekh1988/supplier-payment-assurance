@@ -12,7 +12,7 @@ output "hosted_target" {
 }
 
 output "server_name" {
-  description = "The database server's name, for the runner's temporary firewall rule."
+  description = "The database server's name, for the scratch verification database."
   value       = azurerm_postgresql_flexible_server.this.name
 }
 
@@ -48,7 +48,7 @@ output "job_names" {
   description = "The jobs, once the image exists."
   value = merge(
     { for name, job in azurerm_container_app_job.this : name => job.name },
-    { for job in azurerm_container_app_job.probe : "probe" => job.name },
+    { for name, job in azurerm_container_app_job.probe : "probe-${local.runtime[name].role}" => job.name },
   )
 }
 

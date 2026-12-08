@@ -47,8 +47,8 @@ resource "azurerm_postgresql_flexible_server_database" "spa" {
 }
 
 # Container Apps on the Consumption plan have no fixed outbound address, so Azure services are
-# allowed; every login still needs its own Entra token and a project role. The runner's own
-# temporary rule is added and removed by the workflow, never by this stack.
+# allowed, which also admits the workflow runners; every login still needs its own Entra token
+# and a project role, and nothing authenticates by password.
 resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
   name             = "allow-azure-services"
   server_id        = azurerm_postgresql_flexible_server.this.id

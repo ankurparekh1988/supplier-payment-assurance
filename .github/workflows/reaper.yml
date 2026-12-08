@@ -11,9 +11,10 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-concurrency:
-  group: spa-dev-operations
-  cancel-in-progress: false
+# Not in the operations group at workflow level: GitHub keeps one pending run per group and
+# cancels it for a newer one, so a scheduled reaper would replace the owner's waiting close.
+# It stands back whenever another operation is running or waiting, and only its destroy
+# joins the group.
 
 permissions:
   contents: read
@@ -24,6 +25,10 @@ jobs:
     runs-on: ubuntu-24.04
     environment: dev-reaper
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     outputs:
       due: ${{ steps.due.outputs.due }}
       epoch: ${{ steps.due.outputs.epoch }}
@@ -47,7 +52,13 @@ jobs:
           SPA_STORE_AUTH: entra-oidc
           SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_REAPER }}
           SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$(bash scripts/window/other-operations.sh)" != "0" ]]; then
+            echo "Another window operation is running or waiting: the reaper stands back this hour."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           az resource list --resource-group "$RG" -o json > "$RUNNER_TEMP/live.json"
           if [[ "$(jq 'length' "$RUNNER_TEMP/live.json")" == "0" ]]; then
             echo "The window group is empty: nothing to do."
@@ -86,10 +97,14 @@ jobs:
   destroy:
     needs: [due, context]
     if: needs.due.outputs.due == 'true'
+    concurrency:
+      group: spa-dev-operations
+      cancel-in-progress: false
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
       deployment: platform
+      stage: destroy
       destroy: true
       proof-check: true
       apply-as: reaper

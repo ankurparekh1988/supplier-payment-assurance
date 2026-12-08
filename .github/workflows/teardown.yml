@@ -25,6 +25,7 @@ jobs:
     secrets: inherit
     with:
       deployment: platform
+      stage: destroy
       destroy: true
       proof-check: true
       epoch: ${{ needs.context.outputs.epoch }}

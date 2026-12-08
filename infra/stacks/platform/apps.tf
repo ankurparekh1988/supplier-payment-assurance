@@ -42,10 +42,18 @@ locals {
       trigger  = "schedule"
       schedule = var.daily_schedule
     }
+    # The window start's one controlled run: the republish sweep in startup mode. A fixed
+    # command, so nothing is overridden when it is started.
+    startup = {
+      identity = "maintenance"
+      command  = ["python", "-m", "spa.jobs", "dispatch", "--startup"]
+      trigger  = "manual"
+      schedule = null
+    }
   }
 
-  # Before activation every job is manual: the open workflow starts the maintenance job once,
-  # in startup mode, and nothing else runs.
+  # Before activation every job is manual: the open workflow starts the startup job once, and
+  # nothing else runs. The startup job is always manual.
   job_trigger = {
     for name, job in local.jobs : name => var.activated ? job.trigger : "manual"
   }
@@ -233,12 +241,12 @@ resource "azurerm_container_app_job" "this" {
   }
 }
 
-# A managed identity signs in only from inside Azure, so the proof that a fenced runtime login
-# is refused runs here: started manually per identity, with that identity's role and client ID.
+# A managed identity signs in only from inside Azure, so the proof that a fenced runtime login is
+# refused runs here: one fixed job per identity, its own role, nothing overridden at start.
 resource "azurerm_container_app_job" "probe" {
-  count = local.with_image ? 1 : 0
+  for_each = { for name, runtime in local.runtime : name => runtime if local.with_image }
 
-  name                         = "caj-${var.name_prefix}-probe"
+  name                         = "caj-${var.name_prefix}-probe-${each.key}"
   resource_group_name          = data.azurerm_resource_group.window.name
   location                     = local.location
   container_app_environment_id = azurerm_container_app_environment.this.id
@@ -248,12 +256,12 @@ resource "azurerm_container_app_job" "probe" {
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [for identity in azurerm_user_assigned_identity.runtime : identity.id]
+    identity_ids = [azurerm_user_assigned_identity.runtime[each.key].id]
   }
 
   registry {
     server   = azurerm_container_registry.this.login_server
-    identity = azurerm_user_assigned_identity.runtime["maintenance"].id
+    identity = azurerm_user_assigned_identity.runtime[each.key].id
   }
 
   manual_trigger_config {
@@ -270,8 +278,16 @@ resource "azurerm_container_app_job" "probe" {
       memory  = "0.5Gi"
 
       env {
+        name  = "SPA_DATABASE_URL"
+        value = "postgresql+asyncpg://${each.value.role}@${local.database_host}:5432/${var.database_name}"
+      }
+      env {
         name  = "SPA_DATABASE_AUTH"
         value = "entra-mi"
+      }
+      env {
+        name  = "SPA_AZURE_CLIENT_ID"
+        value = azurerm_user_assigned_identity.runtime[each.key].client_id
       }
     }
   }

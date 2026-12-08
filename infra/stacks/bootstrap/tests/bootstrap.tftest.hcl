@@ -121,11 +121,21 @@ run "scoped_rights" {
   }
 
   assert {
-    condition = alltrue([
-      for a in azurerm_role_assignment.window_contributor :
-      a.scope == azurerm_resource_group.window.id
-    ])
-    error_message = "Deploy and reaper change the window group only."
+    condition = (
+      azurerm_role_assignment.deploy_window.scope == azurerm_resource_group.window.id
+      && azurerm_role_assignment.reaper_window.scope == azurerm_resource_group.window.id
+      && contains(azurerm_role_definition.window_deployer.permissions[0].not_actions, "Microsoft.Resources/subscriptions/resourceGroups/delete")
+      && contains(azurerm_role_definition.window_reaper.permissions[0].not_actions, "Microsoft.Resources/subscriptions/resourceGroups/delete")
+    )
+    error_message = "Deploy and reaper work in the window group only, and neither may delete the group."
+  }
+
+  assert {
+    condition = (
+      !contains(azurerm_role_definition.window_reaper.permissions[0].actions, "*")
+      && contains(azurerm_role_definition.window_reaper.permissions[0].not_actions, "Microsoft.Authorization/*")
+    )
+    error_message = "The reaper only reads and deletes; role assignments only through its delete-only condition."
   }
 
   assert {
@@ -155,6 +165,14 @@ run "scoped_rights" {
 
 run "delegation_is_limited" {
   command = apply
+
+  assert {
+    condition = (
+      !strcontains(azurerm_role_assignment.window_constrained_rbac_admin["reaper"].condition, "@Request[")
+      && strcontains(azurerm_role_assignment.window_constrained_rbac_admin["deploy"].condition, "@Request[")
+    )
+    error_message = "Only the deployer may grant a role; the reaper may only remove one."
+  }
 
   assert {
     condition = alltrue([

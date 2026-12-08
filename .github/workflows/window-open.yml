@@ -10,8 +10,12 @@ on:
         description: Commit on main to deploy (its CI must have passed and published the image).
         required: true
       expires_at:
-        description: When the window must be gone (UTC, RFC 3339), at most the authorized days.
+        description: When the window must be gone (UTC, YYYY-MM-DDTHH:MM:SSZ), within 10 days.
         required: true
+      first_window:
+        description: There has never been a proved checkpoint; migrate an empty database to head.
+        type: boolean
+        default: false
 
 concurrency:
   group: spa-dev-operations
@@ -68,7 +72,8 @@ jobs:
           digest="$(docker buildx imagetools inspect "$IMAGE:$SHA" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No image for $SHA"; exit 1; }
           gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main \
+            --source-digest "$SHA"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   epoch:
@@ -80,6 +85,8 @@ jobs:
     outputs:
       epoch: ${{ steps.epoch.outputs.epoch }}
       digest: ${{ steps.epoch.outputs.digest }}
+      expires_at: ${{ steps.epoch.outputs.expires_at }}
+      base_digest: ${{ steps.epoch.outputs.base_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +101,14 @@ jobs:
         env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           DIGEST: ${{ needs.verify.outputs.digest }}
+          EXPIRES_AT: ${{ inputs.expires_at }}
         run: |
+          # A strict UTC time, in the future and within the 10 authorized days.
+          [[ "$EXPIRES_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+            || { echo "::error::expires_at must be YYYY-MM-DDTHH:MM:SSZ"; exit 1; }
+          expires="$(date -u -d "$EXPIRES_AT" +%s)"
+          (( expires > $(date -u +%s) && expires <= $(date -u -d '+10 days' +%s) )) \
+            || { echo "::error::expires_at must be in the future and within 10 days"; exit 1; }
           existing="$(az resource list --resource-group "$RG" --query "[?tags.window_epoch].tags.window_epoch" -o tsv | sort -u)"
           if [[ "$(printf '%s\n' "$existing" | sed '/^$/d' | wc -l)" -gt 1 ]]; then
             echo "::error::The window group holds resources of more than one epoch"; exit 1
@@ -102,10 +116,20 @@ jobs:
           if [[ -n "$existing" ]]; then
             epoch="$existing"
             echo "Resuming the window in epoch $epoch"
+            # Only a window that isn't active yet may be resumed: an active one is closed first.
+            ingress="$(az containerapp show --name ca-spa-api --resource-group "$RG" --query 'properties.configuration.ingress' -o tsv 2>/dev/null || true)"
+            triggers="$(az containerapp job list --resource-group "$RG" --query "[?properties.configuration.triggerType!='Manual'] | length(@)" -o tsv 2>/dev/null || echo 0)"
+            if [[ -n "$ingress" || "${triggers:-0}" != "0" ]]; then
+              echo "::error::The window is active (ingress or job triggers). Close it before opening again."; exit 1
+            fi
             # A resumed window keeps its image: a different release mid-window is refused.
             running="$(az containerapp show --name ca-spa-api --resource-group "$RG" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)"
             if [[ -n "$running" && "${running##*@}" != "$DIGEST" ]]; then
               echo "::error::The window runs ${running##*@}, not $DIGEST"; exit 1
+            fi
+            # The apps already exist: the base apply keeps them, never removes them.
+            if [[ -n "$running" ]]; then
+              echo "base_digest=\"$DIGEST\"" >> "$GITHUB_OUTPUT"
             fi
           else
             epoch="$(uv run --no-sync python -c 'from spa.domain.ids import new_epoch; print(new_epoch())')"
@@ -113,6 +137,7 @@ jobs:
           fi
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "expires_at=$EXPIRES_AT" >> "$GITHUB_OUTPUT"
 
   base:
     # Everything but the apps: they wait for the image to be in the registry.
@@ -121,10 +146,11 @@ jobs:
     secrets: inherit
     with:
       deployment: platform
+      stage: base
       epoch: ${{ needs.epoch.outputs.epoch }}
       vars: >-
-        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ inputs.expires_at }}",
-         "activated": false, "image_digest": null}
+        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
+         "activated": false, "image_digest": ${{ needs.epoch.outputs.base_digest || 'null' }}}
 
   import:
     needs: [epoch, base]
@@ -181,9 +207,10 @@ jobs:
     secrets: inherit
     with:
       deployment: platform
+      stage: apps
       epoch: ${{ needs.epoch.outputs.epoch }}
       vars: >-
-        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ inputs.expires_at }}",
+        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
          "activated": false, "image_digest": "${{ needs.epoch.outputs.digest }}"}
 
   restore:
@@ -227,6 +254,7 @@ jobs:
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
           SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
           SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
+          FIRST_WINDOW: ${{ inputs.first_window }}
         run: |
           source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
           token="$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)"
@@ -239,6 +267,10 @@ jobs:
           fi
           found="$(bash scripts/window/latest-proof.sh "${{ vars.SPA_DATA_ACCOUNT }}" "$RUNNER_TEMP/checkpoint")"
           if [[ "$found" == "none" ]]; then
+            # Never silently: a wrong account would otherwise start from empty.
+            if [[ "$FIRST_WINDOW" != "true" ]]; then
+              echo "::error::No proved checkpoint found, and this wasn't dispatched as the first window."; exit 1
+            fi
             echo "No checkpoint was ever proved: the first window migrates to head."
             echo "source=first" >> "$GITHUB_OUTPUT"
             exit 0
@@ -292,7 +324,8 @@ jobs:
   cut-checkpoint:
     # The checkpoint role is fenced again, its sessions ended, before anything else.
     needs: [apps, restore, verify-restore]
-    if: always() && needs.restore.result == 'success' && needs.verify-restore.result != 'failure' && needs.verify-restore.result != 'cancelled'
+    # Whatever the verification did: the checkpoint role never stays able to log in.
+    if: always() && needs.restore.result == 'success'
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 10
@@ -320,6 +353,7 @@ jobs:
   probe-checkpoint:
     # An actual reconnect as spa_checkpoint must be refused by the fence itself.
     needs: [apps, cut-checkpoint]
+    if: always() && needs.cut-checkpoint.result == 'success'
     runs-on: ubuntu-24.04
     environment: dev-checkpoint
     timeout-minutes: 10
@@ -346,8 +380,11 @@ jobs:
   start-state:
     # As the migrator: first window migrates; then RESTORING in this epoch (a re-run resumes),
     # restore obligations and lease reconcile, all before any runtime login.
-    needs: [epoch, apps, restore, probe-checkpoint]
-    if: always() && needs.restore.result == 'success' && needs.probe-checkpoint.result == 'success'
+    needs: [epoch, apps, restore, verify-restore, probe-checkpoint]
+    # Only after a verified restore (or the first window, which has none to verify).
+    if: >-
+      always() && needs.restore.result == 'success' && needs.probe-checkpoint.result == 'success'
+      && (needs.verify-restore.result == 'success' || (needs.verify-restore.result == 'skipped' && needs.restore.outputs.source == 'first'))
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 30
@@ -428,8 +465,7 @@ jobs:
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-        run: bash scripts/window/run-job.sh "$RG" "$(jq -r '.job_names.maintenance' <<< "$OUTPUTS")" 900 \
-          --command python --args "-m spa.jobs dispatch --startup"
+        run: bash scripts/window/run-job.sh "$RG" "$(jq -r '.job_names.startup' <<< "$OUTPUTS")" 900
 
   open:
     # OPEN is the last state change: exactly the startup logins, the API, scanner and
@@ -495,7 +531,8 @@ jobs:
     secrets: inherit
     with:
       deployment: platform
+      stage: activate
       epoch: ${{ needs.epoch.outputs.epoch }}
       vars: >-
-        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ inputs.expires_at }}",
+        {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
          "activated": true, "image_digest": "${{ needs.epoch.outputs.digest }}"}

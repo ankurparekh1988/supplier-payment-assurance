@@ -149,54 +149,156 @@ resource "azurerm_role_assignment" "plan_state_lease" {
   principal_type       = "ServicePrincipal"
 }
 
-# --- gh-deploy and gh-reaper: change the window group only -----------------------------------
+# Refreshing a container app or job reads its secret list, which Reader lacks. The secrets are
+# Key Vault references, so this exposes references, not values.
+resource "azurerm_role_definition" "plan_app_secrets" {
+  name               = "${var.name_prefix} Container Apps Secret Lister"
+  role_definition_id = uuidv5("url", "https://${var.name_prefix}/roles/container-apps-secret-lister")
+  scope              = azurerm_resource_group.window.id
+  description        = "List container app and job secrets, which Terraform needs to refresh them."
 
-resource "azurerm_role_assignment" "window_contributor" {
-  for_each = toset(["deploy", "reaper"])
+  permissions {
+    actions = [
+      "Microsoft.App/containerApps/listSecrets/action",
+      "Microsoft.App/jobs/listSecrets/action",
+    ]
+  }
 
-  scope                = azurerm_resource_group.window.id
-  role_definition_name = "Contributor"
-  principal_id         = module.identity[each.key].principal_id
-  principal_type       = "ServicePrincipal"
+  assignable_scopes = [azurerm_resource_group.window.id]
 }
 
-# The platform grants its managed identities their roles, and a destroy removes them. Only
-# the allow-listed roles, only to service principals.
+resource "azurerm_role_assignment" "plan_app_secrets" {
+  scope              = azurerm_resource_group.window.id
+  role_definition_id = azurerm_role_definition.plan_app_secrets.role_definition_resource_id
+  principal_id       = module.identity["plan"].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# --- gh-deploy: builds and destroys the window's resources, never the group ------------------
+
+# Contributor without deleting the resource group: the group and the rights scoped to it
+# outlive every window.
+resource "azurerm_role_definition" "window_deployer" {
+  name               = "${var.name_prefix} Window Deployer"
+  role_definition_id = uuidv5("url", "https://${var.name_prefix}/roles/window-deployer")
+  scope              = azurerm_resource_group.window.id
+  description        = "Create, change and delete resources in the window group; never the group itself."
+
+  permissions {
+    actions = ["*"]
+    not_actions = [
+      "Microsoft.Authorization/*/Delete",
+      "Microsoft.Authorization/*/Write",
+      "Microsoft.Authorization/elevateAccess/Action",
+      "Microsoft.Resources/subscriptions/resourceGroups/delete",
+    ]
+  }
+
+  assignable_scopes = [azurerm_resource_group.window.id]
+}
+
+resource "azurerm_role_assignment" "deploy_window" {
+  scope              = azurerm_resource_group.window.id
+  role_definition_id = azurerm_role_definition.window_deployer.role_definition_resource_id
+  principal_id       = module.identity["deploy"].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# --- gh-reaper: reads and deletes the window's resources, nothing else ------------------------
+
+resource "azurerm_role_definition" "window_reaper" {
+  name               = "${var.name_prefix} Window Reaper"
+  role_definition_id = uuidv5("url", "https://${var.name_prefix}/roles/window-reaper")
+  scope              = azurerm_resource_group.window.id
+  description        = "Read and delete resources in the window group; never create, change or delete the group."
+
+  permissions {
+    actions = [
+      "*/read",
+      "*/delete",
+      # Terraform purges a deleted vault so the next window can reuse its name.
+      "Microsoft.KeyVault/locations/deletedVaults/purge/action",
+    ]
+    not_actions = [
+      "Microsoft.Authorization/*",
+      "Microsoft.Resources/subscriptions/resourceGroups/delete",
+    ]
+  }
+
+  assignable_scopes = [azurerm_resource_group.window.id]
+}
+
+resource "azurerm_role_assignment" "reaper_window" {
+  scope              = azurerm_resource_group.window.id
+  role_definition_id = azurerm_role_definition.window_reaper.role_definition_resource_id
+  principal_id       = module.identity["reaper"].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# --- Role assignments in the window group ------------------------------------------------------
+
+locals {
+  # Only the allow-listed roles, only for service principals.
+  delegable_assignment = <<-EOT
+    @Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
+    AND
+    @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
+  EOT
+  role_conditions = {
+    # The platform grants its managed identities their roles, and a destroy removes them.
+    deploy = <<-EOT
+      (
+        (
+          !(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})
+        )
+        OR
+        (
+          @Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
+          AND
+          @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
+        )
+      )
+      AND
+      (
+        (
+          !(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})
+        )
+        OR
+        (
+          ${local.delegable_assignment}
+        )
+      )
+    EOT
+    # The reaper only removes them; it never grants anything.
+    reaper = <<-EOT
+      (
+        !(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})
+      )
+      AND
+      (
+        (
+          !(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})
+        )
+        OR
+        (
+          ${local.delegable_assignment}
+        )
+      )
+    EOT
+  }
+}
+
 resource "azurerm_role_assignment" "window_constrained_rbac_admin" {
-  for_each = toset(["deploy", "reaper"])
+  for_each = local.role_conditions
 
   scope                = azurerm_resource_group.window.id
   role_definition_name = "Role Based Access Control Administrator"
   principal_id         = module.identity[each.key].principal_id
   principal_type       = "ServicePrincipal"
-  description          = "May assign or remove only allow-listed platform roles, and only for service principals."
+  description          = "Allow-listed platform roles only, for service principals only."
 
   condition_version = "2.0"
-  condition         = <<-EOT
-    (
-      (
-        !(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})
-      )
-      OR
-      (
-        @Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
-        AND
-        @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
-      )
-    )
-    AND
-    (
-      (
-        !(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})
-      )
-      OR
-      (
-        @Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
-        AND
-        @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
-      )
-    )
-  EOT
+  condition         = each.value
 }
 
 resource "azurerm_role_assignment" "state_writer" {
@@ -208,11 +310,13 @@ resource "azurerm_role_assignment" "state_writer" {
   principal_type       = "ServicePrincipal"
 }
 
-# Each apply writes its release manifest; rollback reads the previous one.
-resource "azurerm_role_assignment" "deploy_release_manifests" {
+# Each apply or destroy writes its release manifest; rollback reads the previous one.
+resource "azurerm_role_assignment" "release_manifests" {
+  for_each = toset(["deploy", "reaper"])
+
   scope                = module.state.extra_container_ids["release-manifests"]
   role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = module.identity["deploy"].principal_id
+  principal_id         = module.identity[each.key].principal_id
   principal_type       = "ServicePrincipal"
 }
 
