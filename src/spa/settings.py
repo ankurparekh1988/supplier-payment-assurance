@@ -370,6 +370,39 @@ class ProbeSettings(_DatabaseIdentity):
     """An identity whose fence is being proved (``SPA_DATABASE_*``): it should be refused."""
 
 
+class CheckpointSettings(_DatabaseIdentity):
+    """The checkpoint principal (``spa_checkpoint``), from ``SPA_CHECKPOINT_DATABASE_*``."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_CHECKPOINT_", extra="ignore", hide_input_in_errors=True
+    )
+
+
+class KeySettings(BaseSettings):
+    """The two application keys, fingerprinted into checkpoints and checked on restore.
+
+    Attributes:
+        pseudonym_key (SecretStr): ``SPA_PSEUDONYM_KEY``.
+        envelope_key (SecretStr): ``SPA_ENVELOPE_KEY``.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="SPA_", extra="ignore", hide_input_in_errors=True)
+
+    pseudonym_key: SecretStr
+    envelope_key: SecretStr
+
+    def keys(self) -> dict[str, bytes]:
+        """Decode both keys.
+
+        Returns:
+            dict[str, bytes]: ``pseudonym`` and ``envelope``.
+        """
+        return {
+            "pseudonym": decode_key(self.pseudonym_key, "SPA_PSEUDONYM_KEY"),
+            "envelope": decode_key(self.envelope_key, "SPA_ENVELOPE_KEY"),
+        }
+
+
 class MigratorSettings(_DatabaseIdentity):
     """The migration identity (``spa_migrator``), from ``SPA_MIGRATOR_DATABASE_*``."""
 

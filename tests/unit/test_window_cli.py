@@ -20,3 +20,18 @@ EPOCH = "01900000-0000-7000-8000-000000000000"
 )
 def test_bad_arguments_are_refused_before_connecting(argv: list[str]) -> None:
     assert main(argv) == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["dump", "--epoch", EPOCH],
+        ["restore", "--archive", "a.dump", "--manifest", "m.json"],
+        ["verify", "--manifest", "m.json"],
+    ],
+)
+def test_checkpoint_steps_refuse_bad_arguments_before_connecting(argv: list[str]) -> None:
+    from spa.db.checkpoint import main as checkpoint
+
+    assert checkpoint(argv) == 2

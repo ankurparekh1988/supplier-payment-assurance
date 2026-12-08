@@ -10,7 +10,8 @@ membership is reported and left alone, never repaired or dropped.
 import asyncio
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
@@ -91,10 +92,14 @@ async def provision(connection: AsyncConnection, passwords: Mapping[str, str]) -
         await _set_password(connection, role, password)
     await _lock_down_database(connection, logins)
     await _create_or_verify_schemas(connection)
-    # Functions the migrator creates are never executable by PUBLIC by default.
-    await connection.exec_driver_sql(
-        "ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
-    )
+    # Functions the migrator creates are never executable by PUBLIC by default. Changed as
+    # the migrator itself: SET alone doesn't let another role change its defaults.
+    async with _acting_for(connection, "spa_migrator"):
+        await connection.exec_driver_sql("SET LOCAL ROLE spa_migrator")
+        await connection.exec_driver_sql(
+            "ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
+        )
+        await connection.exec_driver_sql("RESET ROLE")
 
 
 async def _create_or_verify_roles(connection: AsyncConnection) -> None:
@@ -191,12 +196,34 @@ async def _create_or_verify_schemas(connection: AsyncConnection) -> None:
         {"names": list(SCHEMAS)},
     )
     owners = {name: owner for name, owner in rows}
-    for schema in SCHEMAS:
-        owner = owners.get(schema)
-        if owner is None:
-            await connection.exec_driver_sql(f"CREATE SCHEMA {schema} AUTHORIZATION spa_migrator")
-        elif owner != "spa_migrator":
+    for schema, owner in owners.items():
+        if owner != "spa_migrator":
             raise ProvisionError(f"schema {schema} is owned by {owner}, not spa_migrator")
+    if missing := [schema for schema in SCHEMAS if schema not in owners]:
+        async with _acting_for(connection, "spa_migrator"):
+            for schema in missing:
+                await connection.exec_driver_sql(
+                    f"CREATE SCHEMA {schema} AUTHORIZATION spa_migrator"
+                )
+
+
+@asynccontextmanager
+async def _acting_for(connection: AsyncConnection, role: str) -> AsyncIterator[None]:
+    # Creating an object for another role needs SET on it. A PostgreSQL 16 administrator
+    # holds only ADMIN on the roles it created, so it takes SET (never INHERIT) for the
+    # statement and gives it back; a role that already has SET is left as it is.
+    granted = not await connection.scalar(
+        text("SELECT pg_catalog.pg_has_role(current_user, CAST(:r AS text), 'SET')"), {"r": role}
+    )
+    if granted:
+        await connection.exec_driver_sql(
+            f"GRANT {role} TO CURRENT_USER WITH SET TRUE, INHERIT FALSE, ADMIN FALSE"
+        )
+    try:
+        yield
+    finally:
+        if granted:
+            await connection.exec_driver_sql(f"REVOKE {role} FROM CURRENT_USER")
 
 
 async def _run(settings: ProvisionSettings) -> None:

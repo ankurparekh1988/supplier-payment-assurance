@@ -42,6 +42,7 @@ TEST_DATABASES = frozenset(
         "spa_auth_it",
         "spa_outbox_it",
         "spa_ingest_it",
+        "spa_restore_it",
     }
 )
 _SYSTEM_DATABASES = frozenset({"postgres", "template0", "template1"})
@@ -131,6 +132,17 @@ async def recreate_database(name: str) -> None:
         async with engine.connect() as connection:
             await connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
             await connection.exec_driver_sql(f"CREATE DATABASE {name}")
+    finally:
+        await engine.dispose()
+
+
+async def drop_database(name: str) -> None:
+    engine = create_async_engine(
+        make_url(ADMIN_URL), poolclass=NullPool, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as connection:
+            await connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
     finally:
         await engine.dispose()
 
