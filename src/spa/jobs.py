@@ -92,6 +92,7 @@ from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
+from spa.db.window_state import Admission, DatabaseWindow
 from spa.main import log_to_stderr
 from spa.settings import DatabaseJobSettings, JobSettings
 from spa.worker.consume import consume
@@ -347,10 +348,25 @@ async def after_ingest(
     return await resolve(resolver, tenant_id, result.manifest_id)
 
 
+def _window(source: str, engine: AsyncEngine, mode: RunMode) -> Gate:
+    provider = DatabaseWindow(engine) if source == "database" else window_provider(source)
+    return Gate(provider, mode)
+
+
+def _admission(source: str, mode: RunMode) -> Admission | None:
+    if source != "database":
+        return None
+    return Admission.STARTUP if mode is RunMode.STARTUP else Admission.NORMAL
+
+
 async def _database_job(args: argparse.Namespace) -> int:
     settings = DatabaseJobSettings()
-    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
-    async with identity_engine(settings.database_url.get_secret_value(), settings.auth()) as engine:
+    async with identity_engine(
+        settings.database_url.get_secret_value(),
+        settings.auth(),
+        admission=_admission(settings.window_state, RunMode.NORMAL),
+    ) as engine:
+        gate = _window(settings.window_state, engine, RunMode.NORMAL)
         await require_identity(engine, _IDENTITY[args.command])
         if args.command == "prune":
 
@@ -447,10 +463,14 @@ async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
-    gate = Gate(window_provider(settings.window_state), mode)
     connection = settings.queue_connection.get_secret_value()
     key = settings.envelope_key_bytes()
-    async with identity_engine(settings.database_url.get_secret_value(), settings.auth()) as engine:
+    async with identity_engine(
+        settings.database_url.get_secret_value(),
+        settings.auth(),
+        admission=_admission(settings.window_state, mode),
+    ) as engine:
+        gate = _window(settings.window_state, engine, mode)
         await require_identity(engine, _IDENTITY[command])
         if command == "dispatch":
             async with (

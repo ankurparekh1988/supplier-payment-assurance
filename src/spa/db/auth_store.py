@@ -28,6 +28,7 @@ from spa.app.identity import (
 from spa.db import context
 from spa.db.cases import PostgresCaseTransaction
 from spa.db.outbox import PostgresRecoveryTransaction
+from spa.db.window_state import admit
 
 # Idle limit 15 minutes; the token must come from the session's latest sign-in or a
 # later one (provider auth_time markers, compared exactly); challenges live 5 minutes.
@@ -343,4 +344,5 @@ class PostgresAuthStore:
         """
         async with self._engine.begin() as connection:
             await connection.execute(text("SET LOCAL lock_timeout = '2s'"))
+            await admit(connection)
             yield PostgresAuthTransaction(connection)

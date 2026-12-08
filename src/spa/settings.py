@@ -21,8 +21,9 @@ from spa.db.auth import DatabaseAuth, DatabaseAuthMode
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
 # Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
 _QUEUE_NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9]){2,62}")
-WindowStateSource = Literal["local-open"]
-"""Where window state is read from. Only the explicit local provider exists until SPA-12."""
+WindowStateSource = Literal["local-open", "database"]
+"""Where window state is read from: ``local-open`` (local development, always open) or
+``database`` (hosted: the state row, with every transaction admitted against it)."""
 
 
 def decode_key(value: SecretStr | None, name: str) -> bytes:

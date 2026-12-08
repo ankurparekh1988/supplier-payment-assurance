@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from spa.api.app import create_app
 from spa.app.identity import AuthTransaction, IdentityService, Pseudonyms
+from spa.app.lifecycle import WindowClosedError
 from tests.tokens import Issuer, access_claims, verifier
 
 ROUTES = [
@@ -200,3 +201,31 @@ async def test_bad_audit_cursors_are_refused_before_any_lookup(params: dict[str,
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "invalid_request"
     assert MARKER not in response.text
+
+
+class _ClosedWindow:
+    """The database refuses the transaction: the window isn't open."""
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AuthTransaction]:
+        raise WindowClosedError("window refused: CLOSING")
+        yield  # pragma: no cover
+
+
+# Step-up completion refuses the dummy ID token before it reaches the database.
+@pytest.mark.parametrize(("method", "path", "body"), [r for r in ROUTES if "complete" not in r[1]])
+async def test_a_window_refused_by_the_database_is_503_problem(
+    method: str, path: str, body: Any
+) -> None:
+    provider = Issuer()
+    provider.add_key()
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        yield IdentityService(verifier(provider), _ClosedWindow(), Pseudonyms(b"k" * 32))
+
+    app = create_app(_probe, readiness_timeout_seconds=1, identity_provider=identity)
+    response = await _call(app, method, path, body, provider.sign(access_claims()))
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["code"] == "service_unavailable"

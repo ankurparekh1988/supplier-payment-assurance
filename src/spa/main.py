@@ -9,6 +9,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
 from spa.adapters.storage_queue import open_queue
@@ -22,14 +23,31 @@ from spa.app.readiness import ReadinessProbe
 from spa.db.auth_store import PostgresAuthStore
 from spa.db.engine import identity_engine
 from spa.db.readiness import postgres_readiness_probe
+from spa.db.window_state import Admission, DatabaseWindow
 from spa.settings import Settings
 
 
-def identity_provider(settings: Settings) -> IdentityProvider | None:
+class EngineSlot:
+    """The API's engine, once the identity service has opened it; the gate reads through it."""
+
+    engine: AsyncEngine | None = None
+
+
+def _gate(settings: Settings, slot: EngineSlot) -> Gate:
+    if settings.window_state == "database":
+        # Until the engine is open the state reads as unavailable, so the gate refuses.
+        return Gate(DatabaseWindow(lambda: slot.engine), RunMode.NORMAL)
+    return Gate(window_provider(settings.window_state), RunMode.NORMAL)
+
+
+def identity_provider(
+    settings: Settings, slot: EngineSlot | None = None
+) -> IdentityProvider | None:
     """Build the identity service's lifecycle, or None when sign-in isn't configured.
 
     Args:
         settings (Settings): Validated settings.
+        slot (EngineSlot | None): Receives the engine while it is open.
 
     Returns:
         IdentityProvider | None: Opens the key fetcher and database engine together.
@@ -44,10 +62,13 @@ def identity_provider(settings: Settings) -> IdentityProvider | None:
     pseudonyms = Pseudonyms(settings.pseudonym_key_bytes())
     database_url = settings.database_url.get_secret_value()
     auth = settings.auth()
+    admission = Admission.NORMAL if settings.window_state == "database" else None
 
     @asynccontextmanager
     async def provide() -> AsyncIterator[IdentityService]:
-        async with identity_engine(database_url, auth) as engine:
+        async with identity_engine(database_url, auth, admission=admission) as engine:
+            if slot is not None:
+                slot.engine = engine
             # No redirects: keys come only from the fixed authority URL.
             client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
             try:
@@ -55,20 +76,23 @@ def identity_provider(settings: Settings) -> IdentityProvider | None:
                 yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms)
             finally:
                 await client.aclose()
+                if slot is not None:
+                    slot.engine = None
 
     return provide
 
 
-def recovery_provider(settings: Settings) -> RecoveryProvider:
+def recovery_provider(settings: Settings, slot: EngineSlot | None = None) -> RecoveryProvider:
     """Build outbox recovery, with the post-commit fast path when a queue is configured.
 
     Args:
         settings (Settings): Validated settings.
+        slot (EngineSlot | None): Where the gate finds the engine (database window state).
 
     Returns:
         RecoveryProvider: Opens the queue client, if any, for the app's life.
     """
-    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
+    gate = _gate(settings, slot or EngineSlot())
     key = settings.envelope_key_bytes()
     connection = settings.queue_connection
 
@@ -84,16 +108,17 @@ def recovery_provider(settings: Settings) -> RecoveryProvider:
     return provide
 
 
-def case_provider(settings: Settings) -> CaseProvider:
+def case_provider(settings: Settings, slot: EngineSlot | None = None) -> CaseProvider:
     """Build the case use cases (reads and decisions).
 
     Args:
         settings (Settings): Validated settings.
+        slot (EngineSlot | None): Where the gate finds the engine (database window state).
 
     Returns:
         CaseProvider: Builds the case service on the identity service.
     """
-    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
+    gate = _gate(settings, slot or EngineSlot())
     return lambda identity: CaseService(identity, gate)
 
 
@@ -123,6 +148,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings if settings is not None else Settings()
     database_url = resolved.database_url.get_secret_value()
     auth = resolved.auth()
+    slot = EngineSlot()
 
     def probe_provider() -> AbstractAsyncContextManager[ReadinessProbe]:
         return postgres_readiness_probe(database_url, auth)
@@ -131,7 +157,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         probe_provider,
         readiness_timeout_seconds=resolved.readiness_timeout_seconds,
         web_dist_dir=resolved.web_dist_dir,
-        identity_provider=identity_provider(resolved),
-        recovery_provider=recovery_provider(resolved),
-        case_provider=case_provider(resolved),
+        identity_provider=identity_provider(resolved, slot),
+        recovery_provider=recovery_provider(resolved, slot),
+        case_provider=case_provider(resolved, slot),
     )

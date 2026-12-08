@@ -252,15 +252,16 @@ async def role_problems(connection: AsyncConnection) -> list[str]:
     problems: list[str] = []
     attributes = await _fetch(
         connection,
-        "SELECT rolname, rolcanlogin, rolsuper OR rolcreaterole OR rolcreatedb "
-        "OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = ANY(:names)",
+        "SELECT rolname, rolcanlogin, rolbypassrls, rolsuper OR rolcreaterole OR rolcreatedb "
+        "OR rolreplication FROM pg_roles WHERE rolname = ANY(:names)",
         names=sorted(ROLE_NAMES),
     )
-    found = {name: (login, unsafe) for name, login, unsafe in attributes}
+    found = {name: (login, bypass, unsafe) for name, login, bypass, unsafe in attributes}
     for role in ROLES:
         if role.name not in found:
             problems.append(f"role {role.name}: missing")
-        elif found[role.name] != (role.login, False):
+        # As provisioned, at rest: only the checkpoint role bypasses RLS, and it is fenced.
+        elif found[role.name] != (role.login and not role.fenced_at_rest, role.bypassrls, False):
             problems.append(f"role {role.name}: unsafe attributes")
     memberships = await _fetch(
         connection,
