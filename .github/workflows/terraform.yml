@@ -1,0 +1,146 @@
+name: terraform
+
+# One plan of record and its apply, for the window workflows. The plan runs as gh-plan and
+# holds the state lease; the saved plan is encrypted, kept a day, and applied unchanged by the
+# approving identity in its own environment. The caller holds the spa-dev-operations group.
+on:
+  workflow_call:
+    inputs:
+      deployment:
+        description: The deployment (platform).
+        type: string
+        required: true
+      vars:
+        description: JSON object of Terraform variables.
+        type: string
+        required: true
+      destroy:
+        description: Plan a destroy.
+        type: boolean
+        default: false
+      apply-as:
+        description: Who applies (deploy or reaper), with its environment.
+        type: string
+        default: deploy
+      epoch:
+        description: The window's epoch, for the release manifest.
+        type: string
+        required: true
+      expected-deletions:
+        description: For a destroy, the newline-separated resource IDs it must delete, exactly.
+        type: string
+        default: ""
+    outputs:
+      outputs:
+        description: The deployment's Terraform outputs (JSON), after the apply.
+        value: ${{ jobs.apply.outputs.outputs }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 20
+    outputs:
+      plan-hash: ${{ steps.plan.outputs.hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+          vars: ${{ inputs.vars }}
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Plan (takes the state lease)
+        id: plan
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          DESTROY: ${{ inputs.destroy }}
+          EXPECTED: ${{ inputs.expected-deletions }}
+        run: |
+          args=(plan -input=false -out="$RUNNER_TEMP/tf.plan")
+          [[ "$DESTROY" == "true" ]] && args+=(-destroy)
+          scripts/terraform.sh "${{ inputs.deployment }}" "${args[@]}"
+          cd "infra/deployments/${{ inputs.deployment }}"
+          terraform show -no-color "$RUNNER_TEMP/tf.plan" | tail -n 40
+          if [[ "$DESTROY" == "true" ]]; then
+            # A destroy deletes exactly the proved inventory, nothing more or less.
+            printf '%s\n' "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
+            terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
+            python3 "$GITHUB_WORKSPACE/scripts/window/destroy_scope.py" "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/inventory.txt"
+          fi
+          echo "hash=$(sha256sum "$RUNNER_TEMP/tf.plan" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Encrypt the plan (it can hold sensitive values)
+        env:
+          PLAN_KEY: ${{ secrets.PLAN_ENCRYPTION_KEY }}
+        run: |
+          [[ -n "$PLAN_KEY" ]] || { echo "::error::PLAN_ENCRYPTION_KEY is missing"; exit 1; }
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PLAN_KEY \
+            -in "$RUNNER_TEMP/tf.plan" -out "$RUNNER_TEMP/tf.plan.enc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-${{ inputs.deployment }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tf.plan.enc
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-24.04
+    # Approval: dev-infra (deploy) or dev-reaper (reaper).
+    environment: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
+    timeout-minutes: 90
+    outputs:
+      outputs: ${{ steps.outputs.outputs.json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+          vars: ${{ inputs.vars }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-${{ inputs.deployment }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Decrypt and check the plan is the one reviewed
+        env:
+          PLAN_KEY: ${{ secrets.PLAN_ENCRYPTION_KEY }}
+          EXPECTED: ${{ needs.plan.outputs.plan-hash }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PLAN_KEY \
+            -in "$RUNNER_TEMP/tf.plan.enc" -out "$RUNNER_TEMP/tf.plan"
+          [[ "$(sha256sum "$RUNNER_TEMP/tf.plan" | cut -d' ' -f1)" == "$EXPECTED" ]] \
+            || { echo "::error::The plan changed after it was made"; exit 1; }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Apply the saved plan (takes the state lease)
+        env:
+          ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+        run: scripts/terraform.sh "${{ inputs.deployment }}" apply -input=false "$RUNNER_TEMP/tf.plan"
+      - name: Release manifest
+        working-directory: infra/deployments/${{ inputs.deployment }}
+        env:
+          ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/window/release-manifest.sh" "${{ inputs.deployment }}" "$RUNNER_TEMP/tf.plan" "${{ inputs.epoch }}"
+      - name: Outputs
+        id: outputs
+        working-directory: infra/deployments/${{ inputs.deployment }}
+        run: |
+          {
+            echo "json<<OUTPUTS_EOF"
+            terraform output -json | jq -c 'with_entries(.value |= .value)'
+            echo "OUTPUTS_EOF"
+          } >> "$GITHUB_OUTPUT"

@@ -30,6 +30,14 @@ output "job_names" {
   value = module.platform.job_names
 }
 
+output "runtime_client_ids" {
+  value = module.platform.runtime_client_ids
+}
+
+output "resource_group_name" {
+  value = module.platform.resource_group_name
+}
+
 output "inventory" {
   value = module.platform.inventory
 }

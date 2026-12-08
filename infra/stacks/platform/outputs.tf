@@ -46,7 +46,23 @@ output "api_name" {
 
 output "job_names" {
   description = "The jobs, once the image exists."
-  value       = { for name, job in azurerm_container_app_job.this : name => job.name }
+  value = merge(
+    { for name, job in azurerm_container_app_job.this : name => job.name },
+    { for job in azurerm_container_app_job.probe : "probe" => job.name },
+  )
+}
+
+output "runtime_client_ids" {
+  description = "Client ID of each runtime identity, by its database role: the probe's SPA_AZURE_CLIENT_ID."
+  value = {
+    for name, identity in azurerm_user_assigned_identity.runtime :
+    local.runtime[name].role => identity.client_id
+  }
+}
+
+output "resource_group_name" {
+  description = "The window's resource group."
+  value       = data.azurerm_resource_group.window.name
 }
 
 output "inventory" {
@@ -66,6 +82,7 @@ output "inventory" {
     ],
     [for app in azurerm_container_app.api : app.id],
     [for job in azurerm_container_app_job.this : job.id],
+    [for job in azurerm_container_app_job.probe : job.id],
     [for alert in azurerm_monitor_metric_alert.failed_sweep : alert.id],
   )))
 }

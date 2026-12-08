@@ -232,3 +232,47 @@ resource "azurerm_container_app_job" "this" {
     }
   }
 }
+
+# A managed identity signs in only from inside Azure, so the proof that a fenced runtime login
+# is refused runs here: started manually per identity, with that identity's role and client ID.
+resource "azurerm_container_app_job" "probe" {
+  count = local.with_image ? 1 : 0
+
+  name                         = "caj-${var.name_prefix}-probe"
+  resource_group_name          = data.azurerm_resource_group.window.name
+  location                     = local.location
+  container_app_environment_id = azurerm_container_app_environment.this.id
+  replica_timeout_in_seconds   = 120
+  replica_retry_limit          = 0
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [for identity in azurerm_user_assigned_identity.runtime : identity.id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.this.login_server
+    identity = azurerm_user_assigned_identity.runtime["maintenance"].id
+  }
+
+  manual_trigger_config {
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  template {
+    container {
+      name    = "probe"
+      image   = local.image
+      command = ["python", "-m", "spa.db.window", "probe-login"]
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      env {
+        name  = "SPA_DATABASE_AUTH"
+        value = "entra-mi"
+      }
+    }
+  }
+}

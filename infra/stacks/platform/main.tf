@@ -146,6 +146,14 @@ resource "azurerm_key_vault" "this" {
   tags                       = local.tags
 }
 
+# The open workflow sets the keys; nothing else may write them.
+resource "azurerm_role_assignment" "deploy_secrets" {
+  scope                = azurerm_key_vault.this.id
+  role_definition_name = "Key Vault Secrets Officer"
+  principal_id         = var.deploy_principal_id
+  principal_type       = "ServicePrincipal"
+}
+
 # --- Monitoring ---------------------------------------------------------------------------------
 
 resource "azurerm_log_analytics_workspace" "this" {

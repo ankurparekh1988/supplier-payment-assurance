@@ -27,6 +27,7 @@ locals {
   # only to service principals (its managed identities); never Owner, Contributor or a user.
   delegable_roles = {
     "AcrPull"                              = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
+    "Key Vault Secrets Officer"            = "b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
     "Key Vault Secrets User"               = "4633458b-17de-408a-b874-0445c86b69e6"
     "Monitoring Metrics Publisher"         = "3913510d-42f4-4e42-8a64-420c390055eb"
     "Storage Queue Data Message Processor" = "8a0f0c08-91a1-4084-bc3d-661d67233fed"
