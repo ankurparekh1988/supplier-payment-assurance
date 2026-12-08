@@ -179,14 +179,19 @@ def test_window_days_are_counted_from_every_window_this_month() -> None:
         {"epoch": "a", "stage": "destroy", "applied_at": "2026-12-04T01:00:00Z"},
         {"epoch": "b", "stage": "base", "applied_at": "2026-12-27T10:00:00Z"},
     ]
-    intervals = window_intervals(manifests, live_epochs={"b"}, now=NOW)
+    intervals, unknown = window_intervals(manifests, live_epochs={"b"}, now=NOW)
+    assert unknown == []
     assert billed_days(intervals, date(2026, 12, 1)) == 3 + 2
 
 
-def test_a_window_that_ended_without_a_record_is_unknown() -> None:
-    manifests = [{"epoch": "a", "stage": "base", "applied_at": "2026-12-02T10:00:00Z"}]
-    with pytest.raises(QueryError):
-        window_intervals(manifests, live_epochs=set(), now=NOW)
+def test_a_window_that_ended_without_a_record_is_unknown_and_others_still_count() -> None:
+    manifests = [
+        {"epoch": "a", "stage": "base", "applied_at": "2026-12-02T10:00:00Z"},
+        {"epoch": "b", "stage": "base", "applied_at": "2026-12-05T10:00:00Z"},
+        {"epoch": "b", "stage": "destroy", "applied_at": "2026-12-06T10:00:00Z"},
+    ]
+    intervals, unknown = window_intervals(manifests, live_epochs=set(), now=NOW)
+    assert set(intervals) == {"b"} and len(unknown) == 1 and "a" in unknown[0]
 
 
 def test_opening_must_fit_the_days_in_every_month() -> None:
@@ -247,7 +252,8 @@ def test_a_window_counts_from_its_first_apply_attempt_even_across_midnight() -> 
         {"epoch": "a", "stage": "base", "applied_at": "2026-12-03T00:20:00Z"},
         {"epoch": "a", "stage": "destroy", "applied_at": "2026-12-04T01:00:00Z"},
     ]
-    intervals = window_intervals(records, live_epochs=set(), now=NOW)
+    intervals, unknown = window_intervals(records, live_epochs=set(), now=NOW)
+    assert unknown == []
     assert billed_days(intervals, date(2026, 12, 1)) == 3
 
 
@@ -255,8 +261,47 @@ def test_an_apply_attempt_with_no_window_and_no_destroy_is_unknown() -> None:
     records = [
         {"epoch": "a", "stage": "base", "kind": "apply-start", "started_at": "2026-12-02T10:00:00Z"}
     ]
-    with pytest.raises(QueryError):
-        window_intervals(records, live_epochs=set(), now=NOW)
+    _, unknown = window_intervals(records, live_epochs=set(), now=NOW)
+    assert unknown
+
+
+def test_a_failed_apply_that_left_nothing_ends_its_interval() -> None:
+    records = [
+        {
+            "epoch": "a",
+            "stage": "base",
+            "kind": "apply-start",
+            "started_at": "2026-12-02T23:50:00Z",
+        },
+        {
+            "epoch": "a",
+            "stage": "base",
+            "kind": "apply-ended-empty",
+            "ended_at": "2026-12-03T00:05:00Z",
+        },
+    ]
+    intervals, unknown = window_intervals(records, live_epochs=set(), now=NOW)
+    assert unknown == [] and billed_days(intervals, date(2026, 12, 1)) == 2
+
+
+def test_a_new_month_is_not_a_gap_when_the_listing_reaches_back_before_it() -> None:
+    newest = MONTH_START + timedelta(hours=10)
+    listing = [
+        Execution(
+            "maintenance",
+            f"m-{i}",
+            newest - timedelta(minutes=15 * i),
+            newest - timedelta(minutes=15 * i),
+        )
+        for i in range(100)
+    ]
+    assert listing[-1].start < MONTH_START
+    _, gaps = merge_ledger([], listing, since=MONTH_START)
+    assert gaps == []
+    _, gaps = merge_ledger([], listing[:41], since=MONTH_START)  # all within the month
+    assert gaps == []
+    _, gaps = merge_ledger([], [e for e in listing if e.start > MONTH_START] * 3, since=MONTH_START)
+    assert gaps == ["maintenance"]
 
 
 def test_early_in_a_month_the_query_reaches_back_for_freshness() -> None:

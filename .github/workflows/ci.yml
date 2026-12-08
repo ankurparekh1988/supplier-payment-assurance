@@ -141,6 +141,8 @@ jobs:
         run: bash scripts/tests/deploy-guard-test.sh
       - name: Window key continuity
         run: bash scripts/tests/vault-keys-test.sh
+      - name: One revision per window open
+        run: bash scripts/tests/same-revision-test.sh
       - name: Format
         run: terraform fmt -check -recursive infra
       - name: Validate deployments

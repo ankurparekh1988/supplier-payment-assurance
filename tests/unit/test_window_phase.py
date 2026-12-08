@@ -85,3 +85,11 @@ def _verified(**change: Any) -> Records:
 def test_anything_else_refuses(relations: int, state: str | None, records: Records) -> None:
     with pytest.raises(PhaseError):
         decide(E, relations, state, records)
+
+
+def test_the_verifying_run_must_be_this_repositorys() -> None:
+    state = f"window CLOSED epoch={PRIOR} seq=9"
+    ours = "https://github.com/o/r/actions/runs/"
+    assert decide(E, 3, state, VERIFIED, run_prefix=ours) == "start"
+    with pytest.raises(PhaseError):
+        decide(E, 3, state, VERIFIED, run_prefix="https://github.com/other/r/actions/runs/")

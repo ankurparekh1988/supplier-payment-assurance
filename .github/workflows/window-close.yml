@@ -181,6 +181,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 10
+    outputs:
+      fingerprints: ${{ steps.keys.outputs.fingerprints }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,11 +194,15 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: The vault still holds the window's keys, unrotated, before they're used for the dump
+        id: keys
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
           SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
-        run: bash scripts/window/vault-keys.sh "$(jq -r '.key_vault_name' <<< "$OUTPUTS")" check
+        run: |
+          bash scripts/window/vault-keys.sh "$(jq -r '.key_vault_name' <<< "$OUTPUTS")" check
+          # Fingerprints only (an HMAC of a fixed label): the dump's environment must match.
+          echo "fingerprints=$(uv run --no-sync python -m scripts.window.keys fingerprint)" >> "$GITHUB_OUTPUT"
       - name: The checkpoint role may log in, for the dump
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
@@ -232,6 +238,7 @@ jobs:
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           EPOCH: ${{ needs.context.outputs.epoch }}
+          FINGERPRINTS: ${{ needs.checkpoint-login.outputs.fingerprints }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
@@ -242,6 +249,10 @@ jobs:
           SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          # This environment's keys must be the vault's, which the administrator just checked.
+          printf '%s' "$FINGERPRINTS" > "$RUNNER_TEMP/keys.json"
+          jq '{key_fingerprints: .}' "$RUNNER_TEMP/keys.json" > "$RUNNER_TEMP/pinned.json"
+          uv run --no-sync python -m scripts.window.keys check --record "$RUNNER_TEMP/pinned.json"
           source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
           generation="$(uv run --no-sync python -c 'from spa.domain.ids import new_epoch; print(new_epoch())')"
           mkdir -p "$RUNNER_TEMP/close"

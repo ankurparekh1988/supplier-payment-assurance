@@ -43,20 +43,28 @@ jobs:
           if [[ "$ingress" == "0" && "$triggers" == "0" ]]; then
             result inactive "No active window: nothing to monitor."; exit 0
           fi
-          job="$(az containerapp job list --resource-group "$RG" --only-show-errors \
-            --query "[?ends_with(name, '-maintenance')].name" -o tsv)"
+          # The scheduled sweep itself, not the maintenance identity's probe job.
+          job="$(az containerapp job list --resource-group "$RG" --only-show-errors             --query "[?ends_with(name, '-maintenance') && !contains(name, '-probe-')].name" -o tsv)"
           [[ "$(wc -w <<< "$job")" == "1" ]] || { result unknown "::error::No single sweep job"; exit 0; }
+          # Just activated: the first scheduled sweep may not have run yet. The owner is
+          # attending the activation; coverage is required from 20 minutes after it.
+          changed="$(az containerapp job show --name "$job" --resource-group "$RG" --only-show-errors             --query 'systemData.lastModifiedAt' -o tsv)"
+          [[ -n "$changed" ]] || { result unknown "::error::The sweep job's last change is unknown"; exit 0; }
+          if (( $(date -u +%s) - $(date -u -d "$changed" +%s) < 1200 )); then
+            result starting "Activated at $changed: the first sweeps are still due."; exit 0
+          fi
           since="$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%SZ)"
-          recent="$(az containerapp job execution list --name "$job" --resource-group "$RG" --only-show-errors -o json \
-            | jq --arg s "$since" '[.[] | select(.properties.status == "Succeeded" and .properties.startTime >= $s)] | length')"
+          recent="$(az containerapp job execution list --name "$job" --resource-group "$RG" --only-show-errors -o json             | jq --arg s "$since" '[.[] | select(.properties.status == "Succeeded" and .properties.startTime >= $s)] | length')"
           [[ "$recent" != "0" ]] || { result unknown "::error::No successful sweep in the last 20 minutes"; exit 0; }
-          workspace="$(az monitor log-analytics workspace list --resource-group "$RG" --only-show-errors \
-            --query '[0].customerId' -o tsv)"
-          query="ContainerAppConsoleLogs_CL | where TimeGenerated > ago(30m) | where ContainerJobName_s == '$job'"
-          query+=" | where Log_s has 'outbox.alert' | project Log_s"
-          if ! lines="$(az monitor log-analytics query --workspace "$workspace" --analytics-query "$query" \
-            --only-show-errors -o json)"; then
+          workspace="$(az monitor log-analytics workspace list --resource-group "$RG" --only-show-errors             --query '[0].customerId' -o tsv)"
+          query="ContainerAppConsoleLogs_CL | where TimeGenerated > ago(20m) | where ContainerJobName_s == '$job'"
+          query+=" | where Log_s has 'outbox.' | project Log_s"
+          if ! lines="$(az monitor log-analytics query --workspace "$workspace" --analytics-query "$query"             --only-show-errors -o json)"; then
             result unknown "::error::The sweep's log couldn't be read"; exit 0
+          fi
+          # Positive evidence: the sweep's own summary line arrived. No line is not "ok".
+          if ! jq -e 'any(.[]; .Log_s | contains("outbox.dispatch "))' <<< "$lines" >/dev/null; then
+            result unknown "::error::No sweep summary in the log for 20 minutes"; exit 0
           fi
           if jq -e 'any(.[]; .Log_s | contains("kind=nonterminal_overdue"))' <<< "$lines" >/dev/null; then
             result breach "::error::An outbox row has been nonterminal for more than 45 minutes"; exit 0
@@ -68,7 +76,9 @@ jobs:
 
   escalate:
     needs: check
-    if: ${{ always() && needs.check.outputs.result != 'ok' && needs.check.outputs.result != 'inactive' }}
+    if: >-
+      ${{ always() && needs.check.outputs.result != 'ok' && needs.check.outputs.result != 'inactive'
+          && needs.check.outputs.result != 'starting' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -96,7 +106,9 @@ jobs:
     uses: ./.github/workflows/window-context.yml
 
   deactivate:
+    # Only a window that is actually active: an inactive one waits for its close, unqueued.
     needs: context
+    if: needs.context.outputs.active == 'true'
     concurrency:
       group: spa-dev-operations
       queue: max

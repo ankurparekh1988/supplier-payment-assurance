@@ -43,12 +43,13 @@ class Records:
 _PIN_KEYS = ("epoch", "generation", "proof_sha256")
 
 
-def _verified(epoch: str, records: Records) -> bool:
+def _verified(epoch: str, records: Records, run_prefix: str) -> bool:
     """Whether the window's verified-restore record proves its pinned restore was verified.
 
     Args:
         epoch (str): This window's epoch.
         records (Records): The window's restore records.
+        run_prefix (str): The URL prefix of this repository's workflow runs.
 
     Returns:
         bool: True when the record names this epoch and exactly the pinned source.
@@ -71,13 +72,20 @@ def _verified(epoch: str, records: Records) -> bool:
         verified.get("epoch") != epoch
         or verified.get("source") != source
         or at.tzinfo is None
-        or not str(verified.get("run") or "").startswith("https://")
+        or not str(verified.get("run") or "").startswith(run_prefix)
     ):
         raise PhaseError("the verified-restore record contradicts this window's pinned source")
     return True
 
 
-def decide(epoch: str, relations: int, state: str | None, records: Records) -> str:
+def decide(
+    epoch: str,
+    relations: int,
+    state: str | None,
+    records: Records,
+    *,
+    run_prefix: str = "https://",
+) -> str:
     """Decide where this open resumes.
 
     Args:
@@ -85,6 +93,8 @@ def decide(epoch: str, relations: int, state: str | None, records: Records) -> s
         relations (int): Relations in the ``spa`` and ``auth`` schemas.
         state (str | None): ``python -m spa.db.window state`` output, when there are any.
         records (Records): The window's restore records.
+        run_prefix (str): The URL prefix of this repository's workflow runs, which must have
+            written the verified-restore record.
 
     Returns:
         str: ``restore``, ``verify`` or ``start``.
@@ -95,7 +105,7 @@ def decide(epoch: str, relations: int, state: str | None, records: Records) -> s
     source = (records.source or {}).get("source")
     if source not in (None, "first", "restored"):
         raise PhaseError(f"unreadable restore record: {records.source}")
-    verified = _verified(epoch, records)
+    verified = _verified(epoch, records, run_prefix)
     if relations == 0 and state is None:
         if verified:
             raise PhaseError("the restore was verified, yet the database is empty: attended")
@@ -149,10 +159,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--verified", type=Path)
+    parser.add_argument("--run-prefix", default="https://")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     records = Records(_read(args.source), _read(args.verified))
     try:
-        print(decide(args.epoch, args.relations, args.state, records))
+        print(decide(args.epoch, args.relations, args.state, records, run_prefix=args.run_prefix))
     except PhaseError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

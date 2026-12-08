@@ -52,13 +52,7 @@ jobs:
       - name: On main, from main, one revision
         env:
           SHA: ${{ inputs.sha }}
-        run: |
-          [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::Dispatch from main only"; exit 1; }
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Give the full commit SHA"; exit 1; }
-          # The image and the workflow's own tooling (migrations, restore, verify) are the same
-          # commit. Deploying an older commit is a rollback: its own reviewed procedure.
-          [[ "$SHA" == "$GITHUB_SHA" ]] \
-            || { echo "::error::Deploy the commit this run is from ($GITHUB_SHA), not $SHA"; exit 1; }
+        run: bash scripts/window/same-revision.sh "$SHA"
       - name: CI passed for that commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -253,7 +247,8 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
         run: |
-          args=(--epoch "$EPOCH" --relations "${COUNT:-0}")
+          args=(--epoch "$EPOCH" --relations "${COUNT:-0}"
+                --run-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/")
           if [[ -n "$COUNT" && "$COUNT" != "0" ]]; then
             printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
             source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"

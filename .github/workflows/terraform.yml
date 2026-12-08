@@ -231,6 +231,7 @@ jobs:
             echo "::error::Window $EPOCH has no resources left: nothing is applied"; exit 1
           fi
       - name: Record the apply attempt (counts toward window days even if it fails)
+        id: started
         if: ${{ !inputs.destroy }}
         env:
           SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
@@ -244,6 +245,25 @@ jobs:
             --file "$RUNNER_TEMP/start.json" --overwrite false
       - name: Apply the saved plan (takes the state lease)
         run: scripts/terraform.sh "${{ inputs.deployment }}" apply -input=false "$RUNNER_TEMP/tf.plan"
+      - name: A failed apply that left nothing ends the window's day count
+        # Otherwise its recorded attempt would stay unknown: resources it left are live and
+        # counted; none left means its interval ends now. An unreadable group records nothing.
+        if: ${{ !inputs.destroy && (failure() || cancelled()) && steps.started.outcome == 'success' }}
+        env:
+          EPOCH: ${{ inputs.epoch }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+        run: |
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
+          if [[ -s "$RUNNER_TEMP/after.txt" ]]; then
+            echo "The window holds resources: they are counted while live."; exit 0
+          fi
+          jq -n --arg epoch "$EPOCH" --arg stage "${{ inputs.stage }}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{epoch: $epoch, stage: $stage, kind: "apply-ended-empty", ended_at: $at}' > "$RUNNER_TEMP/ended.json"
+          az storage blob upload --auth-mode login --only-show-errors \
+            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
+            --name "$EPOCH/apply-ended-empty-${{ inputs.stage }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
+            --file "$RUNNER_TEMP/ended.json" --overwrite false
       - name: Release manifest
         working-directory: infra/deployments/${{ inputs.deployment }}
         env:

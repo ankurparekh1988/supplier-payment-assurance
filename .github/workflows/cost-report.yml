@@ -87,9 +87,12 @@ jobs:
     uses: ./.github/workflows/window-context.yml
 
   stop:
-    # The 80% line: no ingress, no triggers, after the owner approves (dev-infra), in the
-    # operations queue. Attended work continues only within the measured headroom (E4).
+    # The 80% line, or unknown usage: no ingress, no triggers, after the owner approves
+    # (dev-infra), in the operations queue; only for an active window, so an inactive one
+    # waiting for its close doesn't queue a deactivation every hour. Attended work continues
+    # only within the measured headroom (E4).
     needs: context
+    if: needs.context.outputs.active == 'true'
     concurrency:
       group: spa-dev-operations
       queue: max

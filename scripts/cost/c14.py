@@ -382,7 +382,7 @@ def update_usage(
         Ledger: The updated ledger.
     """
     since = datetime.strptime(ledger.month, "%Y-%m").replace(tzinfo=UTC)
-    executions, gaps = merge_ledger(ledger.executions, listed)
+    executions, gaps = merge_ledger(ledger.executions, listed, since=since)
     found = [f"{job}: executions may have been missed (listing full)" for job in gaps]
     found += [
         f"{e.job}/{e.name}: impossible times"
@@ -415,7 +415,11 @@ def update_usage(
 
 
 def merge_ledger(
-    ledger: Sequence[Execution], listed: Sequence[Execution], *, listed_cap: int = LISTED_CAP
+    ledger: Sequence[Execution],
+    listed: Sequence[Execution],
+    *,
+    listed_cap: int = LISTED_CAP,
+    since: datetime | None = None,
 ) -> tuple[list[Execution], list[str]]:
     """Add what the platform lists now to the month's ledger.
 
@@ -423,6 +427,8 @@ def merge_ledger(
         ledger (Sequence[Execution]): Executions recorded by earlier reports.
         listed (Sequence[Execution]): Executions listed now (the newest, up to a cap per job).
         listed_cap (int): How many the platform lists per job at most.
+        since (datetime | None): The month's start: a full listing reaching back before it
+            covers the whole month.
 
     Returns:
         tuple[list[Execution], list[str]]: The merged ledger, and the jobs whose listing is
@@ -434,7 +440,9 @@ def merge_ledger(
     for job in sorted({e.job for e in listed}):
         shown = [e for e in listed if e.job == job]
         known = [e.start for e in ledger if e.job == job]
-        if len(shown) >= listed_cap and (not known or min(e.start for e in shown) > max(known)):
+        oldest = min(e.start for e in shown)
+        reaches_back = since is not None and oldest <= since
+        if len(shown) >= listed_cap and not reaches_back and (not known or oldest > max(known)):
             gaps.append(job)
     return sorted(merged.values(), key=lambda e: (e.start, e.job, e.name)), gaps
 
@@ -444,43 +452,52 @@ def _utc(value: str) -> datetime:
 
 
 def window_intervals(
-    manifests: Iterable[Mapping[str, Any]], *, live_epochs: set[str], now: datetime
-) -> dict[str, tuple[datetime, datetime]]:
-    """Each window's lifetime, from its first apply to its destroy (or now, while live).
+    records: Iterable[Mapping[str, Any]], *, live_epochs: set[str], now: datetime
+) -> tuple[dict[str, tuple[datetime, datetime]], list[str]]:
+    """Each window's lifetime, from its first apply attempt to its end (or now, while live).
+
+    An attempt is recorded before its apply starts, so a failed apply or one crossing
+    midnight counts. A window ends at its destroy, or, when a failed apply left nothing, at the
+    record that says so. A window gone with neither is unknown; the others still count.
 
     Args:
-        manifests (Iterable[Mapping[str, Any]]): Release manifests (epoch, stage, applied_at).
+        records (Iterable[Mapping[str, Any]]): Release manifests (``applied_at``) and apply
+            records (``apply-start`` with ``started_at``, ``apply-ended-empty`` with
+            ``ended_at``), each with its epoch and stage.
         live_epochs (set[str]): Epochs whose resources exist now.
         now (datetime): The time of the report.
 
     Returns:
-        dict[str, tuple[datetime, datetime]]: Start and end per epoch.
-
-    Raises:
-        QueryError: For a window that is gone without a destroy record.
+        tuple[dict[str, tuple[datetime, datetime]], list[str]]: Start and end per epoch, and
+            the windows whose days can't be known.
     """
     applies: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for manifest in manifests:
-        applies[str(manifest["epoch"])].append(manifest)
-    intervals = {}
-    for epoch, records in applies.items():
-        # From the first apply attempt (its marker is written before the apply starts), so a
-        # failed apply that still created something, or one crossing midnight, is counted.
-        start = min(_utc(str(r.get("applied_at") or r["started_at"])) for r in records)
+    for record in records:
+        applies[str(record["epoch"])].append(record)
+    intervals, unknown = {}, []
+    for epoch, found in applies.items():
+        starts = [
+            _utc(str(r.get("applied_at") or r.get("started_at")))
+            for r in found
+            if r.get("applied_at") or r.get("started_at")
+        ]
         ends = [
             _utc(str(r["applied_at"]))
-            for r in records
+            for r in found
             if r.get("stage") == "destroy" and r.get("applied_at")
-        ]
-        if epoch in live_epochs:
-            intervals[epoch] = (start, now)
+        ] + [_utc(str(r["ended_at"])) for r in found if r.get("kind") == "apply-ended-empty"]
+        if not starts:
+            unknown.append(f"window {epoch} has records but no start")
+        elif epoch in live_epochs:
+            intervals[epoch] = (min(starts), now)
         elif ends:
-            intervals[epoch] = (start, max(ends))
+            intervals[epoch] = (min(starts), max(ends))
         else:
-            raise QueryError(f"window {epoch} is gone with no destroy record: its days are unknown")
-    for epoch in live_epochs - applies.keys():
-        raise QueryError(f"window {epoch} is live with no release manifest")
-    return intervals
+            unknown.append(f"window {epoch} is gone with no end record: its days are unknown")
+    unknown += [
+        f"window {e} is live with no release record" for e in sorted(live_epochs - applies.keys())
+    ]
+    return intervals, unknown
 
 
 def billed_days(intervals: Mapping[str, tuple[datetime, datetime]], month: date) -> int:
@@ -821,11 +838,8 @@ def main(argv: list[str] | None = None) -> int:
             m for m in _blobs(args.state_account, "release-manifests", args.out) if "stage" in m
         ]
 
-    try:
-        intervals = window_intervals(manifests, live_epochs=live, now=now)
-    except QueryError as exc:
-        unknowns.append(str(exc))
-        intervals = {}
+    intervals, unknown_days = window_intervals(manifests, live_epochs=live, now=now)
+    unknowns += unknown_days
     days = billed_days(intervals, now.date())
     over: list[str] = []
     if args.gate_expires_at:
