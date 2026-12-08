@@ -1,0 +1,256 @@
+# The window platform with mock providers: what exists before and after activation, the
+# database's settings and each identity's wiring. Nothing reaches Azure.
+mock_provider "azurerm" {
+  mock_data "azurerm_client_config" {
+    defaults = {
+      subscription_id = "00000000-0000-0000-0000-000000000001"
+      tenant_id       = "00000000-0000-0000-0000-000000000002"
+    }
+  }
+  mock_data "azurerm_resource_group" {
+    defaults = {
+      id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks"
+      location = "uksouth"
+    }
+  }
+  mock_resource "azurerm_user_assigned_identity" {
+    defaults = {
+      id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mock"
+      principal_id = "00000000-0000-0000-0000-0000000000a1"
+      client_id    = "00000000-0000-0000-0000-0000000000c1"
+    }
+  }
+  mock_resource "azurerm_storage_account" {
+    defaults = {
+      id                     = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Storage/storageAccounts/stmock"
+      primary_queue_endpoint = "https://stmock.queue.core.windows.net/"
+    }
+  }
+  mock_resource "azurerm_storage_queue" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Storage/storageAccounts/stmock/queueServices/default/queues/mock" }
+  }
+  mock_resource "azurerm_container_registry" {
+    defaults = {
+      id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.ContainerRegistry/registries/crmock"
+      login_server = "crmock.azurecr.io"
+    }
+  }
+  mock_resource "azurerm_key_vault" {
+    defaults = {
+      id        = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.KeyVault/vaults/kv-mock"
+      vault_uri = "https://kv-mock.vault.azure.net/"
+    }
+  }
+  mock_resource "azurerm_log_analytics_workspace" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.OperationalInsights/workspaces/log-mock" }
+  }
+  mock_resource "azurerm_postgresql_flexible_server" {
+    defaults = {
+      id   = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.DBforPostgreSQL/flexibleServers/psql-mock"
+      fqdn = "psql-mock.postgres.database.azure.com"
+    }
+  }
+  mock_resource "azurerm_container_app_environment" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.App/managedEnvironments/cae-mock" }
+  }
+  mock_resource "azurerm_container_app_job" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.App/jobs/caj-mock" }
+  }
+  mock_resource "azurerm_monitor_action_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Insights/actionGroups/ag-mock" }
+  }
+}
+mock_provider "random" {}
+
+override_resource {
+  target = random_string.suffix
+  values = { result = "abc123" }
+}
+
+variables {
+  resource_group_name   = "rg-spa-dev-uks"
+  window_epoch          = "019b0000-0000-7000-8000-000000000001"
+  expires_at            = "2026-12-31T18:00:00Z"
+  deploy_principal_id   = "00000000-0000-0000-0000-0000000000d1"
+  deploy_principal_name = "id-spa-gh-deploy"
+  entra_api_client_id   = "00000000-0000-0000-0000-0000000000e1"
+  entra_spa_client_id   = "00000000-0000-0000-0000-0000000000e2"
+  entra_allowed_tenants = "00000000-0000-0000-0000-000000000002"
+  alert_email           = "owner@example.com"
+}
+
+run "before_the_image" {
+  command = apply
+
+  assert {
+    condition     = length(azurerm_container_app.api) == 0 && length(azurerm_container_app_job.this) == 0
+    error_message = "No app or job exists before the tested image is imported."
+  }
+
+  assert {
+    condition = (
+      length(azurerm_container_app_environment.this.workload_profile) == 0
+      && azurerm_container_app_environment.this.infrastructure_subnet_id == null
+    )
+    error_message = "The environment is Consumption-only."
+  }
+
+  assert {
+    condition = (
+      azurerm_postgresql_flexible_server.this.version == "16"
+      && azurerm_postgresql_flexible_server.this.sku_name == "B_Standard_B1ms"
+      && azurerm_postgresql_flexible_server.this.storage_mb == 32768
+      && azurerm_postgresql_flexible_server.this.auto_grow_enabled == false
+      && azurerm_postgresql_flexible_server.this.backup_retention_days == 7
+      && azurerm_postgresql_flexible_server.this.authentication[0].password_auth_enabled == false
+      && azurerm_postgresql_flexible_server.this.authentication[0].active_directory_auth_enabled == true
+    )
+    error_message = "PostgreSQL 16 B1ms, 32 GiB, no auto-grow, 7-day backups, Entra-only."
+  }
+
+  assert {
+    condition = (
+      azurerm_postgresql_flexible_server_active_directory_administrator.deploy.object_id == var.deploy_principal_id
+      && azurerm_postgresql_flexible_server_active_directory_administrator.deploy.principal_type == "ServicePrincipal"
+    )
+    error_message = "The database's Entra administrator is gh-deploy."
+  }
+
+  assert {
+    condition = alltrue([
+      for tags in [azurerm_postgresql_flexible_server.this.tags, azurerm_container_registry.this.tags, azurerm_key_vault.this.tags] :
+      tags["window_epoch"] == var.window_epoch && tags["expires_at"] == var.expires_at && tags["project"] == "spa"
+    ])
+    error_message = "Every window resource carries its epoch and expiry, for the reaper."
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_account.window.shared_access_key_enabled == false
+      && azurerm_container_registry.this.admin_enabled == false
+      && azurerm_key_vault.this.rbac_authorization_enabled == true
+      && azurerm_application_insights.this.local_authentication_enabled == false
+    )
+    error_message = "No keys, admin users or local auth: Entra everywhere."
+  }
+
+  assert {
+    condition = (
+      output.hosted_target.port == 5432
+      && output.hosted_target.database == "spa"
+      && output.hosted_target.epoch == var.window_epoch
+      && output.hosted_target.fqdn == "psql-mock.postgres.database.azure.com"
+    )
+    error_message = "The deployment outputs name the approved server, database and epoch."
+  }
+
+  assert {
+    condition     = output.runtime_principals == { spa_app = "00000000-0000-0000-0000-0000000000a1", spa_worker = "00000000-0000-0000-0000-0000000000a1", spa_dispatcher = "00000000-0000-0000-0000-0000000000a1" }
+    error_message = "Each runtime identity maps to exactly its own database role."
+  }
+}
+
+run "imported_not_activated" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition     = length(azurerm_container_app.api[0].ingress) == 0 && azurerm_container_app.api[0].template[0].min_replicas == 0
+    error_message = "Before activation the API has no ingress, so nothing scales it up."
+  }
+
+  assert {
+    condition = alltrue([
+      for job in azurerm_container_app_job.this :
+      length(job.manual_trigger_config) == 1 && length(job.schedule_trigger_config) == 0 && length(job.event_trigger_config) == 0
+    ])
+    error_message = "Before activation every job is manual: only the open workflow starts one."
+  }
+
+  assert {
+    condition     = azurerm_container_app.api[0].template[0].container[0].image == "crmock.azurecr.io/supplier-payment-assurance@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    error_message = "The app runs exactly the imported digest."
+  }
+
+  assert {
+    condition = (
+      [for e in azurerm_container_app.api[0].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_app@psql-mock.postgres.database.azure.com:5432/spa"
+      && [for e in azurerm_container_app_job.this["maintenance"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_dispatcher@psql-mock.postgres.database.azure.com:5432/spa"
+      && [for e in azurerm_container_app_job.this["worker"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_worker@psql-mock.postgres.database.azure.com:5432/spa"
+    )
+    error_message = "Each process connects as its own role, with no password in its URL."
+  }
+
+  assert {
+    condition = alltrue([
+      for job in azurerm_container_app_job.this :
+      [for e in job.template[0].container[0].env : e.value if e.name == "SPA_DATABASE_AUTH"][0] == "entra-mi"
+      && [for e in job.template[0].container[0].env : e.value if e.name == "SPA_WINDOW_STATE"][0] == "database"
+    ])
+    error_message = "Jobs sign in with their managed identity and are admitted by the window state."
+  }
+}
+
+run "activated" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    activated    = true
+  }
+
+  assert {
+    condition     = length(azurerm_container_app.api[0].ingress) == 1 && azurerm_container_app.api[0].template[0].max_replicas == 1
+    error_message = "Activation adds the ingress; one replica at most."
+  }
+
+  assert {
+    condition = (
+      length(azurerm_container_app_job.this["worker"].event_trigger_config) == 1
+      && azurerm_container_app_job.this["worker"].event_trigger_config[0].scale[0].rules[0].identity_id != null
+      && length(azurerm_container_app_job.this["maintenance"].schedule_trigger_config) == 1
+      && length(azurerm_container_app_job.this["daily"].schedule_trigger_config) == 1
+    )
+    error_message = "Activation adds the queue trigger (managed identity, no keys) and the schedules."
+  }
+
+  assert {
+    condition     = length(azurerm_monitor_metric_alert.failed_sweep) == 1
+    error_message = "A failed sweep pages the owner."
+  }
+}
+
+run "queue_rights" {
+  command = apply
+
+  assert {
+    condition = (
+      [for name, g in local.queue_grants : g.queue if g.identity == "api"] == [var.queue_work]
+      && [for name, g in local.queue_grants : g.role if g.identity == "api"] == ["Storage Queue Data Message Sender"]
+    )
+    error_message = "The API only sends to the work queue; it never touches the poison queue."
+  }
+}
+
+run "a_tag_is_never_an_image" {
+  command = plan
+
+  variables {
+    image_digest = "latest"
+  }
+
+  expect_failures = [var.image_digest]
+}
+
+run "the_epoch_is_a_uuid_v7" {
+  command = plan
+
+  variables {
+    window_epoch = "00000000-0000-4000-8000-000000000001"
+  }
+
+  expect_failures = [var.window_epoch]
+}
