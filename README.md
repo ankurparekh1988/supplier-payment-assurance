@@ -114,7 +114,8 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
 | Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
-| Azure deployment | Planned; nothing is deployed |
+| Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; not yet run on Azure |
+| Azure infrastructure and deployment | Planned; nothing is deployed |
 
 ## Performance and scalability
 
@@ -235,7 +236,13 @@ flowchart TB
   ([evidence](docs/evidence/resolve-leeds-2026-08-09.md#tenants-stay-apart)).
 - **Sign-in fails closed.** Only this API's access tokens pass, a session starts only
   from a fresh, nonce-bound sign-in, and unavailable signing keys give 503, never a false
-  401.
+  401. Step-up is rate-limited on the verified person and in total.
+- **A closed window admits nothing.** Every runtime transaction asks the window state
+  first, under a lock that a transition to closing waits on, so no write lands after the
+  window starts closing. The full backup is taken by the one role allowed to read every
+  tenant, which logs in only for that step; the restore is verified against the backup's
+  row counts and a fingerprint of every owner, grant and policy before anything is
+  deleted.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
@@ -270,6 +277,10 @@ every number it shows appears in its quoted evidence.
   not capacities proven under load
   ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)). Nothing
   is deployed, and no production readiness is claimed.
+- **The hosted window isn't proven on Azure yet.** Entra sign-in for the database and
+  queues, the backup role's `BYPASSRLS` on Azure PostgreSQL, whether `NOLOGIN` refuses an
+  Entra login, and TLS to the server are verified only on the real server. Locally they
+  are covered by a non-superuser administrator and a password standing in for the token.
 - **One job at a time, locally.** At the design cap, publishing a month's duplicate
   candidates held its period locks for 2.002 s, just over the 2.0-second objective. An
   import or normalization of the same months at that moment could time out and roll

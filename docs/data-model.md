@@ -10,8 +10,11 @@ Everything here runs against real PostgreSQL 16 in CI, as the real login roles.
 
 ## Roles
 
-No role is a superuser, and none can bypass row-level security, create databases or
-create roles.
+No role is a superuser, creates databases or creates roles. One role bypasses
+row-level security: `spa_checkpoint`, which only reads, and only logs in for the full
+backup when a hosted window closes (see [window state](#window-state-and-checkpoints)).
+Any login role may be fenced with `NOLOGIN`; a role that never logs in may never be given
+`LOGIN`.
 
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
@@ -23,6 +26,8 @@ create roles.
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
 | `spa_view_owner` | no | Will own agent views | Nothing yet |
 | `spa_agent_ro` | no | Agent tool reads; entered by the worker with `SET ROLE` | Nothing yet |
+| `spa_checkpoint` | only to back up | The full logical backup at window close; restore verification | `SELECT` on every table, view and sequence in both schemas, every tenant (`BYPASSRLS`); nothing else, no function `EXECUTE` |
+| `spa_window_owner` | no | Owns `spa.window_transition()` and `spa.window_admit()` | Reads the window state; changes it only through the transition function |
 
 Memberships between roles are PostgreSQL 16 `SET`-only grants (`INHERIT FALSE`,
 `ADMIN FALSE`): the migrator may become the function owner to hand over a function, and
@@ -545,6 +550,51 @@ unclassified.
   its publication deadline passes, then the next generation completes it (tested).
 - **Migration:** `0007` to `0008` and back gives the identical catalog, also over
   populated duplicate tables. A downgrade is refused if any case exists.
+
+## Window state and checkpoints
+
+A hosted window has one state row, `spa.window_state`: `RESTORING`, `OPEN`, `CLOSING` or
+`CLOSED`, the window's epoch (a UUID version 7, new for every window) and a sequence
+number. It starts `CLOSED` with no epoch.
+
+- **Transitions** go only through `spa.window_transition(seq, target, epoch)`, which only
+  the migrator may run. It's a compare-and-set on the sequence number, along four
+  forward edges (`CLOSED` to `RESTORING` to `OPEN` to `CLOSING` to `CLOSED`), under an
+  exclusive transaction-scoped advisory lock. A restore needs a new epoch; a re-run of
+  an interrupted start resumes its own epoch and refuses any other.
+- **Admission.** With `SPA_WINDOW_STATE=database`, every runtime transaction first calls
+  `spa.window_admit()`, which takes the same lock shared and requires `OPEN`. The worker
+  and dispatcher in startup mode are also admitted while `RESTORING`. A transition to
+  `CLOSING` therefore waits for transactions already admitted, and admits none after it
+  commits. In `CLOSING`, leased work stops at its next transaction and stays recorded for
+  the next window; its lease runs out within its time to live. The API answers 503.
+  Locally (`local-open`) nothing is asked.
+- **Start and close steps** (`python -m spa.db.window`) each check what they can see. A
+  restore begins only while every runtime login and the checkpoint role are fenced;
+  `OPEN` only while the API, scanner and checkpoint role still are; `CLOSED` only once
+  every runtime login is fenced, no runtime session remains and no lease is live. The cut
+  fences, terminates and proves zero sessions; `probe-login`, run as each identity,
+  proves its reconnect is refused. The scanner is never unfenced.
+- **Checkpoint** (`python -m spa.db.checkpoint`). `dump` runs as `spa_checkpoint`, only
+  while the window is `CLOSED` in the epoch named. It dumps both schemas inside an exported
+  snapshot, so the manifest's every-tenant row counts and catalog fingerprint match the
+  archive exactly. No row-security option is passed, so a role that RLS would filter gets
+  an error, never a partial archive. `restore` checks the archive hash and key
+  fingerprints, then restores into an empty database. The administrator holds `SET`
+  (never `INHERIT`) on the actual owners only for the duration; each owner restores its
+  own grants. `verify` compares the schema head, exact counts, forced RLS and the
+  fingerprint (owners, grants, default privileges, policies, triggers, definitions).
+- **Obligations** run on every restore, before access. Due staged rows are disposed of as
+  the prune job would, judged at restore time, so restoring an older checkpoint changes
+  nothing about when they go. Any obligation file this code can't apply refuses the
+  start. Leases are cleared.
+- **Qualification** (`python -m spa.db.qualify`), as the administrator, reports every
+  drift before any runtime login, then prints the administrator's own memberships for
+  approval.
+
+None of this has run on Azure yet: the Entra logins, the checkpoint role's
+`BYPASSRLS`, whether `NOLOGIN` refuses an Entra principal, and TLS are proven on the
+real server.
 
 ## Audit
 

@@ -251,16 +251,34 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
 
-Recovery needs `SPA_WINDOW_STATE=local-open` locally; without a window-state source it
-returns 503. `SPA_QUEUE_CONNECTION` and `SPA_ENVELOPE_KEY` together let the API send a
-replayed task's wake-up straight after commit; without them the dispatcher's sweep
-publishes it.
+Recovery needs a window-state source: `local-open` locally, `database` in Azure (every
+transaction is then admitted against the window state; see the
+[data model](data-model.md#window-state-and-checkpoints)). Without one it returns 503. A
+queue (`SPA_QUEUE_CONNECTION` locally, or `SPA_QUEUE_ACCOUNT_URL` in Azure) and
+`SPA_ENVELOPE_KEY` together let the API send a replayed task's wake-up straight after
+commit; without them the dispatcher's sweep publishes it.
+
+**Database and queue sign-in.** Every process names its mode in `SPA_DATABASE_AUTH`
+(`SPA_MIGRATOR_DATABASE_AUTH` and so on for the operator identities); nothing falls back
+from one mode to another, and no default credential chain is used.
+
+| Mode | Used by | How |
+| --- | --- | --- |
+| `password` (default) | Local development and tests | The password from `SPA_DATABASE_PASSWORD` |
+| `entra-mi` | The API and jobs in Azure | The user-assigned managed identity `SPA_AZURE_CLIENT_ID` names; queues by account URL with the same identity |
+| `entra-oidc` | Workflow steps (migrate, checkpoint, maintain) | The run's GitHub OIDC token, exchanged for the identity `SPA_AZURE_CLIENT_ID` and `SPA_AZURE_TENANT_ID` name |
+
+In the Entra modes the token is the database password: it is requested per new physical
+connection, reused until five minutes before it expires, and presented over TLS that
+verifies the server certificate and host name. The Entra modes refuse a password, and
+password mode refuses Azure identity settings, so a half-switched deployment fails at
+startup. Tokens are never logged.
 
 `SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
 
 ## Not covered yet
 
 - **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens.
-- **Rate limiting:** there's no per-client rate limiting on the step-up endpoints. It belongs at the edge, with the deployment.
+- **Distributed rate limiting:** step-up `challenge` and `complete` are limited per verified token subject (directory and object id, never a header: 5 at once, then one every 5 s) and globally (60 at once, then 2 per second), answering 429. The state is per process, so it resets on restart and isn't shared between revisions running side by side.
 - **Membership administration:** no endpoints yet.
 - **Sensitive business actions:** none exists yet. Outbox recovery is the first sensitive action; business decisions arrive with their features.
