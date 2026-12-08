@@ -21,6 +21,7 @@ from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode, UnconfiguredWindow
 from spa.app.ops import RecoveryService
+from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from spa.domain.envelope import open_envelope
 from tests.integration.db.support import (
@@ -112,6 +113,8 @@ async def _recovery_env(
                 verifier(provider, DIRECTORY, OTHER_DIRECTORY),
                 PostgresAuthStore(engine),
                 Pseudonyms(KEY),
+                # These tests step up many times in seconds; limits are tested on their own.
+                StepUpLimiter(burst=1_000, global_burst=1_000),
             )
         finally:
             await engine.dispose()

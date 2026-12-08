@@ -42,6 +42,7 @@ from spa.app.errors import (
     TenantRequiredError,
     UnauthenticatedError,
 )
+from spa.app.rate_limit import StepUpLimiter
 
 if TYPE_CHECKING:
     from spa.app.cases import CaseTransaction
@@ -354,17 +355,25 @@ def _hash(nonce: str) -> bytes:
 class IdentityService:
     """The authentication and authorization use cases behind every API route."""
 
-    def __init__(self, verifier: TokenVerifier, store: AuthStore, pseudonyms: Pseudonyms) -> None:
+    def __init__(
+        self,
+        verifier: TokenVerifier,
+        store: AuthStore,
+        pseudonyms: Pseudonyms,
+        limiter: StepUpLimiter | None = None,
+    ) -> None:
         """Wire the ports.
 
         Args:
             verifier (TokenVerifier): Verifies access and ID tokens.
             store (AuthStore): The runtime database.
             pseudonyms (Pseudonyms): Pseudonyms for audit and logs.
+            limiter (StepUpLimiter | None): Step-up rate limits; the defaults if None.
         """
         self._verifier = verifier
         self._store = store
         self._pseudonyms = pseudonyms
+        self._limiter = StepUpLimiter() if limiter is None else limiter
 
     @asynccontextmanager
     async def authorize(
@@ -427,6 +436,8 @@ class IdentityService:
             str: The nonce, shown once; only its hash is stored.
         """
         claims = await self._verify_access(token)
+        # Limited on the verified subject, before any database work.
+        self._limiter.take((claims.tid, claims.oid))
         nonce = secrets.token_urlsafe(32)
         async with self._store.transaction() as tx:
             principal, _ = await self._enter(tx, claims, tenant_header)
@@ -446,6 +457,7 @@ class IdentityService:
             UnauthenticatedError: If the proof doesn't match, is stale, or was used before.
         """
         claims = await self._verify_access(token)
+        self._limiter.take((claims.tid, claims.oid))
         try:
             proof = await self._verifier.verify_id(id_token)
         except InvalidTokenError as exc:

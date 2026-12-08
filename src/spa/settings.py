@@ -59,10 +59,8 @@ def _queue_target(
 ) -> None:
     # One queue target: the local connection string, or the account URL with the
     # process's managed identity (the same one its database login uses).
-    if (
-        (connection is not None
-        and account_url is not None)
-        or (required and connection is None and account_url is None)
+    if (connection is not None and account_url is not None) or (
+        required and connection is None and account_url is None
     ):
         raise ValueError("set exactly one of SPA_QUEUE_CONNECTION and SPA_QUEUE_ACCOUNT_URL")
     if account_url is None:

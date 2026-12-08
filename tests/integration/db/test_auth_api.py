@@ -24,6 +24,7 @@ from spa.api.app import create_app
 from spa.api.auth import Service, TenantHeader, Token
 from spa.app.authz import Permission
 from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from tests.integration.db.support import (
     Cluster,
@@ -210,6 +211,8 @@ def _app(cluster: Cluster, provider: Issuer) -> FastAPI:
                 verifier(provider, DIRECTORY, OTHER_DIRECTORY),
                 PostgresAuthStore(engine),
                 Pseudonyms(KEY),
+                # These tests step up many times in seconds; limits are tested on their own.
+                StepUpLimiter(burst=1_000, global_burst=1_000),
             )
         finally:
             await engine.dispose()

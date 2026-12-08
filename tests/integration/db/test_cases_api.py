@@ -24,6 +24,7 @@ from sqlalchemy.pool import NullPool
 from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from tests.integration.db.case_env import GATE, builder, cases, covered_world, line, published
 from tests.integration.db.ingest_env import (
@@ -140,6 +141,8 @@ async def api(env: Env) -> AsyncIterator[ApiEnv]:
                 verifier(provider, DIRECTORY, OTHER_DIRECTORY),
                 PostgresAuthStore(engine),
                 Pseudonyms(b"k" * 40),
+                # These tests step up many times in seconds; limits are tested on their own.
+                StepUpLimiter(burst=1_000, global_burst=1_000),
             )
         finally:
             await engine.dispose()

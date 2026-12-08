@@ -75,6 +75,13 @@ class ServiceUnavailableError(AuthError):
     status = 503
 
 
+class RateLimitedError(AuthError):
+    """Too many step-up requests: from this person, or in total. Try again shortly."""
+
+    code = "rate_limited"
+    status = 429
+
+
 class VersionConflictError(ConflictError):
     """The case moved: another version or revision than the one quoted."""
 

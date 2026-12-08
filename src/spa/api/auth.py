@@ -57,6 +57,7 @@ _TITLES = {
     "idempotency_conflict": "Idempotency key already used",
     "retry_later": "Retry the same request later",
     "service_unavailable": "Service unavailable",
+    "rate_limited": "Too many requests",
     "invalid_request": "Invalid request",
 }
 
@@ -207,6 +208,15 @@ _REFUSALS: dict[int | str, dict[str, object]] = {
 }
 
 
+_RATE_LIMITED: dict[int | str, dict[str, object]] = {
+    429: {
+        "model": Problem,
+        "content": {PROBLEM: _PROBLEM_REF},
+        "description": "rate_limited: too many step-up requests from this person or in total",
+    }
+}
+
+
 class EngagementView(BaseModel):
     """An auditor's engagement scope."""
 
@@ -309,7 +319,7 @@ def auth_router() -> APIRouter:
             fresh_auth_at=principal.step_up_at,
         )
 
-    @router.post("/step-up/challenge", tags=["identity"])
+    @router.post("/step-up/challenge", tags=["identity"], responses=_RATE_LIMITED)
     async def challenge(
         service: Service, token: Token, response: Response, tenant: TenantHeader = None
     ) -> ChallengeView:
@@ -328,7 +338,7 @@ def auth_router() -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return ChallengeView(nonce=nonce, expires_in=300)
 
-    @router.post("/step-up/complete", status_code=204, tags=["identity"])
+    @router.post("/step-up/complete", status_code=204, tags=["identity"], responses=_RATE_LIMITED)
     async def complete(
         service: Service, token: Token, proof: StepUpProof, tenant: TenantHeader = None
     ) -> Response:
