@@ -134,9 +134,9 @@ run "scoped_rights" {
         module.data.container_ids["window-checkpoints"], module.data.container_ids["checkpoint-status"],
       ])
       && toset([for a in azurerm_role_assignment.reaper_status_reader : a.role_definition_name]) == toset(["Storage Blob Data Reader"])
-      && azurerm_role_assignment.migrate_checkpoint_reader.role_definition_name == "Storage Blob Data Reader"
+      && toset([for a in azurerm_role_assignment.deploy_checkpoint_reader : a.role_definition_name]) == toset(["Storage Blob Data Reader"])
     )
-    error_message = "Only gh-checkpoint writes checkpoints and proofs; the reaper and migrator only read."
+    error_message = "Only gh-checkpoint writes checkpoints and proofs; the reaper and the restoring administrator only read."
   }
 
   assert {

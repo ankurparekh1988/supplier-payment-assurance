@@ -238,11 +238,15 @@ resource "azurerm_role_assignment" "checkpoint_writer" {
   principal_type       = "ServicePrincipal"
 }
 
-# The open step downloads the latest verified checkpoint to restore it.
-resource "azurerm_role_assignment" "migrate_checkpoint_reader" {
-  scope                = module.data.container_ids["window-checkpoints"]
+# The restore runs as the database administrator, in one job with the archive it restores:
+# it finds the latest proved generation and downloads it. Read only; the archive never leaves
+# Azure and the runner.
+resource "azurerm_role_assignment" "deploy_checkpoint_reader" {
+  for_each = toset(["window-checkpoints", "checkpoint-status"])
+
+  scope                = module.data.container_ids[each.value]
   role_definition_name = "Storage Blob Data Reader"
-  principal_id         = module.identity["migrate"].principal_id
+  principal_id         = module.identity["deploy"].principal_id
   principal_type       = "ServicePrincipal"
 }
 
