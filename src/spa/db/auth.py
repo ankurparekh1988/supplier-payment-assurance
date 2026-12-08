@@ -187,12 +187,33 @@ def github_oidc_assertion() -> str:
     return value
 
 
+def entra_credential(
+    mode: DatabaseAuthMode, client_id: str | None, tenant_id: str | None
+) -> AsyncTokenCredential:
+    """The one credential an Entra mode names; never a chain, never a fallback.
+
+    Args:
+        mode (DatabaseAuthMode): ``entra-mi`` or ``entra-oidc``.
+        client_id (str | None): The identity's client id.
+        tenant_id (str | None): The directory id (``entra-oidc``).
+
+    Returns:
+        AsyncTokenCredential: The credential; the caller closes it.
+
+    Raises:
+        ValueError: For password mode.
+    """
+    if mode is DatabaseAuthMode.ENTRA_MI:
+        return ManagedIdentityCredential(client_id=client_id)
+    if mode is DatabaseAuthMode.ENTRA_OIDC:
+        return ClientAssertionCredential(
+            tenant_id=tenant_id or "", client_id=client_id or "", func=github_oidc_assertion
+        )
+    raise ValueError("password mode has no Entra credential")
+
+
 def _credential(auth: DatabaseAuth) -> AsyncTokenCredential:
-    if auth.mode is DatabaseAuthMode.ENTRA_MI:
-        return ManagedIdentityCredential(client_id=auth.client_id)
-    return ClientAssertionCredential(
-        tenant_id=auth.tenant_id or "", client_id=auth.client_id or "", func=github_oidc_assertion
-    )
+    return entra_credential(auth.mode, auth.client_id, auth.tenant_id)
 
 
 @asynccontextmanager

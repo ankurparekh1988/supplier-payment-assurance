@@ -378,6 +378,58 @@ class CheckpointSettings(_DatabaseIdentity):
     )
 
 
+class StoreSettings(BaseSettings):
+    """The checkpoint store (``SPA_STORE_*``): Entra in Azure, the emulator locally.
+
+    Attributes:
+        connection (SecretStr | None): Only ``UseDevelopmentStorage=true`` (Azurite): an
+            account key never reaches this code.
+        account_url (str | None): ``https://<account>.blob.core.windows.net``.
+        auth (DatabaseAuthMode): ``entra-oidc`` (workflows) or ``entra-mi``.
+        azure_client_id (str | None): The identity's client id.
+        azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+        archives (str): The archive container.
+        status (str): The proof container.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_STORE_", extra="ignore", hide_input_in_errors=True
+    )
+
+    connection: SecretStr | None = None
+    account_url: str | None = None
+    auth: DatabaseAuthMode = DatabaseAuthMode.ENTRA_OIDC
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
+    archives: str = "window-checkpoints"
+    status: str = "checkpoint-status"
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "StoreSettings":
+        if (self.connection is None) == (self.account_url is None):
+            raise ValueError("set exactly one of SPA_STORE_CONNECTION and SPA_STORE_ACCOUNT_URL")
+        if self.connection is not None:
+            if self.connection.get_secret_value() != "UseDevelopmentStorage=true":
+                raise ValueError("SPA_STORE_CONNECTION accepts only the local emulator")
+            return self
+        parts = urlsplit(self.account_url or "")
+        host = parts.hostname or ""
+        if (
+            parts.scheme != "https"
+            or not host.endswith(".blob.core.windows.net")
+            or parts.path.strip("/")
+        ):
+            raise ValueError(
+                "SPA_STORE_ACCOUNT_URL must be https://<account>.blob.core.windows.net"
+            )
+        if self.auth is DatabaseAuthMode.PASSWORD:
+            raise ValueError("SPA_STORE_AUTH must be entra-oidc or entra-mi")
+        _canonical_uuid(self.azure_client_id, "SPA_STORE_AZURE_CLIENT_ID")
+        if self.auth is DatabaseAuthMode.ENTRA_OIDC:
+            _canonical_uuid(self.azure_tenant_id, "SPA_STORE_AZURE_TENANT_ID")
+        return self
+
+
 class KeySettings(BaseSettings):
     """The two application keys, fingerprinted into checkpoints and checked on restore.
 
