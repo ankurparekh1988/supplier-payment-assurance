@@ -573,27 +573,43 @@ number. It starts `CLOSED` with no epoch.
   the next window; its lease runs out within its time to live. The API answers 503.
   Locally (`local-open`) nothing is asked.
 - **Start and close steps** (`python -m spa.db.window`) each check what they can see. A
-  restore begins only while every runtime login and the checkpoint role are fenced;
-  `OPEN` only while the API, scanner and checkpoint role still are; `CLOSED` only once
-  every runtime login is fenced, no runtime session remains and no lease is live. The cut
-  fences, terminates and proves zero sessions; `probe-login`, run as each identity,
-  proves its reconnect is refused. The scanner is never unfenced.
+  restore begins only while every runtime login and the checkpoint role are fenced; a
+  re-run in the same epoch resumes where it stopped, with the startup logins possibly
+  enabled, and never restores again. `OPEN` needs exactly the worker and dispatcher able
+  to log in; the API, scanner and checkpoint role fenced with no session left; and no
+  membership left over from a restore. `CLOSED` needs every runtime login fenced, no
+  runtime session and no live lease. The cut fences, terminates and proves zero sessions;
+  `probe-login`, run as each identity, proves its reconnect is refused. The scanner is
+  never unfenced.
 - **Checkpoint** (`python -m spa.db.checkpoint`). `dump` runs as `spa_checkpoint`, only
   while the window is `CLOSED` in the epoch named. It dumps both schemas inside an exported
   snapshot, so the manifest's every-tenant row counts and catalog fingerprint match the
   archive exactly. No row-security option is passed, so a role that RLS would filter gets
   an error, never a partial archive. `restore` checks the archive hash and key
-  fingerprints, then restores into an empty database. The administrator holds `SET`
-  (never `INHERIT`) on the actual owners only for the duration; each owner restores its
-  own grants. `verify` compares the schema head, exact counts, forced RLS and the
-  fingerprint (owners, grants, default privileges, policies, triggers, definitions).
-- **Obligations** run on every restore, before access. Due staged rows are disposed of as
-  the prune job would, judged at restore time, so restoring an older checkpoint changes
-  nothing about when they go. Any obligation file this code can't apply refuses the
-  start. Leases are cleared.
+  fingerprints, then restores into an empty database; its provisioning never unfences a
+  login and refuses while a runtime login can log in. The administrator holds `SET`
+  (never `INHERIT`) on the actual owners only for the duration, given back over a fresh
+  connection whatever happens; its own grants are left exactly as they were. If they
+  can't be given back, the restore says so and the window can't open until an operator
+  removes them. `verify`, as `spa_checkpoint` only, compares the schema head, exact
+  counts, outbox state, forced RLS and the fingerprint (owners, grants, default
+  privileges, policies, triggers, definitions).
+- **Deletion proof** (`python -m spa.adapters.checkpoint_store`). Archive, manifest and
+  proof are written create-only. The proof binds the archive and its manifest by
+  canonical name, ETag, version, size and hash, with the window's resource inventory.
+  It expires 35 days after the checkpoint was created, however late it was verified.
+  Before any deletion it must be consistent and both blobs unchanged; anything else
+  refuses.
+- **Obligations** run on every restore, before access, and only while the window is
+  `RESTORING` in that epoch. Due staged rows are disposed of as the prune job would,
+  judged at restore time, so restoring an older checkpoint changes nothing about when
+  they go. Any obligation file this code can't apply refuses the start. Leases are
+  cleared by `reconcile`, under the same `RESTORING` and epoch check.
 - **Qualification** (`python -m spa.db.qualify`), as the administrator, reports every
   drift before any runtime login, then prints the administrator's own memberships for
-  approval.
+  approval. The checkpoint role's privileges are checked as effective (direct, through
+  `PUBLIC` or on a column), and nothing in the application schemas may be granted to
+  `PUBLIC`.
 
 None of this has run on Azure yet: the Entra logins, the checkpoint role's
 `BYPASSRLS`, whether `NOLOGIN` refuses an Entra principal, and TLS are proven on the
@@ -619,8 +635,11 @@ and lawful erasure will go through a reviewed, restricted path, not row edits.
 1. `python -m spa.db.provision`, as the database administrator: creates the roles,
    memberships and the `spa` and `auth` schemas; removes `PUBLIC`'s `CONNECT` and
    `TEMP` on the database and its privileges on the `public` schema; makes functions
-   the migrator creates non-executable by `PUBLIC` by default. Safe to rerun. An existing role with unsafe attributes or an unexpected membership is
-   reported, never repaired or dropped.
+   the migrator creates non-executable by `PUBLIC` by default. Safe to rerun. An existing
+   role with unsafe attributes or an unexpected membership is reported, never repaired or
+   dropped. When the administrator signs in with Entra (hosted), every runtime login is
+   created `NOLOGIN`, and one that can already log in is refused rather than switched
+   off.
 2. `python -m spa.db.migrate upgrade head`, as `spa_migrator`: a preflight check
    refuses any other login, a drifted role, an unexpected or unsafe role membership, a
    missing schema, an object with an unexpected owner, `CREATE` on `spa` or `auth` for

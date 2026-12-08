@@ -272,7 +272,10 @@ In the Entra modes the token is the database password: it is requested per new p
 connection, reused until five minutes before it expires, and presented over TLS that
 verifies the server certificate and host name. The Entra modes refuse a password, and
 password mode refuses Azure identity settings, so a half-switched deployment fails at
-startup. Tokens are never logged.
+startup. An Entra URL must name its host, use the asyncpg driver and carry no query
+parameters, which the driver would otherwise read to change the host or turn TLS off.
+Hosted maintenance builds its own driver arguments from the checked configuration.
+Tokens are never logged.
 
 `SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
 
