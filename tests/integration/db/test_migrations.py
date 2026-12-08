@@ -400,6 +400,48 @@ async def test_preflight_refuses_a_drifted_role(cluster: Cluster, fresh: str) ->
     assert "role spa_view_owner has unsafe attributes" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("change", "revert", "message"),
+    [
+        ("ALTER ROLE spa_worker BYPASSRLS", "ALTER ROLE spa_worker NOBYPASSRLS", "role spa_worker"),
+        (
+            "ALTER ROLE spa_checkpoint NOBYPASSRLS",
+            "ALTER ROLE spa_checkpoint BYPASSRLS",
+            "role spa_checkpoint",
+        ),
+    ],
+)
+async def test_preflight_allows_bypassing_rls_only_where_the_registry_says(
+    cluster: Cluster, fresh: str, change: str, revert: str, message: str
+) -> None:
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql(change)
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql(revert)
+            await admin.commit()
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+async def test_preflight_accepts_fenced_runtime_logins(cluster: Cluster, fresh: str) -> None:
+    # A first window migrates while every runtime login is still fenced (NOLOGIN).
+    fenced = ("spa_app", "spa_worker", "spa_dispatcher", "spa_scanner")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for role in fenced:
+            await admin.exec_driver_sql(f"ALTER ROLE {role} NOLOGIN")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            for role in fenced:
+                await admin.exec_driver_sql(f"ALTER ROLE {role} LOGIN")
+            await admin.commit()
+    assert result.returncode == 0, result.stderr
+
+
 def test_migrate_output_never_contains_the_password(cluster: Cluster, fresh: str) -> None:
     result = migrate(cluster, "upgrade", "head", database=DATABASE, role="spa_app")
     assert cluster.passwords["spa_app"] not in result.stdout + result.stderr

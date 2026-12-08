@@ -27,21 +27,36 @@ def check(connection: Connection) -> None:
     current, session = connection.execute(text("SELECT current_user, session_user")).one()
     if current != "spa_migrator" or session != "spa_migrator":
         raise PreflightError(f"migrations must log in as spa_migrator, not {session}")
+    check_catalog(connection)
 
+
+def check_catalog(connection: Connection) -> None:
+    """Verify roles, memberships, ownership, effective privileges and grant options.
+
+    Reads only the catalog, so any role may run it (``spa.db.qualify`` does, as the
+    administrator).
+
+    Args:
+        connection (Connection): Any connection to the application database.
+
+    Raises:
+        PreflightError: Naming the first problem found and how to fix it.
+    """
     rows = connection.execute(
         text(
-            "SELECT rolname, rolcanlogin, rolsuper OR rolcreaterole OR rolcreatedb "
-            "OR rolreplication OR rolbypassrls AS unsafe "
+            "SELECT rolname, rolcanlogin, rolbypassrls, rolsuper OR rolcreaterole "
+            "OR rolcreatedb OR rolreplication AS unsafe "
             "FROM pg_catalog.pg_roles WHERE rolname = ANY(:names)"
         ),
         {"names": [role.name for role in ROLES]},
     ).all()
-    found = {name: (login, unsafe) for name, login, unsafe in rows}
+    found = {name: (login, bypass, unsafe) for name, login, bypass, unsafe in rows}
     for role in ROLES:
         if role.name not in found:
             raise PreflightError(f"role {role.name} is missing; {_HINT}")
-        login, unsafe = found[role.name]
-        if unsafe or login != role.login:
+        login, bypass, unsafe = found[role.name]
+        # A fenced (NOLOGIN) login role is safe; only the registry's role bypasses RLS.
+        if unsafe or (login and not role.login) or bypass != role.bypassrls:
             raise PreflightError(f"role {role.name} has unsafe attributes; {_HINT}")
 
     _check_memberships(connection)

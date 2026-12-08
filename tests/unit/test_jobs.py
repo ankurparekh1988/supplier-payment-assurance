@@ -1,5 +1,7 @@
 """The jobs entry point: its arguments, its settings, and what a scheduler sees."""
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -238,9 +240,9 @@ async def test_no_case_build_follows_a_maintenance_refusal(
 ) -> None:
     built: list[object] = []
 
-    class Engine:
-        async def dispose(self) -> None:
-            return None
+    @contextlib.asynccontextmanager
+    async def engine(*args: object, **kwargs: object) -> AsyncIterator[object]:
+        yield object()
 
     class Builder:
         def __init__(self, *args: object) -> None:
@@ -258,10 +260,37 @@ async def test_no_case_build_follows_a_maintenance_refusal(
 
     monkeypatch.setenv("SPA_DATABASE_URL", "postgresql+asyncpg://spa_worker@localhost/spa")
     monkeypatch.setenv("SPA_WINDOW_STATE", "local-open")
-    monkeypatch.setattr(jobs, "runtime_engine", lambda *a: Engine())
+    monkeypatch.setattr(jobs, "identity_engine", engine)
     monkeypatch.setattr(jobs, "require_identity", identity)
     monkeypatch.setattr(jobs, "_detecting_job", refused)
     monkeypatch.setattr(jobs, "CaseBuilder", Builder)
     args = jobs.parse_args(["detect", "--tenant", TENANT])
     assert await jobs._database_job(args) == 3
     assert built == []
+
+
+@pytest.mark.parametrize(("source", "admission"), [("database", "normal"), ("local-open", None)])
+async def test_a_database_job_admits_through_the_database_window_only_when_configured(
+    monkeypatch: pytest.MonkeyPatch, source: str, admission: str | None
+) -> None:
+    seen: dict[str, Any] = {}
+
+    @contextlib.asynccontextmanager
+    async def engine(*args: object, **kwargs: Any) -> AsyncIterator[object]:
+        seen.update(kwargs)
+        yield object()
+
+    async def identity(*args: object) -> None:
+        return None
+
+    async def refused(*args: object) -> int:
+        return 3
+
+    monkeypatch.setenv("SPA_DATABASE_URL", "postgresql+asyncpg://spa_worker@localhost/spa")
+    monkeypatch.setenv("SPA_WINDOW_STATE", source)
+    monkeypatch.setattr(jobs, "identity_engine", engine)
+    monkeypatch.setattr(jobs, "require_identity", identity)
+    monkeypatch.setattr(jobs, "_detecting_job", refused)
+    args = jobs.parse_args(["detect", "--tenant", TENANT, "--no-cases"])
+    assert await jobs._database_job(args) == 3
+    assert seen["admission"] == admission

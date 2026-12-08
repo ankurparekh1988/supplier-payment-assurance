@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.db import context
+from spa.db.auth import password_target
 from spa.db.context import AuthMode, Engagement, IdentityContext, TenantContext
 from spa.db.engine import runtime_engine
 from tests.integration.db.seed import DIRECTORY_1, ENGAGEMENT_A, SUBJECT, TENANT_A
@@ -40,7 +41,8 @@ _READ = text(
 @pytest.fixture
 async def pool(cluster: Cluster) -> AsyncIterator[AsyncEngine]:
     url = cluster.url("spa_app")
-    engine = runtime_engine(url.set(password=None).render_as_string(), url.password, pool_size=1)
+    target = password_target(url.set(password=None).render_as_string(), url.password)
+    engine = runtime_engine(target, pool_size=1)
     try:
         yield engine
     finally:

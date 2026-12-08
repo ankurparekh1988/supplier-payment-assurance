@@ -128,6 +128,18 @@ class StagingPruner:
                 were skipped after an error.
         """
         await self._gate.check(Job.PRUNE)
+        return await self.sweep()
+
+    async def sweep(self) -> StagingPruned:
+        """Delete due staged rows without asking the gate.
+
+        Only for the restore obligations, run by the window start before any access is
+        enabled (the gate refuses pruning while restoring). Everything else calls
+        :meth:`run`.
+
+        Returns:
+            StagingPruned: As :meth:`run`.
+        """
         async with self._store.transaction() as tx:
             tenants = await tx.tenants()
         rows = verified = expired = failed = 0

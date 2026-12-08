@@ -922,6 +922,33 @@ FUNCTIONS.update(
     }
 )
 
+# The hosted window's state: read by the runtime roles, changed only through
+# spa.window_transition (its NOLOGIN owner, for the migrator).
+_WINDOW_READERS = ("spa_app", "spa_worker", "spa_dispatcher", "spa_window_owner")
+TABLES["spa.window_state"] = Table(
+    "shared",
+    column_grants=frozenset(
+        _columns("state, epoch, seq", _WINDOW_READERS, "SELECT")
+        | _columns("state, epoch, seq, changed_at, changed_by", ("spa_window_owner",), "UPDATE")
+    ),
+)
+FUNCTIONS.update(
+    {
+        "spa.window_transition(bigint,text,uuid)": Function(
+            owner="spa_window_owner", security_definer=True, execute=("spa_migrator",)
+        ),
+        "spa.window_admit(boolean)": Function(
+            owner="spa_window_owner",
+            security_definer=False,
+            execute=("spa_app", "spa_dispatcher", "spa_worker"),
+        ),
+    }
+)
+
+# The checkpoint role reads every relation, for the full logical backup, and nothing else.
+for _name, _table in list(TABLES.items()):
+    TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
+
 CLASSIFICATION_ROOTS = frozenset({"spa.review_case", "spa.screening_result", "spa.duplicate_flag"})
 """The only tables allowed to set their own class (a screening result may precede any
 case). Every other classified table is a dependent of one of these, directly or not."""

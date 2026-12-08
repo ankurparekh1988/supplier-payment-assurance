@@ -1,6 +1,7 @@
 # ADR 0012: Window checkpoint and restore
 
-**Status:** Accepted design (planned)
+**Status:** Accepted. The database side (window state, admission, checkpoint, restore and
+verification) is implemented and tested locally; it isn't deployed yet.
 
 ## Context
 

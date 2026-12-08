@@ -3,12 +3,14 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy import URL, make_url, text
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.app.readiness import ReadinessProbe
+from spa.db.auth import DatabaseAuth, database_target, database_url_with_password
+
+__all__ = ["PostgresReadinessProbe", "database_url_with_password", "postgres_readiness_probe"]
 
 
 class PostgresReadinessProbe:
@@ -36,33 +38,9 @@ class PostgresReadinessProbe:
             await connection.execute(text("SELECT 1"))
 
 
-def database_url_with_password(database_url: str, password: str | None) -> URL:
-    """Return the database URL with a separately supplied password applied.
-
-    Building a ``URL`` object (not string concatenation) means a password with ``@``,
-    ``/`` or ``:`` needs no escaping.
-
-    Args:
-        database_url (str): Async PostgreSQL URL, with or without a password.
-        password (str | None): Password to use, or None to keep the URL's own.
-
-    Returns:
-        URL: The URL to connect with.
-
-    Raises:
-        ValueError: If the URL can't be parsed. The message never includes the URL.
-    """
-    try:
-        url = make_url(database_url)
-    except (ArgumentError, ValueError):
-        # The parser's message can echo the URL, password included.
-        raise ValueError("database_url is malformed") from None
-    return url if password is None else url.set(password=password)
-
-
 @asynccontextmanager
 async def postgres_readiness_probe(
-    database_url: str, password: str | None = None
+    database_url: str, auth: DatabaseAuth
 ) -> AsyncIterator[ReadinessProbe]:
     """Provide a readiness probe for the application's lifetime.
 
@@ -72,15 +50,16 @@ async def postgres_readiness_probe(
 
     Args:
         database_url (str): Async PostgreSQL URL.
-        password (str | None): Password supplied separately from the URL, if any.
+        auth (DatabaseAuth): How the API's identity authenticates.
 
     Yields:
         ReadinessProbe: The probe. The engine is disposed when the context exits.
     """
-    engine = create_async_engine(
-        database_url_with_password(database_url, password), poolclass=NullPool
-    )
-    try:
-        yield PostgresReadinessProbe(engine)
-    finally:
-        await engine.dispose()
+    async with database_target(database_url, auth) as target:
+        engine = create_async_engine(
+            target.url, connect_args=dict(target.connect_args), poolclass=NullPool
+        )
+        try:
+            yield PostgresReadinessProbe(engine)
+        finally:
+            await engine.dispose()

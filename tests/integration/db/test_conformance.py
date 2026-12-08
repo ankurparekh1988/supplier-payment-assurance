@@ -73,8 +73,12 @@ async def test_roles_are_unprivileged_with_exact_memberships(cluster: Cluster) -
             "JOIN pg_roles AS m ON m.oid = am.member "
             "WHERE r.rolname LIKE 'spa\\_%' OR m.rolname LIKE 'spa\\_%'",
         )
-    assert {(r[0], r[1]) for r in attributes} == {(role.name, role.login) for role in ROLES}
-    assert not any(any(r[2:]) for r in attributes), "a role has a privileged attribute"
+    assert {(r[0], r[1]) for r in attributes} == {
+        (role.name, role.login and not role.fenced_at_rest) for role in ROLES
+    }
+    assert not any(any(r[2:6]) for r in attributes), "a role has a privileged attribute"
+    # The one exception: the checkpoint role reads every tenant for the full backup.
+    assert {r[0] for r in attributes if r[6]} == {"spa_checkpoint"}
     # No predefined roles (pg_read_all_data and so on), and every membership is
     # SET-only: not inherited, not grantable.
     assert set(memberships) == {(m.role, m.member, False, False, True) for m in MEMBERSHIPS}
@@ -151,9 +155,11 @@ async def test_database_schema_and_default_privileges(cluster: Cluster) -> None:
                 "spa_dispatcher",
                 "spa_auth_owner",
                 "spa_case_currency",
+                "spa_window_owner",
+                "spa_checkpoint",
             )
         },
-        *{("auth", g, "USAGE") for g in ("spa_app", "spa_worker")},
+        *{("auth", g, "USAGE") for g in ("spa_app", "spa_worker", "spa_checkpoint")},
     }
     assert ("spa_migrator", "f", "{spa_migrator=X/spa_migrator}") in defaults
 
@@ -369,4 +375,5 @@ def test_function_registry_covers_definer_functions() -> None:
         "auth.my_memberships()",
         "auth.lock_my_membership()",
         "spa.case_evidence_state()",
+        "spa.window_transition(bigint,text,uuid)",
     ]

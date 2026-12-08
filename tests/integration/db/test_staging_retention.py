@@ -2,17 +2,22 @@
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from spa.app import staging
 from spa.app.ingest import Outcome
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode, WindowClosedError, WindowState
 from spa.app.staging import StagingPruner, StagingUnavailableError
-from spa.db import context
+from spa.db import context, window
 from spa.db.ingest import _DELETE_BATCH
+from spa.db.window import WindowOrderError
+from spa.domain.ids import new_epoch
 from tests.ingest_fixtures import csv_bytes, month
 from tests.integration.db.ingest_env import (
     AUGUST,
@@ -285,3 +290,51 @@ async def test_verified_deleted_or_foreign_staging_is_unreadable(env: Env) -> No
     other = await _stage(env, tenant=TENANT_B)
     with pytest.raises(StagingUnavailableError):
         await _read(env, other.id)  # tenant B's manifest under tenant A
+
+
+async def _restoring(env: Env, state: str, epoch: Any) -> None:
+    async with connect(env.cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(
+            text("UPDATE spa.window_state SET state = :s, epoch = :e, seq = :q"),
+            {"s": state, "e": epoch, "q": 0 if epoch is None else 1},
+        )
+
+
+async def _obligations(env: Env, directory: Path, epoch: Any) -> Any:
+    engine = create_async_engine(env.cluster.url("spa_migrator", DATABASE), poolclass=NullPool)
+    try:
+        return await window.apply_obligations(engine, directory, epoch)
+    finally:
+        await engine.dispose()
+
+
+async def test_a_restore_disposes_of_staging_that_fell_due_since_its_checkpoint(
+    env: Env, tmp_path: Path
+) -> None:
+    # An older checkpoint holds raw rows whose deadline has passed by the time it is
+    # restored: the restore deletes them before any access, exactly as the prune job would.
+    manifest = await _stage(env)
+    await env.expire(manifest.id)
+    epoch = new_epoch()
+    await _restoring(env, "RESTORING", epoch)
+    try:
+        result = await _obligations(env, tmp_path, epoch)
+    finally:
+        await _restoring(env, "CLOSED", None)
+    assert (result.rows, result.expired, result.overdue, result.failed) == (12, 1, 0, 0)
+    assert await env.rows(manifest.id) == []
+    after = await env.manifest(manifest.id)
+    assert after.raw_disposition == "EXPIRED_UNVERIFIED"
+
+
+async def test_no_staging_is_disposed_of_outside_the_restore(env: Env, tmp_path: Path) -> None:
+    manifest = await _stage(env)
+    await env.expire(manifest.id)
+    epoch = new_epoch()
+    await _restoring(env, "OPEN", epoch)
+    try:
+        with pytest.raises(WindowOrderError, match="RESTORING"):
+            await _obligations(env, tmp_path, epoch)
+    finally:
+        await _restoring(env, "CLOSED", None)
+    assert len(await env.rows(manifest.id)) == 12

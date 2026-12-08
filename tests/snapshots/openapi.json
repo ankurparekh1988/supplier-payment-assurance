@@ -2193,6 +2193,16 @@
             },
             "description": "invalid_request: malformed input (never echoed)"
           },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "rate_limited: too many step-up requests from this person or in total"
+          },
           "503": {
             "content": {
               "application/problem+json": {
@@ -2302,6 +2312,16 @@
               }
             },
             "description": "invalid_request: malformed input (never echoed)"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "rate_limited: too many step-up requests from this person or in total"
           },
           "503": {
             "content": {

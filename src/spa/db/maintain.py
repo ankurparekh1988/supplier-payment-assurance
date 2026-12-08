@@ -35,11 +35,17 @@ only: never the URL, credentials or error text.
 
 import argparse
 import asyncio
+import json
 import logging
+import re
+import ssl
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
+from uuid import UUID
 
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
@@ -48,6 +54,14 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from spa.adapters.azure_identity import AsyncTokenCredential
+from spa.db.auth import (
+    DatabaseAuth,
+    DatabaseAuthMode,
+    DatabaseTarget,
+    TokenPassword,
+    database_target,
+)
 from spa.db.migrate import alembic_config
 from spa.db.readiness import database_url_with_password
 from spa.db.roles import ROLES
@@ -88,6 +102,18 @@ _STATE = text(
 )
 
 
+AZURE_SUFFIX = ".postgres.database.azure.com"
+HOSTED_PORT = 5432
+_SERVER_ID = re.compile(
+    r"/subscriptions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"/resourceGroups/[A-Za-z0-9._()-]{1,90}"
+    r"/providers/Microsoft\.DBforPostgreSQL/flexibleServers/([a-z0-9][a-z0-9-]{1,61}[a-z0-9])"
+)
+_DATABASE_NAME = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_OUTPUT_KEYS = frozenset({"server_id", "fqdn", "port", "database", "epoch"})
+_EPOCH = text("SELECT epoch FROM spa.window_state")
+
+
 class MaintenanceRefusedError(Exception):
     """A check before maintenance failed; nothing was maintained."""
 
@@ -109,6 +135,84 @@ class Target:
     host: str
     port: int
     database: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostedTarget:
+    """The Azure server the approved deployment outputs name, in the current window.
+
+    Attributes:
+        server_id (str): The server's ARM resource id.
+        host (str): Its FQDN, which must be the name in that id under Azure's suffix.
+        port (int): 5432.
+        database (str): The database.
+        epoch (UUID): The window open now; the database must say the same.
+    """
+
+    server_id: str
+    host: str
+    port: int
+    database: str
+    epoch: UUID
+
+
+_HOSTED_FORM = "the deployment outputs don't name exactly one approved server"
+
+
+def _check_hosted(target: HostedTarget) -> None:
+    match = _SERVER_ID.fullmatch(target.server_id)
+    if (
+        match is None
+        or target.host != f"{match.group(1)}{AZURE_SUFFIX}"
+        or target.port != HOSTED_PORT
+        or not _DATABASE_NAME.fullmatch(target.database)
+        or target.epoch.version != 7
+    ):
+        raise MaintenanceRefusedError(_HOSTED_FORM)
+
+
+def load_hosted_target(path: Path) -> HostedTarget:
+    """Read the target from the deployment outputs the approved workflow wrote.
+
+    Args:
+        path (Path): The outputs file: ``server_id``, ``fqdn``, ``port``, ``database``
+            and ``epoch``, and nothing else.
+
+    Returns:
+        HostedTarget: The target.
+
+    Raises:
+        MaintenanceRefusedError: For anything missing, extra or inconsistent.
+    """
+    try:
+        data: Mapping[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        if set(data) != _OUTPUT_KEYS or not isinstance(data["port"], int):
+            raise ValueError
+        target = HostedTarget(
+            str(data["server_id"]),
+            str(data["fqdn"]),
+            data["port"],
+            str(data["database"]),
+            UUID(str(data["epoch"])),
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise MaintenanceRefusedError(_HOSTED_FORM) from None
+    _check_hosted(target)
+    return target
+
+
+def _check_hosted_configuration(url: URL, target: HostedTarget, auth: DatabaseAuth) -> None:
+    # As for the local target, and more: the migrator's own Entra identity through the
+    # approved workflow's OIDC token, never a password and never a runtime identity.
+    _check_hosted(target)
+    if url.query:
+        raise MaintenanceRefusedError("the configured connection has URL query parameters")
+    if url.drivername != DRIVER:
+        raise MaintenanceRefusedError(f"the configured connection must use {DRIVER}")
+    if url.password is not None or auth.mode is not DatabaseAuthMode.ENTRA_OIDC:
+        raise MaintenanceRefusedError("hosted maintenance authenticates only by entra-oidc")
+    if (url.host, url.port, url.database) != (target.host, target.port, target.database):
+        raise MaintenanceRefusedError("the configured connection isn't the confirmed target")
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +283,7 @@ def code_head() -> str:
         str: The head revision.
     """
     head = ScriptDirectory.from_config(
-        alembic_config("postgresql+asyncpg://", None)
+        alembic_config("postgresql+asyncpg://", DatabaseAuth(DatabaseAuthMode.PASSWORD))
     ).get_current_head()
     return cast(str, head)
 
@@ -189,7 +293,7 @@ def _sqlstate(exc: DBAPIError) -> str:
 
 
 async def _preflight(
-    connection: AsyncConnection, stage: Stage, target: Target, head: str
+    connection: AsyncConnection, stage: Stage, target: Target | HostedTarget, head: str
 ) -> dict[str, int]:
     who = (await connection.execute(_IDENTITY)).mappings().first()
     if who is None or who["database"] != target.database:
@@ -213,6 +317,8 @@ async def _preflight(
     if sessions:
         connected = ", ".join(f"{r['usename']}={r['n']}" for r in sessions)
         raise MaintenanceRefusedError(f"application sessions are connected: {connected}")
+    if isinstance(target, HostedTarget) and (await connection.scalar(_EPOCH)) != target.epoch:
+        raise MaintenanceRefusedError("the database is in another window than the target")
     return {r["relname"]: r["oid"] for r in rows}
 
 
@@ -226,7 +332,11 @@ async def _state(connection: AsyncConnection, relations: dict[str, int]) -> dict
 
 
 async def _maintain(
-    connection: AsyncConnection, stage: Stage, target: Target, head: str, deadline: float
+    connection: AsyncConnection,
+    stage: Stage,
+    target: Target | HostedTarget,
+    head: str,
+    deadline: float,
 ) -> list[Maintained]:
     try:
         relations = await _preflight(connection, stage, target, head)
@@ -302,10 +412,75 @@ async def maintain(stage: Stage, target: Target, url: URL) -> list[Maintained]:
             deadline passed, or a relation is still in the adverse state.
     """
     _check_configuration(url, target)
+    return await _run(stage, target, url, {})
+
+
+async def maintain_hosted(
+    stage: Stage,
+    target: HostedTarget,
+    database_url: str,
+    auth: DatabaseAuth,
+    *,
+    credential: AsyncTokenCredential | None = None,
+) -> list[Maintained]:
+    """Maintain the stage's relations on the approved Azure server, or refuse.
+
+    The same checks, VACUUMs, deadline, postcondition and no-retry path as
+    :func:`maintain`; only the target and the authentication differ, and the database
+    must be in the window the target names. The driver arguments are built here from
+    the checked configuration, never taken from the caller.
+
+    Args:
+        stage (Stage): The stage whose relations to maintain.
+        target (HostedTarget): From :func:`load_hosted_target`.
+        database_url (str): The migrator's configured URL.
+        auth (DatabaseAuth): The migrator's authentication (``entra-oidc``).
+        credential (AsyncTokenCredential | None): Tests only: a stand-in for the
+            workflow's credential.
+
+    Returns:
+        list[Maintained]: One entry per relation, in the stage's order.
+
+    Raises:
+        MaintenanceRefusedError: A check failed before any VACUUM.
+        MaintenanceFailedError: As for :func:`maintain`.
+    """
+    try:
+        url = database_url_with_password(database_url, None)
+    except ValueError:
+        raise MaintenanceRefusedError("the configured connection is malformed") from None
+    _check_hosted_configuration(url, target, auth)
+    async with database_target(url, auth, credential=credential) as database:
+        _check_hosted_driver(database, target)
+        return await _run(stage, target, database.url, database.connect_args)
+
+
+def _check_hosted_driver(database: DatabaseTarget, target: HostedTarget) -> None:
+    # Exactly a per-connect token and a verifying TLS context reach the driver; nothing
+    # that could change the host, the database or the certificate check.
+    args = database.connect_args
+    tls = args.get("ssl")
+    if (
+        set(args) != {"password", "ssl"}
+        or not isinstance(args["password"], TokenPassword)
+        or not isinstance(tls, ssl.SSLContext)
+        or tls.verify_mode is not ssl.CERT_REQUIRED
+        or not tls.check_hostname
+        or (database.url.host, database.url.port, database.url.database)
+        != (target.host, target.port, target.database)
+    ):
+        raise MaintenanceRefusedError(
+            "hosted maintenance connects only by a token over verified TLS"
+        )
+
+
+async def _run(
+    stage: Stage, target: Target | HostedTarget, url: URL, connect_args: Mapping[str, Any]
+) -> list[Maintained]:
     head = code_head()
     deadline = time.monotonic() + DEADLINE_SECONDS
     # One connection, no pool: every check and every VACUUM runs on the session checked.
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = create_async_engine(url, connect_args=dict(connect_args), poolclass=NullPool)
     try:
         async with asyncio.timeout(DEADLINE_SECONDS), engine.connect() as connection:
             autocommit = await connection.execution_options(isolation_level="AUTOCOMMIT")
@@ -330,15 +505,22 @@ def main(argv: list[str] | None = None) -> int:
     log_to_stderr()
     parser = argparse.ArgumentParser(prog="python -m spa.db.maintain")
     parser.add_argument("--stage", required=True, choices=list(STAGES))
-    parser.add_argument("--target", required=True, help="HOST:PORT/DATABASE, loopback only")
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--target", help="HOST:PORT/DATABASE, loopback only")
+    where.add_argument("--hosted", type=Path, help="the approved deployment outputs file")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        target = parse_target(args.target)
         settings = MigratorSettings()
-        url = database_url_with_password(
-            settings.database_url.get_secret_value(), settings.password()
-        )
-        done = asyncio.run(maintain(args.stage, target, url))
+        if args.hosted is not None:
+            done = asyncio.run(_hosted(args.stage, load_hosted_target(args.hosted), settings))
+        else:
+            target = parse_target(args.target)
+            if settings.database_auth is not DatabaseAuthMode.PASSWORD:
+                raise MaintenanceRefusedError("the local target takes password authentication")
+            url = database_url_with_password(
+                settings.database_url.get_secret_value(), settings.password()
+            )
+            done = asyncio.run(maintain(args.stage, target, url))
     except (MaintenanceRefusedError, MaintenanceFailedError) as exc:
         kind = "refused" if isinstance(exc, MaintenanceRefusedError) else "failed"
         logger.error("maintain.%s stage=%s reason=%s", kind, args.stage, exc)
@@ -354,6 +536,14 @@ def main(argv: list[str] | None = None) -> int:
         )  # fmt: skip
     logger.info("maintain.done stage=%s relations=%d", args.stage, len(done))
     return 0
+
+
+async def _hosted(
+    stage: Stage, target: HostedTarget, settings: MigratorSettings
+) -> list[Maintained]:
+    return await maintain_hosted(
+        stage, target, settings.database_url.get_secret_value(), settings.auth()
+    )
 
 
 if __name__ == "__main__":

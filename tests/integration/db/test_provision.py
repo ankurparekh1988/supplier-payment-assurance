@@ -7,7 +7,9 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+from spa.db.auth import password_target
 from spa.db.provision import ProvisionError, _set_password, provision
+from spa.db.window import Probe, probe_login
 from tests.integration.db.support import (
     Cluster,
     connect,
@@ -67,6 +69,26 @@ async def admin_sql(cluster: Cluster) -> AsyncIterator[list[str]]:
             "role spa_agent_ro has unsafe attributes",
         ),
         (
+            "ALTER ROLE spa_app BYPASSRLS",
+            "ALTER ROLE spa_app NOBYPASSRLS",
+            "role spa_app has unsafe attributes",
+        ),
+        (
+            "ALTER ROLE spa_checkpoint CREATEDB",
+            "ALTER ROLE spa_checkpoint NOCREATEDB",
+            "role spa_checkpoint has unsafe attributes",
+        ),
+        (
+            "ALTER ROLE spa_checkpoint NOBYPASSRLS",
+            "ALTER ROLE spa_checkpoint BYPASSRLS",
+            "role spa_checkpoint must bypass row-level security",
+        ),
+        (
+            "GRANT spa_app TO spa_checkpoint",
+            "REVOKE spa_app FROM spa_checkpoint",
+            "unexpected membership: spa_checkpoint in spa_app",
+        ),
+        (
             "GRANT pg_read_all_data TO spa_app",
             "REVOKE pg_read_all_data FROM spa_app",
             "unexpected membership: spa_app in pg_read_all_data",
@@ -124,3 +146,89 @@ def test_the_cli_never_prints_passwords(cluster: Cluster) -> None:
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert secret not in output and "wrong-admin-password" not in output
+
+
+async def test_the_checkpoint_role_is_the_only_one_bypassing_rls_and_is_fenced(
+    cluster: Cluster,
+) -> None:
+    async with connect(cluster, "admin") as admin:
+        found = await rows(
+            admin,
+            "SELECT rolname, rolcanlogin FROM pg_roles "
+            "WHERE rolbypassrls AND rolname LIKE 'spa\\_%' ORDER BY 1",
+        )
+    assert found == [("spa_checkpoint", False)]
+
+
+async def test_a_fenced_login_role_is_accepted(cluster: Cluster, admin_sql: list[str]) -> None:
+    # The window fences runtime logins with NOLOGIN while it is closed; that is safe.
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_app NOLOGIN")
+        await admin.commit()
+    admin_sql.append("ALTER ROLE spa_app LOGIN")
+    await _provision(cluster)
+
+
+RUNTIME = ("spa_app", "spa_worker", "spa_dispatcher", "spa_scanner")
+
+
+async def _fence(cluster: Cluster, admin_sql: list[str], roles: tuple[str, ...]) -> None:
+    async with connect(cluster, "admin") as admin:
+        for role in roles:
+            await admin.exec_driver_sql(f"ALTER ROLE {role} NOLOGIN")
+        await admin.commit()
+    admin_sql.extend(f"ALTER ROLE {role} LOGIN" for role in roles)
+
+
+async def _can_login(cluster: Cluster) -> dict[str, bool]:
+    async with connect(cluster, "admin") as admin:
+        found = await rows(
+            admin, "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname LIKE 'spa\\_%'"
+        )
+    return {str(name): bool(login) for name, login in found}
+
+
+async def test_hosted_provisioning_creates_a_runtime_login_fenced_on_the_server(
+    cluster: Cluster, admin_sql: list[str]
+) -> None:
+    await _fence(cluster, admin_sql, RUNTIME)
+    # A server where spa_scanner doesn't exist yet. It holds no grants, so it stands in
+    # for any runtime login; the real role is put back afterwards.
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_scanner RENAME TO spa_it_scanner_held")
+        await admin.commit()
+    try:
+        async with connect(cluster, "admin") as admin, admin.begin():
+            await provision(admin, {}, hosted=True)
+        assert {r: login for r, login in (await _can_login(cluster)).items() if r in RUNTIME} == (
+            dict.fromkeys(RUNTIME, False)
+        )
+        # Even with a credential, the new role is refused at login: fenced from creation.
+        async with connect(cluster, "admin") as admin:
+            await admin.exec_driver_sql("ALTER ROLE spa_scanner PASSWORD 'it-probe-only'")
+            await admin.commit()
+        url = cluster.url("spa_scanner").set(password=None).render_as_string()
+        assert await probe_login(password_target(url, "it-probe-only")) is Probe.DENIED
+    finally:
+        # Whatever happened above, the original role is back under its own name.
+        async with connect(cluster, "admin") as admin:
+            await admin.exec_driver_sql(
+                "DO $$ BEGIN "
+                "IF to_regrole('spa_it_scanner_held') IS NOT NULL THEN "
+                "  IF to_regrole('spa_scanner') IS NOT NULL THEN "
+                "    DROP OWNED BY spa_scanner; DROP ROLE spa_scanner; "
+                "  END IF; "
+                "  ALTER ROLE spa_it_scanner_held RENAME TO spa_scanner; "
+                "END IF; END $$"
+            )
+            await admin.commit()
+
+
+async def test_hosted_provisioning_never_flips_a_runtime_login_that_can_log_in(
+    cluster: Cluster, admin_sql: list[str]
+) -> None:
+    await _fence(cluster, admin_sql, ("spa_app", "spa_dispatcher", "spa_scanner"))
+    with pytest.raises(ProvisionError, match="spa_worker can log in"):
+        async with connect(cluster, "admin") as admin, admin.begin():
+            await provision(admin, {}, hosted=True)
+    assert (await _can_login(cluster))["spa_worker"] is True

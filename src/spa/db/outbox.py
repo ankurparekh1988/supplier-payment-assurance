@@ -39,6 +39,7 @@ from spa.app.tasks import (
     TaskActor,
 )
 from spa.db import context
+from spa.db.window_state import admit
 from spa.domain.envelope import Envelope
 
 DEADLINE: Final = timedelta(seconds=10)
@@ -151,6 +152,7 @@ async def bounded(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
     async with asyncio.timeout(DEADLINE.total_seconds()), engine.begin() as connection:
         await connection.execute(text("SET LOCAL statement_timeout = '2s'"))
         await connection.execute(text("SET LOCAL lock_timeout = '2s'"))
+        await admit(connection)
         yield connection
 
 

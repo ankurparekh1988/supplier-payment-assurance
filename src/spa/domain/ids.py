@@ -1,5 +1,7 @@
 """Typed identifiers and deterministic fixture IDs."""
 
+import secrets
+import time
 from typing import NewType
 from uuid import UUID, uuid4, uuid5
 
@@ -17,6 +19,20 @@ FIXTURE_ROOT = UUID("6f1c2b4e-8d3a-5f7e-9a1b-2c3d4e5f6a7b")
 def new_id() -> UUID:
     """Return a new random identifier for a persisted record."""
     return uuid4()
+
+
+def new_epoch() -> UUID:
+    """Return a new window epoch: a UUID version 7, ordered by its creation time.
+
+    Returns:
+        UUID: 48 bits of Unix milliseconds, then version, variant and 74 random bits.
+    """
+    milliseconds = time.time_ns() // 1_000_000
+    random = int.from_bytes(secrets.token_bytes(10), "big")
+    value = (milliseconds & (1 << 48) - 1) << 80 | random & ((1 << 80) - 1)
+    value = value & ~(0xF << 76) | 0x7 << 76  # version 7
+    value = value & ~(0x3 << 62) | 0x2 << 62  # RFC 4122 variant
+    return UUID(int=value)
 
 
 def tenant_namespace(tenant_slug: str) -> UUID:

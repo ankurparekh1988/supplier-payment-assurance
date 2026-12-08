@@ -26,6 +26,7 @@ from spa.app.errors import (
     UnauthenticatedError,
 )
 from spa.app.identity import AUDIT_PAGE_MAX, IdentityService
+from spa.app.lifecycle import WindowClosedError
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ _TITLES = {
     "idempotency_conflict": "Idempotency key already used",
     "retry_later": "Retry the same request later",
     "service_unavailable": "Service unavailable",
+    "rate_limited": "Too many requests",
     "invalid_request": "Invalid request",
 }
 
@@ -87,6 +89,12 @@ async def _on_auth_error(request: Request, exc: Exception) -> JSONResponse:
     return problem(exc)
 
 
+async def _on_window_closed(request: Request, exc: Exception) -> JSONResponse:
+    # The database refused the transaction: the hosted window isn't open (or is closing).
+    logger.info("request refused: service_unavailable (window not open)")
+    return problem(ServiceUnavailableError("window not open"))
+
+
 async def _on_invalid_request(request: Request, exc: Exception) -> JSONResponse:
     # FastAPI's default 422 body echoes the rejected input, which may be a token. Log
     # only how many fields failed, never their values or the validation context.
@@ -112,6 +120,7 @@ def install_problem_handler(app: FastAPI) -> None:
         app (FastAPI): The application.
     """
     app.add_exception_handler(AuthError, _on_auth_error)
+    app.add_exception_handler(WindowClosedError, _on_window_closed)
     app.add_exception_handler(RequestValidationError, _on_invalid_request)
     app.middleware("http")(_no_store)
 
@@ -196,6 +205,15 @@ _REFUSALS: dict[int | str, dict[str, object]] = {
         (404, "not_found: unknown or foreign tenant or object"),
         (503, "service_unavailable: signing keys or sign-in configuration unavailable"),
     )
+}
+
+
+_RATE_LIMITED: dict[int | str, dict[str, object]] = {
+    429: {
+        "model": Problem,
+        "content": {PROBLEM: _PROBLEM_REF},
+        "description": "rate_limited: too many step-up requests from this person or in total",
+    }
 }
 
 
@@ -301,7 +319,7 @@ def auth_router() -> APIRouter:
             fresh_auth_at=principal.step_up_at,
         )
 
-    @router.post("/step-up/challenge", tags=["identity"])
+    @router.post("/step-up/challenge", tags=["identity"], responses=_RATE_LIMITED)
     async def challenge(
         service: Service, token: Token, response: Response, tenant: TenantHeader = None
     ) -> ChallengeView:
@@ -320,7 +338,7 @@ def auth_router() -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return ChallengeView(nonce=nonce, expires_in=300)
 
-    @router.post("/step-up/complete", status_code=204, tags=["identity"])
+    @router.post("/step-up/complete", status_code=204, tags=["identity"], responses=_RATE_LIMITED)
     async def complete(
         service: Service, token: Token, proof: StepUpProof, tenant: TenantHeader = None
     ) -> Response:

@@ -71,7 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
-from spa.adapters.storage_queue import open_queue
+from spa.adapters.storage_queue import queue_opener
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
@@ -87,11 +87,12 @@ from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
-from spa.db.engine import require_identity, runtime_engine
+from spa.db.engine import identity_engine, require_identity
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
+from spa.db.window_state import Admission, DatabaseWindow
 from spa.main import log_to_stderr
 from spa.settings import DatabaseJobSettings, JobSettings
 from spa.worker.consume import consume
@@ -347,11 +348,25 @@ async def after_ingest(
     return await resolve(resolver, tenant_id, result.manifest_id)
 
 
+def _window(source: str, engine: AsyncEngine, mode: RunMode) -> Gate:
+    provider = DatabaseWindow(engine) if source == "database" else window_provider(source)
+    return Gate(provider, mode)
+
+
+def _admission(source: str, mode: RunMode) -> Admission | None:
+    if source != "database":
+        return None
+    return Admission.STARTUP if mode is RunMode.STARTUP else Admission.NORMAL
+
+
 async def _database_job(args: argparse.Namespace) -> int:
     settings = DatabaseJobSettings()
-    gate = Gate(window_provider(settings.window_state), RunMode.NORMAL)
-    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
-    try:
+    async with identity_engine(
+        settings.database_url.get_secret_value(),
+        settings.auth(),
+        admission=_admission(settings.window_state, RunMode.NORMAL),
+    ) as engine:
+        gate = _window(settings.window_state, engine, RunMode.NORMAL)
         await require_identity(engine, _IDENTITY[args.command])
         if args.command == "prune":
 
@@ -370,8 +385,6 @@ async def _database_job(args: argparse.Namespace) -> int:
         if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
             status = built(await builder.run(args.tenant), args.tenant)
         return status
-    finally:
-        await engine.dispose()
 
 
 async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
@@ -450,16 +463,22 @@ async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
-    gate = Gate(window_provider(settings.window_state), mode)
-    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
-    connection = settings.queue_connection.get_secret_value()
+    connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
     key = settings.envelope_key_bytes()
-    try:
+    async with (
+        identity_engine(
+            settings.database_url.get_secret_value(),
+            settings.auth(),
+            admission=_admission(settings.window_state, mode),
+        ) as engine,
+        queue_opener(connection, settings.queue_account_url, settings.azure_client_id) as queue,
+    ):
+        gate = _window(settings.window_state, engine, mode)
         await require_identity(engine, _IDENTITY[command])
         if command == "dispatch":
             async with (
-                open_queue(connection, settings.queue_work) as work,
-                open_queue(connection, settings.queue_poison) as poison,
+                queue(settings.queue_work) as work,
+                queue(settings.queue_poison) as poison,
             ):
                 dispatcher = Dispatcher(PostgresDispatchStore(engine), work, poison, key, gate)
                 job = Job.MAINTENANCE_REPUBLISH if startup else Job.PUBLISH_SWEEP
@@ -472,12 +491,10 @@ async def _queue_job(args: argparse.Namespace) -> int:
             # Not available on Windows event loops; Ctrl+C still ends the process there.
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, stop.set)
-        async with open_queue(connection, settings.queue_work) as work:
+        async with queue(settings.queue_work) as work:
             consumer = Consumer(PostgresWorkerStore(engine), work, key, HANDLERS, gate, timings)
             await consume(consumer, work, stop, timings.visibility, once=args.once)
         return 0
-    finally:
-        await engine.dispose()
 
 
 async def _run(args: argparse.Namespace) -> int:

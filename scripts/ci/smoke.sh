@@ -63,18 +63,20 @@ import asyncio
 
 from sqlalchemy import text
 
-from spa.db.engine import runtime_engine
+from spa.db.engine import identity_engine
 from spa.settings import Settings
 
 
 async def main() -> None:
+    # The same identity and auth path the API process uses.
     settings = Settings()
-    engine = runtime_engine(settings.database_url.get_secret_value(), settings.password())
-    async with engine.connect() as connection:
-        row = (await connection.execute(text(
-            "SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-        ))).one()
-    await engine.dispose()
+    url = settings.database_url.get_secret_value()
+    async with identity_engine(url, settings.auth(), pool_size=1) as engine:
+        async with engine.connect() as connection:
+            row = (await connection.execute(text(
+                "SELECT current_user, rolsuper, rolbypassrls FROM pg_roles"
+                " WHERE rolname = current_user"
+            ))).one()
     print(*row)
 
 

@@ -16,11 +16,14 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from spa.db.auth import DatabaseAuth, DatabaseAuthMode
+
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
 # Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
 _QUEUE_NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9]){2,62}")
-WindowStateSource = Literal["local-open"]
-"""Where window state is read from. Only the explicit local provider exists until SPA-12."""
+WindowStateSource = Literal["local-open", "database"]
+"""Where window state is read from: ``local-open`` (local development, always open) or
+``database`` (hosted: the state row, with every transaction admitted against it)."""
 
 
 def decode_key(value: SecretStr | None, name: str) -> bytes:
@@ -45,6 +48,35 @@ def decode_key(value: SecretStr | None, name: str) -> bytes:
     if len(key) < 32:
         raise ValueError(f"{name} must decode to at least 32 bytes")
     return key
+
+
+def _queue_target(
+    connection: SecretStr | None,
+    account_url: str | None,
+    mode: DatabaseAuthMode,
+    *,
+    required: bool,
+) -> None:
+    # One queue target: the local connection string, or the account URL with the
+    # process's managed identity (the same one its database login uses).
+    if (connection is not None and account_url is not None) or (
+        required and connection is None and account_url is None
+    ):
+        raise ValueError("set exactly one of SPA_QUEUE_CONNECTION and SPA_QUEUE_ACCOUNT_URL")
+    if account_url is None:
+        return
+    parts = urlsplit(account_url)
+    host = parts.hostname or ""
+    if (
+        parts.scheme != "https"
+        or not host.endswith(".queue.core.windows.net")
+        or parts.path.strip("/")
+    ):
+        raise ValueError("SPA_QUEUE_ACCOUNT_URL must be https://<account>.queue.core.windows.net")
+    if mode is not DatabaseAuthMode.ENTRA_MI:
+        raise ValueError(
+            "SPA_QUEUE_ACCOUNT_URL needs SPA_DATABASE_AUTH=entra-mi (the same identity)"
+        )
 
 
 def _queue_name(value: str) -> str:
@@ -84,14 +116,19 @@ def require_async_postgres_url(value: SecretStr) -> SecretStr:
 
 
 class _DatabaseIdentity(BaseSettings):
-    """A database URL plus a separately supplied password.
+    """A database URL plus how this process authenticates to it.
 
     Attributes:
         database_url (SecretStr): Async PostgreSQL URL (``postgresql+asyncpg://...``).
             Kept secret so it never appears in reprs or logs.
         database_password (SecretStr | None): Password supplied separately from the URL,
             so it never has to be written into a URL (and needs no URL encoding). When
-            set, it replaces any password in ``database_url``.
+            set, it replaces any password in ``database_url``. Password mode only.
+        database_auth (DatabaseAuthMode): ``password`` (the default, local), ``entra-mi``
+            or ``entra-oidc``. Chosen explicitly; nothing falls back to another mode.
+        azure_client_id (str | None): The Entra identity's client id, required in the
+            Entra modes and refused in password mode.
+        azure_tenant_id (str | None): The directory id, required in ``entra-oidc`` mode.
     """
 
     # hide_input_in_errors: validation errors otherwise echo the raw value, which would
@@ -100,11 +137,42 @@ class _DatabaseIdentity(BaseSettings):
 
     database_url: SecretStr
     database_password: SecretStr | None = None
+    database_auth: DatabaseAuthMode = DatabaseAuthMode.PASSWORD
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
 
     @field_validator("database_url")
     @classmethod
     def _require_async_postgres(cls, value: SecretStr) -> SecretStr:
         return require_async_postgres_url(value)
+
+    @field_validator("database_password", "azure_client_id", "azure_tenant_id", mode="before")
+    @classmethod
+    def _unset_if_empty(cls, value: Any) -> Any:
+        # Compose passes unset variables through as empty strings.
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _auth_matches_mode(self) -> "_DatabaseIdentity":
+        prefix = str(self.model_config.get("env_prefix", ""))
+        if self.database_auth is DatabaseAuthMode.PASSWORD:
+            if self.azure_client_id is not None or self.azure_tenant_id is not None:
+                raise ValueError(
+                    f"{prefix}AZURE_* is set but {prefix}DATABASE_AUTH is password; "
+                    "set the mode explicitly"
+                )
+            return self
+        if (
+            self.database_password is not None
+            or urlsplit(self.database_url.get_secret_value()).password
+        ):
+            raise ValueError(f"{prefix}DATABASE_AUTH={self.database_auth} takes no password")
+        _canonical_uuid(self.azure_client_id, f"{prefix}AZURE_CLIENT_ID")
+        if self.database_auth is DatabaseAuthMode.ENTRA_OIDC:
+            _canonical_uuid(self.azure_tenant_id, f"{prefix}AZURE_TENANT_ID")
+        elif self.azure_tenant_id is not None:
+            raise ValueError(f"{prefix}AZURE_TENANT_ID is used only with entra-oidc")
+        return self
 
     def password(self) -> str | None:
         """Return the separately supplied password, if any.
@@ -113,6 +181,19 @@ class _DatabaseIdentity(BaseSettings):
             str | None: The password, or None to use the URL's own.
         """
         return self.database_password.get_secret_value() if self.database_password else None
+
+    def auth(self) -> DatabaseAuth:
+        """This identity's authentication, for :func:`spa.db.auth.database_target`.
+
+        Returns:
+            DatabaseAuth: The mode and what it needs.
+        """
+        return DatabaseAuth(
+            self.database_auth,
+            self.password(),
+            client_id=self.azure_client_id,
+            tenant_id=self.azure_tenant_id,
+        )
 
 
 class Settings(_DatabaseIdentity):
@@ -144,6 +225,7 @@ class Settings(_DatabaseIdentity):
     entra_access_auth_time: bool = False
     pseudonym_key: SecretStr | None = None
     queue_connection: SecretStr | None = None
+    queue_account_url: str | None = None
     queue_work: str = "spa-work"
     envelope_key: SecretStr | None = None
     window_state: WindowStateSource | None = None
@@ -154,6 +236,7 @@ class Settings(_DatabaseIdentity):
         "entra_allowed_tenants",
         "pseudonym_key",
         "queue_connection",
+        "queue_account_url",
         "envelope_key",
         "window_state",
         mode="before",
@@ -171,11 +254,26 @@ class Settings(_DatabaseIdentity):
     @model_validator(mode="after")
     def _fast_path_all_or_nothing(self) -> "Settings":
         # The API holds the envelope key only to publish after commit (R23 Q1).
-        if (self.queue_connection is None) != (self.envelope_key is None):
-            raise ValueError("set both SPA_QUEUE_CONNECTION and SPA_ENVELOPE_KEY, or neither")
+        _queue_target(
+            self.queue_connection, self.queue_account_url, self.database_auth, required=False
+        )
+        if self.queue_configured != (self.envelope_key is not None):
+            raise ValueError(
+                "set a queue (SPA_QUEUE_CONNECTION or SPA_QUEUE_ACCOUNT_URL) and "
+                "SPA_ENVELOPE_KEY, or neither"
+            )
         if self.envelope_key is not None:
             decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
         return self
+
+    @property
+    def queue_configured(self) -> bool:
+        """Whether the post-commit fast path has a queue.
+
+        Returns:
+            bool: True when a connection string or account URL is set.
+        """
+        return self.queue_connection is not None or self.queue_account_url is not None
 
     @model_validator(mode="after")
     def _auth_all_or_nothing(self) -> "Settings":
@@ -282,13 +380,17 @@ class JobSettings(DatabaseJobSettings):
     Everything here is required: a job never starts half-configured.
 
     Attributes:
-        queue_connection (SecretStr): Storage connection string. Never logged.
+        queue_connection (SecretStr | None): Storage connection string (local). Never
+            logged.
+        queue_account_url (str | None): The queue account URL (Azure), used with the
+            job's managed identity. Exactly one of the two is set.
         queue_work (str): The work queue's name.
         queue_poison (str): The poison queue's name.
         envelope_key (SecretStr): Base64 key, at least 32 bytes. No default.
     """
 
-    queue_connection: SecretStr
+    queue_connection: SecretStr | None = None
+    queue_account_url: str | None = None
     queue_work: str = "spa-work"
     queue_poison: str = "spa-poison"
     envelope_key: SecretStr
@@ -300,6 +402,9 @@ class JobSettings(DatabaseJobSettings):
 
     @model_validator(mode="after")
     def _check_key(self) -> "JobSettings":
+        _queue_target(
+            self.queue_connection, self.queue_account_url, self.database_auth, required=True
+        )
         decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
         if self.queue_work == self.queue_poison:
             raise ValueError("the work and poison queues must differ")
@@ -312,6 +417,95 @@ class JobSettings(DatabaseJobSettings):
             bytes: At least 32 bytes.
         """
         return decode_key(self.envelope_key, "SPA_ENVELOPE_KEY")
+
+
+class ProbeSettings(_DatabaseIdentity):
+    """An identity whose fence is being proved (``SPA_DATABASE_*``): it should be refused."""
+
+
+class CheckpointSettings(_DatabaseIdentity):
+    """The checkpoint principal (``spa_checkpoint``), from ``SPA_CHECKPOINT_DATABASE_*``."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_CHECKPOINT_", extra="ignore", hide_input_in_errors=True
+    )
+
+
+class StoreSettings(BaseSettings):
+    """The checkpoint store (``SPA_STORE_*``): Entra in Azure, the emulator locally.
+
+    Attributes:
+        connection (SecretStr | None): Only ``UseDevelopmentStorage=true`` (Azurite): an
+            account key never reaches this code.
+        account_url (str | None): ``https://<account>.blob.core.windows.net``.
+        auth (DatabaseAuthMode): ``entra-oidc`` (workflows) or ``entra-mi``.
+        azure_client_id (str | None): The identity's client id.
+        azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+        archives (str): The archive container.
+        status (str): The proof container.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_STORE_", extra="ignore", hide_input_in_errors=True
+    )
+
+    connection: SecretStr | None = None
+    account_url: str | None = None
+    auth: DatabaseAuthMode = DatabaseAuthMode.ENTRA_OIDC
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
+    archives: str = "window-checkpoints"
+    status: str = "checkpoint-status"
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "StoreSettings":
+        if (self.connection is None) == (self.account_url is None):
+            raise ValueError("set exactly one of SPA_STORE_CONNECTION and SPA_STORE_ACCOUNT_URL")
+        if self.connection is not None:
+            if self.connection.get_secret_value() != "UseDevelopmentStorage=true":
+                raise ValueError("SPA_STORE_CONNECTION accepts only the local emulator")
+            return self
+        parts = urlsplit(self.account_url or "")
+        host = parts.hostname or ""
+        if (
+            parts.scheme != "https"
+            or not host.endswith(".blob.core.windows.net")
+            or parts.path.strip("/")
+        ):
+            raise ValueError(
+                "SPA_STORE_ACCOUNT_URL must be https://<account>.blob.core.windows.net"
+            )
+        if self.auth is DatabaseAuthMode.PASSWORD:
+            raise ValueError("SPA_STORE_AUTH must be entra-oidc or entra-mi")
+        _canonical_uuid(self.azure_client_id, "SPA_STORE_AZURE_CLIENT_ID")
+        if self.auth is DatabaseAuthMode.ENTRA_OIDC:
+            _canonical_uuid(self.azure_tenant_id, "SPA_STORE_AZURE_TENANT_ID")
+        return self
+
+
+class KeySettings(BaseSettings):
+    """The two application keys, fingerprinted into checkpoints and checked on restore.
+
+    Attributes:
+        pseudonym_key (SecretStr): ``SPA_PSEUDONYM_KEY``.
+        envelope_key (SecretStr): ``SPA_ENVELOPE_KEY``.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="SPA_", extra="ignore", hide_input_in_errors=True)
+
+    pseudonym_key: SecretStr
+    envelope_key: SecretStr
+
+    def keys(self) -> dict[str, bytes]:
+        """Decode both keys.
+
+        Returns:
+            dict[str, bytes]: ``pseudonym`` and ``envelope``.
+        """
+        return {
+            "pseudonym": decode_key(self.pseudonym_key, "SPA_PSEUDONYM_KEY"),
+            "envelope": decode_key(self.envelope_key, "SPA_ENVELOPE_KEY"),
+        }
 
 
 class MigratorSettings(_DatabaseIdentity):
@@ -335,6 +529,10 @@ class ProvisionSettings(_DatabaseIdentity):
         worker_password (SecretStr | None): Password for ``spa_worker``.
         scanner_password (SecretStr | None): Password for ``spa_scanner``.
         dispatcher_password (SecretStr | None): Password for ``spa_dispatcher``.
+        checkpoint_password (SecretStr | None): Password for ``spa_checkpoint`` (local
+            only; it stays NOLOGIN until the checkpoint step unfences it).
+        entra_principals (str | None): Hosted only: ``role=object-id`` pairs, comma
+            separated, mapping login roles to their Entra identities.
     """
 
     model_config = SettingsConfigDict(
@@ -346,6 +544,34 @@ class ProvisionSettings(_DatabaseIdentity):
     worker_password: SecretStr | None = None
     scanner_password: SecretStr | None = None
     dispatcher_password: SecretStr | None = None
+    checkpoint_password: SecretStr | None = None
+    entra_principals: str | None = None
+
+    @model_validator(mode="after")
+    def _password_or_entra(self) -> "ProvisionSettings":
+        if both := sorted(set(self.role_passwords()) & set(self.entra_principal_ids())):
+            raise ValueError(f"{', '.join(both)}: set a password or an Entra principal, not both")
+        return self
+
+    def entra_principal_ids(self) -> dict[str, str]:
+        """Parse ``SPA_PROVISION_ENTRA_PRINCIPALS`` (``role=object-id,...``), hosted only.
+
+        Returns:
+            dict[str, str]: Login role name to the identity's object id. Validated when
+                applied, before any statement runs.
+
+        Raises:
+            ValueError: If an entry isn't ``role=object-id`` or a role repeats.
+        """
+        mapping: dict[str, str] = {}
+        for entry in (self.entra_principals or "").split(","):
+            if not entry.strip():
+                continue
+            role, separator, object_id = entry.strip().partition("=")
+            if not separator or not role or role in mapping:
+                raise ValueError("SPA_PROVISION_ENTRA_PRINCIPALS entries are role=object-id")
+            mapping[role] = object_id
+        return mapping
 
     def role_passwords(self) -> dict[str, str]:
         """Return the supplied login-role passwords, keyed by role name.
@@ -359,5 +585,6 @@ class ProvisionSettings(_DatabaseIdentity):
             "spa_worker": self.worker_password,
             "spa_scanner": self.scanner_password,
             "spa_dispatcher": self.dispatcher_password,
+            "spa_checkpoint": self.checkpoint_password,
         }
         return {role: secret.get_secret_value() for role, secret in supplied.items() if secret}

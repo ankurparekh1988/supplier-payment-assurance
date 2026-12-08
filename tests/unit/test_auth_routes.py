@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from spa.api.app import create_app
 from spa.app.identity import AuthTransaction, IdentityService, Pseudonyms
+from spa.app.lifecycle import WindowClosedError
 from tests.tokens import Issuer, access_claims, verifier
 
 ROUTES = [
@@ -200,3 +201,74 @@ async def test_bad_audit_cursors_are_refused_before_any_lookup(params: dict[str,
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "invalid_request"
     assert MARKER not in response.text
+
+
+class _ClosedWindow:
+    """The database refuses the transaction: the window isn't open."""
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AuthTransaction]:
+        raise WindowClosedError("window refused: CLOSING")
+        yield  # pragma: no cover
+
+
+# Step-up completion refuses the dummy ID token before it reaches the database.
+@pytest.mark.parametrize(("method", "path", "body"), [r for r in ROUTES if "complete" not in r[1]])
+async def test_a_window_refused_by_the_database_is_503_problem(
+    method: str, path: str, body: Any
+) -> None:
+    provider = Issuer()
+    provider.add_key()
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        yield IdentityService(verifier(provider), _ClosedWindow(), Pseudonyms(b"k" * 32))
+
+    app = create_app(_probe, readiness_timeout_seconds=1, identity_provider=identity)
+    response = await _call(app, method, path, body, provider.sign(access_claims()))
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["code"] == "service_unavailable"
+
+
+async def test_a_step_up_burst_is_refused_with_429_before_the_database() -> None:
+    from spa.app.rate_limit import StepUpLimiter
+
+    provider = Issuer()
+    provider.add_key()
+    limiter = StepUpLimiter(burst=1, per_second=0)
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        # The first request reaches the store (a closed window: 503); the second never does.
+        yield IdentityService(verifier(provider), _ClosedWindow(), Pseudonyms(b"k" * 32), limiter)
+
+    app = create_app(_probe, readiness_timeout_seconds=1, identity_provider=identity)
+    token = provider.sign(access_claims())
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            headers = {"Authorization": f"Bearer {token}"}
+            first = await client.post("/api/v1/step-up/challenge", headers=headers)
+            second = await client.post("/api/v1/step-up/challenge", headers=headers)
+    assert first.status_code == 503
+    assert second.status_code == 429
+    assert second.headers["content-type"] == "application/problem+json"
+    assert second.json()["code"] == "rate_limited"
+
+
+async def test_an_unverified_token_never_spends_anyone_s_budget() -> None:
+    from spa.app.rate_limit import StepUpLimiter
+
+    provider = Issuer()
+    provider.add_key()
+    limiter = StepUpLimiter(burst=1, per_second=0, global_burst=1, global_per_second=0)
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        yield IdentityService(verifier(provider), _ClosedWindow(), Pseudonyms(b"k" * 32), limiter)
+
+    app = create_app(_probe, readiness_timeout_seconds=1, identity_provider=identity)
+    response = await _call(app, "POST", "/api/v1/step-up/challenge", None, "not.a.token")
+    assert response.status_code == 401
+    assert len(limiter) == 0

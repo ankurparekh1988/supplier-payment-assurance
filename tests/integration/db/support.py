@@ -26,7 +26,14 @@ from spa.db import context
 from spa.db.provision import provision
 
 ADMIN_URL = os.environ.get("SPA_TEST_DATABASE_URL", "")
-LOGINS = ("spa_migrator", "spa_app", "spa_worker", "spa_scanner", "spa_dispatcher")
+LOGINS = (
+    "spa_migrator",
+    "spa_app",
+    "spa_worker",
+    "spa_scanner",
+    "spa_dispatcher",
+    "spa_checkpoint",
+)
 TEST_DATABASES = frozenset(
     {
         "spa_rls_it",
@@ -35,6 +42,7 @@ TEST_DATABASES = frozenset(
         "spa_auth_it",
         "spa_outbox_it",
         "spa_ingest_it",
+        "spa_restore_it",
     }
 )
 _SYSTEM_DATABASES = frozenset({"postgres", "template0", "template1"})
@@ -128,6 +136,17 @@ async def recreate_database(name: str) -> None:
         await engine.dispose()
 
 
+async def drop_database(name: str) -> None:
+    engine = create_async_engine(
+        make_url(ADMIN_URL), poolclass=NullPool, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as connection:
+            await connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+    finally:
+        await engine.dispose()
+
+
 async def provision_database(cluster: Cluster, database: str) -> None:
     engine = create_async_engine(
         cluster.admin_url(database), poolclass=NullPool, hide_parameters=True
@@ -135,6 +154,11 @@ async def provision_database(cluster: Cluster, database: str) -> None:
     try:
         async with engine.begin() as connection:
             await provision(connection, cluster.passwords)
+            # Provisioning accepts a fenced login (the hosted window fences them); a run
+            # interrupted mid-test may have left one fenced, so start from the local norm.
+            for role in LOGINS:
+                login = "NOLOGIN" if role == "spa_checkpoint" else "LOGIN"
+                await connection.exec_driver_sql(f"ALTER ROLE {role} {login}")
     finally:
         await engine.dispose()
 

@@ -11,28 +11,29 @@ import sys
 from alembic import command
 from alembic.config import Config
 
+from spa.db.auth import DatabaseAuth, database_url_with_password
 from spa.db.preflight import PreflightError
-from spa.db.readiness import database_url_with_password
 from spa.settings import MigratorSettings
 
 VERSION_SCHEMA = "spa"
 """Alembic's version table lives in the application schema, owned by the migrator."""
 
 
-def alembic_config(database_url: str, password: str | None) -> Config:
+def alembic_config(database_url: str, auth: DatabaseAuth) -> Config:
     """Build the Alembic configuration for one database.
 
     Args:
         database_url (str): Async PostgreSQL URL for ``spa_migrator``.
-        password (str | None): Password supplied separately from the URL, if any.
+        auth (DatabaseAuth): How the migrator authenticates.
 
     Returns:
-        Config: The configuration. The URL object travels in ``attributes``, so the
-            password is never rendered into a string setting.
+        Config: The configuration. The URL object and the authentication travel in
+            ``attributes``, so a password is never rendered into a string setting.
     """
     config = Config()
     config.set_main_option("script_location", "spa.db:migrations")
-    config.attributes["url"] = database_url_with_password(database_url, password)
+    config.attributes["url"] = database_url_with_password(database_url, auth.password)
+    config.attributes["auth"] = auth
     return config
 
 
@@ -51,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: python -m spa.db.migrate upgrade|downgrade <revision>", file=sys.stderr)
         return 2
     settings = MigratorSettings()
-    config = alembic_config(settings.database_url.get_secret_value(), settings.password())
+    config = alembic_config(settings.database_url.get_secret_value(), settings.auth())
     try:
         if args[0] == "upgrade":
             command.upgrade(config, args[1])
