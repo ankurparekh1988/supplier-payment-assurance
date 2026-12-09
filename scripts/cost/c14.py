@@ -19,7 +19,9 @@ that ended this month without a final snapshot is UNKNOWN to every later report.
 ``--gate-expires-at`` asks whether a window may open (or be reactivated) until then: fresh,
 known data, no management charge, under the stop line and within 10 billed days. Unknown is
 no. The run fails (exit 1) when anything needs the owner; ``status.json`` carries ``stop``
-(stop triggers and ingress now) and ``may_open``. Read only, as gh-cost.
+(stop triggers and ingress now) and ``may_open``. When the report can't be made (exit 2),
+``status.json`` carries ``failed`` (a classification, never the CLI's text) and no ``stop``:
+the caller treats it as unknown. Read only, as gh-cost.
 
 Usage: python -m scripts.cost.c14 --subscription <id> --window-group <name>
        --bootstrap-group <name> --data-account <name> --state-account <name> --out <dir>
@@ -27,6 +29,7 @@ Usage: python -m scripts.cost.c14 --subscription <id> --window-group <name>
 """
 
 import argparse
+import itertools
 import json
 import math
 import re
@@ -57,6 +60,123 @@ _CHECKPOINT = re.compile(r"^([^/]+/[^/]+)\.(dump|manifest\.json)$")
 
 class QueryError(Exception):
     """The data can't be trusted to be complete; the report is UNKNOWN."""
+
+
+class AzError(Exception):
+    """An Azure CLI call failed; the report is UNKNOWN.
+
+    It carries a classification only. The CLI's own error text can hold subscription and
+    principal IDs, request bodies or tokens, and the run's logs are public.
+
+    Attributes:
+        command (str): The az command words, without arguments (``az rest``).
+        kind (str): What went wrong, from ``classify_az_error``.
+        status (int | None): The HTTP status, when the error names one.
+    """
+
+    def __init__(self, command: str, kind: str, status: int | None) -> None:
+        self.command, self.kind, self.status = command, kind, status
+        super().__init__(f"{command} failed: {kind}" + (f" (HTTP {status})" if status else ""))
+
+
+class InventoryError(Exception):
+    """The window group's inventory can't establish whether a window exists; UNKNOWN.
+
+    Attributes:
+        kind (str): ``malformed-inventory`` or ``untagged-inventory``.
+        live (bool | None): True when resources exist (never taken for absent); None when the
+            inventory itself can't be read.
+    """
+
+    def __init__(self, kind: str, live: bool | None, message: str) -> None:
+        self.kind, self.live = kind, live
+        super().__init__(message)
+
+
+def window_epochs(inventory: Any) -> set[str]:
+    """The window in the window group's inventory, as read without any filter.
+
+    Args:
+        inventory (Any): ``az resource list --resource-group`` output.
+
+    Returns:
+        set[str]: Empty only for a verified empty array; otherwise the one window's epoch.
+
+    Raises:
+        InventoryError: When the inventory isn't a list of resources with string IDs
+            (malformed), or its resources don't carry one window's ``window_epoch`` and
+            ``expires_at`` (refused: resources exist, so this is never "no window").
+    """
+    if not isinstance(inventory, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] for r in inventory
+    ):
+        raise InventoryError(
+            "malformed-inventory", None, "the window group's inventory is malformed"
+        )
+    tags = [r.get("tags") if isinstance(r.get("tags"), dict) else {} for r in inventory]
+    epochs = {str(t.get("window_epoch") or "") for t in tags}
+    expiries = {str(t.get("expires_at") or "") for t in tags}
+    if inventory and (len(epochs) != 1 or len(expiries) != 1 or "" in epochs | expiries):
+        raise InventoryError(
+            "untagged-inventory", True, "the window group holds resources without one window's tags"
+        )
+    return epochs if inventory else set()
+
+
+# The first match wins: authentication before authorization, both before the generic ones.
+_AZ_KINDS = (
+    ("throttled", r"\b429\b|too many requests|throttl"),
+    ("unauthenticated", r"\b401\b|unauthorized|authenticationtoken|az login|aadsts\d+"),
+    ("forbidden", r"\b403\b|forbidden|authorizationfailed|does not have authorization"),
+    ("not-found", r"\b404\b|not found|notfound"),
+    ("rejected", r"\b400\b|bad request|badrequest|invalid"),
+    ("service-error", r"\b50[0-4]\b|internal server error|bad gateway|service unavailable"),
+    ("network", r"timed out|timeout|connection (?:reset|refused|aborted|error)|max retries"),
+)
+# az rest reports an HTTP error as "<reason>(<body>)".
+_HTTP_REASONS = {
+    "too many requests": 429,
+    "unauthorized": 401,
+    "forbidden": 403,
+    "not found": 404,
+    "bad request": 400,
+    "internal server error": 500,
+    "bad gateway": 502,
+    "service unavailable": 503,
+    "gateway timeout": 504,
+}
+
+
+def classify_az_error(stderr: str) -> tuple[str, int | None]:
+    """Classify an Azure CLI failure without keeping any of its text.
+
+    Args:
+        stderr (str): The CLI's error output.
+
+    Returns:
+        tuple[str, int | None]: The kind (``throttled``, ``unauthenticated``, ``forbidden``,
+        ``not-found``, ``rejected``, ``service-error``, ``network`` or ``unclassified``) and
+        the HTTP status when the error names one.
+    """
+    text = stderr.lower()
+    kind = next((k for k, pattern in _AZ_KINDS if re.search(pattern, text)), "unclassified")
+    status = next((code for reason, code in _HTTP_REASONS.items() if f"{reason}(" in text), None)
+    return kind, status
+
+
+def display_resource(resource_id: str) -> str:
+    """A resource as the public report shows it: group and resource, no subscription.
+
+    Args:
+        resource_id (str): The resource's ARM ID.
+
+    Returns:
+        str: ``<group>/<namespace>/<type>/<name>``, or a placeholder when it has no group.
+    """
+    parts = resource_id.split("/")
+    if len(parts) > 6 and parts[3].lower() == "resourcegroups":
+        return "/".join([parts[4], *parts[6:]])
+    return "(no resource)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,9 +403,13 @@ def api_seconds(
         value = point.get("maximum")
         if value is None:
             continue
-        number = float(value)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = math.nan
+        # Never the sample itself: the report and its logs are public.
         if not math.isfinite(number) or number < 0:
-            raise QueryError(f"the API's Replicas metric holds {value!r}")
+            raise QueryError("the API's Replicas metric holds an impossible sample")
         index = int((_utc(str(point["timeStamp"])) - start).total_seconds() // 60)
         if 0 <= index < minutes:
             known[index] = number
@@ -623,16 +747,22 @@ def summarize(
         currencies.add(row.currency)
         if row.cost is None:
             unknown_cost += 1
+        # The report is public: another project's resource is never named.
+        where = (
+            display_resource(row.resource_id)
+            if row.resource_group in groups
+            else "a resource outside the project's groups"
+        )
         if MANAGEMENT_METER in row.meter.lower() and (row.cost is None or row.quantity is None):
             report.problems.append(
-                f"management meter value unknown on {row.resource_id or 'an unnamed resource'} "
+                f"management meter value unknown on {where} "
                 f"({row.usage_date}): stop new windows until it is known"
             )
         if MANAGEMENT_METER in row.meter.lower() and (
             (row.cost or 0) > 0 or (row.quantity or 0) > 0
         ):
             report.problems.append(
-                f"management meter positive on {row.resource_id or 'an unnamed resource'} "
+                f"management meter positive on {where} "
                 f"({row.usage_date}): stop new windows, close attended, price the fallback"
             )
         if report.latest_usage is None or row.usage_date > report.latest_usage:
@@ -704,7 +834,7 @@ def render(report: Report, now: datetime) -> str:
         f"# Cost report {now:%Y-%m-%d %H:%M} UTC",
         "",
         f"- Month to date, project: **{report.total:.2f} {report.currency}**",
-        f"- Elsewhere in the subscription (unattributed): {report.unattributed:.2f}",
+        f"- Elsewhere in the subscription (unattributed, not itemised): {report.unattributed:.2f}",
         f"- Billed window days: {report.window_days} of {WINDOW_DAYS_PER_MONTH}",
         f"- Container Apps: {report.replica_seconds:,.0f} replica-seconds of "
         f"{REPLICA_SECONDS_ALLOWANCE:,} (stop at {REPLICA_SECONDS_STOP:,})",
@@ -713,7 +843,7 @@ def render(report: Report, now: datetime) -> str:
         "",
         "## Needs action" if report.problems else "## Nothing needs action",
         *(f"- {problem}" for problem in report.problems),
-        *(f"  - {resource}" for resource in report.past_expiry),
+        *(f"  - {display_resource(resource)}" for resource in report.past_expiry),
         "",
         "## Checkpoint notices",
         *(f"- {notice}" for notice in report.notices or ["none"]),
@@ -725,13 +855,49 @@ def render(report: Report, now: datetime) -> str:
     ]
     for resource, meters in sorted(report.by_resource.items()):
         for meter, cost in sorted(meters.items()):
-            lines.append(f"| `{resource}` | {meter} | {cost:.2f} |")
+            lines.append(f"| `{display_resource(resource)}` | {meter} | {cost:.2f} |")
     return "\n".join(lines) + "\n"
 
 
+def render_failure(error: AzError | InventoryError | QueryError, now: datetime) -> str:
+    """The report when it couldn't be made: UNKNOWN, with the classified cause only.
+
+    Args:
+        error (AzError | InventoryError | QueryError): What stopped it.
+        now (datetime): When it was attempted.
+
+    Returns:
+        str: Markdown.
+    """
+    return "\n".join(
+        [
+            f"# Cost report {now:%Y-%m-%d %H:%M} UTC",
+            "",
+            f"**UNKNOWN**: the report couldn't be made ({error}).",
+            "",
+            "- May open or reactivate a window: no",
+            "- The last valid ledger is kept; nothing in this run counts as a measurement.",
+            "",
+        ]
+    )
+
+
 def _az(*args: str) -> Any:
-    out = subprocess.run(["az", *args, "-o", "json"], check=True, capture_output=True, text=True)  # noqa: S603, S607
-    return json.loads(out.stdout or "null")
+    # Only the command words name the call; its arguments can hold identifiers.
+    command = " ".join(["az", *itertools.takewhile(lambda a: not a.startswith("-"), args)])
+    try:
+        out = subprocess.run(  # noqa: S603
+            ["az", *args, "-o", "json"],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise AzError(command, *classify_az_error(exc.stderr or "")) from None
+    try:
+        return json.loads(out.stdout or "null")
+    except json.JSONDecodeError:
+        raise AzError(command, "unreadable-response", None) from None
 
 
 def _post(url: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -789,46 +955,37 @@ def _listed(
     return executions, apps
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Make the report.
+def _measure(
+    args: argparse.Namespace, now: datetime, known: dict[str, Any]
+) -> tuple[Report, Ledger]:
+    """Read everything the report needs; any failed read raises.
 
     Args:
-        argv (list[str] | None): Arguments; defaults to the process's.
+        args (argparse.Namespace): The parsed arguments.
+        now (datetime): The time of the report (UTC).
+        known (dict[str, Any]): Filled in as facts become known (``live``), so a failure
+            can still say what was established before it.
 
     Returns:
-        int: 0 when nothing needs the owner, 1 otherwise.
+        tuple[Report, Ledger]: The report and the month's updated ledger.
+
+    Raises:
+        AzError: An Azure CLI call failed.
+        QueryError: The cost data is incomplete.
     """
-    parser = argparse.ArgumentParser(prog="c14")
-    for name in (
-        "--subscription",
-        "--window-group",
-        "--bootstrap-group",
-        "--data-account",
-        "--state-account",
-    ):
-        parser.add_argument(name, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--ledger-in", type=Path)
-    which = parser.add_mutually_exclusive_group()
-    which.add_argument("--gate-expires-at")
-    which.add_argument("--snapshot", action="store_true")
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    now = datetime.now(UTC)
     month = f"{now:%Y-%m}"
     month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-    args.out.mkdir(parents=True, exist_ok=True)
     unknowns: list[str] = []
 
     url = (
         f"/subscriptions/{args.subscription}/providers/Microsoft.CostManagement/query"
         f"?api-version={QUERY_API}"
     )
+    # Liveness only from the window group's own, unfiltered inventory: a successfully read empty
+    # array is the only "no window"; anything else proves one window or refuses.
+    live = window_epochs(_az("resource", "list", "--resource-group", args.window_group))
+    known["live"] = bool(live)
     resources = _az("resource", "list", "--tag", "project=spa") or []
-    live = {
-        str((r.get("tags") or {}).get("window_epoch"))
-        for r in resources
-        if str(r["id"]).lower().split("/")[4:5] == [args.window_group.lower()]
-    } - {"None"}
     # A snapshot only measures: a throttled cost query must never lose the window's usage.
     rows, proofs, manifests = [], [], []
     if not args.snapshot:
@@ -864,7 +1021,7 @@ def main(argv: list[str] | None = None) -> int:
     unknowns += ledger.unknown
     used = replica_seconds(ledger.executions, [], now, since=month_start) + sum(ledger.api.values())
 
-    report = summarize(
+    return summarize(
         rows,
         project_groups=(args.window_group, args.bootstrap_group),
         resources=resources,
@@ -874,14 +1031,66 @@ def main(argv: list[str] | None = None) -> int:
         now=now,
         unknowns=unknowns,
         over_limit=over,
-    )
+    ), ledger
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Make the report.
+
+    Args:
+        argv (list[str] | None): Arguments; defaults to the process's.
+
+    Returns:
+        int: 0 when nothing needs the owner, 1 when something does, 2 when the report
+        couldn't be made (UNKNOWN).
+    """
+    parser = argparse.ArgumentParser(prog="c14")
+    for name in (
+        "--subscription",
+        "--window-group",
+        "--bootstrap-group",
+        "--data-account",
+        "--state-account",
+    ):
+        parser.add_argument(name, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ledger-in", type=Path)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--gate-expires-at")
+    which.add_argument("--snapshot", action="store_true")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    now = datetime.now(UTC)
+    args.out.mkdir(parents=True, exist_ok=True)
+    known: dict[str, Any] = {"live": None}
+    try:
+        report, ledger = _measure(args, now, known)
+    except (AzError, InventoryError, QueryError) as exc:
+        # UNKNOWN, never a decision: no stop value, no ledger (the last valid one stays the
+        # newest), and only the classified cause, since the run's logs are public.
+        if isinstance(exc, AzError):
+            kind, http_status, live = exc.kind, exc.status, known["live"]
+        elif isinstance(exc, InventoryError):
+            kind, http_status, live = exc.kind, None, exc.live
+        else:
+            kind, http_status, live = "incomplete-response", None, known["live"]
+        (args.out / "ledger.json").unlink(missing_ok=True)
+        (args.out / "status.json").write_text(
+            json.dumps(
+                {"failed": kind, "http_status": http_status, "may_open": False, "live": live}
+            ),
+            encoding="utf-8",
+        )
+        markdown = render_failure(exc, now)
+        (args.out / "cost-report.md").write_text(markdown, encoding="utf-8")
+        print(markdown)
+        return 2
     (args.out / "ledger.json").write_text(ledger.to_json(), encoding="utf-8")
     (args.out / "status.json").write_text(
         json.dumps(
             {
                 "stop": report.stop,
                 "may_open": report.may_open,
-                "live": bool(live),
+                "live": known["live"],
                 "reported_at": f"{now:%Y-%m-%dT%H:%M:%SZ}",
             }
         ),

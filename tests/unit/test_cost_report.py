@@ -1,25 +1,33 @@
 """The C14 cost report: the query it sends, its arithmetic, and what needs the owner."""
 
+import json
+import subprocess
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts.cost import c14
 from scripts.cost.c14 import (
     CostRow,
     Execution,
+    InventoryError,
     Ledger,
     QueryError,
     Report,
     billed_days,
+    classify_az_error,
     days_over_limit,
     fetch_rows,
     merge_ledger,
     overdue_checkpoints,
     query_body,
+    render,
     replica_seconds,
     rows_from_query,
     summarize,
     update_usage,
+    window_epochs,
     window_intervals,
 )
 
@@ -399,3 +407,212 @@ def test_executions_count_only_within_the_month() -> None:
 def test_missing_required_values_are_unknown_not_zero(row: CostRow) -> None:
     report = _summary([_row(APP, 27, 1.0), row])
     assert not report.may_open and any("unknown" in p for p in report.problems)
+
+
+SUBSCRIPTION = "a2c306c1-ab85-4ba3-9312-7dc8adee395a"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "kind", "status"),
+    [
+        (
+            'ERROR: Too Many Requests({"error":{"code":"429","message":"Too many requests"}})',
+            "throttled",
+            429,
+        ),
+        (
+            'ERROR: Forbidden({"error":{"code":"AuthorizationFailed","message":"The client \'x\' '
+            "with object id 'y' does not have authorization over scope "
+            f"'/subscriptions/{SUBSCRIPTION}'\"}}}})",
+            "forbidden",
+            403,
+        ),
+        (
+            'ERROR: Unauthorized({"error":{"code":"InvalidAuthenticationToken"}})',
+            "unauthenticated",
+            401,
+        ),
+        ("ERROR: AADSTS700016: Please run 'az login' to setup account.", "unauthenticated", None),
+        (
+            'ERROR: Bad Request({"error":{"code":"BadRequest","message":"Invalid query"}})',
+            "rejected",
+            400,
+        ),
+        (
+            f"ERROR: Not Found(... SubscriptionNotFound /subscriptions/{SUBSCRIPTION})",
+            "not-found",
+            404,
+        ),
+        ("ERROR: Service Unavailable({})", "service-error", 503),
+        (
+            "ERROR: HTTPSConnectionPool: Max retries exceeded (connection timed out)",
+            "network",
+            None,
+        ),
+        ("ERROR: something new", "unclassified", None),
+    ],
+)
+def test_az_failures_are_classified_from_their_error_text(
+    stderr: str, kind: str, status: int | None
+) -> None:
+    assert classify_az_error(stderr) == (kind, status)
+
+
+def _fake_az(failing: str, stderr: str, inventory: str = "[]") -> Any:
+    """``subprocess.run`` for c14: ``failing`` (an az command word) fails with ``stderr``; the
+    window group's inventory (``resource list --resource-group``) is ``inventory``."""
+
+    def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        if args[1] == failing:
+            raise subprocess.CalledProcessError(1, args, output="", stderr=stderr)
+        out = (
+            inventory if args[1:3] == ["resource", "list"] and "--resource-group" in args else "[]"
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    return run
+
+
+def _main(tmp_path: Path) -> int:
+    return c14.main(
+        [
+            "--subscription", SUBSCRIPTION, "--window-group", WINDOW, "--bootstrap-group", BOOT,
+            "--data-account", "stdata", "--state-account", "ststate", "--out", str(tmp_path),
+        ]
+    )  # fmt: skip
+
+
+THROTTLED = (
+    f'ERROR: Too Many Requests({{"error":{{"code":"429","message":"retry later for '
+    f'/subscriptions/{SUBSCRIPTION}/providers/Microsoft.CostManagement/query"}}}})'
+)
+
+
+def test_a_failed_cost_query_is_unknown_with_an_explicit_status_and_no_new_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED))
+    assert _main(tmp_path) == 2
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    # Unknown, not a decision: no stop value, never may-open; the resource list did succeed.
+    assert status == {"failed": "throttled", "http_status": 429, "may_open": False, "live": False}
+    assert not (tmp_path / "ledger.json").exists()  # the last valid ledger stays the newest
+    report = (tmp_path / "cost-report.md").read_text(encoding="utf-8")
+    assert "UNKNOWN" in report and "throttled" in report
+    shown = capsys.readouterr()
+    for text in (report, shown.out, shown.err):
+        assert SUBSCRIPTION not in text and "CostManagement/query" not in text
+        assert "Too many requests" not in text  # never the raw error text
+
+
+def test_a_failed_resource_list_leaves_liveness_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_az("resource", "ERROR: Forbidden({})"))
+    assert _main(tmp_path) == 2
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert status["failed"] == "forbidden" and status["live"] is None
+
+
+def test_the_public_report_names_no_subscription_and_no_other_project() -> None:
+    rows = [
+        _row(APP, 27, 1.0),
+        _row(OTHER, 27, 0.4),
+        _row(OTHER, 27, 0.0, "Environment Management Hour", 2.0),
+    ]
+    resources = [{"id": APP, "tags": {"expires_at": "2026-12-27T00:00:00Z"}}]
+    text = render(_summary(rows, resources=resources), NOW)
+    assert "/subscriptions/" not in text and "rg-other" not in text and "sites/x" not in text
+    assert f"{WINDOW}/microsoft.app/jobs/caj-spa-worker" in text
+    assert "outside the project's groups" in text
+    assert "0.40" in text  # other spend is one unattributed total, never itemised
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "stop", "may_open"),
+    [
+        ({}, False, True),
+        ({"unknowns": ["listing gap"]}, True, False),  # unknown usage: stop, attended
+        ({"used_seconds": 640_000.0}, True, False),  # the 80% line
+        ({"rows": [_row(APP, 20, 1.0)]}, False, False),  # stale cost data: no new window
+        ({"window_days": 11}, False, False),
+        (
+            {"rows": [_row(APP, 27, 1.0), _row(ENV, 27, 0.0, "Environment Management Hour", 1.0)]},
+            False,
+            False,
+        ),  # management meter: no new window, attended close (not an automatic stop)
+    ],
+)
+def test_stop_and_open_follow_the_approved_policy(
+    kwargs: dict[str, Any], stop: bool, may_open: bool
+) -> None:
+    rows = kwargs.pop("rows", [_row(APP, 27, 1.0)])
+    report = _summary(rows, **kwargs)
+    assert (report.stop, report.may_open) == (stop, may_open)
+
+
+def _tagged(epoch: str = "e1", expires: str = "2026-12-31T00:00:00Z") -> dict[str, Any]:
+    return {"id": APP, "tags": {"window_epoch": epoch, "expires_at": expires}}
+
+
+def test_only_a_verified_empty_inventory_is_no_window() -> None:
+    assert window_epochs([]) == set()
+    assert window_epochs([_tagged(), _tagged() | {"id": ENV}]) == {"e1"}
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        [{"id": APP, "tags": {}}],  # untagged
+        [{"id": APP}],  # no tags at all
+        [_tagged("e1"), _tagged("e2")],  # two windows
+        [_tagged(), _tagged(expires="2027-01-01T00:00:00Z")],  # inconsistent expiry
+        [_tagged(), {"id": ENV, "tags": {"window_epoch": "e1"}}],  # one resource untagged
+    ],
+)
+def test_resources_without_one_windows_tags_are_refused_never_absent(inventory: Any) -> None:
+    with pytest.raises(InventoryError) as raised:
+        window_epochs(inventory)
+    assert raised.value.kind == "untagged-inventory" and raised.value.live is True
+
+
+@pytest.mark.parametrize("inventory", [None, {}, "x", [1], [{"tags": {}}], [{"id": 3}]])
+def test_a_malformed_inventory_is_unknown(inventory: Any) -> None:
+    with pytest.raises(InventoryError) as raised:
+        window_epochs(inventory)
+    assert raised.value.kind == "malformed-inventory" and raised.value.live is None
+
+
+@pytest.mark.parametrize(
+    ("inventory", "kind", "live"),
+    [
+        (json.dumps([{"id": APP, "tags": {}}]), "untagged-inventory", True),
+        ("null", "malformed-inventory", None),
+    ],
+)
+def test_an_inventory_that_cant_establish_liveness_fails_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inventory: str, kind: str, live: bool | None
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED, inventory))
+    assert _main(tmp_path) == 2
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert status == {"failed": kind, "http_status": None, "may_open": False, "live": live}
+    assert not (tmp_path / "ledger.json").exists()
+
+
+def test_a_failed_report_leaves_no_ledger_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "ledger.json").write_text("{}", encoding="utf-8")  # left by an earlier step
+    monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED))
+    assert _main(tmp_path) == 2
+    assert not (tmp_path / "ledger.json").exists()
+
+
+@pytest.mark.parametrize("value", [-7.25, "4f1a-secretish"])
+def test_a_bad_metric_sample_is_unknown_without_its_value(value: Any) -> None:
+    created = NOW - timedelta(minutes=2)
+    points = [{"timeStamp": created.isoformat(), "maximum": value}]
+    ledger = update_usage(Ledger.empty("2026-12"), [], {"app": (created, points)}, {EPOCH}, NOW)
+    assert ledger.unknown
+    assert not any(str(value) in entry for entry in ledger.unknown)

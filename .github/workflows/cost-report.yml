@@ -85,6 +85,8 @@ jobs:
       ${{ !cancelled() && needs.report.outputs.live != 'false'
           && (needs.report.outputs.stop == 'true' || needs.report.outputs.stop == '') }}
     uses: ./.github/workflows/window-context.yml
+    with:
+      empty-is-inactive: true
 
   stop:
     # The 80% line, or unknown usage: no ingress, no triggers, after the owner approves
