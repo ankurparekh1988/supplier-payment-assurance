@@ -57,6 +57,8 @@ async def test_every_tenants_live_rows_are_counted_by_the_migrator(
         age = await check(connection, window_open)
     assert (age.epoch, age.tenants, age.live, age.overdue) == (window_open, 3, 2, 0)
     assert age.oldest_seconds is not None and age.oldest_seconds >= 0
+    # The database's own clock, before the first tenant's read and at the last.
+    assert age.started_at <= age.checked_at
 
 
 async def test_a_row_live_for_more_than_45_minutes_is_overdue(

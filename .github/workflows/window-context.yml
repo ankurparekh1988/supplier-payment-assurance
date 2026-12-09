@@ -22,6 +22,9 @@ on:
       active:
         description: The API has ingress or a job has a non-manual trigger.
         value: ${{ jobs.read.outputs.active }}
+      active_since:
+        description: When the current active period began (UTC); empty if inactive or unreadable.
+        value: ${{ jobs.read.outputs.active_since }}
       outputs:
         description: The platform's Terraform outputs (JSON).
         value: ${{ jobs.read.outputs.outputs }}
@@ -40,6 +43,7 @@ jobs:
       expires_at: ${{ steps.read.outputs.expires_at }}
       digest: ${{ steps.read.outputs.digest }}
       active: ${{ steps.read.outputs.active }}
+      active_since: ${{ steps.read.outputs.active_since }}
       outputs: ${{ steps.read.outputs.outputs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +67,7 @@ jobs:
           if [[ "$EMPTY_IS_INACTIVE" == "true" ]] \
             && jq -e 'type == "array" and length == 0' "$RUNNER_TEMP/live.json" >/dev/null; then
             echo "The window group is empty: no window, inactive."
-            printf '%s\n' "epoch=" "expires_at=" "digest=" "active=false" "outputs={}" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "epoch=" "expires_at=" "digest=" "active=false" "active_since=" "outputs={}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           epochs="$(jq -r '[.[] | .tags.window_epoch // "untagged"] | unique | .[]' "$RUNNER_TEMP/live.json")"
@@ -82,16 +86,20 @@ jobs:
             image="$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/api.json")"
             ingress="$(jq -r '.properties.configuration.ingress // empty' "$RUNNER_TEMP/api.json")"
           fi
-          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
-            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
-          active=false
+          az containerapp job list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/jobs.json"
+          triggers="$(jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length' "$RUNNER_TEMP/jobs.json")"
+          active=false since=""
           if [[ -n "$ingress" || "$triggers" != "0" ]]; then
             active=true
+            # For the attended age check only: unreadable is empty, which it treats as UNKNOWN.
+            since="$(jq -rn --slurpfile api "$RUNNER_TEMP/api.json" --slurpfile jobs "$RUNNER_TEMP/jobs.json" \
+              -f scripts/window/active-since.jq 2>/dev/null || true)"
           fi
           {
             echo "epoch=$epochs"
             echo "expires_at=$expiries"
             echo "digest=${image##*@}"
             echo "active=$active"
+            echo "active_since=$since"
             echo "outputs=$outputs"
           } >> "$GITHUB_OUTPUT"

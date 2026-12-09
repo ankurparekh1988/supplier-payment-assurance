@@ -291,13 +291,17 @@ def test_status_json_examples_parse() -> None:
 AGE = _load(WORKFLOWS / "outbox-age.yml")
 AGE_CHECK = _step(AGE["jobs"]["check"]["steps"], "id", "check")
 AGE_EPOCH = "11111111-1111-4111-8111-111111111111"
+AGE_SINCE = "2026-12-14T14:50:00Z"
+AGE_AT = "2026-12-14T15:00:00Z"
+OTHER = "22222222-2222-4222-8222-222222222222"
 UV = """ev=""
+printf '%s\\n' "$@" > "$RUNNER_TEMP/uv-args"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--evidence" ]] && ev="$2"; shift; done
-touch "$RUNNER_TEMP/uv-called"
 if [[ -n "$STUB_LINE" ]]; then echo "$STUB_LINE"; fi
-if [[ -n "$STUB_EVIDENCE" ]]; then echo '{}' > "$ev"; fi
+if [[ -n "$STUB_EVIDENCE" ]]; then printf '%s' "$STUB_EVIDENCE" > "$ev"; fi
 exit "$STUB_EXIT"
 """
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
 
 
 def test_the_age_check_is_owner_dispatched_as_the_migrator_and_bound_to_the_window() -> None:
@@ -311,53 +315,191 @@ def test_the_age_check_is_owner_dispatched_as_the_migrator_and_bound_to_the_wind
     assert login["with"]["client-id"] == "${{ vars.AZURE_CLIENT_ID_MIGRATE }}"
     assert AGE["permissions"] == {"contents": "read", "id-token": "write", "actions": "read"}
     assert AGE["jobs"]["escalate"]["permissions"] == {"contents": "read", "issues": "write"}
+    assert AGE_CHECK["env"]["ACTIVE_SINCE"] == "${{ needs.context.outputs.active_since }}"
+
+
+def test_a_deployed_window_is_read_active_or_not_and_no_window_never() -> None:
+    steps = AGE["jobs"]["check"]["steps"]
+    gated = [s for s in steps if s is not AGE_CHECK and "checkout" not in str(s.get("uses", ""))]
+    gated = [s for s in gated if "upload-artifact" not in str(s.get("uses", ""))]
+    assert gated and {s.get("if") for s in gated} == {"needs.context.outputs.epoch != ''"}
+
+
+def test_the_previous_check_is_the_newest_from_main_across_every_page() -> None:
+    fetch = next(s for s in AGE["jobs"]["check"]["steps"] if "previous" in s.get("name", ""))
+    assert "--paginate" in fetch["run"]
+    assert '.workflow_run.head_branch == "main"' in fetch["run"]
+
+
+def test_a_failed_upload_or_any_failed_job_escalates_as_incomplete() -> None:
+    escalate = AGE["jobs"]["escalate"]
+    condition = " ".join(escalate["if"].split())
+    assert "needs.check.result != 'success'" in condition
+    for quiet in ("inactive", "qualified"):
+        assert f"needs.check.outputs.result != '{quiet}'" in condition
+    result = escalate["steps"][0]["env"]["RESULT"]
+    assert "'incomplete'" in result and "needs.check.result" in result
 
 
 def _age(
-    tmp_path: Path, *, active: bool = True, line: str = "", evidence: bool = False, code: int = 0
+    tmp_path: Path,
+    *,
+    epoch: str = AGE_EPOCH,
+    active: bool = True,
+    since: str = AGE_SINCE,
+    line: str = "",
+    evidence: str = "",
+    code: int = 0,
 ) -> tuple[int, dict[str, str], str]:
     env = {
         "ACTIVE": "true" if active else "false",
-        "EPOCH": AGE_EPOCH,
+        "ACTIVE_SINCE": since,
+        "EPOCH": epoch,
         "OUTPUTS": '{"hosted_target": {"fqdn": "db.example", "database": "spa"}}',
         "AZURE_CLIENT_ID": "client",
         "AZURE_TENANT_ID": "tenant",
         "STUB_LINE": line,
-        "STUB_EVIDENCE": "1" if evidence else "",
+        "STUB_EVIDENCE": evidence,
         "STUB_EXIT": str(code),
     }
     return _run(AGE_CHECK["run"], tmp_path, env, {"uv": UV})
 
 
-def _completed(result: str, epoch: str = AGE_EPOCH) -> str:
-    return f"outbox-age: result={result} epoch={epoch} coverage=kept tenants=3 live=0"
+def _completed(result: str, epoch: str = AGE_EPOCH, at: str = AGE_AT) -> str:
+    return (
+        f"outbox-age: result={result} epoch={epoch} coverage=kept tenants=3 live=0 overdue=0 "
+        f"oldest_age_s=none active_since={AGE_SINCE} started_at={at} checked_at={at}"
+    )
+
+
+def _written(result: str, epoch: str = AGE_EPOCH, at: str = AGE_AT) -> str:
+    return json.dumps({"epoch": epoch, "result": result, "checked_at": at})
+
+
+def _uv_args(tmp_path: Path) -> list[str]:
+    return (tmp_path / "uv-args").read_text(encoding="utf-8").splitlines()
 
 
 @needs_bash
-def test_no_active_window_is_inactive_without_touching_the_database(tmp_path: Path) -> None:
-    code, outputs, _ = _age(tmp_path, active=False)
+def test_no_window_is_inactive_without_touching_the_database(tmp_path: Path) -> None:
+    code, outputs, _ = _age(tmp_path, epoch="", active=False, since="")
     assert (code, outputs) == (0, {"result": "inactive"})
-    assert not (tmp_path / "uv-called").exists()
+    assert not (tmp_path / "uv-args").exists()
+
+
+@needs_bash
+def test_an_active_window_is_checked_from_its_activation(tmp_path: Path) -> None:
+    code, outputs, _ = _age(tmp_path, line=_completed("ok"), evidence=_written("ok"))
+    assert (code, outputs["result"]) == (0, "ok")
+    args = _uv_args(tmp_path)
+    assert args[args.index("--active-since") + 1] == AGE_SINCE
+
+
+@needs_bash
+def test_an_active_window_without_its_activation_time_is_unknown(tmp_path: Path) -> None:
+    code, outputs, _ = _age(tmp_path, since="")
+    assert code != 0 and outputs["result"] == "unknown" and "evidence" not in outputs
+    assert not (tmp_path / "uv-args").exists()
+
+
+@needs_bash
+def test_a_window_not_yet_active_is_the_pre_activation_qualification(tmp_path: Path) -> None:
+    line, evidence = _completed("qualified"), _written("qualified")
+    code, outputs, _ = _age(tmp_path, active=False, since="", line=line, evidence=evidence)
+    assert (code, outputs["result"], outputs.get("evidence")) == (0, "qualified", "written")
+    assert "--active-since" not in _uv_args(tmp_path)
 
 
 @needs_bash
 @pytest.mark.parametrize(
     ("line", "evidence", "exit_code", "result", "written"),
     [
-        (_completed("ok"), True, 0, "ok", True),
-        (_completed("overdue"), True, 1, "overdue", True),
-        (_completed("unknown"), True, 3, "unknown", True),  # a coverage gap: still evidence
-        ("outbox-age: result=unknown reason=timeout", False, 3, "unknown", False),
-        (_completed("ok", "22222222-2222-4222-8222-222222222222"), True, 0, "unknown", False),
-        ("", False, 0, "unknown", False),  # exit 0 with no completion line
-        (_completed("ok"), False, 0, "unknown", False),  # a line but no evidence file
-        (_completed("overdue"), True, 0, "unknown", False),  # line and exit disagree
+        (_completed("ok"), _written("ok"), 0, "ok", True),
+        (_completed("overdue"), _written("overdue"), 1, "overdue", True),
+        (_completed("unknown"), _written("unknown"), 3, "unknown", True),  # a gap: still evidence
+        ("outbox-age: result=unknown reason=timeout", "", 3, "unknown", False),
+        (_completed("ok", OTHER), _written("ok"), 0, "unknown", False),
+        ("", "", 0, "unknown", False),  # exit 0 with no completion line
+        (_completed("ok"), "", 0, "unknown", False),  # a line but no evidence file
+        (_completed("overdue"), _written("overdue"), 0, "unknown", False),  # exit disagrees
+        # The evidence itself must be this check's: its window, result and time.
+        (_completed("ok"), _written("ok", OTHER), 0, "unknown", False),
+        (_completed("ok"), _written("overdue"), 0, "unknown", False),
+        (_completed("ok"), _written("ok", at="2026-12-14T14:00:00Z"), 0, "unknown", False),
+        (_completed("ok"), "not json", 0, "unknown", False),
     ],
 )
 def test_only_a_completed_check_of_this_window_counts(
-    tmp_path: Path, line: str, evidence: bool, exit_code: int, result: str, written: bool
+    tmp_path: Path, line: str, evidence: str, exit_code: int, result: str, written: bool
 ) -> None:
     code, outputs, _ = _age(tmp_path, line=line, evidence=evidence, code=exit_code)
     assert outputs["result"] == result
     assert (outputs.get("evidence") == "written") is written
     assert (code == 0) is (result == "ok")
+
+
+# --- window-context: when the current active period began ---------------------------------
+
+SINCE_FILTER = REPO / "scripts" / "window" / "active-since.jq"
+
+
+def _app(at: Any, *, ingress: bool = True) -> dict[str, Any]:
+    configuration = {"ingress": {"external": True} if ingress else None}
+    return {"properties": {"configuration": configuration}, "systemData": {"lastModifiedAt": at}}
+
+
+def _job(at: Any, trigger: str = "Schedule") -> dict[str, Any]:
+    configuration = {"triggerType": trigger}
+    return {"properties": {"configuration": configuration}, "systemData": {"lastModifiedAt": at}}
+
+
+def _since(tmp_path: Path, api: Any, jobs: Any) -> tuple[int, str]:
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
+    done = subprocess.run(  # noqa: S603
+        [
+            str(shutil.which("jq")),
+            "-rn",
+            "--slurpfile",
+            "api",
+            str(tmp_path / "api.json"),
+            "--slurpfile",
+            "jobs",
+            str(tmp_path / "jobs.json"),
+            "-f",
+            str(SINCE_FILTER),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout.strip()
+
+
+@needs_jq
+def test_activation_began_at_the_earliest_change_among_what_it_switched_on(tmp_path: Path) -> None:
+    api = _app("2026-12-14T15:00:20.1234567+00:00")
+    jobs = [_job("2026-12-14T15:00:05Z"), _job("2026-12-14T16:00:00Z", trigger="Manual")]
+    assert _since(tmp_path, api, jobs) == (0, "2026-12-14T15:00:05Z")
+    # An API without ingress wasn't switched on: only the triggered job counts.
+    quiet = _app("2026-12-14T13:00:00Z", ingress=False)
+    assert _since(tmp_path, quiet, [_job("2026-12-14T15:00:05Z")]) == (0, "2026-12-14T15:00:05Z")
+
+
+@needs_jq
+@pytest.mark.parametrize("at", [None, "2026-12-14T16:00:05+01:00", "yesterday"])
+def test_an_unreadable_change_time_gives_no_activation_time(tmp_path: Path, at: Any) -> None:
+    code, since = _since(tmp_path, _app("2026-12-14T15:00:20Z"), [_job(at)])
+    assert code != 0 or since == ""
+
+
+def test_window_context_reports_the_activation_time_without_failing_its_callers() -> None:
+    outputs = (CONTEXT.get("on") or CONTEXT[True])["workflow_call"]["outputs"]
+    assert outputs["active_since"]["value"] == "${{ jobs.read.outputs.active_since }}"
+    assert "active-since.jq" in READ["run"] and "|| true" in READ["run"]
+
+
+@needs_bash
+def test_an_empty_group_has_no_activation_time(tmp_path: Path) -> None:
+    code, outputs, _ = _read(tmp_path, listed="[]", empty_is_inactive=True)
+    assert code == 0 and outputs["active_since"] == ""
