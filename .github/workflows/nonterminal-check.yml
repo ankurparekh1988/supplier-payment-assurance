@@ -104,6 +104,8 @@ jobs:
     needs: check
     if: ${{ !cancelled() && (needs.check.outputs.result == 'unknown' || needs.check.result == 'failure') }}
     uses: ./.github/workflows/window-context.yml
+    with:
+      empty-is-inactive: true
 
   deactivate:
     # Only a window that is actually active: an inactive one waits for its close, unqueued.

@@ -80,7 +80,10 @@ jobs:
           EPOCH: ${{ inputs.epoch }}
           DEPLOYMENT: ${{ inputs.deployment }}
           STAGE: ${{ inputs.stage }}
+          # Only the plan needs it (the apply uses the saved plan); a sensitive variable.
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
         run: |
+          [[ -n "$TF_VAR_alert_email" ]] || { echo "::error::The ALERT_EMAIL secret (dev-plan) is missing"; exit 1; }
           args=(plan -input=false -out="$RUNNER_TEMP/tf.plan")
           if [[ "$DESTROY" == "true" ]]; then
             args+=(-destroy)

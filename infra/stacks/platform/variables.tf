@@ -132,8 +132,9 @@ variable "failed_execution_metric" {
 }
 
 variable "alert_email" {
-  description = "Where the window's alerts go."
+  description = "Where the window's alerts go. Sensitive: plans and logs are public."
   type        = string
+  sensitive   = true
 }
 
 variable "tags" {

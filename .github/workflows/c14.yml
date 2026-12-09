@@ -86,13 +86,18 @@ jobs:
           SNAPSHOT: ${{ inputs.snapshot }}
           GATE: ${{ inputs.gate-expires-at }}
           SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          WINDOW_GROUP: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          BOOTSTRAP_GROUP: ${{ vars.SPA_BOOTSTRAP_RESOURCE_GROUP }}
+          DATA_ACCOUNT: ${{ vars.SPA_DATA_ACCOUNT }}
         run: |
-          args=(--subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}"
-                --window-group "${{ vars.SPA_WINDOW_RESOURCE_GROUP }}"
-                --bootstrap-group "${{ vars.SPA_BOOTSTRAP_RESOURCE_GROUP }}"
-                --data-account "${{ vars.SPA_DATA_ACCOUNT }}"
+          out="$RUNNER_TEMP/cost"
+          args=(--subscription "$SUBSCRIPTION"
+                --window-group "$WINDOW_GROUP"
+                --bootstrap-group "$BOOTSTRAP_GROUP"
+                --data-account "$DATA_ACCOUNT"
                 --state-account "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")"
-                --out "$RUNNER_TEMP/cost")
+                --out "$out")
           if [[ -f "$RUNNER_TEMP/ledger-in/ledger.json" ]]; then
             args+=(--ledger-in "$RUNNER_TEMP/ledger-in/ledger.json")
           fi
@@ -103,12 +108,30 @@ jobs:
           fi
           status=0
           python3 -m scripts.cost.c14 "${args[@]}" || status=$?
-          jq -r '"stop=\(.stop)", "may_open=\(.may_open)", "reported_at=\(.reported_at)", "live=\(.live)"' \
-            "$RUNNER_TEMP/cost/status.json" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/cost/cost-report.md" >> "$GITHUB_STEP_SUMMARY"
+          # A report that couldn't be made has no stop value: callers treat it as unknown.
+          if [[ -f "$out/status.json" ]] && jq -e 'type == "object"' "$out/status.json" >/dev/null; then
+            jq -r '"stop=\(if has("failed") then "" else .stop end)",
+                   "may_open=\(.may_open == true)",
+                   "reported_at=\(.reported_at // "")",
+                   "live=\(if .live == null then "" else .live end)"' \
+              "$out/status.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::The report wrote no status: UNKNOWN, never a pass."
+            printf '%s\n' "stop=" "may_open=false" "reported_at=" "live=" >> "$GITHUB_OUTPUT"
+            [[ "$status" != 0 ]] || status=2
+          fi
+          if [[ -f "$out/ledger.json" ]]; then
+            echo "ledger=written" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -f "$out/cost-report.md" ]]; then
+            cat "$out/cost-report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Cost report: UNKNOWN (no report was made)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        # Only a ledger this run wrote: after a failure the last valid one stays the newest.
+        if: always() && steps.report.outputs.ledger == 'written'
         with:
           name: ${{ steps.ledger.outputs.name }}
           path: ${{ runner.temp }}/cost/ledger.json

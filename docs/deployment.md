@@ -115,13 +115,14 @@ In order, each with the owner's explicit authorization:
 - `SPA_MIGRATOR_PRINCIPAL_ID` and `SPA_CHECKPOINT_PRINCIPAL_ID`: the identities' object IDs, from the bootstrap output.
 - `TERRAFORM_SETTINGS`: a JSON object (non-secret; each release manifest records it) with:
   - `ARM_SUBSCRIPTION_ID`, `ARM_TENANT_ID` and the three `TF_STATE_*` values;
-  - `TF_VAR_environment`, `TF_VAR_resource_group_name`, `TF_VAR_deploy_principal_id`, `TF_VAR_deploy_principal_name`, `TF_VAR_alert_email`;
+  - `TF_VAR_environment`, `TF_VAR_resource_group_name`, `TF_VAR_deploy_principal_id` and `TF_VAR_deploy_principal_name`;
   - the sign-in settings `TF_VAR_entra_api_client_id`, `TF_VAR_entra_spa_client_id` and `TF_VAR_entra_allowed_tenants`;
   - `SPA_WINDOW_RESOURCE_GROUP`.
 
 **Environment secrets:**
 
 - `PLAN_ENCRYPTION_KEY` (a random passphrase) in `dev-plan`, `dev-infra` and `dev-reaper`.
+- `ALERT_EMAIL` (where the window's alerts go) in `dev-plan` only: the plan is the only step that needs it, since the apply uses the saved plan. The variable is sensitive, so plans show it redacted. It's never a setting or variable, because those are exported to job environments that public logs show; `terraform-setup` refuses them if they hold it.
 - `SPA_PSEUDONYM_KEY` and `SPA_ENVELOPE_KEY` in `dev-infra` and `dev-checkpoint`. They are set in the window's vault by the open workflow, granted per secret, and never reach Terraform state.
 
 **Image:** CI on `main` publishes the scanned, smoke-tested image to `ghcr.io/<owner>/supplier-payment-assurance:<sha>` with a build-provenance attestation. A window deploys only that digest, after `gh attestation verify`.
@@ -213,7 +214,7 @@ A re-dispatched close before its proof resumes past the fence it already holds (
 
 The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
 
-- month-to-date cost per resource and meter for the project's two groups, from a query by resource ID and meter (deleted resources included), and the rest of the subscription's spend as unattributed;
+- month-to-date cost per resource and meter for the project's two groups, from a query by resource ID and meter (deleted resources included), and the rest of the subscription's spend as one unattributed total. The report is public, so resources appear as group and name, with no subscription, and another project's resources are never named;
 - the billing currency, the newest usage day (the query reaches three days back early in a month, without counting those days' cost), and any value the API didn't report (unknown, never zero);
 - the Container Apps management meter: any positive quantity stops new windows and is escalated, to close attended and price the fallback;
 - billed window days this month, cumulative across windows, from the release manifests (at most 10);
@@ -222,6 +223,12 @@ The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
 - checkpoint blobs, versions and soft-deleted copies kept past their deadline: 35 days from the checkpoint's own creation (its manifest), plus one day for a soft-deleted copy. Upload time and the lifecycle policy's delay don't extend it; a checkpoint whose creation can't be read is reported as unknown. The owner records each disposition (and each 7- and 1-day notice) in the weekly entry and verifies the purge; an expired checkpoint is never restored or renewed.
 
 **The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, no management charge (a missing management-meter value or currency is unknown, not zero), and within 10 billed days in every month the window touches. Window days run from each window's first apply attempt (recorded before the apply starts) to its destroy, so a failed apply or one crossing midnight is counted; a window with an attempt but no resources, no destroy and no failed-and-empty record (the runner died between them) is unknown; the others still count. Reconciling it is an attended owner decision, recorded with the evidence that nothing existed. **At 640,000 (80% of 800,000), or when usage is unknown, or when the report itself fails** while a window is active, the report deactivates it (no ingress, no triggers) after the owner approves, in the operations queue, then confirms ingress and triggers are off. The owner stops the window by hand if that approval can't wait. Nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4). A report's schedule and an approval's latency are no cap: the attended timed stop remains.
+
+**A report that can't be made** (a failed Azure CLI call, or incomplete data) is UNKNOWN, never a pass:
+
+- It shows only a classified cause: throttled, unauthenticated, forbidden, not found, rejected, service error, network or unclassified, with the HTTP status when known. It never shows the CLI's own text, which can hold identifiers or request bodies.
+- It has no stop value, may not open a window, and writes no ledger, so the last valid ledger stays the newest.
+- Its caller treats it like the stop line while a window may be live. A window group read successfully and found empty is no window for the cost report and the nonterminal check; close, teardown and maintenance still refuse it.
 
 Anything needing action fails the run and opens or updates an issue. If the schedule doesn't run, the owner checks costs manually that day and records it in the weekly entry.
 

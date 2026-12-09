@@ -64,7 +64,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["importlinter.*", "grimp.*"]
+module = ["importlinter.*", "grimp.*", "yaml"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

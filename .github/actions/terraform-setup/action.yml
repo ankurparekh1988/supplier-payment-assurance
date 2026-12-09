@@ -24,6 +24,13 @@ runs:
         SETTINGS: ${{ inputs.settings }}
         VARS: ${{ inputs.vars }}
       run: |
+        # The alert address comes only from the dev-plan ALERT_EMAIL secret: settings and
+        # variables are exported to the job environment, which public logs show.
+        if jq -e 'has("TF_VAR_alert_email")' <<< "$SETTINGS" >/dev/null \
+          || jq -e 'has("alert_email")' <<< "$VARS" >/dev/null; then
+          echo "::error::The alert address belongs in the ALERT_EMAIL secret, not settings or variables."
+          exit 1
+        fi
         jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$SETTINGS" >> "$GITHUB_ENV"
         jq -r 'to_entries[] | select(.value != null) | "TF_VAR_\(.key)=\(.value)"' <<< "$VARS" >> "$GITHUB_ENV"
         echo "ARM_USE_OIDC=true" >> "$GITHUB_ENV"
