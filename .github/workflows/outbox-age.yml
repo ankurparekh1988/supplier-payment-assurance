@@ -14,6 +14,12 @@ name: outbox-age
 on:
   workflow_dispatch:
 
+# One check at a time: a dispatch during a run waits its turn, so each one measures from the
+# evidence the one before it left.
+concurrency:
+  group: outbox-age
+  queue: max
+
 permissions:
   contents: read
   id-token: write
@@ -38,23 +44,34 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/python-tools
         if: needs.context.outputs.epoch != ''
-      - name: The previous check's evidence for this window (only from this repository's main)
+      - name: The previous check's evidence for this window (only from this workflow on main)
         if: needs.context.outputs.epoch != ''
         env:
           GH_TOKEN: ${{ github.token }}
           EPOCH: ${{ needs.context.outputs.epoch }}
         run: |
           # Every page, so the newest is never missed; ISO times sort as text.
-          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=outbox-age-$EPOCH&per_page=100" \
+          newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=outbox-age-$EPOCH&per_page=100" \
             --jq '.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
                     and .workflow_run.head_repository_id == .workflow_run.repository_id)
-                  | "\(.created_at) \(.id)"' | sort | tail -n 1 | cut -d ' ' -f 2)"
+                  | "\(.created_at) \(.id) \(.workflow_run.id)"' | sort | tail -n 1)"
           mkdir -p "$RUNNER_TEMP/previous"
-          if [[ -n "$id" ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/previous.zip"
-            unzip -o -q "$RUNNER_TEMP/previous.zip" -d "$RUNNER_TEMP/previous"
-          else
-            echo "No earlier check of this window: coverage starts here."
+          if [[ -z "$newest" ]]; then
+            # Not a fresh start by itself: the check judges it against the activation time.
+            echo "No earlier check of this window."
+            exit 0
+          fi
+          read -r _ id run <<< "$newest"
+          path="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .path)"
+          if [[ "$path" != ".github/workflows/outbox-age.yml" ]]; then
+            echo "::error::The newest evidence wasn't left by this workflow: UNKNOWN."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/previous.zip"
+          unzip -o -q "$RUNNER_TEMP/previous.zip" -d "$RUNNER_TEMP/previous"
+          if [[ ! -f "$RUNNER_TEMP/previous/evidence.json" ]]; then
+            echo "::error::The newest evidence has no evidence file: UNKNOWN."
+            exit 1
           fi
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         if: needs.context.outputs.epoch != ''
@@ -72,6 +89,12 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
         run: |
+          # Only a state read as exactly true or false counts; anything else is UNKNOWN.
+          if [[ "$ACTIVE" != "true" && "$ACTIVE" != "false" ]] || [[ -z "$EPOCH" && "$ACTIVE" != "false" ]]; then
+            echo "result=unknown" >> "$GITHUB_OUTPUT"
+            echo "::error::The window's state wasn't read: UNKNOWN."
+            exit 1
+          fi
           if [[ -z "$EPOCH" ]]; then
             echo "result=inactive" >> "$GITHUB_OUTPUT"
             echo "No window: nothing to check."

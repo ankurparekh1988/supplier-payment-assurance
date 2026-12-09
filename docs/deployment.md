@@ -241,7 +241,7 @@ Anything needing action fails the run and opens or updates an issue. If the sche
 - It's bound to the deployed window: `window-context` gives the epoch, and the database's window must be OPEN in that epoch.
 - It runs as `spa_migrator` (`gh-migrate`, `dev-migrate`), over the window's usual connection, in one read-only transaction.
 - It reads each tenant's live outbox rows under the ordinary row policy: their count, those over 45 minutes, and the oldest age. Aggregates only, from fixed statements, bounded by the role's statement limits and 60 seconds in all. A row is overdue if the count finds it or the oldest age, taken at the end of the read and rounded up, is past 45 minutes.
-- Each completed check leaves its evidence (`outbox-age-<epoch>`, from `main` only). The next check validates all of it (window, times, counts, and a result that follows from them) before measuring from it.
+- Each completed check leaves its evidence (`outbox-age-<epoch>`). The next check takes only the newest left by this workflow on `main`, and validates all of it (window, times, counts, and a result that follows from them) before measuring from it. Evidence from elsewhere, or an artifact without its file, is UNKNOWN. Checks run one at a time: a dispatch during a run waits its turn.
 
 How it's run:
 
@@ -252,7 +252,7 @@ How it's run:
 
 An overdue row or an UNKNOWN opens or updates the issue. **The owner's response:** for UNKNOWN, dispatch the check again at once, and record the interval that wasn't covered in the issue; a later completed check measures from the last real observation, so the gap stays on record. For an overdue row, investigate the dispatcher and the row's tenant at once. If either can't be resolved while attended, or the owner has to leave, close the window.
 
-**Deactivation and reactivation.** A window is deactivated by `window-close` (its step 3), by the cost report's stop, by `nonterminal-check` on lost coverage, and inside `maintain`. Only `maintain` reactivates, and only the window it deactivated itself, on a fresh cost report. There is no owner pause and resume: a window deactivated any other way isn't reactivated, it's closed. So each window's active period runs from its activation to its close, attended throughout; work that spans days uses one window a day, each restored from the previous one's checkpoint.
+**Deactivation and reactivation.** A window is deactivated by `window-close` (its step 3), by the cost report's stop, by `nonterminal-check` on lost coverage, and inside `maintain`. Only `maintain` reactivates, and only the window it deactivated itself, on a fresh cost report. There is no owner pause and resume: a window deactivated any other way isn't reactivated, it's closed. To confirm a window is off outside a close (whose drain confirms it), dispatch `outbox-age`: it reads ingress and triggers from what is deployed, and with neither it runs as the qualification, not an active check (a state it can't read is UNKNOWN). So each window's active period runs from its activation to its close, attended throughout; work that spans days uses one window a day, each restored from the previous one's checkpoint.
 
 ## 8. Hosted maintenance (`maintain`)
 

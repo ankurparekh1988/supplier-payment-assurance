@@ -345,14 +345,14 @@ def _age(
     tmp_path: Path,
     *,
     epoch: str = AGE_EPOCH,
-    active: bool = True,
+    active: bool | str = True,
     since: str = AGE_SINCE,
     line: str = "",
     evidence: str = "",
     code: int = 0,
 ) -> tuple[int, dict[str, str], str]:
     env = {
-        "ACTIVE": "true" if active else "false",
+        "ACTIVE": active if isinstance(active, str) else ("true" if active else "false"),
         "ACTIVE_SINCE": since,
         "EPOCH": epoch,
         "OUTPUTS": '{"hosted_target": {"fqdn": "db.example", "database": "spa"}}',
@@ -385,6 +385,81 @@ def test_no_window_is_inactive_without_touching_the_database(tmp_path: Path) -> 
     code, outputs, _ = _age(tmp_path, epoch="", active=False, since="")
     assert (code, outputs) == (0, {"result": "inactive"})
     assert not (tmp_path / "uv-args").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("epoch", "active"), [(AGE_EPOCH, ""), (AGE_EPOCH, "unknown"), ("", ""), ("", "true")]
+)
+def test_a_window_state_not_read_as_true_or_false_is_unknown(
+    tmp_path: Path, epoch: str, active: str
+) -> None:
+    code, outputs, _ = _age(tmp_path, epoch=epoch, active=active, since="")
+    assert code != 0 and outputs == {"result": "unknown"}
+    assert not (tmp_path / "uv-args").exists()
+
+
+def test_overlapping_checks_queue_rather_than_run_together() -> None:
+    assert AGE["concurrency"] == {"group": "outbox-age", "queue": "max"}
+
+
+AGE_PREVIOUS = next(s for s in AGE["jobs"]["check"]["steps"] if "previous" in s.get("name", ""))
+GH = """printf '%s\n' "$*" >> "$RUNNER_TEMP/gh-calls"
+case "$*" in
+  *"/actions/artifacts?"*) printf '%s' "$STUB_LISTED" ;;
+  *"/actions/runs/"*) printf '%s' "$STUB_PATH" ;;
+  *"/zip"*) printf 'zip' ;;
+esac
+"""
+UNZIP = """dest=""
+while [[ $# -gt 0 ]]; do [[ "$1" == "-d" ]] && dest="$2"; shift; done
+mkdir -p "$dest"
+if [[ -n "$STUB_HAS_EVIDENCE" ]]; then echo '{}' > "$dest/evidence.json"; fi
+"""
+
+
+def _previous(
+    tmp_path: Path, listed: str, path: str = ".github/workflows/outbox-age.yml", has: bool = True
+) -> tuple[int, list[str]]:
+    env = {
+        "GH_TOKEN": "token",
+        "EPOCH": AGE_EPOCH,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "STUB_LISTED": listed,
+        "STUB_PATH": path,
+        "STUB_HAS_EVIDENCE": "1" if has else "",
+    }
+    code, _, _ = _run(AGE_PREVIOUS["run"], tmp_path, env, {"gh": GH, "unzip": UNZIP})
+    calls = tmp_path / "gh-calls"
+    return code, calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+
+
+@needs_bash
+def test_no_earlier_check_leaves_no_previous_evidence(tmp_path: Path) -> None:
+    code, _ = _previous(tmp_path, "")
+    assert code == 0 and not (tmp_path / "previous" / "evidence.json").exists()
+
+
+@needs_bash
+def test_the_newest_earlier_check_from_this_workflow_is_used(tmp_path: Path) -> None:
+    # Pages come in any order: neither the first line nor the last is the newest here.
+    listed = "2026-12-14T14:45:00Z 9 90\n2026-12-14T14:50:00Z 8 80\n2026-12-14T14:40:00Z 7 70\n"
+    code, calls = _previous(tmp_path, listed)
+    assert code == 0 and (tmp_path / "previous" / "evidence.json").exists()
+    assert any(c.endswith("actions/runs/80 --jq .path") for c in calls), calls
+    assert any("actions/artifacts/8/zip" in c for c in calls), calls
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("path", "has"),
+    [(".github/workflows/other.yml", True), (".github/workflows/outbox-age.yml", False)],
+)
+def test_evidence_from_another_workflow_or_without_its_file_is_refused(
+    tmp_path: Path, path: str, has: bool
+) -> None:
+    code, _ = _previous(tmp_path, "2026-12-14T14:50:00Z 8 80\n", path=path, has=has)
+    assert code != 0
 
 
 @needs_bash
