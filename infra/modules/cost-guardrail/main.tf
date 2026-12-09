@@ -60,7 +60,7 @@ resource "azurerm_consumption_budget_subscription" "this" {
 
   notification {
     enabled        = true
-    threshold      = 100
+    threshold      = var.forecast_cost_threshold
     threshold_type = "Forecasted"
     operator       = "GreaterThanOrEqualTo"
     contact_groups = [azurerm_monitor_action_group.this.id]

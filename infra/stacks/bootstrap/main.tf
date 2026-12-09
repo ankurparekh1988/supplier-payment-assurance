@@ -386,8 +386,12 @@ module "cost_guardrail" {
   # Only SPA's groups: other projects in the subscription keep their own budgets.
   resource_group_names = [azurerm_resource_group.bootstrap.name, azurerm_resource_group.window.name]
   monthly_amount       = var.monthly_budget
-  alert_email          = var.alert_email
-  tags                 = local.tags
+  # The amount is the billing-currency equivalent of US$25, so whole percentages put the
+  # alerts at US$15, 22.50 and 25 actual and US$30 forecast, with no rounding of their own.
+  actual_cost_thresholds  = [60, 90, 100]
+  forecast_cost_threshold = 120
+  alert_email             = var.alert_email
+  tags                    = local.tags
 }
 
 # Azure's daily anomaly detection on the subscription's cost. Its message is limited to 100
@@ -404,7 +408,7 @@ resource "azurerm_cost_anomaly_alert" "this" {
 # --- Operator -----------------------------------------------------------------------------------
 
 # The owner applies this stack from a workstation and migrates its state, so needs the state
-# containers; and is the only principal on the ledger.
+# containers.
 resource "azurerm_role_assignment" "operator_state" {
   for_each = {
     state    = module.state.container_id

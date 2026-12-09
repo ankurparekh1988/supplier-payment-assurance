@@ -16,3 +16,14 @@ output "budget_id" {
   description = "Resource ID of the budget."
   value       = azurerm_consumption_budget_subscription.this.id
 }
+
+output "budget_alerts" {
+  description = "Each budget alert: its type, its percentage, and the amount that triggers it."
+  value = [
+    for n in azurerm_consumption_budget_subscription.this.notification : {
+      type      = n.threshold_type
+      threshold = n.threshold
+      amount    = n.threshold * azurerm_consumption_budget_subscription.this.amount / 100
+    }
+  ]
+}

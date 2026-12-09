@@ -53,7 +53,7 @@ variable "alert_email" {
 }
 
 variable "monthly_budget" {
-  description = "Monthly budget for SPA's resource groups, in the billing currency."
+  description = "Monthly budget for SPA's resource groups: the billing-currency equivalent of US$25, rounded down to the cent."
   type        = number
 }
 

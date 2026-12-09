@@ -227,3 +227,29 @@ run "budget_covers_only_spa_groups" {
     error_message = "The budget is filtered to exactly the bootstrap and window resource groups."
   }
 }
+
+run "budget_alerts_match_the_approved_thresholds" {
+  command = apply
+
+  # The amount is the billing-currency equivalent of US$25 (C$35.09 at 1.4036 here). Alerts
+  # are due at US$15, 22.50 and 25 actual and US$30 forecast: C$21.05, 31.58, 35.09, 42.11.
+  variables {
+    monthly_budget = 35.09
+  }
+
+  assert {
+    condition = (
+      toset([for a in module.cost_guardrail.budget_alerts : "${a.type} ${a.threshold}"])
+      == toset(["Actual 60", "Actual 90", "Actual 100", "Forecasted 120"])
+    )
+    error_message = "Whole percentages of the US$25 amount: 60, 90 and 100 actual, 120 forecast."
+  }
+
+  assert {
+    condition = (
+      toset([for a in module.cost_guardrail.budget_alerts : "${a.type} ${format("%.2f", a.amount)}"])
+      == toset(["Actual 21.05", "Actual 31.58", "Actual 35.09", "Forecasted 42.11"])
+    )
+    error_message = "The alerts fall at the approved amounts in the billing currency."
+  }
+}

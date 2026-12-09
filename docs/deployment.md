@@ -53,7 +53,7 @@ TF_VAR_github_repository=<owner>/supplier-payment-assurance
 TF_VAR_github_owner_id=<numeric owner id>
 TF_VAR_github_repository_id=<numeric repository id>
 TF_VAR_alert_email=<owner's address>
-TF_VAR_monthly_budget=<SPA's monthly budget, in the billing currency>
+TF_VAR_monthly_budget=<the billing-currency equivalent of US$25, rounded down to the cent>
 SPA_WINDOW_RESOURCE_GROUP=rg-spa-dev-uks
 ```
 
@@ -75,7 +75,7 @@ The first run creates everything with local state, then moves that state into th
   - `reference-data`.
 - **No ledger account yet:** the spend ledger's account is created with its logic in SPA-39, not before it is needed.
 - **The empty window group** and the rights scoped to it.
-- **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), **and a cost anomaly alert** on the subscription.
+- **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), alerting at 60, 90 and 100% of actual cost and 120% of forecast cost: US$15, 22.50, 25 and 30. Rounding the amount down makes every alert fire no later. **And a cost anomaly alert** on the whole subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
 
 | Identity | Environment | Rights |
@@ -93,10 +93,10 @@ The role-assignment rights are limited to the platform's own roles and to servic
 
 In order, each with the owner's explicit authorization:
 
-1. A read-only preflight: region, quotas, providers, existing resources. No spend.
-2. The non-billable controls: identities, the budget and anomaly alert, a first cost report, a reaper dry run.
-3. The priced bootstrap storage (state and data), with its price, currency and thresholds stated. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the cost report shows their spend as unattributed. The amount is entered in the billing currency, with the reference currency and rate stated.
-4. Each window.
+1. **A read-only preflight:** region, quotas, providers, existing resources, and the month's cost so far. No spend.
+2. **The bootstrap, priced, in one apply.** The stack creates the controls (identities, the budget and anomaly alert, the empty window group and its rights) and the persistent storage (state and data, cents a month) together, so they are authorized together. The authorization states the storage price, the budget amount in the billing currency with the conversion rate, the alert address, that the subscription can take the anomaly alert, and the exact reviewed plan. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the anomaly alert and the cost report still see the whole subscription, with other projects' spend shown as unattributed.
+3. **Verify the controls before any window,** with nothing billed: the GitHub environments and variables, a first cost report, a reaper dry run on the empty window group, the nonterminal check finding no active window, and the state account's protection and the identities' scopes as created.
+4. **Each window.**
 
 ## 2. GitHub configuration
 
