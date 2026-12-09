@@ -236,6 +236,15 @@ Anything needing action fails the run and opens or updates an issue. If the sche
 
 **Nonterminal rows (owner-approved attended alternative to an alert).** `nonterminal-check` runs every 15 minutes. While a window is active, the scheduled sweep (not the probe job) must have succeeded in the last 20 minutes, its own summary line must be in the log (no line is unknown, never "fine"), and the log must show no outbox row nonterminal for more than 45 minutes and no failed check. For 20 minutes after an activation the first sweeps are still due: the owner is attending it (the sweep's own lines, from the dispatcher's metadata-only read: counts, no payload or tenant). A breach or an unknown opens an issue at once. Lost coverage also deactivates an active window after the owner's approval. No unattended active operation without this coverage: if the owner can't attend, the window is deactivated. It costs runner minutes and log queries within the workspace's free allowance. The failed-sweep alert and the close's drain don't replace it. The log table's column names are confirmed in the window.
 
+**The attended fallback (`outbox-age`, owner-dispatched).** The sweep's log lines are advisory. Positive evidence of coverage comes from this check, which the attending owner dispatches while a window is active, at most 15 minutes apart:
+
+- It's bound to the deployed window: `window-context` gives the epoch, and the database's window must be OPEN in that epoch.
+- It runs as `spa_migrator` (`gh-migrate`, `dev-migrate`), over the window's usual connection, in one read-only transaction.
+- It reads each tenant's live outbox rows under the ordinary row policy: their count, those over 45 minutes, and the oldest age. Aggregates only, from fixed statements, bounded by the role's statement limits and 60 seconds in all.
+- Each completed check leaves its evidence (`outbox-age-<epoch>`, from `main` only), and the next measures the gap from it.
+
+An overdue row, a gap over 15 minutes, a failed or incomplete check, or a line that doesn't match this window opens an issue. Anything but a completed check of this window is UNKNOWN, and if coverage can't be kept, the window is deactivated.
+
 ## 8. Hosted maintenance (`maintain`)
 
 One stage's `spa.db.maintain --hosted`, after a `dev-infra` approval, in the operations queue:

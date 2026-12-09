@@ -17,7 +17,8 @@ BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 
-def _load(path: Path) -> dict[str, Any]:
+def _load(path: Path) -> dict[Any, Any]:
+    # PyYAML reads the "on:" key as True.
     return dict(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
@@ -283,3 +284,80 @@ def test_status_json_examples_parse() -> None:
     # The stub's lines are what c14.py writes; keep them valid JSON.
     for line in ('{"failed": "throttled", "http_status": 429, "may_open": false, "live": false}',):
         assert json.loads(line)["failed"] == "throttled"
+
+
+# --- outbox-age: the attended nonterminal-age fallback (D6) -------------------------------
+
+AGE = _load(WORKFLOWS / "outbox-age.yml")
+AGE_CHECK = _step(AGE["jobs"]["check"]["steps"], "id", "check")
+AGE_EPOCH = "11111111-1111-4111-8111-111111111111"
+UV = """ev=""
+while [[ $# -gt 0 ]]; do [[ "$1" == "--evidence" ]] && ev="$2"; shift; done
+touch "$RUNNER_TEMP/uv-called"
+if [[ -n "$STUB_LINE" ]]; then echo "$STUB_LINE"; fi
+if [[ -n "$STUB_EVIDENCE" ]]; then echo '{}' > "$ev"; fi
+exit "$STUB_EXIT"
+"""
+
+
+def test_the_age_check_is_owner_dispatched_as_the_migrator_and_bound_to_the_window() -> None:
+    assert AGE.get("on", AGE.get(True)) == {"workflow_dispatch": None}  # no schedule
+    context = AGE["jobs"]["context"]
+    assert context["uses"].endswith("window-context.yml")
+    assert context["with"] == {"empty-is-inactive": True}
+    check = AGE["jobs"]["check"]
+    assert check["environment"] == "dev-migrate"
+    login = next(s for s in check["steps"] if str(s.get("uses", "")).startswith("azure/login"))
+    assert login["with"]["client-id"] == "${{ vars.AZURE_CLIENT_ID_MIGRATE }}"
+    assert AGE["permissions"] == {"contents": "read", "id-token": "write", "actions": "read"}
+    assert AGE["jobs"]["escalate"]["permissions"] == {"contents": "read", "issues": "write"}
+
+
+def _age(
+    tmp_path: Path, *, active: bool = True, line: str = "", evidence: bool = False, code: int = 0
+) -> tuple[int, dict[str, str], str]:
+    env = {
+        "ACTIVE": "true" if active else "false",
+        "EPOCH": AGE_EPOCH,
+        "OUTPUTS": '{"hosted_target": {"fqdn": "db.example", "database": "spa"}}',
+        "AZURE_CLIENT_ID": "client",
+        "AZURE_TENANT_ID": "tenant",
+        "STUB_LINE": line,
+        "STUB_EVIDENCE": "1" if evidence else "",
+        "STUB_EXIT": str(code),
+    }
+    return _run(AGE_CHECK["run"], tmp_path, env, {"uv": UV})
+
+
+def _completed(result: str, epoch: str = AGE_EPOCH) -> str:
+    return f"outbox-age: result={result} epoch={epoch} coverage=kept tenants=3 live=0"
+
+
+@needs_bash
+def test_no_active_window_is_inactive_without_touching_the_database(tmp_path: Path) -> None:
+    code, outputs, _ = _age(tmp_path, active=False)
+    assert (code, outputs) == (0, {"result": "inactive"})
+    assert not (tmp_path / "uv-called").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("line", "evidence", "exit_code", "result", "written"),
+    [
+        (_completed("ok"), True, 0, "ok", True),
+        (_completed("overdue"), True, 1, "overdue", True),
+        (_completed("unknown"), True, 3, "unknown", True),  # a coverage gap: still evidence
+        ("outbox-age: result=unknown reason=timeout", False, 3, "unknown", False),
+        (_completed("ok", "22222222-2222-4222-8222-222222222222"), True, 0, "unknown", False),
+        ("", False, 0, "unknown", False),  # exit 0 with no completion line
+        (_completed("ok"), False, 0, "unknown", False),  # a line but no evidence file
+        (_completed("overdue"), True, 0, "unknown", False),  # line and exit disagree
+    ],
+)
+def test_only_a_completed_check_of_this_window_counts(
+    tmp_path: Path, line: str, evidence: bool, exit_code: int, result: str, written: bool
+) -> None:
+    code, outputs, _ = _age(tmp_path, line=line, evidence=evidence, code=exit_code)
+    assert outputs["result"] == result
+    assert (outputs.get("evidence") == "written") is written
+    assert (code == 0) is (result == "ok")
