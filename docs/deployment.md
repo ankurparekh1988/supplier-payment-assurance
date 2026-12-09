@@ -5,8 +5,8 @@ applied yet; the infrastructure and workflows are validated offline (format, val
 mock-provider tests, the deploy guard and the lock-bypass lint) in CI.
 
 The window is temporary: a few authorized days, then the platform is destroyed and the data
-lives on as a verified checkpoint. What outlives every window (state, checkpoints, the ledger
-and the identities) is the bootstrap's.
+lives on as a verified checkpoint. What outlives every window (state, checkpoints and the
+identities) is the bootstrap's.
 
 | Layer | Where | Lifetime | Applied by |
 | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ TF_VAR_github_repository=<owner>/supplier-payment-assurance
 TF_VAR_github_owner_id=<numeric owner id>
 TF_VAR_github_repository_id=<numeric repository id>
 TF_VAR_alert_email=<owner's address>
-TF_VAR_monthly_budget=<budget in the billing currency>
+TF_VAR_monthly_budget=<the billing-currency equivalent of US$25, rounded down to the cent>
 SPA_WINDOW_RESOURCE_GROUP=rg-spa-dev-uks
 ```
 
@@ -73,9 +73,9 @@ The first run creates everything with local state, then moves that state into th
   - `window-checkpoints`: archives and manifests, deleted 35 days after creation, with 1-day soft delete;
   - `checkpoint-status`: deletion proofs;
   - `reference-data`.
-- **Ledger account:** table `spendledger` and container `ledger-snapshots`, with owner grants only.
+- **No ledger account yet:** the spend ledger's account is created with its logic in SPA-39, not before it is needed.
 - **The empty window group** and the rights scoped to it.
-- **The subscription budget and a cost anomaly alert.**
+- **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), alerting at 60, 90 and 100% of actual cost and 120% of forecast cost: US$15, 22.50, 25 and 30. Rounding the amount down makes every alert fire no later. **And a cost anomaly alert** on the whole subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
 
 | Identity | Environment | Rights |
@@ -93,10 +93,10 @@ The role-assignment rights are limited to the platform's own roles and to servic
 
 In order, each with the owner's explicit authorization:
 
-1. A read-only preflight: region, quotas, providers, existing resources. No spend.
-2. The non-billable controls: identities, the budget and anomaly alert, a first cost report, a reaper dry run.
-3. The priced bootstrap storage (state, data, ledger), with its price, currency and thresholds stated. The subscription budget is accepted only if the subscription holds nothing else, or with the cost report's per-group reporting and the owner's acknowledgement.
-4. Each window.
+1. **A read-only preflight:** region, quotas, providers, existing resources, and the month's cost so far. No spend.
+2. **The bootstrap, priced, in one apply.** The stack creates the controls (identities, the budget and anomaly alert, the empty window group and its rights) and the persistent storage (state and data, cents a month) together, so they are authorized together. The authorization states the storage price, the budget amount in the billing currency with the conversion rate, the alert address, that the subscription can take the anomaly alert, and the exact reviewed plan. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the anomaly alert and the cost report still see the whole subscription, with other projects' spend shown as unattributed.
+3. **Verify the controls before any window,** with nothing billed: the GitHub environments and variables, a first cost report, a reaper dry run on the empty window group, the nonterminal check finding no active window, and the state account's protection and the identities' scopes as created.
+4. **Each window.**
 
 ## 2. GitHub configuration
 

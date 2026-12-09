@@ -28,6 +28,12 @@ variable "scope_id" {
   }
 }
 
+variable "resource_group_names" {
+  description = "Resource groups the budget counts; empty counts the whole subscription."
+  type        = list(string)
+  default     = []
+}
+
 variable "monthly_amount" {
   description = "Monthly budget, in the billing currency."
   type        = number
@@ -39,9 +45,23 @@ variable "monthly_amount" {
 }
 
 variable "actual_cost_thresholds" {
-  description = "Percentages of actual cost that alert."
+  description = "Percentages of the amount that alert on actual cost."
   type        = list(number)
-  default     = [50, 80, 100]
+
+  validation {
+    condition     = alltrue([for t in var.actual_cost_thresholds : t == floor(t) && t > 0 && t <= 1000])
+    error_message = "Use whole percentages from 1 to 1000."
+  }
+}
+
+variable "forecast_cost_threshold" {
+  description = "Percentage of the amount that alerts on forecast cost."
+  type        = number
+
+  validation {
+    condition     = var.forecast_cost_threshold == floor(var.forecast_cost_threshold) && var.forecast_cost_threshold > 0 && var.forecast_cost_threshold <= 1000
+    error_message = "Use a whole percentage from 1 to 1000."
+  }
 }
 
 variable "alert_email" {
