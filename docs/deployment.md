@@ -228,6 +228,8 @@ The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
 
 - It shows only a classified cause: throttled, unauthenticated, forbidden, not found, rejected, service error, network or unclassified, with the HTTP status when known. It never shows the CLI's own text, which can hold identifiers or request bodies.
 - It has no stop value, may not open a window, and writes no ledger, so the last valid ledger stays the newest.
+- Whether a window exists comes only from an unfiltered read of the window group itself. Only an empty array, read successfully, means no window. Resources without one window's `window_epoch` and `expires_at` are refused and escalated, never taken for absent, and a malformed read is UNKNOWN.
+- The workflow takes a status only when it's complete and agrees with the exit code: 0 or 1 for a measurement (a snapshot always 0), 2 for a failure. Anything else is UNKNOWN, and a ledger is uploaded only after a valid, completed measurement or snapshot.
 - Its caller treats it like the stop line while a window may be live. A window group read successfully and found empty is no window for the cost report and the nonterminal check; close, teardown and maintenance still refuse it.
 
 Anything needing action fails the run and opens or updates an issue. If the schedule doesn't run, the owner checks costs manually that day and records it in the weekly entry.

@@ -11,6 +11,7 @@ from scripts.cost import c14
 from scripts.cost.c14 import (
     CostRow,
     Execution,
+    InventoryError,
     Ledger,
     QueryError,
     Report,
@@ -26,6 +27,7 @@ from scripts.cost.c14 import (
     rows_from_query,
     summarize,
     update_usage,
+    window_epochs,
     window_intervals,
 )
 
@@ -456,13 +458,17 @@ def test_az_failures_are_classified_from_their_error_text(
     assert classify_az_error(stderr) == (kind, status)
 
 
-def _fake_az(failing: str, stderr: str) -> Any:
-    """``subprocess.run`` for c14: ``failing`` (an az command word) fails with ``stderr``."""
+def _fake_az(failing: str, stderr: str, inventory: str = "[]") -> Any:
+    """``subprocess.run`` for c14: ``failing`` (an az command word) fails with ``stderr``; the
+    window group's inventory (``resource list --resource-group``) is ``inventory``."""
 
     def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         if args[1] == failing:
             raise subprocess.CalledProcessError(1, args, output="", stderr=stderr)
-        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+        out = (
+            inventory if args[1:3] == ["resource", "list"] and "--resource-group" in args else "[]"
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
 
     return run
 
@@ -543,3 +549,70 @@ def test_stop_and_open_follow_the_approved_policy(
     rows = kwargs.pop("rows", [_row(APP, 27, 1.0)])
     report = _summary(rows, **kwargs)
     assert (report.stop, report.may_open) == (stop, may_open)
+
+
+def _tagged(epoch: str = "e1", expires: str = "2026-12-31T00:00:00Z") -> dict[str, Any]:
+    return {"id": APP, "tags": {"window_epoch": epoch, "expires_at": expires}}
+
+
+def test_only_a_verified_empty_inventory_is_no_window() -> None:
+    assert window_epochs([]) == set()
+    assert window_epochs([_tagged(), _tagged() | {"id": ENV}]) == {"e1"}
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        [{"id": APP, "tags": {}}],  # untagged
+        [{"id": APP}],  # no tags at all
+        [_tagged("e1"), _tagged("e2")],  # two windows
+        [_tagged(), _tagged(expires="2027-01-01T00:00:00Z")],  # inconsistent expiry
+        [_tagged(), {"id": ENV, "tags": {"window_epoch": "e1"}}],  # one resource untagged
+    ],
+)
+def test_resources_without_one_windows_tags_are_refused_never_absent(inventory: Any) -> None:
+    with pytest.raises(InventoryError) as raised:
+        window_epochs(inventory)
+    assert raised.value.kind == "untagged-inventory" and raised.value.live is True
+
+
+@pytest.mark.parametrize("inventory", [None, {}, "x", [1], [{"tags": {}}], [{"id": 3}]])
+def test_a_malformed_inventory_is_unknown(inventory: Any) -> None:
+    with pytest.raises(InventoryError) as raised:
+        window_epochs(inventory)
+    assert raised.value.kind == "malformed-inventory" and raised.value.live is None
+
+
+@pytest.mark.parametrize(
+    ("inventory", "kind", "live"),
+    [
+        (json.dumps([{"id": APP, "tags": {}}]), "untagged-inventory", True),
+        ("null", "malformed-inventory", None),
+    ],
+)
+def test_an_inventory_that_cant_establish_liveness_fails_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inventory: str, kind: str, live: bool | None
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED, inventory))
+    assert _main(tmp_path) == 2
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert status == {"failed": kind, "http_status": None, "may_open": False, "live": live}
+    assert not (tmp_path / "ledger.json").exists()
+
+
+def test_a_failed_report_leaves_no_ledger_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "ledger.json").write_text("{}", encoding="utf-8")  # left by an earlier step
+    monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED))
+    assert _main(tmp_path) == 2
+    assert not (tmp_path / "ledger.json").exists()
+
+
+@pytest.mark.parametrize("value", [-7.25, "4f1a-secretish"])
+def test_a_bad_metric_sample_is_unknown_without_its_value(value: Any) -> None:
+    created = NOW - timedelta(minutes=2)
+    points = [{"timeStamp": created.isoformat(), "maximum": value}]
+    ledger = update_usage(Ledger.empty("2026-12"), [], {"app": (created, points)}, {EPOCH}, NOW)
+    assert ledger.unknown
+    assert not any(str(value) in entry for entry in ledger.unknown)

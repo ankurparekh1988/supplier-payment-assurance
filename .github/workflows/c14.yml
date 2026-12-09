@@ -108,25 +108,48 @@ jobs:
           fi
           status=0
           python3 -m scripts.cost.c14 "${args[@]}" || status=$?
-          # A report that couldn't be made has no stop value: callers treat it as unknown.
-          if [[ -f "$out/status.json" ]] && jq -e 'type == "object"' "$out/status.json" >/dev/null; then
-            jq -r '"stop=\(if has("failed") then "" else .stop end)",
-                   "may_open=\(.may_open == true)",
-                   "reported_at=\(.reported_at // "")",
-                   "live=\(if .live == null then "" else .live end)"' \
-              "$out/status.json" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::The report wrote no status: UNKNOWN, never a pass."
-            printf '%s\n' "stop=" "may_open=false" "reported_at=" "live=" >> "$GITHUB_OUTPUT"
-            [[ "$status" != 0 ]] || status=2
-          fi
-          if [[ -f "$out/ledger.json" ]]; then
-            echo "ledger=written" >> "$GITHUB_OUTPUT"
-          fi
+          # Only a complete status that agrees with the exit is taken: a measurement (0, or 1 when
+          # something needs the owner; a snapshot always 0) or a failure (2, no stop value).
+          # Anything else is UNKNOWN. Neither a failure nor UNKNOWN has a stop value.
+          verdict="$(jq -r --argjson code "$status" --arg snapshot "$SNAPSHOT" '
+            def bool: type == "boolean";
+            if type != "object" then "invalid"
+            elif has("failed") then
+              if (.failed | type) == "string" and (.failed | length) > 0 and (has("stop") | not)
+                 and has("http_status") and ((.http_status | type) == "number" or .http_status == null)
+                 and .may_open == false and has("live") and ((.live | bool) or .live == null)
+                 and $code == 2
+              then "failed" else "invalid" end
+            elif (.stop | bool) and (.may_open | bool) and (.live | bool)
+                 and (.reported_at | type) == "string" and (.reported_at | length) > 0
+                 and (if $snapshot == "true" then $code == 0
+                      elif $code == 0 then .may_open and (.stop | not)
+                      elif $code == 1 then (.may_open | not)
+                      else false end)
+            then "valid" else "invalid" end' "$out/status.json" 2>/dev/null || true)"
+          case "$verdict" in
+            valid)
+              jq -r '"stop=\(.stop)", "may_open=\(.may_open)", "reported_at=\(.reported_at)",
+                     "live=\(.live)"' "$out/status.json" >> "$GITHUB_OUTPUT"
+              # A ledger only from a valid, completed measurement or snapshot.
+              if [[ -f "$out/ledger.json" ]]; then
+                echo "ledger=written" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            failed)
+              jq -r '"stop=", "may_open=false", "reported_at=",
+                     "live=\(if .live == null then "" else .live end)"' \
+                "$out/status.json" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::The report's status is missing, incomplete or inconsistent with its exit: UNKNOWN."
+              printf '%s\n' "stop=" "may_open=false" "reported_at=" "live=" >> "$GITHUB_OUTPUT"
+              echo "Cost report: UNKNOWN (status missing, incomplete or inconsistent)." >> "$GITHUB_STEP_SUMMARY"
+              [[ "$status" != 0 ]] || status=2
+              ;;
+          esac
           if [[ -f "$out/cost-report.md" ]]; then
             cat "$out/cost-report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Cost report: UNKNOWN (no report was made)." >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

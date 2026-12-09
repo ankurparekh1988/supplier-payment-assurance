@@ -79,6 +79,50 @@ class AzError(Exception):
         super().__init__(f"{command} failed: {kind}" + (f" (HTTP {status})" if status else ""))
 
 
+class InventoryError(Exception):
+    """The window group's inventory can't establish whether a window exists; UNKNOWN.
+
+    Attributes:
+        kind (str): ``malformed-inventory`` or ``untagged-inventory``.
+        live (bool | None): True when resources exist (never taken for absent); None when the
+            inventory itself can't be read.
+    """
+
+    def __init__(self, kind: str, live: bool | None, message: str) -> None:
+        self.kind, self.live = kind, live
+        super().__init__(message)
+
+
+def window_epochs(inventory: Any) -> set[str]:
+    """The window in the window group's inventory, as read without any filter.
+
+    Args:
+        inventory (Any): ``az resource list --resource-group`` output.
+
+    Returns:
+        set[str]: Empty only for a verified empty array; otherwise the one window's epoch.
+
+    Raises:
+        InventoryError: When the inventory isn't a list of resources with string IDs
+            (malformed), or its resources don't carry one window's ``window_epoch`` and
+            ``expires_at`` (refused: resources exist, so this is never "no window").
+    """
+    if not isinstance(inventory, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] for r in inventory
+    ):
+        raise InventoryError(
+            "malformed-inventory", None, "the window group's inventory is malformed"
+        )
+    tags = [r.get("tags") if isinstance(r.get("tags"), dict) else {} for r in inventory]
+    epochs = {str(t.get("window_epoch") or "") for t in tags}
+    expiries = {str(t.get("expires_at") or "") for t in tags}
+    if inventory and (len(epochs) != 1 or len(expiries) != 1 or "" in epochs | expiries):
+        raise InventoryError(
+            "untagged-inventory", True, "the window group holds resources without one window's tags"
+        )
+    return epochs if inventory else set()
+
+
 # The first match wins: authentication before authorization, both before the generic ones.
 _AZ_KINDS = (
     ("throttled", r"\b429\b|too many requests|throttl"),
@@ -359,9 +403,13 @@ def api_seconds(
         value = point.get("maximum")
         if value is None:
             continue
-        number = float(value)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = math.nan
+        # Never the sample itself: the report and its logs are public.
         if not math.isfinite(number) or number < 0:
-            raise QueryError(f"the API's Replicas metric holds {value!r}")
+            raise QueryError("the API's Replicas metric holds an impossible sample")
         index = int((_utc(str(point["timeStamp"])) - start).total_seconds() // 60)
         if 0 <= index < minutes:
             known[index] = number
@@ -811,11 +859,11 @@ def render(report: Report, now: datetime) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_failure(error: AzError | QueryError, now: datetime) -> str:
+def render_failure(error: AzError | InventoryError | QueryError, now: datetime) -> str:
     """The report when it couldn't be made: UNKNOWN, with the classified cause only.
 
     Args:
-        error (AzError | QueryError): What stopped it.
+        error (AzError | InventoryError | QueryError): What stopped it.
         now (datetime): When it was attempted.
 
     Returns:
@@ -933,13 +981,11 @@ def _measure(
         f"/subscriptions/{args.subscription}/providers/Microsoft.CostManagement/query"
         f"?api-version={QUERY_API}"
     )
-    resources = _az("resource", "list", "--tag", "project=spa") or []
-    live = {
-        str((r.get("tags") or {}).get("window_epoch"))
-        for r in resources
-        if str(r["id"]).lower().split("/")[4:5] == [args.window_group.lower()]
-    } - {"None"}
+    # Liveness only from the window group's own, unfiltered inventory: a successfully read empty
+    # array is the only "no window"; anything else proves one window or refuses.
+    live = window_epochs(_az("resource", "list", "--resource-group", args.window_group))
     known["live"] = bool(live)
+    resources = _az("resource", "list", "--tag", "project=spa") or []
     # A snapshot only measures: a throttled cost query must never lose the window's usage.
     rows, proofs, manifests = [], [], []
     if not args.snapshot:
@@ -1018,17 +1064,19 @@ def main(argv: list[str] | None = None) -> int:
     known: dict[str, Any] = {"live": None}
     try:
         report, ledger = _measure(args, now, known)
-    except (AzError, QueryError) as exc:
-        # UNKNOWN, never a decision: no stop value, no new ledger (the last valid one stays
-        # the newest), and only the classified cause, since the run's logs are public.
+    except (AzError, InventoryError, QueryError) as exc:
+        # UNKNOWN, never a decision: no stop value, no ledger (the last valid one stays the
+        # newest), and only the classified cause, since the run's logs are public.
+        if isinstance(exc, AzError):
+            kind, http_status, live = exc.kind, exc.status, known["live"]
+        elif isinstance(exc, InventoryError):
+            kind, http_status, live = exc.kind, None, exc.live
+        else:
+            kind, http_status, live = "incomplete-response", None, known["live"]
+        (args.out / "ledger.json").unlink(missing_ok=True)
         (args.out / "status.json").write_text(
             json.dumps(
-                {
-                    "failed": exc.kind if isinstance(exc, AzError) else "incomplete-response",
-                    "http_status": exc.status if isinstance(exc, AzError) else None,
-                    "may_open": False,
-                    "live": known["live"],
-                }
+                {"failed": kind, "http_status": http_status, "may_open": False, "live": live}
             ),
             encoding="utf-8",
         )

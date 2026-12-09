@@ -144,43 +144,87 @@ REPORT_ENV = {
 }
 
 
-def _report(tmp_path: Path, mode: str) -> tuple[int, dict[str, str], str]:
-    stub = """out="$RUNNER_TEMP/cost"; mkdir -p "$out"
-case "$STUB_MODE" in
-  crash) exit 3 ;;
-  failed)
-    echo '{"failed": "throttled", "http_status": 429, "may_open": false, "live": false}' \\
-      > "$out/status.json"
-    echo "UNKNOWN: throttled" > "$out/cost-report.md"; exit 2 ;;
-  ok)
-    echo '{"stop": false, "may_open": true, "live": false, "reported_at": "t"}' > "$out/status.json"
-    echo "{}" > "$out/ledger.json"; echo "report" > "$out/cost-report.md"; exit 0 ;;
-  stop)
-    echo '{"stop": true, "may_open": false, "live": true, "reported_at": "t"}' > "$out/status.json"
-    echo "{}" > "$out/ledger.json"; echo "report" > "$out/cost-report.md"; exit 1 ;;
-esac"""
-    return _run(REPORT["run"], tmp_path, REPORT_ENV | {"STUB_MODE": mode}, {"python3": stub})
+# The stub writes exactly what it's told: a status (or none), an exit code, a ledger file.
+REPORT_STUB = """out="$RUNNER_TEMP/cost"; mkdir -p "$out"
+if [[ "$STUB_STATUS" != "none" ]]; then printf '%s' "$STUB_STATUS" > "$out/status.json"; fi
+if [[ -n "$STUB_LEDGER" ]]; then echo "{}" > "$out/ledger.json"; fi
+echo "report" > "$out/cost-report.md"
+exit "$STUB_EXIT"
+"""
+OK = {"stop": False, "may_open": True, "live": False, "reported_at": "2026-12-09T12:00:00Z"}
+STOP = {"stop": True, "may_open": False, "live": True, "reported_at": "2026-12-09T12:00:00Z"}
+FAILED = {"failed": "throttled", "http_status": 429, "may_open": False, "live": False}
+UNKNOWN = {"stop": "", "may_open": "false", "live": "", "reported_at": ""}
+
+
+def _report(
+    tmp_path: Path, status: Any, code: int, *, ledger: bool = True, snapshot: bool = False
+) -> tuple[int, dict[str, str], str]:
+    env = REPORT_ENV | {
+        "STUB_STATUS": "none"
+        if status is None
+        else (status if isinstance(status, str) else json.dumps(status)),
+        "STUB_EXIT": str(code),
+        "STUB_LEDGER": "1" if ledger else "",
+        "SNAPSHOT": "true" if snapshot else "false",
+    }
+    return _run(REPORT["run"], tmp_path, env, {"python3": REPORT_STUB})
 
 
 @needs_bash
 @pytest.mark.parametrize(
-    ("mode", "code", "expected"),
+    ("status", "code", "snapshot", "expected"),
     [
-        ("crash", 3, {"stop": "", "may_open": "false", "live": ""}),
-        ("failed", 2, {"stop": "", "may_open": "false", "live": "false"}),
-        ("ok", 0, {"stop": "false", "may_open": "true", "live": "false", "ledger": "written"}),
-        ("stop", 1, {"stop": "true", "may_open": "false", "live": "true", "ledger": "written"}),
+        (OK, 0, False, {"stop": "false", "may_open": "true", "live": "false"}),
+        (STOP, 1, False, {"stop": "true", "may_open": "false", "live": "true"}),
+        (STOP, 0, True, {"stop": "true", "may_open": "false", "live": "true"}),  # a snapshot
     ],
 )
-def test_the_report_step_states_what_it_knows(
-    tmp_path: Path, mode: str, code: int, expected: dict[str, str]
+def test_a_valid_completed_report_is_taken_and_its_ledger_uploaded(
+    tmp_path: Path, status: Any, code: int, snapshot: bool, expected: dict[str, str]
 ) -> None:
-    exit_code, outputs, shown = _report(tmp_path, mode)
+    exit_code, outputs, _ = _report(tmp_path, status, code, snapshot=snapshot)
     assert exit_code == code
     assert {k: outputs.get(k) for k in expected} == expected
-    if mode in ("crash", "failed"):
-        assert "ledger" not in outputs  # the last valid ledger stays the newest
-        assert "UNKNOWN" in shown
+    assert outputs.get("ledger") == "written"
+
+
+@needs_bash
+def test_a_valid_failed_report_is_unknown_with_its_known_liveness(tmp_path: Path) -> None:
+    exit_code, outputs, _ = _report(tmp_path, FAILED, 2)  # a ledger file is left behind
+    assert exit_code == 2
+    assert outputs == UNKNOWN | {"live": "false"}
+    assert "ledger" not in outputs
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (None, 3),  # crashed: no status
+        (None, 0),  # no status, yet exit 0
+        ("", 0),  # empty
+        ("[]", 0),  # not an object
+        ({"stop": False}, 0),  # incomplete
+        (OK | {"stop": "false"}, 0),  # wrong type
+        (OK | {"reported_at": ""}, 0),  # no time
+        (OK, 2),  # a "valid" report with a failure's exit
+        (OK, 1),  # needs the owner, yet says it may open
+        (STOP, 0),  # says stop, yet exits 0 outside a snapshot
+        (FAILED, 0),  # a failure that exits 0
+        (FAILED | {"stop": False}, 2),  # a failure with a stop value
+        ({k: v for k, v in FAILED.items() if k != "live"}, 2),  # incomplete failure
+        (FAILED | {"failed": ""}, 2),  # unnamed failure
+    ],
+)
+def test_a_missing_incomplete_or_inconsistent_status_is_unknown(
+    tmp_path: Path, status: Any, code: int
+) -> None:
+    exit_code, outputs, shown = _report(tmp_path, status, code)
+    assert exit_code != 0
+    assert outputs == UNKNOWN
+    assert "ledger" not in outputs  # the file exists, but nothing was validly measured
+    assert "UNKNOWN" in shown
 
 
 def test_only_a_written_ledger_is_uploaded() -> None:
