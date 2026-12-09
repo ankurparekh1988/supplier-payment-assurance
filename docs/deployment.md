@@ -5,8 +5,8 @@ applied yet; the infrastructure and workflows are validated offline (format, val
 mock-provider tests, the deploy guard and the lock-bypass lint) in CI.
 
 The window is temporary: a few authorized days, then the platform is destroyed and the data
-lives on as a verified checkpoint. What outlives every window (state, checkpoints, the ledger
-and the identities) is the bootstrap's.
+lives on as a verified checkpoint. What outlives every window (state, checkpoints and the
+identities) is the bootstrap's.
 
 | Layer | Where | Lifetime | Applied by |
 | --- | --- | --- | --- |
@@ -73,7 +73,7 @@ The first run creates everything with local state, then moves that state into th
   - `window-checkpoints`: archives and manifests, deleted 35 days after creation, with 1-day soft delete;
   - `checkpoint-status`: deletion proofs;
   - `reference-data`.
-- **Ledger account:** table `spendledger` and container `ledger-snapshots`, with owner grants only.
+- **No ledger account yet:** the spend ledger's account is created with its logic in SPA-39, not before it is needed.
 - **The empty window group** and the rights scoped to it.
 - **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), **and a cost anomaly alert** on the subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
@@ -95,7 +95,7 @@ In order, each with the owner's explicit authorization:
 
 1. A read-only preflight: region, quotas, providers, existing resources. No spend.
 2. The non-billable controls: identities, the budget and anomaly alert, a first cost report, a reaper dry run.
-3. The priced bootstrap storage (state, data, ledger), with its price, currency and thresholds stated. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the cost report shows their spend as unattributed. The amount is entered in the billing currency, with the reference currency and rate stated.
+3. The priced bootstrap storage (state and data), with its price, currency and thresholds stated. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the cost report shows their spend as unattributed. The amount is entered in the billing currency, with the reference currency and rate stated.
 4. Each window.
 
 ## 2. GitHub configuration

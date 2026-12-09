@@ -47,7 +47,8 @@ locals {
   }
 }
 
-# Holds what outlives every window: state, checkpoints, the ledger and the identities.
+# Holds what outlives every window: state, checkpoints and the identities. The spend ledger's
+# account arrives with its logic in SPA-39, not before it is needed.
 resource "azurerm_resource_group" "bootstrap" {
   name     = "rg-${var.name_prefix}-bootstrap-${var.location_short}"
   location = var.location
@@ -97,19 +98,6 @@ module "data" {
     checkpoints = { prefix = "window-checkpoints/", days = var.checkpoint_retention_days }
   }
   tags = local.tags
-}
-
-# The spending ledger: owner grants only. Its logic and snapshot identity come later.
-module "ledger" {
-  source = "../../modules/persistent-storage"
-
-  name                = substr("st${var.name_prefix}ldg${random_string.suffix.result}", 0, 24)
-  resource_group_name = azurerm_resource_group.bootstrap.name
-  location            = var.location
-  container_names     = ["ledger-snapshots"]
-  table_names         = ["spendledger"]
-  soft_delete_days    = 7
-  tags                = local.tags
 }
 
 module "identity" {
@@ -425,13 +413,5 @@ resource "azurerm_role_assignment" "operator_state" {
 
   scope                = each.value
   role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = var.operator_object_id
-}
-
-resource "azurerm_role_assignment" "operator_ledger" {
-  for_each = toset(["Storage Blob Data Contributor", "Storage Table Data Contributor"])
-
-  scope                = module.ledger.storage_account_id
-  role_definition_name = each.value
   principal_id         = var.operator_object_id
 }

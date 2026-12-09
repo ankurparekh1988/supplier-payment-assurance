@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The owner's setup, run from a workstation: state storage, the checkpoint and ledger accounts,
+# The owner's setup, run from a workstation: state storage, the checkpoint account,
 # the stable window resource group and the GitHub workflow identities with their rights. The
 # first run starts with local state, then moves it into the account it has just created; later
 # runs use that remote state. It refuses while a window is up (scripts/lib/deploy-guard.sh).

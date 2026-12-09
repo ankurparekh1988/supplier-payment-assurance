@@ -201,10 +201,7 @@ run "retention" {
   command = apply
 
   assert {
-    condition = (
-      module.data.storage_account_name == "stspadataabc123"
-      && module.ledger.storage_account_name == "stspaldgabc123"
-    )
+    condition     = module.data.storage_account_name == "stspadataabc123"
     error_message = "Persistent accounts get their names from the shared suffix."
   }
 }
