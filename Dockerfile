@@ -24,12 +24,12 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY --from=uv /uv /usr/local/bin/uv
 
 # Targeted OS fixes the base digest doesn't have yet (Trivy, fixable HIGH: CVE-2026-124851 in
-# libzstd1; CVE-2026-107494 and CVE-2026-124709 in OpenSSL).
+# libzstd1; CVE-2026-107494 and CVE-2026-124709 in OpenSSL; CVE-2026-136270 in glibc).
 # Not version-pinned: Debian's security archive drops superseded patch versions, so an exact
 # pin would break the build. The Trivy gate verifies the result. Remove each when Dependabot moves
 # the base to a digest that already includes its fix.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends --only-upgrade libzstd1 libssl3t64 openssl openssl-provider-legacy \
+    && apt-get install --yes --no-install-recommends --only-upgrade libzstd1 libssl3t64 openssl openssl-provider-legacy libc6 libc-bin \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
