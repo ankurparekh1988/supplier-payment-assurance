@@ -218,3 +218,15 @@ run "checkpoint_retention_is_fixed" {
 
   expect_failures = [var.checkpoint_retention_days]
 }
+
+run "budget_covers_only_spa_groups" {
+  command = apply
+
+  # The subscription is shared with other projects: SPA's budget counts only SPA's groups.
+  assert {
+    condition = (
+      toset(module.cost_guardrail.budget_resource_groups) == toset([azurerm_resource_group.bootstrap.name, azurerm_resource_group.window.name])
+    )
+    error_message = "The budget is filtered to exactly the bootstrap and window resource groups."
+  }
+}

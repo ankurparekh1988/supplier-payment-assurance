@@ -395,9 +395,11 @@ module "cost_guardrail" {
   action_group_short_name = "${var.name_prefix}cost"
   resource_group_name     = azurerm_resource_group.bootstrap.name
   scope_id                = local.subscription_scope
-  monthly_amount          = var.monthly_budget
-  alert_email             = var.alert_email
-  tags                    = local.tags
+  # Only SPA's groups: other projects in the subscription keep their own budgets.
+  resource_group_names = [azurerm_resource_group.bootstrap.name, azurerm_resource_group.window.name]
+  monthly_amount       = var.monthly_budget
+  alert_email          = var.alert_email
+  tags                 = local.tags
 }
 
 # Azure's daily anomaly detection on the subscription's cost. Its message is limited to 100

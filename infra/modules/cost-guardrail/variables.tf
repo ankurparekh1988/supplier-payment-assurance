@@ -28,6 +28,12 @@ variable "scope_id" {
   }
 }
 
+variable "resource_group_names" {
+  description = "Resource groups the budget counts; empty counts the whole subscription."
+  type        = list(string)
+  default     = []
+}
+
 variable "monthly_amount" {
   description = "Monthly budget, in the billing currency."
   type        = number

@@ -53,7 +53,7 @@ TF_VAR_github_repository=<owner>/supplier-payment-assurance
 TF_VAR_github_owner_id=<numeric owner id>
 TF_VAR_github_repository_id=<numeric repository id>
 TF_VAR_alert_email=<owner's address>
-TF_VAR_monthly_budget=<budget in the billing currency>
+TF_VAR_monthly_budget=<SPA's monthly budget, in the billing currency>
 SPA_WINDOW_RESOURCE_GROUP=rg-spa-dev-uks
 ```
 
@@ -75,7 +75,7 @@ The first run creates everything with local state, then moves that state into th
   - `reference-data`.
 - **Ledger account:** table `spendledger` and container `ledger-snapshots`, with owner grants only.
 - **The empty window group** and the rights scoped to it.
-- **The subscription budget and a cost anomaly alert.**
+- **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), **and a cost anomaly alert** on the subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
 
 | Identity | Environment | Rights |
@@ -95,7 +95,7 @@ In order, each with the owner's explicit authorization:
 
 1. A read-only preflight: region, quotas, providers, existing resources. No spend.
 2. The non-billable controls: identities, the budget and anomaly alert, a first cost report, a reaper dry run.
-3. The priced bootstrap storage (state, data, ledger), with its price, currency and thresholds stated. The subscription budget is accepted only if the subscription holds nothing else, or with the cost report's per-group reporting and the owner's acknowledgement.
+3. The priced bootstrap storage (state, data, ledger), with its price, currency and thresholds stated. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the cost report shows their spend as unattributed. The amount is entered in the billing currency, with the reference currency and rate stated.
 4. Each window.
 
 ## 2. GitHub configuration
