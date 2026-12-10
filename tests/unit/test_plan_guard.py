@@ -124,3 +124,21 @@ def test_an_ordinary_plan_never_deletes_or_replaces(tmp_path: Path, actions: lis
         _change("azurerm_x.db", actions, INVENTORY[1]),
     ]
     assert _run(tmp_path, "ordinary", changes) == 1
+
+
+JOB = f"{RG}/Microsoft.App/jobs/caj-spa-worker"
+
+
+@pytest.mark.parametrize("actions", [["delete", "create"], ["create", "delete"]])
+def test_an_ordinary_plan_may_replace_a_job_to_switch_its_trigger(
+    tmp_path: Path, actions: list[str]
+) -> None:
+    # Activation swaps manual for schedule or queue triggers, which Azure can't change in place.
+    changes = [_change('azurerm_container_app_job.this["worker"]', actions, JOB)]
+    assert _run(tmp_path, "ordinary", changes) == 0
+
+
+@pytest.mark.parametrize("actions", [["delete"], ["forget"]])
+def test_an_ordinary_plan_still_never_drops_a_job(tmp_path: Path, actions: list[str]) -> None:
+    changes = [_change('azurerm_container_app_job.this["worker"]', actions, JOB)]
+    assert _run(tmp_path, "ordinary", changes) == 1
