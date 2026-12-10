@@ -51,6 +51,11 @@ permissions:
   id-token: write
   actions: read # the usage snapshot reads the month's ledger artifact
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -78,6 +83,7 @@ jobs:
           DESTROY: ${{ inputs.destroy }}
           EXPECTED: ${{ inputs.expected-deletions }}
           EPOCH: ${{ inputs.epoch }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           DEPLOYMENT: ${{ inputs.deployment }}
           STAGE: ${{ inputs.stage }}
           # Only the plan needs it (the apply uses the saved plan); a sensitive variable.
@@ -88,9 +94,18 @@ jobs:
           if [[ "$DESTROY" == "true" ]]; then
             args+=(-destroy)
             # Deleting the server removes its Entra admin and every role. Removing the admin
-            # first fails (PG16) while it still owns the roles it created.
+            # first fails (PG16) while it still owns the roles it created. Only once the live
+            # group is exactly this window's inventory, and only the admin of its server.
+            bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live0.txt"
+            jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | sort -u > "$RUNNER_TEMP/expected0.txt"
+            diff "$RUNNER_TEMP/expected0.txt" "$RUNNER_TEMP/live0.txt" \
+              || { echo "::error::The live resources differ from the state's inventory"; exit 1; }
             admin='module.platform.azurerm_postgresql_flexible_server_active_directory_administrator.deploy'
-            if [[ -n "$(scripts/terraform.sh "$DEPLOYMENT" state list "$admin")" ]]; then
+            admin_id="$(scripts/terraform.sh "$DEPLOYMENT" show -json \
+              | jq -r --arg a "$admin" '[.. | objects | select(.address? == $a) | .values.id] | first // "" | ascii_downcase')"
+            if [[ -n "$admin_id" ]]; then
+              grep -qxF "${admin_id%%/administrators/*}" "$RUNNER_TEMP/live0.txt" \
+                || { echo "::error::The admin in state isn't on this window's server"; exit 1; }
               scripts/terraform.sh "$DEPLOYMENT" state rm "$admin"
             fi
           fi
@@ -246,13 +261,15 @@ jobs:
             --file "$RUNNER_TEMP/start.json" --overwrite false
       - name: Apply the saved plan (takes the state lease)
         id: apply
-        # A failed destroy is judged by the next step.
-        continue-on-error: ${{ inputs.destroy }}
+        # A failed destroy, activation or switch-off is judged by the next steps.
+        continue-on-error: ${{ inputs.destroy || inputs.stage == 'activate' || inputs.stage == 'deactivate' }}
+        env:
+          DEPLOYMENT: ${{ inputs.deployment }}
         run: |
-          scripts/terraform.sh "${{ inputs.deployment }}" apply -input=false -json "$RUNNER_TEMP/tf.plan" \
+          scripts/terraform.sh "$DEPLOYMENT" apply -input=false -json "$RUNNER_TEMP/tf.plan" \
             | tee "$RUNNER_TEMP/apply.jsonl" \
             | jq -r --unbuffered '."@message" + (if .type == "diagnostic" then "\n" + (.diagnostic.detail // "") else "" end)'
-      - name: A destroy the provider falsely failed takes one more proved pass
+      - name: A destroy the provider falsely failed takes one more pass within its proof
         if: ${{ inputs.destroy && steps.apply.outcome == 'failure' }}
         env:
           EPOCH: ${{ inputs.epoch }}
@@ -261,16 +278,42 @@ jobs:
           # A destroy plan never uses it; the real address stays in dev-plan.
           TF_VAR_alert_email: destroy-only@invalid.example
         run: |
-          python3 scripts/window/destroy_retry.py "$RUNNER_TEMP/apply.jsonl"
-          # The refresh drops what Azure already deleted; what's left must still be this window's,
-          # exactly, as before the first pass.
+          python3 scripts/window/false_delete.py classify destroy "$RUNNER_TEMP/apply.jsonl" "$RUNNER_TEMP/plan.json"
+          # The refresh drops what Azure already deleted.
           scripts/terraform.sh "$DEPLOYMENT" plan -destroy -input=false -out="$RUNNER_TEMP/tf2.plan"
           bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live2.txt"
-          if [[ ! -s "$RUNNER_TEMP/live2.txt" ]]; then
-            echo "Nothing of window $EPOCH is left live"; exit 0
+          # Never beyond the inventory proved before the first pass.
+          outside="$(comm -13 "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live2.txt")"
+          [[ -z "$outside" ]] || { echo "::error::Live resources outside the proved inventory: $outside"; exit 1; }
+          if [[ -s "$RUNNER_TEMP/live2.txt" ]]; then
+            scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf2.plan" > "$RUNNER_TEMP/plan2.json"
+            python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/live2.txt" --epoch "$EPOCH"
+            echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
+            echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
+            scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
           fi
+          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
+          [[ ! -s "$RUNNER_TEMP/after.txt" ]] || { echo "::error::Window $EPOCH still has live resources"; exit 1; }
+          echo "Verified: nothing of window $EPOCH is left live"
+      - name: An activation or switch-off the provider falsely failed recreates only those jobs
+        if: ${{ !inputs.destroy && (inputs.stage == 'activate' || inputs.stage == 'deactivate') && steps.apply.outcome == 'failure' }}
+        env:
+          DEPLOYMENT: ${{ inputs.deployment }}
+          # Only the jobs are planned and the alert isn't theirs; the real address stays in dev-plan.
+          TF_VAR_alert_email: recovery-only@invalid.example
+        run: |
+          scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
+          python3 scripts/window/false_delete.py classify replace "$RUNNER_TEMP/apply.jsonl" "$RUNNER_TEMP/plan.json" \
+            > "$RUNNER_TEMP/jobs.txt"
+          targets=()
+          while IFS= read -r address; do targets+=("-target=$address"); done < "$RUNNER_TEMP/jobs.txt"
+          # Azure already deleted them: the refreshed plan creates them with the new trigger.
+          scripts/terraform.sh "$DEPLOYMENT" plan -input=false "${targets[@]}" -out="$RUNNER_TEMP/tf2.plan"
           scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf2.plan" > "$RUNNER_TEMP/plan2.json"
-          python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/live2.txt" --epoch "$EPOCH"
+          python3 scripts/window/false_delete.py confine "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/jobs.txt"
+          python3 scripts/window/plan_guard.py ordinary "$RUNNER_TEMP/plan2.json"
+          echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
+          echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
           scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
       - name: A failed apply that left nothing ends the window's day count
         # Otherwise its recorded attempt would stay unknown: resources it left are live and

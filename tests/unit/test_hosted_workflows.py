@@ -855,29 +855,92 @@ def _terraform_steps(job: str) -> list[dict[str, Any]]:
     return list(_load(WORKFLOWS / "terraform.yml")["jobs"][job]["steps"])
 
 
-def test_a_destroy_drops_the_database_admin_from_state_before_planning() -> None:
+def _in_order(run: str, parts: list[str]) -> bool:
+    at = [run.index(p) for p in parts]
+    return at == sorted(at)
+
+
+@pytest.mark.parametrize("workflow", sorted(p.name for p in WORKFLOWS.glob("*.yml")))
+def test_every_workflow_runs_steps_with_pipefail(workflow: str) -> None:
+    # Without "shell: bash", Actions runs "bash -e" with no pipefail: a failed command piped
+    # into a succeeding one would pass.
+    assert _load(WORKFLOWS / workflow).get("defaults", {}).get("run", {}).get("shell") == "bash"
+
+
+@needs_bash
+def test_a_failed_apply_fails_its_step_though_its_log_filter_succeeds(tmp_path: Path) -> None:
+    run = _step(_terraform_steps("apply"), "id", "apply")["run"]
+    stub = """echo '{"@level":"error","@message":"Error: boom","type":"diagnostic"}'; exit 1"""
+    code, _, out = _run(
+        run.replace("scripts/terraform.sh", "tf_stub"),
+        tmp_path,
+        {"DEPLOYMENT": "platform"},
+        {"tf_stub": stub},
+    )
+    assert code == 1
+    assert "Error: boom" in out
+    assert "boom" in (tmp_path / "apply.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_destroy_drops_the_database_admin_only_after_proving_it_is_this_windows() -> None:
     # Deleting the server removes its admin and every role. Removing the admin first fails
     # while it still owns the roles it created.
     run = _step(_terraform_steps("plan"), "id", "plan")["run"]
-    drop = run.index("state rm")
-    plan = run.index('scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"')
-    assert run.index('if [[ "$DESTROY" == "true" ]]') < drop < plan
     assert "azurerm_postgresql_flexible_server_active_directory_administrator.deploy" in run
+    assert _in_order(
+        run,
+        [
+            'if [[ "$DESTROY" == "true" ]]',
+            "live-inventory.sh",
+            "diff ",
+            "show -json",
+            "state rm",
+            'scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"',
+        ],
+    )
 
 
-def test_a_destroy_retries_once_only_after_the_providers_false_delete_failure() -> None:
+def test_a_destroy_retries_once_within_its_proved_inventory_and_checks_it_finished() -> None:
     steps = _terraform_steps("apply")
     apply = _step(steps, "id", "apply")
-    assert apply["continue-on-error"] == "${{ inputs.destroy }}"
-    assert "-json" in apply["run"] and "apply.jsonl" in apply["run"]
+    assert "inputs.destroy" in apply["continue-on-error"]
     retry = steps[steps.index(apply) + 1]
     assert retry["if"] == "${{ inputs.destroy && steps.apply.outcome == 'failure' }}"
-    run = retry["run"]
-    order = [
-        "destroy_retry.py",
-        "plan -destroy",
-        "live-inventory.sh",
-        "plan_guard.py destroy",
-        "apply -input=false",
-    ]
-    assert [run.index(s) for s in order] == sorted(run.index(s) for s in order)
+    assert _in_order(
+        retry["run"],
+        [
+            "false_delete.py classify destroy",
+            "plan -destroy",
+            "live-inventory.sh",
+            "comm -13",  # nothing outside the inventory proved before the first pass
+            "plan_guard.py destroy",
+            "SECOND_PLAN=",
+            "apply -input=false",
+            "after.txt",  # read again: nothing of the window is left
+        ],
+    )
+
+
+def test_an_activation_or_switch_off_recreates_only_the_falsely_failed_jobs() -> None:
+    steps = _terraform_steps("apply")
+    apply = _step(steps, "id", "apply")
+    assert "activate" in apply["continue-on-error"] and "deactivate" in apply["continue-on-error"]
+    recover = steps[steps.index(apply) + 2]
+    assert "steps.apply.outcome == 'failure'" in recover["if"]
+    assert "!inputs.destroy" in recover["if"]
+    assert _in_order(
+        recover["run"],
+        [
+            "false_delete.py classify replace",
+            "-target=",
+            "false_delete.py confine",
+            "plan_guard.py ordinary",
+            "SECOND_PLAN=",
+            "apply -input=false",
+        ],
+    )
+
+
+def test_the_release_manifest_records_a_second_pass_plan() -> None:
+    script = (REPO / "scripts" / "window" / "release-manifest.sh").read_text(encoding="utf-8")
+    assert "SECOND_PLAN" in script and "second_plan_hash" in script

@@ -28,6 +28,12 @@ if [[ -n "$vault" && "$stage" =~ ^(apps|activate|deactivate)$ ]]; then
     '{"spa-pseudonym-key": $pseudonym, "spa-envelope-key": $envelope}')"
 fi
 
+# A recovery pass (a destroy's, or a job recreation's) records its own plan as well.
+second_plan_hash=null
+if [[ -n "${SECOND_PLAN:-}" ]]; then
+  second_plan_hash="\"$(sha256sum "$SECOND_PLAN" | cut -d' ' -f1)\""
+fi
+
 manifest="$(jq -n \
   --arg deployment "$deployment" \
   --arg stage "$stage" \
@@ -44,6 +50,7 @@ manifest="$(jq -n \
   --arg lock_hash "$(sha256sum .terraform.lock.hcl | cut -d' ' -f1)" \
   --argjson versions "$(terraform version -json | jq -c '{terraform: .terraform_version, providers: .provider_selections}')" \
   --arg plan_hash "$(sha256sum "$plan_file" | cut -d' ' -f1)" \
+  --argjson second_plan_hash "$second_plan_hash" \
   --arg run "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}/actions/runs/${GITHUB_RUN_ID:?}/attempts/${GITHUB_RUN_ATTEMPT:?}" \
   --arg environment "${APPROVAL_ENVIRONMENT:?}" \
   --arg applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -51,7 +58,7 @@ manifest="$(jq -n \
     vars: $vars, settings: $settings, secure_refs: $refs,
     backend: {account: $backend_account, container: $backend_container, key: $backend_key},
     state: $state, config_sha: $config_sha, workflow: $workflow, lock_hash: $lock_hash,
-    versions: $versions, plan_hash: $plan_hash,
+    versions: $versions, plan_hash: $plan_hash, second_plan_hash: $second_plan_hash,
     approval: {run: $run, environment: $environment}}')"
 
 name="$epoch/$deployment-$stage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"

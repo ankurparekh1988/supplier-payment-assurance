@@ -18,6 +18,11 @@ permissions:
   id-token: write
   actions: read
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     runs-on: ubuntu-24.04

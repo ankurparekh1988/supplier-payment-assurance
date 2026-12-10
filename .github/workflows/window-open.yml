@@ -27,6 +27,11 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   approve:
     # The run's one owner approval; every later job, applies included, follows it unattended.
