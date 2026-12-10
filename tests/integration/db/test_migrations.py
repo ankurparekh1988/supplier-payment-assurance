@@ -404,11 +404,7 @@ async def test_preflight_refuses_a_drifted_role(cluster: Cluster, fresh: str) ->
     ("change", "revert", "message"),
     [
         ("ALTER ROLE spa_worker BYPASSRLS", "ALTER ROLE spa_worker NOBYPASSRLS", "role spa_worker"),
-        (
-            "ALTER ROLE spa_checkpoint NOBYPASSRLS",
-            "ALTER ROLE spa_checkpoint BYPASSRLS",
-            "role spa_checkpoint",
-        ),
+        ("ALTER ROLE spa_app BYPASSRLS", "ALTER ROLE spa_app NOBYPASSRLS", "role spa_app"),
     ],
 )
 async def test_preflight_allows_bypassing_rls_only_where_the_registry_says(
@@ -424,6 +420,21 @@ async def test_preflight_allows_bypassing_rls_only_where_the_registry_says(
             await admin.commit()
     assert result.returncode == 1
     assert message in result.stderr
+
+
+async def test_preflight_accepts_a_checkpoint_role_that_bypasses_nothing(
+    cluster: Cluster, fresh: str
+) -> None:
+    # A hosted server's checkpoint role can't bypass RLS; the dump itself still requires it.
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_checkpoint NOBYPASSRLS")
+        await admin.commit()
+        try:
+            result = migrate(cluster, "upgrade", "head", database=DATABASE)
+        finally:
+            await admin.exec_driver_sql("ALTER ROLE spa_checkpoint BYPASSRLS")
+            await admin.commit()
+    assert result.returncode == 0, result.stderr
 
 
 async def test_preflight_accepts_fenced_runtime_logins(cluster: Cluster, fresh: str) -> None:

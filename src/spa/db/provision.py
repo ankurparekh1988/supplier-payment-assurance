@@ -83,7 +83,8 @@ async def provision(
         passwords (Mapping[str, str]): Passwords to set, by login-role name. Roles not
             listed keep their current password.
         hosted (bool): Azure: runtime logins are created NOLOGIN, and one that can log
-            in is refused. Identities sign in with Entra, so no passwords.
+            in is refused; the checkpoint role is created without BYPASSRLS, which the
+            Entra administrator can't grant. Identities sign in with Entra, so no passwords.
 
     Raises:
         ProvisionError: If an existing role is unsafe, a membership is unexpected, or a
@@ -129,7 +130,9 @@ async def _create_or_verify_roles(connection: AsyncConnection, *, hosted: bool) 
         fenced = role.fenced_at_rest or (hosted and role.name in RUNTIME_LOGINS)
         if row is None:
             login = "LOGIN" if role.login and not fenced else "NOLOGIN"
-            bypass = "BYPASSRLS" if role.bypassrls else "NOBYPASSRLS"
+            # Azure's Entra administrator can't create a BYPASSRLS role, and hosted runs take
+            # no checkpoints; the dump itself refuses a role that doesn't bypass RLS.
+            bypass = "BYPASSRLS" if role.bypassrls and not hosted else "NOBYPASSRLS"
             await connection.exec_driver_sql(
                 f"CREATE ROLE {role.name} {login} NOSUPERUSER NOCREATEDB NOCREATEROLE "
                 f"NOREPLICATION {bypass} INHERIT"
@@ -143,7 +146,7 @@ async def _create_or_verify_roles(connection: AsyncConnection, *, hosted: bool) 
             unsafe.append("rolcanlogin")
         if unsafe:
             raise ProvisionError(f"role {role.name} has unsafe attributes: {unsafe}")
-        if role.bypassrls and not row["rolbypassrls"]:
+        if role.bypassrls and not row["rolbypassrls"] and not hosted:
             raise ProvisionError(f"role {role.name} must bypass row-level security")
         if hosted and role.name in RUNTIME_LOGINS and row["rolcanlogin"]:
             raise ProvisionError(
