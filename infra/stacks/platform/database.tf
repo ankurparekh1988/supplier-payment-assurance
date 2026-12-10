@@ -57,6 +57,17 @@ resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
   end_ip_address   = "0.0.0.0"
 }
 
+# GitHub-hosted runners don't reliably count as Azure services (2 of 4 connections timed out in
+# the first window), and about 14 workflow steps need the database. Owner decision: any address
+# may connect; the gate is authentication, since every login needs an Entra token for its own
+# mapped role and no password exists. Destroyed with the window.
+resource "azurerm_postgresql_flexible_server_firewall_rule" "runners" {
+  name             = "allow-any-entra-only"
+  server_id        = azurerm_postgresql_flexible_server.this.id
+  start_ip_address = "0.0.0.0"
+  end_ip_address   = "255.255.255.255"
+}
+
 resource "azurerm_monitor_action_group" "window" {
   name                = "ag-${var.name_prefix}-${var.environment}"
   resource_group_name = data.azurerm_resource_group.window.name

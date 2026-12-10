@@ -112,6 +112,17 @@ run "before_the_image" {
   }
 
   assert {
+    # Runners don't reliably count as Azure services, so the network is open; Entra is the gate.
+    condition = (
+      azurerm_postgresql_flexible_server_firewall_rule.runners.start_ip_address == "0.0.0.0"
+      && azurerm_postgresql_flexible_server_firewall_rule.runners.end_ip_address == "255.255.255.255"
+      && azurerm_postgresql_flexible_server_firewall_rule.runners.server_id == azurerm_postgresql_flexible_server.this.id
+      && azurerm_postgresql_flexible_server.this.authentication[0].password_auth_enabled == false
+    )
+    error_message = "Any address may reach the window's server only because every login needs an Entra token."
+  }
+
+  assert {
     condition = (
       azurerm_postgresql_flexible_server_active_directory_administrator.deploy.object_id == var.deploy_principal_id
       && azurerm_postgresql_flexible_server_active_directory_administrator.deploy.principal_type == "ServicePrincipal"

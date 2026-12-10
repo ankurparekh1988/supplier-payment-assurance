@@ -129,13 +129,13 @@ In order, each with the owner's explicit authorization:
 
 ## 3. The database's network exposure
 
-PostgreSQL has no private networking: Container Apps on the Consumption plan have no fixed outbound address, so the server's firewall allows "Azure services". That rule admits connections from any Azure service, including other tenants' and subscriptions', and doesn't guarantee that every GitHub runner can connect. It is a documented, owner-accepted limitation for this setup, which holds only synthetic data and lives a few days:
+PostgreSQL has no private networking: Container Apps on the Consumption plan have no fixed outbound address. The server's firewall allows "Azure services", and, because GitHub-hosted runners don't reliably count as Azure services (two of four runner connections timed out in the first window), it also allows any address. The network is therefore not a barrier; authentication is. This is a documented, owner-accepted trade-off for this setup, which holds only synthetic data and lives a few days:
 
 - password authentication is off: every login needs an Entra token for its own role;
 - TLS is verified on every connection;
 - the server is destroyed with the window.
 
-In the authorized window, before anything relies on it: the runner's and the jobs' connections are tested, and a connection without a valid Entra token is shown refused. If a runner can't connect, a temporary firewall rule for that runner's address alone is added by the owner for that step and removed straight after, and its removal is verified. No permanent or broad range is added, and no other network infrastructure.
+In the window, a connection without a valid Entra token is shown refused. What remains open is reachability itself: the endpoint is visible to scanners, and connection attempts can load the small server. No other network infrastructure is added.
 
 ## 4. Open a window (`window-open`, owner-dispatched from `main`)
 
