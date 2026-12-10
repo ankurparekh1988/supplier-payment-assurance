@@ -84,3 +84,33 @@ def test_the_recovery_plan_only_recreates_those_jobs(tmp_path: Path) -> None:
     assert _confine(tmp_path, [_change(JOB, ["create"]), _change(APP, ["update"])]) == 1
     assert _confine(tmp_path, [_change(JOB, ["delete", "create"])]) == 1
     assert _confine(tmp_path, []) == 1  # nothing to recreate is not a recovery
+
+
+def _after(address: str, after: dict[str, object]) -> dict[str, object]:
+    return {"address": address, "type": address.split(".")[2], "change": {"after": after}}
+
+
+def test_the_intended_state_is_each_jobs_trigger_the_apis_ingress_and_each_alert(
+    tmp_path: Path,
+) -> None:
+    plan = tmp_path / "plan.json"
+    jobs = "module.platform.azurerm_container_app_job.this"
+    changes = [
+        _after(f'{jobs}["worker"]', {"name": "caj-w", "event_trigger_config": [{}]}),
+        _after(f'{jobs}["daily"]', {"name": "caj-d", "schedule_trigger_config": [{}]}),
+        _after(f'{jobs}["startup"]', {"name": "caj-s", "manual_trigger_config": [{}]}),
+        _after(APP, {"name": "ca-api", "ingress": [{"external_enabled": True}]}),
+        _after("module.platform.azurerm_container_app.other[0]", {"name": "ca-x", "ingress": []}),
+        _after("module.platform.azurerm_monitor_metric_alert.failed_sweep[0]", {"name": "al"}),
+    ]
+    plan.write_text(json.dumps({"resource_changes": changes}))
+    args = [sys.executable, str(SCRIPT), "intended", str(plan)]
+    out = subprocess.run(args, capture_output=True, text=True, check=True).stdout  # noqa: S603
+    assert sorted(out.split("\n")[:-1]) == [
+        "alert al",
+        "ingress ca-api external",
+        "ingress ca-x none",
+        "job caj-d Schedule",
+        "job caj-s Manual",
+        "job caj-w Event",
+    ]

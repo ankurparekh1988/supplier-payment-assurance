@@ -935,8 +935,13 @@ def test_an_activation_or_switch_off_recreates_only_the_falsely_failed_jobs() ->
             "-target=",
             "false_delete.py confine",
             "plan_guard.py ordinary",
+            "expires",  # still in time, with a fresh cost gate, just before the apply
+            "GATE_AT",
             "SECOND_PLAN=",
             "apply -input=false",
+            "false_delete.py intended",  # then the actual state, read live
+            "comm -23",
+            "RECOVERY=recreated-jobs",
         ],
     )
 

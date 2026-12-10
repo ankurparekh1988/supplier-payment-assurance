@@ -306,6 +306,10 @@ jobs:
         if: ${{ !inputs.destroy && (inputs.stage == 'activate' || inputs.stage == 'deactivate') && steps.apply.outcome == 'failure' }}
         env:
           DEPLOYMENT: ${{ inputs.deployment }}
+          STAGE: ${{ inputs.stage }}
+          VARS_JSON: ${{ inputs.vars }}
+          GATE_AT: ${{ inputs.gate-at }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           # Only the jobs are planned and the alert isn't theirs; the real address stays in dev-plan.
           TF_VAR_alert_email: recovery-only@invalid.example
         run: |
@@ -319,9 +323,46 @@ jobs:
           scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf2.plan" > "$RUNNER_TEMP/plan2.json"
           python3 scripts/window/false_delete.py confine "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/jobs.txt"
           python3 scripts/window/plan_guard.py ordinary "$RUNNER_TEMP/plan2.json"
+          # As before the first apply: an activation needs the window unexpired and its cost
+          # gate fresh; switching off is always allowed.
+          if [[ "$STAGE" == "activate" ]]; then
+            now="$(date -u +%s)"
+            expires="$(date -u -d "$(jq -r '.expires_at' <<< "$VARS_JSON")" +%s)"
+            (( now < expires )) || { echo "::error::The window expired: close it"; exit 1; }
+            [[ -n "$GATE_AT" ]] || { echo "::error::A billable apply without its cost gate"; exit 1; }
+            age=$(( now - $(date -u -d "$GATE_AT" +%s) ))
+            (( age >= 0 && age <= 1800 )) \
+              || { echo "::error::The cost gate is ${age}s old; close and re-run for a fresh report"; exit 1; }
+          fi
           echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
           echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
           scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
+          # Success only once the actual state is what the reviewed plan intended: each job's
+          # trigger, the API's ingress, and every alert's scopes existing. No third apply.
+          python3 scripts/window/false_delete.py intended "$RUNNER_TEMP/plan.json" | sort > "$RUNNER_TEMP/intended.txt"
+          {
+            for id in $(az resource list -g "$RG" --resource-type Microsoft.App/jobs --query "[].id" -o tsv); do
+              az resource show --ids "$id" -o json | jq -r '"job \(.name) \(.properties.configuration.triggerType)"'
+            done
+            for id in $(az resource list -g "$RG" --resource-type Microsoft.App/containerApps --query "[].id" -o tsv); do
+              az resource show --ids "$id" -o json | jq -r '.properties.configuration.ingress as $i
+                | "ingress \(.name) \(if $i == null then "none" elif $i.external then "external" else "internal" end)"'
+            done
+            for id in $(az resource list -g "$RG" --resource-type Microsoft.Insights/metricAlerts --query "[].id" -o tsv); do
+              alert="$(az resource show --ids "$id" -o json)"
+              scoped=yes
+              for scope in $(jq -r '.properties.scopes[]' <<< "$alert"); do
+                az resource show --ids "$scope" -o none 2>/dev/null || scoped=no
+              done
+              [[ "$scoped" == no ]] || jq -r '"alert \(.name)"' <<< "$alert"
+            done
+          } | sort > "$RUNNER_TEMP/actual.txt"
+          missing="$(comm -23 "$RUNNER_TEMP/intended.txt" "$RUNNER_TEMP/actual.txt")"
+          if [[ -n "$missing" ]]; then
+            echo "::error::After the recovery the window isn't as reviewed; escalate. Not live:"
+            printf '%s\n' "$missing"; exit 1
+          fi
+          echo "Verified: every job's trigger, the API's ingress and every alert's scopes are as reviewed"
           echo "RECOVERY=recreated-jobs" >> "$GITHUB_ENV"
       - name: A failed apply that left nothing ends the window's day count
         # Otherwise its recorded attempt would stay unknown: resources it left are live and

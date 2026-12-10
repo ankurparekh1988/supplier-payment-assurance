@@ -3,6 +3,7 @@
 Usage:
     python scripts/window/false_delete.py classify destroy|replace <apply.jsonl> <plan.json>
     python scripts/window/false_delete.py confine <plan2.json> <addresses file>
+    python scripts/window/false_delete.py intended <plan.json>
 
 azurerm reports some Container Apps deletes as failed while polling, though Azure completes
 them; the resources stay in state, and Terraform skips what depends on them.
@@ -12,6 +13,9 @@ failure, on a resource the reviewed plan deletes (``destroy``: an app or job) or
 (``replace``: a job only, to switch its trigger). Prints the failed addresses.
 
 ``confine``: the recovery plan only creates those addresses; anything else is refused.
+
+``intended``: what the reviewed plan leaves (each job's trigger, each app's ingress, each
+alert), to compare with the live state after the recovery.
 
 Exit 0 when the check holds, 1 when it doesn't, 2 on bad arguments.
 """
@@ -104,6 +108,45 @@ def confine(plan: Path, addresses: set[str]) -> list[str]:
     return problems if addresses else ["nothing to recreate"]
 
 
+TRIGGERS = {
+    "manual_trigger_config": "Manual",
+    "schedule_trigger_config": "Schedule",
+    "event_trigger_config": "Event",
+}
+
+
+def intended(plan: Path) -> list[str]:
+    """What the reviewed plan leaves, in the form the live read after a recovery reports.
+
+    Args:
+        plan (Path): ``terraform show -json`` of the saved plan.
+
+    Returns:
+        list[str]: ``job <name> <trigger type>``, ``ingress <app> external|internal|none`` and
+            ``alert <name>`` (its scopes must all exist), one per resource.
+    """
+    data = json.loads(plan.read_text(encoding="utf-8"))
+    lines = []
+    for change in data.get("resource_changes", []):
+        after, kind = change["change"].get("after") or {}, _type(change["address"])
+        if kind == "azurerm_container_app_job":
+            trigger = next(t for block, t in TRIGGERS.items() if after.get(block))
+            lines.append(f"job {after['name']} {trigger}")
+        elif kind == "azurerm_container_app":
+            ingress = after.get("ingress") or []
+            exposure = (
+                "none"
+                if not ingress
+                else "external"
+                if ingress[0].get("external_enabled")
+                else "internal"
+            )
+            lines.append(f"ingress {after['name']} {exposure}")
+        elif kind == "azurerm_monitor_metric_alert":
+            lines.append(f"alert {after['name']}")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one check.
 
@@ -118,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
         addresses, problems = classify(args[1], Path(args[2]), Path(args[3]))
         for address in addresses:
             print(address)
+    elif len(args) == 2 and args[0] == "intended":
+        print("\n".join(intended(Path(args[1]))))
+        return 0
     elif len(args) == 3 and args[0] == "confine":
         lines = Path(args[2]).read_text(encoding="utf-8").splitlines()
         problems = confine(Path(args[1]), {line.strip() for line in lines if line.strip()})
