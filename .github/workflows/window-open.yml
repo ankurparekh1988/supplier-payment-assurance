@@ -326,7 +326,9 @@ jobs:
           az acr import --name "$registry" --source "$IMAGE@$DIGEST" --force \
             --image "supplier-payment-assurance:${DIGEST#sha256:}" --only-show-errors \
             --username "$GITHUB_ACTOR" --password "$GH_TOKEN"
-          az acr manifest show --registry "$registry" --name "supplier-payment-assurance@$DIGEST" --query 'digest' -o tsv \
+          # The metadata carries the digest; `manifest show` returns the manifest body, which doesn't.
+          az acr manifest show-metadata --registry "$registry" --name "supplier-payment-assurance@$DIGEST" \
+            --query 'digest' -o tsv \
             | grep -qx "$DIGEST" || { echo "::error::The imported digest doesn't match"; exit 1; }
       - name: Keys from the environment's secrets, set once, granted per secret
         env:
