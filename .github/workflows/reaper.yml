@@ -1,12 +1,10 @@
 name: reaper
 
-# Hourly, best effort, not a cost cap: the attended timed stop remains. For a window group
-# still holding resources past its expires_at, it deletes only when the recorded proof is for
-# the same epoch, verified, its archive and manifest unchanged, and its inventory equal to the
-# live resources; the destroy then re-reads all of that immediately before applying, and
-# applies only a plan that deletes exactly that inventory. Anything absent, unreadable, stale,
-# mismatched or unknown (a partly destroyed window included): no deletion, and an issue for
-# attended escalation, repeated every run. It has no database access.
+# Hourly, best effort, not a cost cap. A window group still holding one window's resources
+# past its expires_at is destroyed: the live epoch and inventory are read again immediately
+# before applying, and only a plan that deletes exactly that inventory is applied. Anything
+# unreadable, mismatched or unknown (a partly destroyed window included): no deletion, and an
+# issue for attended escalation, repeated every run. It has no database access.
 on:
   schedule:
     - cron: "17 * * * *"
@@ -37,20 +35,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Past its expiry, with a proof that matches what is live?
+      - name: Past its expiry?
         id: due
         env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
-          SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_REAPER }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
         run: |
           az resource list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/live.json"
           if [[ "$(jq 'length' "$RUNNER_TEMP/live.json")" == "0" ]]; then
@@ -71,9 +64,6 @@ jobs:
           fi
           echo "Window $epochs expired at $expiries and still holds resources."
           bash scripts/window/live-inventory.sh "$RG" "$epochs" "$RUNNER_TEMP/inventory.txt"
-          # Same epoch, verified, archive and manifest unchanged, inventory equal to the live one.
-          uv run --no-sync python -m spa.adapters.checkpoint_store check \
-            --epoch "$epochs" --resources "$RUNNER_TEMP/inventory.txt"
           {
             echo "due=true"
             echo "epoch=$epochs"

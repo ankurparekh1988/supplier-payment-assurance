@@ -1,10 +1,9 @@
 name: teardown
 
-# Destroys a closed window's resources when its close recorded the proof but didn't start or
-# finish the destroy. The same guard as the close: the recorded proof for this epoch, and the
-# live epoch and inventory read again immediately before the apply, all equal to the plan's
-# deletions. A destroy that stopped partway no longer matches its proof, so this refuses it;
-# finishing one is the attended recovery in docs/deployment.md. No override exists.
+# Destroys the window's resources without switching anything off first: for a window that was
+# never activated, or a close that stopped before its destroy. The same guard as the close:
+# the live epoch and inventory, read again immediately before the apply, must equal the plan's
+# deletions.
 on:
   workflow_dispatch:
 

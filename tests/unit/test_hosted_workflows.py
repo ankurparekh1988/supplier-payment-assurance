@@ -1,5 +1,6 @@
 """Hosted workflow steps run as written, with az and the report stubbed: what they conclude."""
 
+import itertools
 import json
 import os
 import re
@@ -714,3 +715,69 @@ def test_only_the_approve_jobs_wait_for_the_owner() -> None:
         for name, job in _load(path)["jobs"].items():
             if job.get("environment") == "dev-approve":
                 assert path.name in _DISPATCHED and name == "approve", f"{path.name}:{name}"
+
+
+# --- the simplified hosted lifecycle: no checkpoint, restore or proof --------------------------
+
+_OPEN_ORDER = [
+    "approve", "verify", "epoch", "gate", "base", "import", "apps", "provision",
+    "start-state", "startup", "open", "api-login", "activate-gate", "activate",
+]  # fmt: skip
+_DR = re.compile(
+    r"checkpoint_store|select_proof|restore-verif|record-verified|scripts\.window\.phase"
+)
+
+
+def test_the_open_is_one_approved_chain_with_no_disaster_recovery() -> None:
+    text = (WORKFLOWS / "window-open.yml").read_text(encoding="utf-8")
+    jobs = _load(WORKFLOWS / "window-open.yml")["jobs"]
+    assert list(jobs) == _OPEN_ORDER
+    # Each job follows the one before it, so the order is the run's order.
+    for before, after in itertools.pairwise(_OPEN_ORDER):
+        assert before in _needs(jobs[after]), after
+    assert not _DR.search(text)
+    assert "first_window" not in text
+
+
+def test_the_close_switches_off_then_destroys() -> None:
+    jobs = _load(WORKFLOWS / "window-close.yml")["jobs"]
+    assert list(jobs) == ["approve", "context", "deactivate", "destroy"]
+    assert jobs["deactivate"]["with"]["stage"] == "deactivate"
+    assert jobs["destroy"]["with"]["destroy"] is True
+    assert "deactivate" in _needs(jobs["destroy"])
+
+
+@pytest.mark.parametrize(
+    "workflow", ["terraform.yml", "reaper.yml", "teardown.yml", "window-close.yml"]
+)
+def test_no_destroy_waits_for_a_checkpoint_proof(workflow: str) -> None:
+    assert not _DR.search((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("state", "begins", "open_"),
+    [
+        ("window CLOSED epoch=None seq=0", True, "false"),
+        ("window RESTORING epoch=E1 seq=1", True, "false"),
+        ("window OPEN epoch=E1 seq=2", False, "true"),
+        ("window OPEN epoch=E0 seq=2", True, "false"),
+    ],
+)
+def test_a_rerun_already_open_in_its_epoch_skips_the_start(
+    tmp_path: Path, state: str, begins: bool, open_: str
+) -> None:
+    calls = tmp_path / "calls"
+    stubs = {
+        "uv": f'echo "$*" >> "{calls.as_posix()}"; '
+        f'[[ "$*" == *"window state"* ]] && echo "{state}"; exit 0',
+    }
+    steps = _load(WORKFLOWS / "window-open.yml")["jobs"]["start-state"]["steps"]
+    script = _step(steps, "id", "begin")["run"].replace(
+        "source scripts/window/db.sh migrator", ": db.sh migrator"
+    )
+    code, outputs, _ = _run(script, tmp_path, {"OUTPUTS": "{}", "EPOCH": "E1"}, stubs)
+    assert code == 0 and outputs == {"open": open_}
+    ran = calls.read_text(encoding="utf-8")
+    assert "spa.db.migrate upgrade head" in ran
+    assert ("begin-restore --epoch E1" in ran) is begins
