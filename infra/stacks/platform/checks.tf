@@ -1,6 +1,5 @@
 # A failed maintenance execution (a sweep or poison publication that didn't complete) pages
-# the owner. The metric's name and dimension are confirmed on the live environment before
-# the alert is relied on. A nonterminal row's age has no metric: its bounded attended check
+# the owner. Name and dimension are as the live Microsoft.App/jobs metric definitions give them. A nonterminal row's age has no metric: its bounded attended check
 # is an owner decision (docs/deployment.md).
 resource "azurerm_monitor_metric_alert" "failed_sweep" {
   count = local.with_image ? 1 : 0
@@ -21,7 +20,7 @@ resource "azurerm_monitor_metric_alert" "failed_sweep" {
     threshold        = 0
 
     dimension {
-      name     = "Status"
+      name     = "state"
       operator = "Include"
       values   = ["Failed"]
     }

@@ -674,3 +674,43 @@ def test_the_import_confirms_the_digest_the_registry_actually_reports(tmp_path: 
     wrong = _ACR.replace('echo "$DIGEST"', 'echo "sha256:' + "b" * 64 + '"')
     code, _, shown = _run(script, tmp_path, env, {"az": wrong})
     assert code == 1 and "doesn't match" in shown
+
+
+# --- one owner approval per dispatched run --------------------------------------------------
+
+_DISPATCHED = ("window-open.yml", "window-close.yml", "teardown.yml", "maintain.yml")
+
+
+def _needs(job: dict[str, Any]) -> list[str]:
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def _ancestors(jobs: dict[str, Any], name: str) -> set[str]:
+    """Every job upstream of ``name``."""
+    found: set[str] = set()
+    pending = _needs(jobs[name])
+    while pending:
+        upstream = pending.pop()
+        if upstream not in found:
+            found.add(upstream)
+            pending.extend(_needs(jobs[upstream]))
+    return found
+
+
+@pytest.mark.parametrize("workflow", _DISPATCHED)
+def test_a_dispatched_run_waits_for_one_approval_then_runs(workflow: str) -> None:
+    jobs = _load(WORKFLOWS / workflow)["jobs"]
+    gated = [name for name, job in jobs.items() if job.get("environment") == "dev-approve"]
+    assert gated == ["approve"]
+    assert _needs(jobs["approve"]) == [] and "if" not in jobs["approve"]
+    # Everything else, applies included, follows that single approval.
+    unapproved = [n for n in jobs if n != "approve" and "approve" not in _ancestors(jobs, n)]
+    assert unapproved == []
+
+
+def test_only_the_approve_jobs_wait_for_the_owner() -> None:
+    for path in WORKFLOWS.glob("*.yml"):
+        for name, job in _load(path)["jobs"].items():
+            if job.get("environment") == "dev-approve":
+                assert path.name in _DISPATCHED and name == "approve", f"{path.name}:{name}"

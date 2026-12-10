@@ -33,8 +33,18 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  approve:
+    # The run's one owner approval; every later job, applies included, follows it unattended.
+    # The cost gate, plan guard and privacy checks still refuse on their own.
+    runs-on: ubuntu-24.04
+    environment: dev-approve
+    timeout-minutes: 5
+    steps:
+      - run: echo "Open approved"
+
   verify:
     # The exact tested image: on main, CI green, attested by that run. No Azure access.
+    needs: approve
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

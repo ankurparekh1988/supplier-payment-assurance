@@ -26,9 +26,9 @@ permissions:
 
 jobs:
   approve:
-    # Hosted maintenance runs only after the owner approves it.
+    # Hosted maintenance runs only after the owner approves it; then it runs unattended.
     runs-on: ubuntu-24.04
-    environment: dev-infra
+    environment: dev-approve
     timeout-minutes: 5
     steps:
       - run: echo "Maintenance approved"

@@ -18,7 +18,17 @@ permissions:
   actions: read
 
 jobs:
+  approve:
+    # The run's one owner approval; every later job, applies included, follows it unattended.
+    # The cost gate, plan guard and privacy checks still refuse on their own.
+    runs-on: ubuntu-24.04
+    environment: dev-approve
+    timeout-minutes: 5
+    steps:
+      - run: echo "Teardown approved"
+
   context:
+    needs: approve
     uses: ./.github/workflows/window-context.yml
 
   destroy:

@@ -21,9 +21,9 @@ permissions:
 
 jobs:
   approve:
-    # Nothing changes before the owner approves this close.
+    # Nothing changes before the owner approves this close; then it runs unattended.
     runs-on: ubuntu-24.04
-    environment: dev-infra
+    environment: dev-approve
     timeout-minutes: 5
     steps:
       - run: echo "Close approved"
