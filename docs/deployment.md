@@ -24,8 +24,8 @@ identities) is the bootstrap's.
 - **Where changes run.**
   - The platform changes only in the pipeline, signed in with GitHub's OIDC token.
   - The bootstrap changes only from the owner's workstation, and only while the window group is empty and every window workflow is disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`).
-- **Approvals.** Every create, destroy and rollback is applied in `dev-infra`, after its required reviewer approves. A close and a hosted maintenance run start with a `dev-infra` approval before anything changes.
-  - The plan is made first, by the read-only plan identity, and shown in full in the run's summary for the approver (Terraform redacts sensitive values).
+- **Approvals.** Each owner-dispatched run (open, close, teardown, hosted maintenance) waits for one approval, in `dev-approve`, before anything else; then it runs unattended, applies included. Scheduled stops (cost, nonterminal) deactivate without waiting.
+  - Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values). The plan guard, the cost gate and the alert-address checks refuse on their own; no person reads a plan before its apply.
   - It is encrypted, kept for one day, and applied unchanged (its hash is checked). Re-running only a failed apply uses that same reviewed plan; if state moved meanwhile, Terraform refuses the stale plan.
 - **Every other apply re-reads the window** just before applying: every live resource must still carry the run's epoch, and only the base apply may find the group empty, so a run queued behind a close or another open can't touch the newer window. Except switching it off, nothing is applied once the window has expired; a billable apply (the base and an activation) also needs its cost gate's report from the last 30 minutes, so approval latency never stands in for headroom. Each apply attempt is recorded before it starts, for the window-day count; an attempt that fails and leaves the group empty records that too, which ends its interval.
 - **Cancelling a run** stops everything except the cleanup steps (the checkpoint role's cut and probe, and the scratch copy's removal).
@@ -102,7 +102,8 @@ In order, each with the owner's explicit authorization:
 
 **Environments:**
 
-- `dev-infra` has the owner as required reviewer.
+- `dev-approve` has the owner as required reviewer and holds no credentials.
+- `dev-infra` deploys from `main` only.
 - `dev-plan`, `dev-migrate`, `dev-checkpoint`, `dev-reaper` and `dev-cost` deploy from `main` only.
 - The reaper's and the cost report's environments have no reviewer: they run on a schedule.
 
@@ -245,7 +246,7 @@ Anything needing action fails the run and opens or updates an issue. If the sche
 
 How it's run:
 
-1. **Qualification, before activation.** While the activation apply waits for its `dev-infra` approval, the window is OPEN but not active. The owner dispatches the check once: it must complete as `qualified` (identity, connection, row policy and the read itself work, and nothing is overdue). The activation isn't approved otherwise.
+1. **Qualification, before activation.** Optional evidence: once the window is OPEN, the owner may dispatch the check once; `qualified` means identity, connection, row policy and the read itself work, and nothing is overdue. The open run doesn't wait for it.
 2. **Baseline.** Coverage runs from the activation, read from what is deployed: the earliest last change among the API with ingress and the jobs with a trigger (`window-context`, `active_since`). The first check must observe within 15 minutes of it; an unreadable activation time is UNKNOWN. Evidence from before the activation, the qualification included, doesn't count toward it.
 3. **Cadence.** The owner dispatches it every 10 minutes while the window is active. The 15-minute limit applies between actual observations (the database's clock), from the previous check's first read to this check's last, so queueing and setup time count against it, not dispatch times.
 4. **UNKNOWN, never a fresh start.** Missing previous evidence after the first 15 minutes, a gap, out-of-order or unusable evidence, a failed check, a line or evidence file that doesn't match this window, or a completed check whose evidence wasn't uploaded (`incomplete`).
@@ -256,7 +257,7 @@ An overdue row or an UNKNOWN opens or updates the issue. **The owner's response:
 
 ## 8. Hosted maintenance (`maintain`)
 
-One stage's `spa.db.maintain --hosted`, after a `dev-infra` approval, in the operations queue:
+One stage's `spa.db.maintain --hosted`, after the run's approval, in the operations queue:
 
 1. The window is deactivated if it was active, and confirmed quiet: no ingress, no triggers, nothing running, and the live epoch equal to the state's.
 2. Maintenance runs once, as the migrator, with the target taken only from the deployment outputs.

@@ -267,6 +267,16 @@ run "activated" {
     condition     = length(azurerm_monitor_metric_alert.failed_sweep) == 1
     error_message = "A failed sweep pages the owner."
   }
+
+  assert {
+    # As the live Microsoft.App/jobs metric definitions name them; Azure refuses any other name.
+    condition = (
+      azurerm_monitor_metric_alert.failed_sweep[0].criteria[0].metric_name == "Executions"
+      && azurerm_monitor_metric_alert.failed_sweep[0].criteria[0].dimension[0].name == "state"
+      && azurerm_monitor_metric_alert.failed_sweep[0].criteria[0].dimension[0].values == tolist(["Failed"])
+    )
+    error_message = "The alert counts the jobs' Executions metric split by its state dimension."
+  }
 }
 
 run "queue_rights" {

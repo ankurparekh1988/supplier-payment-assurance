@@ -126,9 +126,9 @@ variable "daily_schedule" {
 }
 
 variable "failed_execution_metric" {
-  description = "Container Apps job metric counting executions by status; confirmed on the live environment."
+  description = "Container Apps job metric counting executions by state; as the live metric definitions name it."
   type        = string
-  default     = "JobExecutionCount"
+  default     = "Executions"
 }
 
 variable "alert_email" {
