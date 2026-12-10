@@ -20,6 +20,7 @@ permissions:
 jobs:
   context:
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
 
   destroy:
     needs: context

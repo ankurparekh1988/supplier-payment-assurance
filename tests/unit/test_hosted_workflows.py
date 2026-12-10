@@ -312,7 +312,7 @@ def test_the_age_check_is_owner_dispatched_as_the_migrator_and_bound_to_the_wind
     check = AGE["jobs"]["check"]
     assert check["environment"] == "dev-migrate"
     login = next(s for s in check["steps"] if str(s.get("uses", "")).startswith("azure/login"))
-    assert login["with"]["client-id"] == "${{ vars.AZURE_CLIENT_ID_MIGRATE }}"
+    assert login["with"]["client-id"] == "${{ secrets.AZURE_CLIENT_ID_MIGRATE }}"
     assert AGE["permissions"] == {"contents": "read", "id-token": "write", "actions": "read"}
     assert AGE["jobs"]["escalate"]["permissions"] == {"contents": "read", "issues": "write"}
     assert AGE_CHECK["env"]["ACTIVE_SINCE"] == "${{ needs.context.outputs.active_since }}"
@@ -609,3 +609,225 @@ def test_a_new_window_is_not_skipped_by_its_optional_relations_count() -> None:
         if _conditional_ancestors(jobs, name) and not _STATUS.search(str(job.get("if") or ""))
     ]
     assert silent == []
+
+
+# --- Azure identifiers: secrets, so public logs mask them ----------------------------------
+
+IDENTIFIERS = (
+    "AZURE_SUBSCRIPTION_ID",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID_CHECKPOINT",
+    "AZURE_CLIENT_ID_COST",
+    "AZURE_CLIENT_ID_DEPLOY",
+    "AZURE_CLIENT_ID_MIGRATE",
+    "AZURE_CLIENT_ID_PLAN",
+    "AZURE_CLIENT_ID_REAPER",
+    "SPA_CHECKPOINT_PRINCIPAL_ID",
+    "SPA_MIGRATOR_PRINCIPAL_ID",
+)
+IDENTITY_SETTINGS = {
+    "ARM_SUBSCRIPTION_ID": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
+    "ARM_TENANT_ID": "${{ secrets.AZURE_TENANT_ID }}",
+    "TF_VAR_deploy_principal_id": "${{ secrets.SPA_DEPLOY_PRINCIPAL_ID }}",
+    "TF_VAR_entra_allowed_tenants": "${{ secrets.AZURE_TENANT_ID }}",
+}
+BACKEND_SETTINGS = {k: IDENTITY_SETTINGS[k] for k in ("ARM_SUBSCRIPTION_ID", "ARM_TENANT_ID")}
+DEFINITIONS = sorted(
+    [*WORKFLOWS.glob("*.yml"), *(REPO / ".github" / "actions").glob("*/action.yml")]
+)
+SUBSCRIPTION = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+HIDDEN = (
+    "/subscriptions/<subscription>/resourcegroups/rg-spa-dev-uks/providers/microsoft.web/sites/"
+)
+
+
+def _values(node: Any, key: str) -> list[Any]:
+    """Every value under ``key``, at any depth."""
+    if isinstance(node, dict):
+        found = [v for k, v in node.items() if k == key]
+        return found + [x for v in node.values() for x in _values(v, key)]
+    if isinstance(node, list):
+        return [x for v in node for x in _values(v, key)]
+    return []
+
+
+@pytest.mark.parametrize("path", DEFINITIONS, ids=lambda p: p.parent.name + "/" + p.name)
+def test_no_identifier_is_read_from_a_repository_variable(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert re.findall(rf"vars\.({'|'.join(IDENTIFIERS)})\b", text) == []
+
+
+@pytest.mark.parametrize("path", DEFINITIONS, ids=lambda p: p.parent.name + "/" + p.name)
+def test_no_identity_setting_is_read_from_the_settings(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert re.findall(rf"(?<!\w)\.({'|'.join(IDENTITY_SETTINGS)})\b", text) == []
+
+
+@pytest.mark.parametrize("path", DEFINITIONS, ids=lambda p: p.parent.name + "/" + p.name)
+def test_no_condition_reads_a_secret(path: Path) -> None:
+    # Actions rejects the secrets context in `if:`; the workflow wouldn't even start.
+    conditions = [str(c) for c in _values(_load(path), "if")]
+    assert [c for c in conditions if "secrets." in c] == []
+
+
+def test_every_called_workflow_that_reads_secrets_receives_them() -> None:
+    missing = []
+    for path in WORKFLOWS.glob("*.yml"):
+        for name, job in _load(path)["jobs"].items():
+            callee = str(job.get("uses", ""))
+            if not callee.startswith("./.github/workflows/"):
+                continue
+            wanted = set(re.findall(r"secrets\.(\w+)", (REPO / callee).read_text(encoding="utf-8")))
+            given = job.get("secrets")
+            if wanted and given != "inherit" and not wanted <= set(given or {}):
+                missing.append(f"{path.name}:{name}")
+    assert missing == []
+
+
+def test_terraform_jobs_take_the_identity_settings_from_secrets() -> None:
+    jobs = [
+        (path.name, name, job)
+        for path in WORKFLOWS.glob("*.yml")
+        for name, job in _load(path)["jobs"].items()
+        if any(s.get("uses") == "./.github/actions/terraform-setup" for s in job.get("steps", []))
+    ]
+    assert len(jobs) == 4
+    for workflow, name, job in jobs:
+        env = job.get("env") or {}
+        # Plan and apply use them all; reading the outputs needs only the backend's.
+        wanted = IDENTITY_SETTINGS if workflow == "terraform.yml" else BACKEND_SETTINGS
+        assert {k: env.get(k) for k in wanted} == wanted, f"{workflow}:{name}"
+
+
+@needs_bash
+@pytest.mark.parametrize("key", list(IDENTITY_SETTINGS))
+def test_settings_holding_an_identifier_are_refused(tmp_path: Path, key: str) -> None:
+    # Exported settings would override the secrets and show in public logs.
+    settings = json.dumps({key: "x"})
+    code, _, _ = _run(EXPORT["run"], tmp_path, {"SETTINGS": settings, "VARS": "{}"}, {})
+    assert code != 0
+    assert (tmp_path / "github_env").read_text(encoding="utf-8") == ""
+
+
+def _ids(mode: str, text: str, subscription: str = SUBSCRIPTION) -> Any:
+    """Run subscription-ids.sh in ``mode`` on ``text``."""
+    return subprocess.run(  # noqa: S603
+        [str(BASH), "scripts/window/subscription-ids.sh", mode],
+        cwd=REPO,
+        env={**os.environ, "AZURE_SUBSCRIPTION_ID": subscription},
+        input=text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@needs_bash
+def test_resource_ids_leave_a_job_without_the_subscription_and_get_it_back() -> None:
+    ids = json.dumps({
+        "server_id": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg/providers/x/y/db",
+        "inventory": [f"/subscriptions/{SUBSCRIPTION.lower()}/resourcegroups/rg/providers/x/y/z"],
+    })  # fmt: skip
+    hidden = _ids("hide", ids)
+    assert hidden.returncode == 0
+    assert SUBSCRIPTION.lower() not in hidden.stdout.lower()
+    assert hidden.stdout.count("/subscriptions/<subscription>/") == 2
+    restored = _ids("restore", hidden.stdout)
+    assert restored.returncode == 0
+    # Lower case, like every resource ID compared here, and the server ID maintain accepts.
+    assert json.loads(restored.stdout) == json.loads(
+        ids.replace(SUBSCRIPTION, SUBSCRIPTION.lower())
+    )
+
+
+@needs_bash
+@pytest.mark.parametrize("subscription", ["", "not-a-guid", f"{SUBSCRIPTION}/.*"])
+def test_without_a_subscription_id_nothing_is_rewritten(subscription: str) -> None:
+    for mode in ("hide", "restore"):
+        done = _ids(mode, "x", subscription)
+        assert done.returncode != 0 and done.stdout == ""
+
+
+# Each job output that can carry resource IDs, and the step that writes it.
+CARRIERS = [
+    ("window-context.yml", "read", "outputs"),
+    ("terraform.yml", "apply", "outputs"),
+    ("window-open.yml", "epoch", "outputs"),
+    ("reaper.yml", "due", "inventory"),
+    ("window-close.yml", "checkpoint-cut", "inventory"),
+]
+
+
+@pytest.mark.parametrize(("workflow", "job", "output"), CARRIERS)
+def test_job_outputs_carrying_resource_ids_hide_the_subscription(
+    workflow: str, job: str, output: str
+) -> None:
+    # Actions drops a job output that contains a secret ("may contain secret").
+    definition = _load(WORKFLOWS / workflow)["jobs"][job]
+    step_id = re.fullmatch(
+        r"\$\{\{ steps\.([\w-]+)\.outputs\.\w+ \}\}", definition["outputs"][output]
+    )
+    assert step_id
+    step = _step(definition["steps"], "id", step_id.group(1))
+    assert re.search(r'subscription-ids\.sh"? hide', step["run"])
+    assert step["env"]["AZURE_SUBSCRIPTION_ID"] == "${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+
+
+def _named(workflow: str, job: str, name: str) -> dict[str, Any]:
+    steps = _load(WORKFLOWS / workflow)["jobs"][job]["steps"]
+    return next(s for s in steps if name in (s.get("id"), s.get("name")))
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "step"),
+    [
+        ("terraform.yml", "plan", "plan"),
+        ("terraform.yml", "apply", "Immediately before the destroy, live = state = proof = plan"),
+        ("window-close.yml", "checkpoint-cut", "live"),
+        ("window-close.yml", "proof", "Record the proof"),
+        ("maintain.yml", "maintain", "Maintain"),
+    ],
+)
+def test_steps_using_resource_ids_restore_the_subscription(
+    workflow: str, job: str, step: str
+) -> None:
+    found = _named(workflow, job, step)
+    assert re.search(r'subscription-ids\.sh"? restore', found["run"])
+    assert found["env"]["AZURE_SUBSCRIPTION_ID"] == "${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+
+
+LIVE_GROUP = f"/subscriptions/{SUBSCRIPTION.lower()}/resourceGroups/rg-spa-dev-uks"
+LIVE_TAGS = {"window_epoch": AGE_EPOCH, "expires_at": "2026-01-01T00:00:00Z"}
+LIVE_RESOURCES = json.dumps([
+    {"id": f"{LIVE_GROUP}/providers/Microsoft.Web/sites/{name}", "tags": LIVE_TAGS}
+    for name in ("a", "b")
+])  # fmt: skip
+
+
+@needs_bash
+@needs_jq
+def test_the_reaper_passes_on_the_live_inventory_without_the_subscription(tmp_path: Path) -> None:
+    step = _step(_load(WORKFLOWS / "reaper.yml")["jobs"]["due"]["steps"], "id", "due")
+    env = {"RG": "rg-spa-dev-uks", "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION, "AZ_OUT": LIVE_RESOURCES}
+    code, outputs, _ = _run(step["run"], tmp_path, env, {"az": AZ, "uv": "exit 0"})
+    assert code == 0 and outputs["due"] == "true"
+    assert json.loads(outputs["inventory"]) == [f"{HIDDEN}a", f"{HIDDEN}b"]
+
+
+@needs_bash
+@needs_jq
+def test_the_close_compares_the_restored_state_inventory_with_the_live_one(tmp_path: Path) -> None:
+    step = _named("window-close.yml", "checkpoint-cut", "live")
+    state = {"inventory": [f"{HIDDEN}b", f"{HIDDEN}a"]}  # as the context job passes it on
+    (tmp_path / "outputs.json").write_text(json.dumps(state), encoding="utf-8")
+    env = {
+        "RG": "rg-spa-dev-uks",
+        "EPOCH": AGE_EPOCH,
+        "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "AZ_OUT": LIVE_RESOURCES,
+    }
+    # jq on Windows ends lines with CRLF, which the diff would see; the runner's jq doesn't.
+    jq = f'set -o pipefail; "{Path(str(shutil.which("jq"))).as_posix()}" "$@" | tr -d "\\r"'
+    code, outputs, shown = _run(step["run"], tmp_path, env, {"az": AZ, "jq": jq})
+    assert code == 0, shown
+    assert json.loads(outputs["inventory"]) == [f"{HIDDEN}a", f"{HIDDEN}b"]

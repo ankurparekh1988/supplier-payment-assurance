@@ -28,6 +28,7 @@ permissions:
 jobs:
   context:
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
     with:
       empty-is-inactive: true
 
@@ -76,9 +77,9 @@ jobs:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         if: needs.context.outputs.epoch != ''
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Check
         id: check
         env:
@@ -86,8 +87,8 @@ jobs:
           ACTIVE_SINCE: ${{ needs.context.outputs.active_since }}
           EPOCH: ${{ needs.context.outputs.epoch }}
           OUTPUTS: ${{ needs.context.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           # Only a state read as exactly true or false counts; anything else is UNKNOWN.
           if [[ "$ACTIVE" != "true" && "$ACTIVE" != "false" ]] || [[ -z "$EPOCH" && "$ACTIVE" != "false" ]]; then

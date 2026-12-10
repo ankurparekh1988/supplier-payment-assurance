@@ -77,16 +77,16 @@ jobs:
           fi
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_COST }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Report
         id: report
         env:
           SNAPSHOT: ${{ inputs.snapshot }}
           GATE: ${{ inputs.gate-expires-at }}
           SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           WINDOW_GROUP: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           BOOTSTRAP_GROUP: ${{ vars.SPA_BOOTSTRAP_RESOURCE_GROUP }}
           DATA_ACCOUNT: ${{ vars.SPA_DATA_ACCOUNT }}

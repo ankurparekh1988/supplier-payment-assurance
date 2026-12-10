@@ -28,9 +28,9 @@ jobs:
     steps:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - id: check
         env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
@@ -104,6 +104,7 @@ jobs:
     needs: check
     if: ${{ !cancelled() && (needs.check.outputs.result == 'unknown' || needs.check.result == 'failure') }}
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
     with:
       empty-is-inactive: true
 

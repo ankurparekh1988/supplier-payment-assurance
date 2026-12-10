@@ -21,6 +21,7 @@ permissions:
 jobs:
   report:
     uses: ./.github/workflows/c14.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -39,9 +40,9 @@ jobs:
           persist-credentials: false
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_REAPER }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Checkpoints past retention (35 days from each checkpoint's own creation)
         env:
           ACCOUNT: ${{ vars.SPA_DATA_ACCOUNT }}
@@ -85,6 +86,7 @@ jobs:
       ${{ !cancelled() && needs.report.outputs.live != 'false'
           && (needs.report.outputs.stop == 'true' || needs.report.outputs.stop == '') }}
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
     with:
       empty-is-inactive: true
 
@@ -117,9 +119,9 @@ jobs:
     steps:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_COST }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_COST }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
         run: |

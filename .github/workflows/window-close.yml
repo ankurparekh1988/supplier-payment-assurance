@@ -31,6 +31,7 @@ jobs:
   context:
     needs: approve
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
 
   not-proved:
     # A proof already recorded means the close got that far: no second dump, no second proof.
@@ -41,9 +42,9 @@ jobs:
     steps:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: No proof for this epoch yet
         env:
           EPOCH: ${{ needs.context.outputs.epoch }}
@@ -67,15 +68,15 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Advance to CLOSING
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           EPOCH: ${{ needs.context.outputs.epoch }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
@@ -115,9 +116,9 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Drain (at most 30 minutes)
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
@@ -127,8 +128,8 @@ jobs:
           bash scripts/window/drain.sh "$RG" "$RUNNER_TEMP/outputs.json" 1800
       - name: Fence and end every runtime session
         env:
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
         run: |
           source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
@@ -156,15 +157,15 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Advance to CLOSED
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           EPOCH: ${{ needs.context.outputs.epoch }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
@@ -190,9 +191,9 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: The vault still holds the window's keys, unrotated, before they're used for the dump
         id: keys
         env:
@@ -206,8 +207,8 @@ jobs:
       - name: The checkpoint role may log in, for the dump
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
@@ -230,23 +231,23 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Dump and store
         id: dump
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           EPOCH: ${{ needs.context.outputs.epoch }}
           FINGERPRINTS: ${{ needs.checkpoint-login.outputs.fingerprints }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
           SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
           SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
           SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_STORE_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           # This environment's keys must be the vault's, which the administrator just checked.
@@ -284,17 +285,17 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Restore into spa_verify
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           EPOCH: ${{ needs.context.outputs.epoch }}
           GENERATION: ${{ needs.dump.outputs.generation }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
           SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
           SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
@@ -340,15 +341,15 @@ jobs:
           path: ${{ runner.temp }}/close
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Verify the restored copy
         id: verify
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
@@ -374,15 +375,15 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Cut the checkpoint role, drop spa_verify
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
@@ -403,12 +404,16 @@ jobs:
         env:
           EPOCH: ${{ needs.context.outputs.epoch }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
-          jq -r '.inventory[] | ascii_downcase' "$RUNNER_TEMP/outputs.json" | sort -u > "$RUNNER_TEMP/state.txt"
+          jq -r '.inventory[] | ascii_downcase' "$RUNNER_TEMP/outputs.json" \
+            | bash scripts/window/subscription-ids.sh restore | sort -u > "$RUNNER_TEMP/state.txt"
           bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
           diff "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live.txt" \
             || { echo "::error::The live resources differ from the state's inventory; no proof"; exit 1; }
-          echo "inventory=$(jq -R . "$RUNNER_TEMP/live.txt" | jq -sc .)" >> "$GITHUB_OUTPUT"
+          # A job output holding a secret is dropped: the subscription ID is left out.
+          inventory="$(jq -R . "$RUNNER_TEMP/live.txt" | jq -sc . | bash scripts/window/subscription-ids.sh hide)"
+          echo "inventory=$inventory" >> "$GITHUB_OUTPUT"
 
   probe-checkpoint:
     # An actual reconnect as spa_checkpoint must be refused before any proof exists.
@@ -424,14 +429,14 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Probe (DENIED, or no proof)
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
@@ -456,9 +461,9 @@ jobs:
           path: ${{ runner.temp }}/close
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Record the proof
         env:
           EPOCH: ${{ needs.context.outputs.epoch }}
@@ -468,12 +473,13 @@ jobs:
           INVENTORY: ${{ needs.checkpoint-cut.outputs.inventory }}
           SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
           SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_STORE_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_CHECKPOINT }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
           [[ "$(sha256sum "$RUNNER_TEMP/close/c.dump.manifest.json" | cut -d' ' -f1)" == "$VERIFIED_MANIFEST" ]] \
             || { echo "::error::The manifest isn't the one verified"; exit 1; }
-          jq -r '.[]' <<< "$INVENTORY" > "$RUNNER_TEMP/live.txt"
+          jq -r '.[]' <<< "$INVENTORY" | bash scripts/window/subscription-ids.sh restore > "$RUNNER_TEMP/live.txt"
           [[ -s "$RUNNER_TEMP/live.txt" ]] || { echo "::error::No live inventory from the cut"; exit 1; }
           uv run --no-sync python -m spa.adapters.checkpoint_store record --epoch "$EPOCH" --generation "$GENERATION" \
             --manifest "$RUNNER_TEMP/close/c.dump.manifest.json" --stored "$RUNNER_TEMP/close/c.dump.stored.json" \

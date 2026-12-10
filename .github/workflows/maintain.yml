@@ -36,6 +36,7 @@ jobs:
   context:
     needs: approve
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
 
   deactivate:
     needs: context
@@ -63,9 +64,9 @@ jobs:
           persist-credentials: false
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Quiesced, and the same window
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
@@ -96,17 +97,19 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Maintain
         env:
           OUTPUTS: ${{ needs.context.outputs.outputs }}
           STAGE: ${{ inputs.stage }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
+          # The server ID left the context job without its subscription.
+          bash scripts/window/subscription-ids.sh restore <<< "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
           # Exactly the five keys the module accepts, from the deployment outputs.
           jq '.hosted_target' "$RUNNER_TEMP/outputs.json" > "$RUNNER_TEMP/target.json"
@@ -117,6 +120,7 @@ jobs:
     needs: [context, maintain]
     if: ${{ !cancelled() && needs.maintain.result == 'success' && needs.context.outputs.active == 'true' }}
     uses: ./.github/workflows/c14.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
