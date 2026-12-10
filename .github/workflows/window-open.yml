@@ -269,6 +269,8 @@ jobs:
   gate:
     # A fresh cumulative cost report: headroom, days left, no management charge, nothing unknown.
     needs: [epoch, phase]
+    # Explicit: `relations` is skipped for a new window, and a skip would otherwise carry on.
+    if: ${{ !cancelled() && needs.phase.result == 'success' }}
     uses: ./.github/workflows/c14.yml
     permissions:
       contents: read
@@ -281,7 +283,7 @@ jobs:
   base:
     # Everything but the apps: they wait for the image to be in the registry.
     needs: [epoch, phase, gate]
-    if: needs.gate.outputs.may-open == 'true'
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.may-open == 'true' }}
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
@@ -295,6 +297,7 @@ jobs:
 
   import:
     needs: [epoch, base]
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 20
@@ -347,6 +350,7 @@ jobs:
   apps:
     # The apps and jobs, running the imported digest: no ingress, every job manual.
     needs: [epoch, import]
+    if: ${{ !cancelled() && needs.import.result == 'success' }}
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
@@ -363,6 +367,7 @@ jobs:
     # before restoring it into the empty database. Phase verify: the pinned source, unverified.
     # Phase start: nothing to restore or verify. The checkpoint role logs in only to verify.
     needs: [epoch, phase, apps]
+    if: ${{ !cancelled() && needs.phase.result == 'success' && needs.apps.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 60
@@ -505,7 +510,9 @@ jobs:
     # As spa_checkpoint: counts, outbox state, forced RLS and catalog against the pinned
     # proof's manifest (downloaded alone, its hash checked). Any difference stops the start.
     needs: [phase, apps, restore]
-    if: needs.restore.outputs.source == 'restored' && (needs.phase.outputs.phase == 'restore' || needs.phase.outputs.phase == 'verify')
+    if: >-
+      ${{ !cancelled() && needs.restore.result == 'success' && needs.restore.outputs.source == 'restored'
+          && (needs.phase.outputs.phase == 'restore' || needs.phase.outputs.phase == 'verify') }}
     runs-on: ubuntu-24.04
     environment: dev-checkpoint
     timeout-minutes: 30
