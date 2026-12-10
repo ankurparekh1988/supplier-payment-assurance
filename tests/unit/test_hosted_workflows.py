@@ -640,3 +640,37 @@ def test_every_script_a_workflow_runs_directly_is_committed_executable() -> None
     modes = {line.split("\t")[1]: line.split()[0] for line in listed}
     assert set(modes) == direct  # every one is tracked
     assert {path for path, mode in modes.items() if mode != "100755"} == set()
+
+
+# --- window-open import: the imported digest is confirmed from the artifact's metadata ---------
+
+# The Azure CLI as it answers: `acr manifest show` returns the manifest body, which has no
+# `digest` field (so `--query digest` prints nothing); `show-metadata` carries the digest.
+_ACR = """
+case "$1 $2 $3" in
+  "acr import "*) exit 0 ;;
+  "acr manifest show-metadata") echo "$DIGEST" ;;
+  "acr manifest show") echo "" ;;
+  *) echo "unexpected az $*" >&2; exit 9 ;;
+esac
+"""
+
+
+@needs_bash
+def test_the_import_confirms_the_digest_the_registry_actually_reports(tmp_path: Path) -> None:
+    steps = _load(WORKFLOWS / "window-open.yml")["jobs"]["import"]["steps"]
+    script = _step(steps, "name", "Import the image by digest, then confirm it")["run"]
+    digest = "sha256:" + "a" * 64
+    env = {
+        "OUTPUTS": '{"registry_name": "acrspa"}',
+        "DIGEST": digest,
+        "GH_TOKEN": "token",
+        "IMAGE": "ghcr.io/owner/supplier-payment-assurance",
+        "GITHUB_ACTOR": "actor",
+    }
+    code, _, _ = _run(script, tmp_path, env, {"az": _ACR})
+    assert code == 0
+    # A different digest in the registry still refuses.
+    wrong = _ACR.replace('echo "$DIGEST"', 'echo "sha256:' + "b" * 64 + '"')
+    code, _, shown = _run(script, tmp_path, env, {"az": wrong})
+    assert code == 1 and "doesn't match" in shown
