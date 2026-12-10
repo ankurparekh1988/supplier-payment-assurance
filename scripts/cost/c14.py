@@ -35,6 +35,7 @@ import math
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -54,6 +55,8 @@ MANAGEMENT_METER = "environment management"
 LISTED_CAP = 100  # the most recent executions Container Apps keeps per job
 API_MAX_REPLICAS = 1  # the API's max_replicas: an unsampled minute counts as this many
 QUERY_API = "2025-03-01"
+# Cost Management throttles per client type, a pool every Azure CLI caller shares: retry briefly.
+THROTTLE_WAITS = (30, 60, 90)
 REQUIRED_COLUMNS = ("cost", "usagequantity", "usagedate", "resourceid", "meter", "currency")
 _CHECKPOINT = re.compile(r"^([^/]+/[^/]+)\.(dump|manifest\.json)$")
 
@@ -325,6 +328,34 @@ def rows_from_query(
             )
         )
     return found
+
+
+def retry_throttled(
+    post: Callable[[str, dict[str, Any]], dict[str, Any]],
+    sleep: Callable[[float], None] | None = None,
+) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+    """Wrap a request so a throttled one is retried after each of ``THROTTLE_WAITS``.
+
+    Args:
+        post (Callable[[str, dict[str, Any]], dict[str, Any]]): Sends one request.
+        sleep (Callable[[float], None] | None): Waits that many seconds; ``time.sleep`` if None.
+
+    Returns:
+        Callable[[str, dict[str, Any]], dict[str, Any]]: The request with retries. Any other
+        failure, or throttling after the last wait, is raised unchanged: still UNKNOWN.
+    """
+
+    def send(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        for wait in THROTTLE_WAITS:
+            try:
+                return post(url, body)
+            except AzError as exc:
+                if exc.kind != "throttled":
+                    raise
+            (sleep or time.sleep)(wait)
+        return post(url, body)
+
+    return send
 
 
 def fetch_rows(
@@ -989,7 +1020,7 @@ def _measure(
     # A snapshot only measures: a throttled cost query must never lose the window's usage.
     rows, proofs, manifests = [], [], []
     if not args.snapshot:
-        rows = fetch_rows(_post, url, query_body(now.date()))
+        rows = fetch_rows(retry_throttled(_post), url, query_body(now.date()))
         proofs = _blobs(args.data_account, "checkpoint-status", args.out)
         manifests = [
             m for m in _blobs(args.state_account, "release-manifests", args.out) if "stage" in m
