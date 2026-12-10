@@ -129,9 +129,14 @@ run "before_the_image" {
       azurerm_storage_account.window.shared_access_key_enabled == false
       && azurerm_container_registry.this.admin_enabled == false
       && azurerm_key_vault.this.rbac_authorization_enabled == true
-      && azurerm_application_insights.this.local_authentication_enabled == false
     )
     error_message = "No keys, admin users or local auth: Entra everywhere."
+  }
+
+  assert {
+    # The provider refuses a workspace without this, but only at apply: mocks don't see it.
+    condition     = azurerm_container_app_environment.this.logs_destination == "log-analytics"
+    error_message = "The Container Apps environment sends its logs to the window's workspace."
   }
 
   assert {

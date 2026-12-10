@@ -4,6 +4,7 @@ resource "azurerm_container_app_environment" "this" {
   name                       = "cae-${var.name_prefix}-${var.environment}"
   resource_group_name        = data.azurerm_resource_group.window.name
   location                   = local.location
+  logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.this.id
   tags                       = local.tags
 }

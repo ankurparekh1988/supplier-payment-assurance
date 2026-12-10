@@ -25,11 +25,7 @@ provider "azurerm" {
   storage_use_azuread             = true
   resource_provider_registrations = "none"
 
-  features {
-    # Otherwise Application Insights adds its own alert rule and action group to the window
-    # group, outside state: the window's inventory would never match what is live.
-    application_insights {
-      disable_generated_rule = true
-    }
-  }
+  # No Application Insights: Azure links its generated alert rule to a subscription-wide
+  # action group outside the window group, and nothing here reads its telemetry.
+  features {}
 }
