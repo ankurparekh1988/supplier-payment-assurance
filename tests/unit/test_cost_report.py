@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from scripts.cost import c14
 from scripts.cost.c14 import (
+    AzError,
     CostRow,
     Execution,
     InventoryError,
@@ -24,6 +26,7 @@ from scripts.cost.c14 import (
     query_body,
     render,
     replica_seconds,
+    retry_throttled,
     rows_from_query,
     summarize,
     update_usage,
@@ -482,6 +485,14 @@ def _main(tmp_path: Path) -> int:
     )  # fmt: skip
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Throttling retries record their waits here instead of sleeping."""
+    recorded: list[float] = []
+    monkeypatch.setattr(time, "sleep", recorded.append)
+    return recorded
+
+
 THROTTLED = (
     f'ERROR: Too Many Requests({{"error":{{"code":"429","message":"retry later for '
     f'/subscriptions/{SUBSCRIPTION}/providers/Microsoft.CostManagement/query"}}}})'
@@ -489,10 +500,14 @@ THROTTLED = (
 
 
 def test_a_failed_cost_query_is_unknown_with_an_explicit_status_and_no_new_ledger(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    waits: list[float],
 ) -> None:
     monkeypatch.setattr(subprocess, "run", _fake_az("rest", THROTTLED))
     assert _main(tmp_path) == 2
+    assert waits == [30, 60, 90]  # retried, then still throttled: fails closed
     status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     # Unknown, not a decision: no stop value, never may-open; the resource list did succeed.
     assert status == {"failed": "throttled", "http_status": 429, "may_open": False, "live": False}
@@ -616,3 +631,40 @@ def test_a_bad_metric_sample_is_unknown_without_its_value(value: Any) -> None:
     ledger = update_usage(Ledger.empty("2026-12"), [], {"app": (created, points)}, {EPOCH}, NOW)
     assert ledger.unknown
     assert not any(str(value) in entry for entry in ledger.unknown)
+
+
+def _post_failing(kinds: list[str]) -> tuple[Any, list[str]]:
+    """A post that fails with each of ``kinds`` in turn, then answers; it records each call."""
+    calls: list[str] = []
+
+    def post(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(url)
+        if len(calls) <= len(kinds):
+            kind = kinds[len(calls) - 1]
+            raise AzError("az rest", kind, 429 if kind == "throttled" else 403)
+        return {"properties": {"columns": COLUMNS, "rows": [], "nextLink": None}}
+
+    return post, calls
+
+
+def test_a_throttled_cost_query_is_retried_after_30_60_and_90_seconds() -> None:
+    post, calls = _post_failing(["throttled"] * 3)
+    waits: list[float] = []
+    assert fetch_rows(retry_throttled(post, waits.append), "/q", {"q": 1}) == []
+    assert waits == [30, 60, 90] and calls == ["/q"] * 4
+
+
+def test_a_query_still_throttled_after_its_last_retry_fails_closed() -> None:
+    post, calls = _post_failing(["throttled"] * 4)
+    waits: list[float] = []
+    with pytest.raises(AzError) as failed:
+        fetch_rows(retry_throttled(post, waits.append), "/q", {"q": 1})
+    assert failed.value.kind == "throttled" and waits == [30, 60, 90] and len(calls) == 4
+
+
+def test_only_throttling_is_retried() -> None:
+    post, calls = _post_failing(["forbidden"])
+    waits: list[float] = []
+    with pytest.raises(AzError) as failed:
+        fetch_rows(retry_throttled(post, waits.append), "/q", {"q": 1})
+    assert failed.value.kind == "forbidden" and waits == [] and len(calls) == 1
