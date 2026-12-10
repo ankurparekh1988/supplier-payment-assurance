@@ -57,7 +57,9 @@ jobs:
             echo "::error::The window group holds resources without exactly one epoch and expiry. Escalating."
             exit 1
           fi
-          if [[ "$(date -u +%s)" -lt "$(date -u -d "$expiries" +%s)" ]]; then
+          # An unreadable expiry escalates; it never counts as expired.
+          [[ "$expiries" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]             && expires="$(date -u -d "$expiries" +%s 2>/dev/null)" && [[ "$expires" =~ ^[0-9]+$ ]]             || { echo "::error::Window $epochs has an unreadable expiry ($expiries). Escalating."; exit 1; }
+          if [[ "$(date -u +%s)" -lt "$expires" ]]; then
             echo "Window $epochs runs until $expiries: nothing to do."
             echo "due=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -91,7 +93,7 @@ jobs:
       expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
       vars: >-
         {"window_epoch": "${{ needs.due.outputs.epoch }}", "expires_at": "${{ needs.due.outputs.expires_at }}",
-         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+         "activated": false, "image_digest": ${{ needs.context.outputs.digest && format('"{0}"', needs.context.outputs.digest) || 'null' }}}
 
   escalate:
     # Any failure or unknown: the owner is asked, every run, told only what the run shows.

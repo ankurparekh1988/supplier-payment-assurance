@@ -4,7 +4,7 @@ name: window-open
 # cost gate, the base, the image and keys, the apps, the database (provision, migrate, start,
 # OPEN), a fresh cost check and activation. No checkpoint, restore or proof: disaster recovery
 # is out of hosted scope. A re-run continues the same epoch and expiry, and may move the apps
-# to a newer image; it never reopens an active window.
+# to a newer image, until startup enables a runtime login; after that, close and redeploy.
 on:
   workflow_dispatch:
     inputs:
@@ -293,15 +293,14 @@ jobs:
           uv run --no-sync python -m spa.db.provision
 
   start-state:
-    # As the migrator: migrate to head (idempotent), then RESTORING in this epoch before any
-    # runtime login. A re-run that finds this epoch already OPEN skips the start.
+    # As the migrator: migrate to head (idempotent), then RESTORING in this epoch, before any
+    # runtime login. Re-running is supported up to here; once startup has enabled a runtime
+    # login, provisioning refuses it, so a later failure is closed and redeployed.
     needs: [epoch, apps, provision]
     if: ${{ !cancelled() && needs.provision.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 30
-    outputs:
-      open: ${{ steps.begin.outputs.open }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -312,7 +311,7 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Migrate, then begin (or find it already OPEN)
+      - name: Migrate, then begin
         id: begin
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
@@ -323,20 +322,13 @@ jobs:
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
           uv run --no-sync python -m spa.db.migrate upgrade head
-          state="$(uv run --no-sync python -m spa.db.window state)"
-          echo "Window state: $state"
-          if [[ "$state" == "window OPEN epoch=$EPOCH "* ]]; then
-            echo "open=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           uv run --no-sync python -m spa.db.window begin-restore --epoch "$EPOCH"
-          echo "open=false" >> "$GITHUB_OUTPUT"
 
   startup:
     # Qualify before any runtime login (provisioning created them fenced); then only the
     # worker and dispatcher log in, and the startup sweep runs once. It must succeed.
     needs: [apps, start-state]
-    if: ${{ !cancelled() && needs.start-state.result == 'success' && needs.start-state.outputs.open == 'false' }}
+    if: ${{ !cancelled() && needs.start-state.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 30
@@ -403,11 +395,8 @@ jobs:
           uv run --no-sync python -m spa.db.window advance --to OPEN --epoch "$EPOCH"
 
   api-login:
-    needs: [apps, start-state, open]
-    # After OPEN: just reached, or already there on a re-run.
-    if: >-
-      !cancelled() && (needs.open.result == 'success'
-        || (needs.open.result == 'skipped' && needs.start-state.outputs.open == 'true'))
+    needs: [apps, open]
+    if: ${{ !cancelled() && needs.open.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
     timeout-minutes: 10

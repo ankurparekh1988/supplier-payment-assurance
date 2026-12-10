@@ -755,29 +755,73 @@ def test_no_destroy_waits_for_a_checkpoint_proof(workflow: str) -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize(
-    ("state", "begins", "open_"),
-    [
-        ("window CLOSED epoch=None seq=0", True, "false"),
-        ("window RESTORING epoch=E1 seq=1", True, "false"),
-        ("window OPEN epoch=E1 seq=2", False, "true"),
-        ("window OPEN epoch=E0 seq=2", True, "false"),
-    ],
-)
-def test_a_rerun_already_open_in_its_epoch_skips_the_start(
-    tmp_path: Path, state: str, begins: bool, open_: str
-) -> None:
+def test_the_start_migrates_then_begins_with_no_resume_branch(tmp_path: Path) -> None:
+    # A re-run is supported only before runtime logins are enabled: provisioning refuses an
+    # enabled one, so a later failure is closed and redeployed, not resumed past OPEN.
     calls = tmp_path / "calls"
-    stubs = {
-        "uv": f'echo "$*" >> "{calls.as_posix()}"; '
-        f'[[ "$*" == *"window state"* ]] && echo "{state}"; exit 0',
-    }
-    steps = _load(WORKFLOWS / "window-open.yml")["jobs"]["start-state"]["steps"]
-    script = _step(steps, "id", "begin")["run"].replace(
+    jobs = _load(WORKFLOWS / "window-open.yml")["jobs"]
+    script = _step(jobs["start-state"]["steps"], "id", "begin")["run"].replace(
         "source scripts/window/db.sh migrator", ": db.sh migrator"
     )
-    code, outputs, _ = _run(script, tmp_path, {"OUTPUTS": "{}", "EPOCH": "E1"}, stubs)
-    assert code == 0 and outputs == {"open": open_}
-    ran = calls.read_text(encoding="utf-8")
-    assert "spa.db.migrate upgrade head" in ran
-    assert ("begin-restore --epoch E1" in ran) is begins
+    stubs = {"uv": f'echo "$*" >> "{calls.as_posix()}"'}
+    code, _, _ = _run(script, tmp_path, {"OUTPUTS": "{}", "EPOCH": "E1"}, stubs)
+    assert code == 0
+    ran = calls.read_text(encoding="utf-8").splitlines()
+    assert [c.split(" -m ")[-1] for c in ran] == [
+        "spa.db.migrate upgrade head",
+        "spa.db.window begin-restore --epoch E1",
+    ]
+    assert "outputs" not in jobs["start-state"]
+    assert jobs["startup"]["if"] == "${{ !cancelled() && needs.start-state.result == 'success' }}"
+
+
+# --- R136-04: the reaper's expiry fails closed ------------------------------------------------
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("expires_at", "code", "due"),
+    [
+        ("2000-01-01T00:00:00Z", 0, "true"),
+        ("2999-01-01T00:00:00Z", 0, "false"),
+        ("not-a-date", 1, None),
+        ("2026-13-45T99:99:99Z", 1, None),
+    ],
+)
+def test_the_reaper_destroys_only_a_window_that_has_validly_expired(
+    tmp_path: Path, expires_at: str, code: int, due: str | None
+) -> None:
+    resource = {
+        "id": "/subscriptions/s/resourceGroups/rg/providers/x/y/z",
+        "tags": {"window_epoch": "E1", "expires_at": expires_at},
+    }
+    stubs = {"az": f"echo '{json.dumps([resource])}'"}
+    steps = _load(WORKFLOWS / "reaper.yml")["jobs"]["due"]["steps"]
+    result, outputs, _ = _run(_step(steps, "id", "due")["run"], tmp_path, {"RG": "rg"}, stubs)
+    assert result == code
+    assert outputs.get("due") == due
+
+
+# --- R136-05: no empty digest, and teardown refuses an active window -------------------------
+
+_QUOTED_DIGEST = '"image_digest": "${{ needs.context.outputs.digest }}"'
+
+
+@pytest.mark.parametrize("workflow", ["teardown.yml", "reaper.yml", "window-close.yml"])
+def test_a_window_without_apps_passes_a_null_digest(workflow: str) -> None:
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    assert _QUOTED_DIGEST not in text
+    assert "needs.context.outputs.digest && format('\"{0}\"', needs.context.outputs.digest) || 'null'" in text
+
+
+@needs_bash
+@pytest.mark.parametrize(("active", "code"), [("false", 0), ("true", 1), ("", 1)])
+def test_teardown_refuses_anything_but_an_inactive_window(
+    tmp_path: Path, active: str, code: int
+) -> None:
+    jobs = _load(WORKFLOWS / "teardown.yml")["jobs"]
+    assert "inactive" in _needs(jobs["destroy"])
+    script = jobs["inactive"]["steps"][0]["run"]
+    result, _, shown = _run(script, tmp_path, {"ACTIVE": active}, {})
+    assert result == code
+    if code:
+        assert "window-close" in shown

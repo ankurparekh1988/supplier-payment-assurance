@@ -30,8 +30,19 @@ jobs:
     needs: approve
     uses: ./.github/workflows/window-context.yml
 
-  destroy:
+  inactive:
+    # Teardown never switches anything off: an active window, or an unknown one, is closed.
     needs: context
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          ACTIVE: ${{ needs.context.outputs.active }}
+        run: |
+          [[ "$ACTIVE" == "false" ]]             || { echo "::error::The window is active or unknown ('$ACTIVE'): use window-close."; exit 1; }
+
+  destroy:
+    needs: [context, inactive]
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
@@ -42,4 +53,4 @@ jobs:
       expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
       vars: >-
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
-         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+         "activated": false, "image_digest": ${{ needs.context.outputs.digest && format('"{0}"', needs.context.outputs.digest) || 'null' }}}

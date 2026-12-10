@@ -41,7 +41,7 @@ jobs:
       epoch: ${{ needs.context.outputs.epoch }}
       vars: >-
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
-         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+         "activated": false, "image_digest": ${{ needs.context.outputs.digest && format('"{0}"', needs.context.outputs.digest) || 'null' }}}
 
   destroy:
     # The live epoch and inventory are read again immediately before the apply, and the plan
@@ -57,4 +57,4 @@ jobs:
       expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
       vars: >-
         {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
-         "activated": false, "image_digest": "${{ needs.context.outputs.digest }}"}
+         "activated": false, "image_digest": ${{ needs.context.outputs.digest && format('"{0}"', needs.context.outputs.digest) || 'null' }}}

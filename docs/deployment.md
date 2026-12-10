@@ -151,11 +151,11 @@ One approval, then, unattended:
 5. **Import.** The digest into the window registry, confirmed by digest; the keys into the vault once, granted per secret.
 6. **Apps apply.** The API and the jobs, running that digest, with no ingress and every job trigger manual.
 7. **Provision** (as the administrator): the project roles, every runtime login NOLOGIN, Entra principals mapped. On Azure the checkpoint role is created without BYPASSRLS, which the Entra administrator can't grant; it stays fenced and unused.
-8. **Start** (as the migrator): migrate to head, then RESTORING in this epoch. A re-run that finds this epoch already OPEN skips to step 10.
+8. **Start** (as the migrator): migrate to head, then RESTORING in this epoch.
 9. **Startup and OPEN.** Qualify with no runtime login; enable the worker and dispatcher logins; qualify again; run the `startup` job once (it must succeed); then OPEN.
 10. **The API's login,** a second fresh cost gate, then the **activation apply**: ingress and the job triggers.
 
-A failed run is re-dispatched with the same inputs and continues: provisioning, migration and `begin-restore` are idempotent.
+A run that fails before startup enables a runtime login is re-dispatched with the same inputs and continues: provisioning, migration and `begin-restore` are idempotent. After that point provisioning refuses the enabled login, so the window is closed and opened again.
 
 ## 5. Close a window (`window-close`, owner-dispatched)
 
