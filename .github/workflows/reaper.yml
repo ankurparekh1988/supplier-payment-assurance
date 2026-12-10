@@ -40,17 +40,18 @@ jobs:
       - uses: ./.github/actions/python-tools
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_REAPER }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_REAPER }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Past its expiry, with a proof that matches what is live?
         id: due
         env:
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
           SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_REAPER }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_STORE_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_REAPER }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
           az resource list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/live.json"
           if [[ "$(jq 'length' "$RUNNER_TEMP/live.json")" == "0" ]]; then
@@ -74,17 +75,20 @@ jobs:
           # Same epoch, verified, archive and manifest unchanged, inventory equal to the live one.
           uv run --no-sync python -m spa.adapters.checkpoint_store check \
             --epoch "$epochs" --resources "$RUNNER_TEMP/inventory.txt"
+          # A job output holding a secret is dropped: the subscription ID is left out.
+          inventory="$(jq -R . "$RUNNER_TEMP/inventory.txt" | jq -sc . | bash scripts/window/subscription-ids.sh hide)"
           {
             echo "due=true"
             echo "epoch=$epochs"
             echo "expires_at=$expiries"
-            echo "inventory=$(jq -R . "$RUNNER_TEMP/inventory.txt" | jq -sc .)"
+            echo "inventory=$inventory"
           } >> "$GITHUB_OUTPUT"
 
   context:
     needs: due
     if: needs.due.outputs.due == 'true'
     uses: ./.github/workflows/window-context.yml
+    secrets: inherit
 
   destroy:
     needs: [due, context]

@@ -31,7 +31,7 @@ identities) is the bootstrap's.
 - **Cancelling a run** stops everything except the cleanup steps (the checkpoint role's cut and probe, and the scratch copy's removal).
 - **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). An unexpected replacement is handled attended, never applied.
 - **Release manifests.** Each apply writes `release-manifests/<epoch>/<deployment>-<stage>-<run>-<attempt>.json`, create-only. It records what reproduces the apply:
-  - the non-secret inputs themselves: the Terraform variables and the `TERRAFORM_SETTINGS` values;
+  - the non-secret inputs themselves: the Terraform variables, the `TERRAFORM_SETTINGS` values, and the subscription, tenant and deployer IDs the apply took from secrets;
   - once the keys exist, their immutable Key Vault version IDs (references, never values);
   - the backend account, container and key, and the state's lineage and serial;
   - the configuration commit and workflow, the lock file hash, the Terraform and provider versions;
@@ -95,7 +95,7 @@ In order, each with the owner's explicit authorization:
 
 1. **A read-only preflight:** region, quotas, providers, existing resources, and the month's cost so far. No spend.
 2. **The bootstrap, priced, in one apply.** The stack creates the controls (identities, the budget and anomaly alert, the empty window group and its rights) and the persistent storage (state and data, cents a month) together, so they are authorized together. The authorization states the storage price, the budget amount in the billing currency with the conversion rate, the alert address, that the subscription can take the anomaly alert, and the exact reviewed plan. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the anomaly alert and the cost report still see the whole subscription, with other projects' spend shown as unattributed.
-3. **Verify the controls before any window,** with nothing billed: the GitHub environments and variables, a first cost report, a reaper dry run on the empty window group, the nonterminal check finding no active window, and the state account's protection and the identities' scopes as created.
+3. **Verify the controls before any window,** with nothing billed: the GitHub environments, secrets and variables, a first cost report, a reaper dry run on the empty window group, the nonterminal check finding no active window, and the state account's protection and the identities' scopes as created.
 4. **Each window.**
 
 ## 2. GitHub configuration
@@ -106,18 +106,25 @@ In order, each with the owner's explicit authorization:
 - `dev-plan`, `dev-migrate`, `dev-checkpoint`, `dev-reaper` and `dev-cost` deploy from `main` only.
 - The reaper's and the cost report's environments have no reviewer: they run on a schedule.
 
+**Repository secrets** (the Azure identifiers: not credentials, but as secrets they're masked in public logs):
+
+- `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. Terraform gets them as `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID`, and the tenant is also the one directory allowed to sign in (`TF_VAR_entra_allowed_tenants`).
+- `AZURE_CLIENT_ID_{PLAN,DEPLOY,MIGRATE,CHECKPOINT,REAPER,COST}`, from the bootstrap output.
+- `SPA_DEPLOY_PRINCIPAL_ID`, `SPA_MIGRATOR_PRINCIPAL_ID` and `SPA_CHECKPOINT_PRINCIPAL_ID`: the identities' object IDs, from the bootstrap output. The first is `TF_VAR_deploy_principal_id`.
+
+Every workflow that calls another passes its secrets on (`secrets: inherit`). A job output that contains a secret is dropped by Actions, so resource IDs pass between jobs with `<subscription>` in place of the subscription ID, and the steps that use them put it back (`scripts/window/subscription-ids.sh`).
+
 **Repository variables:**
 
-- `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
-- `AZURE_CLIENT_ID_{PLAN,DEPLOY,MIGRATE,CHECKPOINT,REAPER,COST}`, from the bootstrap output.
 - `SPA_WINDOW_RESOURCE_GROUP`, `SPA_BOOTSTRAP_RESOURCE_GROUP` and `SPA_DATA_ACCOUNT`.
 - `SPA_ADMIN_NAME`: `gh-deploy`'s Entra display name.
-- `SPA_MIGRATOR_PRINCIPAL_ID` and `SPA_CHECKPOINT_PRINCIPAL_ID`: the identities' object IDs, from the bootstrap output.
-- `TERRAFORM_SETTINGS`: a JSON object (non-secret; each release manifest records it) with:
-  - `ARM_SUBSCRIPTION_ID`, `ARM_TENANT_ID` and the three `TF_STATE_*` values;
-  - `TF_VAR_environment`, `TF_VAR_resource_group_name`, `TF_VAR_deploy_principal_id` and `TF_VAR_deploy_principal_name`;
-  - the sign-in settings `TF_VAR_entra_api_client_id`, `TF_VAR_entra_spa_client_id` and `TF_VAR_entra_allowed_tenants`;
+- `TERRAFORM_SETTINGS`: a JSON object (each release manifest records it) with:
+  - the three `TF_STATE_*` values;
+  - `TF_VAR_environment`, `TF_VAR_resource_group_name` and `TF_VAR_deploy_principal_name`;
+  - the sign-in settings `TF_VAR_entra_api_client_id` and `TF_VAR_entra_spa_client_id`;
   - `SPA_WINDOW_RESOURCE_GROUP`.
+
+  The settings are exported to job environments, which public logs show, so `terraform-setup` refuses them if they hold a subscription, tenant or principal ID.
 
 **Environment secrets:**
 

@@ -38,6 +38,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: dev-plan
     timeout-minutes: 10
+    env:
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
     outputs:
       epoch: ${{ steps.read.outputs.epoch }}
       expires_at: ${{ steps.read.outputs.expires_at }}
@@ -54,14 +57,15 @@ jobs:
           settings: ${{ vars.TERRAFORM_SETTINGS }}
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - id: read
         env:
-          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_PLAN }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
           EMPTY_IS_INACTIVE: ${{ inputs.empty-is-inactive }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
           az resource list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/live.json"
           if [[ "$EMPTY_IS_INACTIVE" == "true" ]] \
@@ -95,11 +99,13 @@ jobs:
             since="$(jq -rn --slurpfile api "$RUNNER_TEMP/api.json" --slurpfile jobs "$RUNNER_TEMP/jobs.json" \
               -f scripts/window/active-since.jq 2>/dev/null || true)"
           fi
+          # A job output holding a secret is dropped: the subscription ID is left out.
+          hidden="$(bash scripts/window/subscription-ids.sh hide <<< "$outputs")"
           {
             echo "epoch=$epochs"
             echo "expires_at=$expiries"
             echo "digest=${image##*@}"
             echo "active=$active"
             echo "active_since=$since"
-            echo "outputs=$outputs"
+            echo "outputs=$hidden"
           } >> "$GITHUB_OUTPUT"

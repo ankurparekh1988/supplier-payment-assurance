@@ -56,6 +56,12 @@ jobs:
     runs-on: ubuntu-24.04
     environment: dev-plan
     timeout-minutes: 20
+    # Identifiers are secrets, so public logs mask them; the sign-in allows this tenant only.
+    env:
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      TF_VAR_deploy_principal_id: ${{ secrets.SPA_DEPLOY_PRINCIPAL_ID }}
+      TF_VAR_entra_allowed_tenants: ${{ secrets.AZURE_TENANT_ID }}
     outputs:
       plan-hash: ${{ steps.plan.outputs.hash }}
     steps:
@@ -68,18 +74,19 @@ jobs:
           vars: ${{ inputs.vars }}
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Plan (takes the state lease), and check what it deletes
         id: plan
         env:
-          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID_PLAN }}
           DESTROY: ${{ inputs.destroy }}
           EXPECTED: ${{ inputs.expected-deletions }}
           EPOCH: ${{ inputs.epoch }}
           DEPLOYMENT: ${{ inputs.deployment }}
           STAGE: ${{ inputs.stage }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           # Only the plan needs it (the apply uses the saved plan); a sensitive variable.
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
         run: |
@@ -92,7 +99,8 @@ jobs:
           cd "infra/deployments/$DEPLOYMENT"
           terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
           if [[ "$DESTROY" == "true" ]]; then
-            jq -r '.[]' <<< "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
+            jq -r '.[]' <<< "$EXPECTED" | bash "$GITHUB_WORKSPACE/scripts/window/subscription-ids.sh" restore \
+              > "$RUNNER_TEMP/inventory.txt"
             python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" destroy "$RUNNER_TEMP/plan.json" \
               "$RUNNER_TEMP/inventory.txt" --epoch "$EPOCH"
           else
@@ -132,6 +140,7 @@ jobs:
     needs: plan
     if: inputs.destroy
     uses: ./.github/workflows/c14.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -152,7 +161,11 @@ jobs:
     outputs:
       outputs: ${{ steps.outputs.outputs.json }}
     env:
-      ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+      ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && secrets.AZURE_CLIENT_ID_REAPER || secrets.AZURE_CLIENT_ID_DEPLOY }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      TF_VAR_deploy_principal_id: ${{ secrets.SPA_DEPLOY_PRINCIPAL_ID }}
+      TF_VAR_entra_allowed_tenants: ${{ secrets.AZURE_TENANT_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,8 +190,8 @@ jobs:
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ env.ARM_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - uses: ./.github/actions/python-tools
         if: inputs.destroy
       - name: Immediately before the destroy, live = state = proof = plan
@@ -191,11 +204,13 @@ jobs:
           SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
           SPA_STORE_AUTH: entra-oidc
           SPA_STORE_AZURE_CLIENT_ID: ${{ env.ARM_CLIENT_ID }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_STORE_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
           # Names are reused across windows, so the live epoch tag is read again, not assumed.
           bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
-          jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | sort -u > "$RUNNER_TEMP/state.txt"
+          jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | bash scripts/window/subscription-ids.sh restore \
+            | sort -u > "$RUNNER_TEMP/state.txt"
           if ! diff "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live.txt"; then
             echo "::error::The live resources differ from the state's inventory. Nothing is deleted; escalate."; exit 1
           fi
@@ -271,17 +286,28 @@ jobs:
         working-directory: infra/deployments/${{ inputs.deployment }}
         env:
           VARS_JSON: ${{ inputs.vars }}
-          TERRAFORM_SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
+          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
           APPROVAL_ENVIRONMENT: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
         run: |
+          # The manifest records every setting the apply used, the ones taken from secrets too.
+          TERRAFORM_SETTINGS="$(jq -c --arg subscription "$ARM_SUBSCRIPTION_ID" --arg tenant "$ARM_TENANT_ID" \
+            --arg deployer "$TF_VAR_deploy_principal_id" --arg tenants "$TF_VAR_entra_allowed_tenants" \
+            '. + {ARM_SUBSCRIPTION_ID: $subscription, ARM_TENANT_ID: $tenant,
+                  TF_VAR_deploy_principal_id: $deployer, TF_VAR_entra_allowed_tenants: $tenants}' <<< "$SETTINGS")"
+          export TERRAFORM_SETTINGS
           bash "$GITHUB_WORKSPACE/scripts/window/release-manifest.sh" \
             "${{ inputs.deployment }}" "${{ inputs.stage }}" "$RUNNER_TEMP/tf.plan" "${{ inputs.epoch }}"
       - name: Outputs
         id: outputs
         working-directory: infra/deployments/${{ inputs.deployment }}
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
+          # A job output holding a secret is dropped: the subscription ID is left out.
+          outputs="$(terraform output -json | jq -c 'with_entries(.value |= .value)' \
+            | bash "$GITHUB_WORKSPACE/scripts/window/subscription-ids.sh" hide)"
           {
             echo "json<<OUTPUTS_EOF"
-            terraform output -json | jq -c 'with_entries(.value |= .value)'
+            echo "$outputs"
             echo "OUTPUTS_EOF"
           } >> "$GITHUB_OUTPUT"

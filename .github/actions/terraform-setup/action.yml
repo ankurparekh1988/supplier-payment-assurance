@@ -3,7 +3,7 @@ description: Installs Terraform and exports the environment's settings for scrip
 
 inputs:
   settings:
-    description: JSON object of non-secret settings to export (the TERRAFORM_SETTINGS repository variable).
+    description: JSON object of settings to export (the TERRAFORM_SETTINGS repository variable); no identifiers.
     required: true
   vars:
     description: JSON object of Terraform variables for this run, exported as TF_VAR_*.
@@ -29,6 +29,13 @@ runs:
         if jq -e 'has("TF_VAR_alert_email")' <<< "$SETTINGS" >/dev/null \
           || jq -e 'has("alert_email")' <<< "$VARS" >/dev/null; then
           echo "::error::The alert address belongs in the ALERT_EMAIL secret, not settings or variables."
+          exit 1
+        fi
+        # Identifiers come from secrets as job environment, which public logs mask; exported
+        # settings would show them, and override the secrets.
+        if jq -e 'has("ARM_SUBSCRIPTION_ID") or has("ARM_TENANT_ID") or has("TF_VAR_deploy_principal_id")
+                  or has("TF_VAR_entra_allowed_tenants")' <<< "$SETTINGS" >/dev/null; then
+          echo "::error::Subscription, tenant and principal IDs belong in secrets, not settings."
           exit 1
         fi
         jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$SETTINGS" >> "$GITHUB_ENV"
