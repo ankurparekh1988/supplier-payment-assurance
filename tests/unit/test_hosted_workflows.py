@@ -849,3 +849,35 @@ def test_identities_without_a_subscription_role_sign_in_at_tenant_level() -> Non
                     assert inputs.get("allow-no-subscriptions") is True, f"{path.name}:{name}"
                     assert "subscription-id" not in inputs, f"{path.name}:{name}"
     assert len(found) == 4
+
+
+def _terraform_steps(job: str) -> list[dict[str, Any]]:
+    return list(_load(WORKFLOWS / "terraform.yml")["jobs"][job]["steps"])
+
+
+def test_a_destroy_drops_the_database_admin_from_state_before_planning() -> None:
+    # Deleting the server removes its admin and every role. Removing the admin first fails
+    # while it still owns the roles it created.
+    run = _step(_terraform_steps("plan"), "id", "plan")["run"]
+    drop = run.index("state rm")
+    plan = run.index('scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"')
+    assert run.index('if [[ "$DESTROY" == "true" ]]') < drop < plan
+    assert "azurerm_postgresql_flexible_server_active_directory_administrator.deploy" in run
+
+
+def test_a_destroy_retries_once_only_after_the_providers_false_delete_failure() -> None:
+    steps = _terraform_steps("apply")
+    apply = _step(steps, "id", "apply")
+    assert apply["continue-on-error"] == "${{ inputs.destroy }}"
+    assert "-json" in apply["run"] and "apply.jsonl" in apply["run"]
+    retry = steps[steps.index(apply) + 1]
+    assert retry["if"] == "${{ inputs.destroy && steps.apply.outcome == 'failure' }}"
+    run = retry["run"]
+    order = [
+        "destroy_retry.py",
+        "plan -destroy",
+        "live-inventory.sh",
+        "plan_guard.py destroy",
+        "apply -input=false",
+    ]
+    assert [run.index(s) for s in order] == sorted(run.index(s) for s in order)
