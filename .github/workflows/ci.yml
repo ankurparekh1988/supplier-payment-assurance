@@ -26,6 +26,11 @@ env:
   # Every uv command runs against the committed lockfile and fails if it is stale.
   UV_LOCKED: "1"
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   secrets:
     name: secret scan

@@ -24,6 +24,11 @@ permissions:
   id-token: write
   actions: read
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   approve:
     # Hosted maintenance runs only after the owner approves it; then it runs unattended.

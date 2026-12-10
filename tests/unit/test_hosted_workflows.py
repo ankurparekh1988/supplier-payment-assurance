@@ -849,3 +849,178 @@ def test_identities_without_a_subscription_role_sign_in_at_tenant_level() -> Non
                     assert inputs.get("allow-no-subscriptions") is True, f"{path.name}:{name}"
                     assert "subscription-id" not in inputs, f"{path.name}:{name}"
     assert len(found) == 4
+
+
+def _terraform_steps(job: str) -> list[dict[str, Any]]:
+    return list(_load(WORKFLOWS / "terraform.yml")["jobs"][job]["steps"])
+
+
+def _in_order(run: str, parts: list[str]) -> bool:
+    at = [run.index(p) for p in parts]
+    return at == sorted(at)
+
+
+@pytest.mark.parametrize("workflow", sorted(p.name for p in WORKFLOWS.glob("*.yml")))
+def test_every_workflow_runs_steps_with_pipefail(workflow: str) -> None:
+    # Without "shell: bash", Actions runs "bash -e" with no pipefail: a failed command piped
+    # into a succeeding one would pass.
+    assert _load(WORKFLOWS / workflow).get("defaults", {}).get("run", {}).get("shell") == "bash"
+
+
+@needs_bash
+def test_a_failed_apply_fails_its_step_though_its_log_filter_succeeds(tmp_path: Path) -> None:
+    run = _step(_terraform_steps("apply"), "id", "apply")["run"]
+    stub = """echo '{"@level":"error","@message":"Error: boom","type":"diagnostic"}'; exit 1"""
+    code, _, out = _run(
+        run.replace("scripts/terraform.sh", "tf_stub"),
+        tmp_path,
+        {"DEPLOYMENT": "platform"},
+        {"tf_stub": stub},
+    )
+    assert code == 1
+    assert "Error: boom" in out
+    assert "boom" in (tmp_path / "apply.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_destroy_drops_the_database_admin_only_after_proving_it_is_this_windows() -> None:
+    # Deleting the server removes its admin and every role. Removing the admin first fails
+    # while it still owns the roles it created.
+    run = _step(_terraform_steps("plan"), "id", "plan")["run"]
+    assert "azurerm_postgresql_flexible_server_active_directory_administrator.deploy" in run
+    assert _in_order(
+        run,
+        [
+            'if [[ "$DESTROY" == "true" ]]',
+            "live-inventory.sh",
+            "diff ",
+            "show -json",
+            "state rm",
+            'scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"',
+        ],
+    )
+
+
+def test_a_destroy_retries_once_within_its_proved_inventory_and_checks_it_finished() -> None:
+    steps = _terraform_steps("apply")
+    apply = _step(steps, "id", "apply")
+    assert "inputs.destroy" in apply["continue-on-error"]
+    retry = steps[steps.index(apply) + 1]
+    assert retry["if"] == "${{ inputs.destroy && steps.apply.outcome == 'failure' }}"
+    assert _in_order(
+        retry["run"],
+        [
+            "false_delete.py classify destroy",
+            "plan -destroy",
+            "live-inventory.sh",
+            "comm -13",  # nothing outside the inventory proved before the first pass
+            "plan_guard.py destroy",
+            "SECOND_PLAN=",
+            "apply -input=false",
+            "after.txt",  # read again: nothing of the window is left
+        ],
+    )
+
+
+def test_an_activation_or_switch_off_recreates_only_the_falsely_failed_jobs() -> None:
+    steps = _terraform_steps("apply")
+    apply = _step(steps, "id", "apply")
+    assert "activate" in apply["continue-on-error"] and "deactivate" in apply["continue-on-error"]
+    recover = steps[steps.index(apply) + 2]
+    assert "steps.apply.outcome == 'failure'" in recover["if"]
+    assert "!inputs.destroy" in recover["if"]
+    assert _in_order(
+        recover["run"],
+        [
+            "false_delete.py classify replace",
+            "-target=",
+            "false_delete.py confine",
+            "plan_guard.py ordinary",
+            "expires",  # still in time, with a fresh cost gate, just before the apply
+            "GATE_AT",
+            "SECOND_PLAN=",
+            "apply -input=false",
+            "false_delete.py intended",  # then the actual state, read live
+            "comm -23",
+            "RECOVERY=recreated-jobs",
+        ],
+    )
+
+
+_MANIFEST_STUBS = {
+    "terraform": (
+        """case "$1" in state) echo '{"lineage":"l","serial":3}';; output) echo "{}";; """
+        """version) echo '{"terraform_version":"1.16.4","provider_selections":{}}';; esac"""
+    ),
+    # Keeps the uploaded manifest where the test can read it.
+    "az": 'while [[ $# -gt 0 ]]; do [[ "$1" == --file ]] && cp "$2" "$UPLOADED"; shift; done',
+}
+
+
+def _manifest(tmp_path: Path, env: dict[str, str]) -> dict[str, Any]:
+    work = tmp_path / "deployment"
+    work.mkdir()
+    (work / ".terraform.lock.hcl").write_text("lock", encoding="utf-8")
+    (tmp_path / "tf.plan").write_text("first", encoding="utf-8")
+    (tmp_path / "tf2.plan").write_text("second", encoding="utf-8")
+    writer = (REPO / "scripts" / "window" / "release-manifest.sh").as_posix()
+    script = f'cd "{work.as_posix()}" && bash "{writer}" platform destroy "$RUNNER_TEMP/tf.plan" e1'
+    base = {
+        "VARS_JSON": "{}",
+        "TERRAFORM_SETTINGS": "{}",
+        "TF_STATE_STORAGE_ACCOUNT": "st",
+        "TF_STATE_CONTAINER": "tfstate",
+        "GITHUB_WORKSPACE": REPO.as_posix(),
+        "GITHUB_SHA": "abc",
+        "GITHUB_WORKFLOW_REF": "w",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "APPROVAL_ENVIRONMENT": "dev-infra",
+        "UPLOADED": (tmp_path / "uploaded.json").as_posix(),
+    }
+    code, _, out = _run(script, tmp_path, base | env, _MANIFEST_STUBS)
+    assert code == 0, out
+    return dict(json.loads((tmp_path / "uploaded.json").read_text(encoding="utf-8")))
+
+
+@needs_bash
+def test_a_manifest_without_recovery_says_so(tmp_path: Path) -> None:
+    assert _manifest(tmp_path, {})["recovery"] is None
+
+
+@needs_bash
+def test_a_manifest_records_the_failed_first_apply_and_what_the_second_pass_did(
+    tmp_path: Path,
+) -> None:
+    env = {
+        "RECOVERY": "applied",
+        "SECOND_PLAN": (tmp_path / "tf2.plan").as_posix(),
+        "VERIFIED_EMPTY_AT": "2026-12-10T23:00:00Z",
+    }
+    manifest = _manifest(tmp_path, env)
+    first = manifest["plan_hash"]
+    assert manifest["recovery"] == {
+        "first_apply": "failed: azurerm false delete failure",
+        "outcome": "applied",
+        "second_plan_hash": manifest["recovery"]["second_plan_hash"],
+        "verified_empty_at": "2026-12-10T23:00:00Z",
+    }
+    assert manifest["recovery"]["second_plan_hash"] not in (None, first)
+
+
+@needs_bash
+def test_a_manifest_records_a_second_pass_that_found_nothing_live(tmp_path: Path) -> None:
+    env = {"RECOVERY": "nothing-live", "VERIFIED_EMPTY_AT": "2026-12-10T23:00:00Z"}
+    recovery = _manifest(tmp_path, env)["recovery"]
+    assert recovery["outcome"] == "nothing-live"
+    assert recovery["second_plan_hash"] is None  # nothing applied; state may still be stale
+
+
+def test_each_recovery_step_reports_its_outcome_to_the_manifest() -> None:
+    steps = _terraform_steps("apply")
+    apply = _step(steps, "id", "apply")
+    destroy, jobs = steps[steps.index(apply) + 1]["run"], steps[steps.index(apply) + 2]["run"]
+    for outcome in ("RECOVERY=nothing-live", "RECOVERY=applied", "VERIFIED_EMPTY_AT="):
+        assert outcome in destroy
+    assert "RECOVERY=recreated-jobs" in jobs

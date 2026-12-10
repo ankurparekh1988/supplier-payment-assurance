@@ -18,6 +18,11 @@ permissions:
   id-token: write
   actions: read # the report's ledger, and the stop's usage snapshot
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   report:
     uses: ./.github/workflows/c14.yml

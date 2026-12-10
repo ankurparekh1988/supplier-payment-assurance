@@ -33,6 +33,11 @@ permissions:
   contents: read
   id-token: write
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   read:
     runs-on: ubuntu-24.04

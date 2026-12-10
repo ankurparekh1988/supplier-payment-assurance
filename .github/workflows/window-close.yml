@@ -17,6 +17,11 @@ permissions:
   id-token: write
   actions: read
 
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   approve:
     # The run's one owner approval; everything after it runs unattended.
