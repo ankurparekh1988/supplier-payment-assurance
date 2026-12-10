@@ -578,3 +578,34 @@ def test_window_context_reports_the_activation_time_without_failing_its_callers(
 def test_an_empty_group_has_no_activation_time(tmp_path: Path) -> None:
     code, outputs, _ = _read(tmp_path, listed="[]", empty_is_inactive=True)
     assert code == 0 and outputs["active_since"] == ""
+
+
+# --- window-open: a skipped optional job never skips the open path ------------------------
+
+_STATUS = re.compile(r"\b(always|cancelled|success|failure)\(\)")
+
+
+def _conditional_ancestors(jobs: dict[str, Any], name: str) -> set[str]:
+    """Upstream jobs that run only on a condition, so may be skipped."""
+    found: set[str] = set()
+    pending = list(jobs[name].get("needs") or [])
+    while pending:
+        upstream = pending.pop()
+        if upstream in found or upstream not in jobs:
+            continue
+        if jobs[upstream].get("if"):
+            found.add(upstream)
+        pending.extend(jobs[upstream].get("needs") or [])
+    return found
+
+
+def test_a_new_window_is_not_skipped_by_its_optional_relations_count() -> None:
+    # GitHub skips every job downstream of a skipped one unless its condition names a status
+    # function; `relations` is skipped for every new window (there is no database yet).
+    jobs = _load(WORKFLOWS / "window-open.yml")["jobs"]
+    silent = [
+        name
+        for name, job in jobs.items()
+        if _conditional_ancestors(jobs, name) and not _STATUS.search(str(job.get("if") or ""))
+    ]
+    assert silent == []
