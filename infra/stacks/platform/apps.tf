@@ -7,6 +7,12 @@ resource "azurerm_container_app_environment" "this" {
   logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.this.id
   tags                       = local.tags
+
+  # Azure gives every new environment this built-in profile; undeclared, it would show as drift.
+  workload_profile {
+    name                  = "Consumption"
+    workload_profile_type = "Consumption"
+  }
 }
 
 locals {
@@ -77,11 +83,12 @@ resource "azurerm_container_app" "api" {
     # Anything but Consumption bills while idle; no app is created or activated on one.
     precondition {
       condition = (
-        length(azurerm_container_app_environment.this.workload_profile) == 0
-        && azurerm_container_app_environment.this.infrastructure_subnet_id == null
+        alltrue([for p in azurerm_container_app_environment.this.workload_profile : p.workload_profile_type == "Consumption"])
+        # Azure reports no subnet as "", not null.
+        && try(length(azurerm_container_app_environment.this.infrastructure_subnet_id), 0) == 0
         && azurerm_container_app_environment.this.internal_load_balancer_enabled != true
       )
-      error_message = "The Container Apps environment must be Consumption-only: no workload profiles, subnet or internal load balancer."
+      error_message = "The Container Apps environment must be Consumption-only: no dedicated workload profile, subnet or internal load balancer."
     }
   }
 

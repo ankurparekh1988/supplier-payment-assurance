@@ -51,7 +51,9 @@ mock_provider "azurerm" {
     }
   }
   mock_resource "azurerm_container_app_environment" {
-    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.App/managedEnvironments/cae-mock" }
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.App/managedEnvironments/cae-mock"
+    }
   }
   mock_resource "azurerm_container_app_job" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.App/jobs/caj-mock" }
@@ -89,8 +91,9 @@ run "before_the_image" {
 
   assert {
     condition = (
-      length(azurerm_container_app_environment.this.workload_profile) == 0
-      && azurerm_container_app_environment.this.infrastructure_subnet_id == null
+      # Azure gives every new environment its built-in Consumption profile; declared, so no drift.
+      [for p in azurerm_container_app_environment.this.workload_profile : p.workload_profile_type] == ["Consumption"]
+      && try(length(azurerm_container_app_environment.this.infrastructure_subnet_id), 0) == 0
     )
     error_message = "The environment is Consumption-only."
   }
