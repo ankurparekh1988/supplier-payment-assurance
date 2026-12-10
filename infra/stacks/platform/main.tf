@@ -166,13 +166,3 @@ resource "azurerm_log_analytics_workspace" "this" {
   tags                = local.tags
 }
 
-resource "azurerm_application_insights" "this" {
-  name                         = "appi-${var.name_prefix}-${var.environment}"
-  resource_group_name          = data.azurerm_resource_group.window.name
-  location                     = local.location
-  workspace_id                 = azurerm_log_analytics_workspace.this.id
-  application_type             = "other"
-  local_authentication_enabled = false
-  daily_data_cap_in_gb         = 0.1
-  tags                         = local.tags
-}

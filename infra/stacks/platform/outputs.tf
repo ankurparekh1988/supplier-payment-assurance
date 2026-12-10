@@ -74,7 +74,6 @@ output "inventory" {
       azurerm_container_registry.this.id,
       azurerm_key_vault.this.id,
       azurerm_log_analytics_workspace.this.id,
-      azurerm_application_insights.this.id,
       azurerm_postgresql_flexible_server.this.id,
       azurerm_container_app_environment.this.id,
       azurerm_monitor_action_group.window.id,
