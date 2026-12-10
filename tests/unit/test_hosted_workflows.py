@@ -609,3 +609,34 @@ def test_a_new_window_is_not_skipped_by_its_optional_relations_count() -> None:
         if _conditional_ancestors(jobs, name) and not _STATUS.search(str(job.get("if") or ""))
     ]
     assert silent == []
+
+
+# A script path run as a command, not handed to bash or source: it needs its execute bit.
+_DIRECT_SCRIPT = re.compile(r"(?:^|[\s;&|(\"])(?<!bash )(?<!source )((?:\./)?scripts/[\w./-]+\.sh)")
+
+
+def _scripts_run_directly() -> set[str]:
+    """Every repository script a workflow or action step runs as a command."""
+    found: set[str] = set()
+    files = [*WORKFLOWS.glob("*.yml"), *(REPO / ".github" / "actions").glob("*/action.yml")]
+    for path in files:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            found |= {m.removeprefix("./") for m in _DIRECT_SCRIPT.findall(line)}
+    return found
+
+
+def test_every_script_a_workflow_runs_directly_is_committed_executable() -> None:
+    direct = _scripts_run_directly()
+    assert "scripts/terraform.sh" in direct  # the scan sees the known direct call
+    listed = subprocess.run(  # noqa: S603
+        ["git", "ls-files", "-s", "--", *sorted(direct)],  # noqa: S607
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    modes = {line.split("\t")[1]: line.split()[0] for line in listed}
+    assert set(modes) == direct  # every one is tracked
+    assert {path for path, mode in modes.items() if mode != "100755"} == set()
