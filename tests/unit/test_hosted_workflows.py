@@ -810,7 +810,8 @@ _QUOTED_DIGEST = '"image_digest": "${{ needs.context.outputs.digest }}"'
 def test_a_window_without_apps_passes_a_null_digest(workflow: str) -> None:
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     assert _QUOTED_DIGEST not in text
-    assert "needs.context.outputs.digest && format('\"{0}\"', needs.context.outputs.digest) || 'null'" in text
+    digest = "needs.context.outputs.digest"
+    assert f"{digest} && format('\"{{0}}\"', {digest}) || 'null'" in text
 
 
 @needs_bash
