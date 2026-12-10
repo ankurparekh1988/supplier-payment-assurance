@@ -291,10 +291,17 @@ jobs:
             echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
             echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
             scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
+            outcome=applied
+          else
+            # Nothing to apply; state may still list what Azure deleted.
+            outcome=nothing-live
           fi
           bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
           [[ ! -s "$RUNNER_TEMP/after.txt" ]] || { echo "::error::Window $EPOCH still has live resources"; exit 1; }
           echo "Verified: nothing of window $EPOCH is left live"
+          if [[ "$outcome" == applied ]]; then echo "RECOVERY=applied" >> "$GITHUB_ENV"
+          else echo "RECOVERY=nothing-live" >> "$GITHUB_ENV"; fi
+          echo "VERIFIED_EMPTY_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       - name: An activation or switch-off the provider falsely failed recreates only those jobs
         if: ${{ !inputs.destroy && (inputs.stage == 'activate' || inputs.stage == 'deactivate') && steps.apply.outcome == 'failure' }}
         env:
@@ -315,6 +322,7 @@ jobs:
           echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
           echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
           scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
+          echo "RECOVERY=recreated-jobs" >> "$GITHUB_ENV"
       - name: A failed apply that left nothing ends the window's day count
         # Otherwise its recorded attempt would stay unknown: resources it left are live and
         # counted; none left means its interval ends now. An unreadable group records nothing.

@@ -35,7 +35,7 @@ identities) is the bootstrap's.
 - **Recovery from azurerm's false delete failure.** azurerm reports Container Apps deletes as failed while polling, though Azure completes them. `scripts/window/false_delete.py` allows one more pass only when every error is that failure, on a resource the reviewed plan deletes or replaces. Any other error stops and escalates.
   - A destroy refreshes and re-reads the live epoch-tagged inventory, never beyond the one proved before the first pass. It proves the new plan deletes exactly that inventory, applies it, and checks nothing is left.
   - An activation or switch-off recreates only the jobs it was replacing, through a targeted plan that may only create them.
-  - The release manifest records the recovery plan's hash.
+  - The release manifest records it all: that the first apply failed, what the recovery did (`applied`, `nothing-live` or `recreated-jobs`), the recovery plan's hash and when the group was read empty. `nothing-live` means nothing was applied, and state may still list what Azure deleted.
 - **Every workflow step runs with `pipefail`** (`defaults: run: shell: bash`), so a failure piped into a command that succeeds still fails the step.
 - **Release manifests.** Each apply writes `release-manifests/<epoch>/<deployment>-<stage>-<run>-<attempt>.json`, create-only. It records what reproduces the apply:
   - the non-secret inputs themselves: the Terraform variables and the `TERRAFORM_SETTINGS` values;

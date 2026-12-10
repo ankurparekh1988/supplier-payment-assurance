@@ -28,10 +28,16 @@ if [[ -n "$vault" && "$stage" =~ ^(apps|activate|deactivate)$ ]]; then
     '{"spa-pseudonym-key": $pseudonym, "spa-envelope-key": $envelope}')"
 fi
 
-# A recovery pass (a destroy's, or a job recreation's) records its own plan as well.
-second_plan_hash=null
-if [[ -n "${SECOND_PLAN:-}" ]]; then
-  second_plan_hash="\"$(sha256sum "$SECOND_PLAN" | cut -d' ' -f1)\""
+# After azurerm's false delete failure: the first apply failed, and what the one recovery pass
+# did (applied, nothing-live or recreated-jobs), with its own plan and the empty read, if any.
+recovery=null
+if [[ -n "${RECOVERY:-}" ]]; then
+  second=""
+  [[ -z "${SECOND_PLAN:-}" ]] || second="$(sha256sum "$SECOND_PLAN" | cut -d' ' -f1)"
+  recovery="$(jq -n --arg outcome "$RECOVERY" --arg second "$second" --arg empty "${VERIFIED_EMPTY_AT:-}" \
+    '{first_apply: "failed: azurerm false delete failure", outcome: $outcome,
+      second_plan_hash: (if $second == "" then null else $second end),
+      verified_empty_at: (if $empty == "" then null else $empty end)}')"
 fi
 
 manifest="$(jq -n \
@@ -50,7 +56,7 @@ manifest="$(jq -n \
   --arg lock_hash "$(sha256sum .terraform.lock.hcl | cut -d' ' -f1)" \
   --argjson versions "$(terraform version -json | jq -c '{terraform: .terraform_version, providers: .provider_selections}')" \
   --arg plan_hash "$(sha256sum "$plan_file" | cut -d' ' -f1)" \
-  --argjson second_plan_hash "$second_plan_hash" \
+  --argjson recovery "$recovery" \
   --arg run "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}/actions/runs/${GITHUB_RUN_ID:?}/attempts/${GITHUB_RUN_ATTEMPT:?}" \
   --arg environment "${APPROVAL_ENVIRONMENT:?}" \
   --arg applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -58,7 +64,7 @@ manifest="$(jq -n \
     vars: $vars, settings: $settings, secure_refs: $refs,
     backend: {account: $backend_account, container: $backend_container, key: $backend_key},
     state: $state, config_sha: $config_sha, workflow: $workflow, lock_hash: $lock_hash,
-    versions: $versions, plan_hash: $plan_hash, second_plan_hash: $second_plan_hash,
+    versions: $versions, plan_hash: $plan_hash, recovery: $recovery,
     approval: {run: $run, environment: $environment}}')"
 
 name="$epoch/$deployment-$stage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
