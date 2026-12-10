@@ -232,3 +232,38 @@ async def test_hosted_provisioning_never_flips_a_runtime_login_that_can_log_in(
         async with connect(cluster, "admin") as admin, admin.begin():
             await provision(admin, {}, hosted=True)
     assert (await _can_login(cluster))["spa_worker"] is True
+
+
+async def test_hosted_provisioning_creates_the_checkpoint_role_without_bypassing_rls(
+    cluster: Cluster, admin_sql: list[str]
+) -> None:
+    # Azure's Entra administrator can't create a BYPASSRLS role, and hosted runs take no
+    # checkpoints: the role exists for its grants, fenced, and bypasses nothing.
+    await _fence(cluster, admin_sql, RUNTIME)
+    async with connect(cluster, "admin") as admin:
+        await admin.exec_driver_sql("ALTER ROLE spa_checkpoint RENAME TO spa_it_checkpoint_held")
+        await admin.commit()
+    try:
+        async with connect(cluster, "admin") as admin, admin.begin():
+            await provision(admin, {}, hosted=True)
+        async with connect(cluster, "admin") as admin:
+            found = await rows(
+                admin,
+                "SELECT rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = 'spa_checkpoint'",
+            )
+        assert found == [(False, False)]
+        # A later hosted provisioning accepts it as it is.
+        async with connect(cluster, "admin") as admin, admin.begin():
+            await provision(admin, {}, hosted=True)
+    finally:
+        async with connect(cluster, "admin") as admin:
+            await admin.exec_driver_sql(
+                "DO $$ BEGIN "
+                "IF to_regrole('spa_it_checkpoint_held') IS NOT NULL THEN "
+                "  IF to_regrole('spa_checkpoint') IS NOT NULL THEN "
+                "    DROP OWNED BY spa_checkpoint; DROP ROLE spa_checkpoint; "
+                "  END IF; "
+                "  ALTER ROLE spa_it_checkpoint_held RENAME TO spa_checkpoint; "
+                "END IF; END $$"
+            )
+            await admin.commit()

@@ -55,8 +55,9 @@ def check_catalog(connection: Connection) -> None:
         if role.name not in found:
             raise PreflightError(f"role {role.name} is missing; {_HINT}")
         login, bypass, unsafe = found[role.name]
-        # A fenced (NOLOGIN) login role is safe; only the registry's role bypasses RLS.
-        if unsafe or (login and not role.login) or bypass != role.bypassrls:
+        # A fenced (NOLOGIN) login role is safe; only the registry's role may bypass RLS. The
+        # checkpoint role may also bypass nothing (hosted); the dump itself then refuses it.
+        if unsafe or (login and not role.login) or (bypass and not role.bypassrls):
             raise PreflightError(f"role {role.name} has unsafe attributes; {_HINT}")
 
     _check_memberships(connection)

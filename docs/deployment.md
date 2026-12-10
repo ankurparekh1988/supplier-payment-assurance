@@ -4,8 +4,10 @@ How the hosted window is set up, opened, closed and torn down on Azure. Nothing 
 applied yet; the infrastructure and workflows are validated offline (format, validate,
 mock-provider tests, the deploy guard and the lock-bypass lint) in CI.
 
-The window is temporary: a few authorized days, then the platform is destroyed and the data
-lives on as a verified checkpoint. What outlives every window (state, checkpoints and the
+The window is temporary: a few authorized days, then the platform and its data are destroyed.
+Disaster recovery is out of scope for this portfolio deployment: hosted runs take no
+checkpoint and restore nothing. The checkpoint, restore and state-recovery tooling is
+implemented and tested locally, not rehearsed hosted. What outlives every window (state and the
 identities) is the bootstrap's.
 
 | Layer | Where | Lifetime | Applied by |
@@ -28,7 +30,6 @@ identities) is the bootstrap's.
   - Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values). The plan guard, the cost gate and the alert-address checks refuse on their own; no person reads a plan before its apply.
   - It is encrypted, kept for one day, and applied unchanged (its hash is checked). Re-running only a failed apply uses that same reviewed plan; if state moved meanwhile, Terraform refuses the stale plan.
 - **Every other apply re-reads the window** just before applying: every live resource must still carry the run's epoch, and only the base apply may find the group empty, so a run queued behind a close or another open can't touch the newer window. Except switching it off, nothing is applied once the window has expired; a billable apply (the base and an activation) also needs its cost gate's report from the last 30 minutes, so approval latency never stands in for headroom. Each apply attempt is recorded before it starts, for the window-day count; an attempt that fails and leaves the group empty records that too, which ends its interval.
-- **Cancelling a run** stops everything except the cleanup steps (the checkpoint role's cut and probe, and the scratch copy's removal).
 - **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). An unexpected replacement is handled attended, never applied.
 - **Release manifests.** Each apply writes `release-manifests/<epoch>/<deployment>-<stage>-<run>-<attempt>.json`, create-only. It records what reproduces the apply:
   - the non-secret inputs themselves: the Terraform variables and the `TERRAFORM_SETTINGS` values;
@@ -37,8 +38,7 @@ identities) is the bootstrap's.
   - the configuration commit and workflow, the lock file hash, the Terraform and provider versions;
   - the plan hash and the approving run and environment.
 - **Destroys.**
-  - Only on a recorded, verified checkpoint proof for the window's epoch.
-  - Immediately before the apply, inside the queue: the live resources are read again; every one must carry this epoch's tag; they must equal the state's inventory and the proof's; and the plan must delete exactly them (`plan_guard.py destroy`).
+  - Immediately before the apply, inside the queue: the live resources are read again; every one must carry this epoch's tag; they must equal the state's inventory; and the plan must delete exactly them (`plan_guard.py destroy`).
   - Only known deletions pass: the inventoried resources, their children in the same group, and the state-only name suffix. Anything else (another group or subscription, the group itself, an unknown ID) stops the destroy.
   - The window's resource group itself is never deleted.
 
@@ -140,76 +140,32 @@ In the window, a connection without a valid Entra token is shown refused. What r
 
 ## 4. Open a window (`window-open`, owner-dispatched from `main`)
 
-Inputs:
+Inputs: the commit on `main`, and `expires_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`), in the future and within 10 days. A re-run gives exactly the window's recorded expiry: it can't extend a window.
 
-- the commit on `main`;
-- `expires_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`), in the future and within 10 days. A re-run gives exactly the window's recorded expiry: it can't extend a window;
-- `first_window`, set only when no checkpoint has ever been proved and no other window ever applied.
+One approval, then, unattended:
 
-The steps, in order:
+1. **Verify.** The commit is the one this run is from, on `main`, its CI passed, and its image's attestation verifies.
+2. **Epoch** (read from Azure before anything changes). A new window gets a new UUID version 7; a re-run reads it back from the resources' `window_epoch` tag. A window that is active (ingress or job triggers) is refused: close it first.
+3. **Cost gate.** A fresh cumulative cost report must allow the window (section 7).
+4. **Base apply.** Everything but the apps, with `activated=false`. On a re-run the apps keep the image they run until step 6.
+5. **Import.** The digest into the window registry, confirmed by digest; the keys into the vault once, granted per secret.
+6. **Apps apply.** The API and the jobs, running that digest, with no ingress and every job trigger manual.
+7. **Provision** (as the administrator): the project roles, every runtime login NOLOGIN, Entra principals mapped. On Azure the checkpoint role is created without BYPASSRLS, which the Entra administrator can't grant; it stays fenced and unused.
+8. **Start** (as the migrator): migrate to head, then RESTORING in this epoch.
+9. **Startup and OPEN.** Qualify with no runtime login; enable the worker and dispatcher logins; qualify again; run the `startup` job once (it must succeed); then OPEN.
+10. **The API's login,** a second fresh cost gate, then the **activation apply**: ingress and the job triggers.
 
-1. **Verify.** The commit is the one this run is from (the image and the workflow's own migration, restore and verification tooling are one revision), on `main`, its CI passed, and its image's attestation verifies. Deploying an older commit is a rollback (section 9).
-2. **Epoch** (read from Azure before anything changes; any read error stops the run).
-   - A new window gets a new UUID version 7.
-   - A re-run reads the epoch back from the resources' `window_epoch` tag, keeps the recorded expiry, and keeps the image the window already runs or recorded in its release manifests.
-   - A window that is active (ingress or job triggers) is refused: close it first.
-3. **Phase.** Where a re-run continues, from the database (its relations and window state) and the window's records (`<epoch>/restore-source.json` and `<epoch>/restore-verified.json`, create-only), by `scripts/window/phase.py`:
-   - `restore`: the database is empty;
-   - `verify`: the pinned checkpoint was restored but not yet verified;
-   - the verified-restore record counts only if it names this epoch and exactly the pinned source (epoch, generation, proof hash), with its time and run; a record that contradicts the pinned source, or a verified restore with an empty database, stops the run;
-   - `start`: verified (or the first window), so it continues from `begin-restore`, which resumes;
-   - anything else stops the run, including a window already OPEN, CLOSING or CLOSED in this epoch: that window is closed with `window-close`, never reopened.
-4. **Cost gate.** A fresh cumulative cost report must allow the window (see section 7).
-5. **Base apply.** Everything but the apps, with `activated=false`.
-6. **Import.** The digest into the window registry, confirmed by digest. The keys go into the vault once, on the first run, granted per secret; a re-run finds exactly those versions and values or stops, so keys are never rotated silently under restored data.
-7. **Apps apply.** The API and the jobs, running that digest. There is no ingress, and every job trigger is manual.
-8. **Restore** (as the administrator; phase `restore` only).
-   - Provisioning creates every runtime login NOLOGIN and maps the Entra principals.
-   - The source is chosen and pinned before anything is restored: the newest proof by its own creation time, after every proof is read and checked (one unreadable proof stops the choice rather than falling back), unexpired, with its archive and manifest unchanged (`scripts/window/select_proof.py`). The first window instead asserts that nothing was ever proved.
-   - The pinned checkpoint is downloaded once, its hashes checked, and restored into the empty database.
-   - In every phase, the environment's keys must match the pinned checkpoint's fingerprints (or, for the first window, the fingerprints its source record pinned).
-9. **Verify the restore** (as `spa_checkpoint`): counts, outbox state, forced row-level security and the catalog against the pinned proof's manifest (downloaded alone).
-10. **Cut the checkpoint role:** NOLOGIN, then its sessions are ended, then a reconnect is proven refused. This runs whatever the restore or verification did. Then nothing may still run from an earlier attempt, and every runtime login is fenced again, before this run changes any state.
-11. **Record the verified restore** (`restore-verified.json`): the resume evidence.
-12. **Start state** (as the migrator).
-    - The first window migrates to head; then `begin-restore` in this epoch, which resumes on a re-run.
-    - Then the restore obligations and lease reconcile. In CP1 neither erasure or restriction obligations nor document expiry exist, so no obligation file can be produced (accepted as not applicable for CP1); the step is given an empty directory and refuses any file. That proves nothing about erasure: the staging retention and restore prunes still run, and a future feature that creates obligations must add a durable obligation store replayed on every restore.
-13. **Startup** (as the administrator).
-    - Qualify with no runtime login; enable the worker and dispatcher logins; qualify again.
-    - Run the `startup` job once: the republish sweep in startup mode, a fixed command. It must succeed.
-14. **OPEN:** the last state change.
-15. **The API's login,** a second fresh cost gate, then the **activation apply**, which adds ingress and the job triggers.
-
-**Re-running after a failure** continues from the phase above. It never restores twice, never verifies against a different checkpoint, and never drops or recreates the database. If the database holds something the records can't account for, the run stops; a reset is the owner's attended decision, made only when the window was never OPEN, no work was accepted, and the reset restores the same pinned, still-valid checkpoint (or is the authorized first window).
+A run that fails before startup enables a runtime login is re-dispatched with the same inputs and continues: provisioning, migration and `begin-restore` are idempotent. After that point provisioning refuses the enabled login, so the window is closed and opened again.
 
 ## 5. Close a window (`window-close`, owner-dispatched)
 
-1. **Approval,** then a check that no proof exists yet for this epoch. A close re-dispatched after its proof was recorded stops: `teardown` finishes it.
-2. **CLOSING.** No new runtime transaction is admitted.
-3. **Deactivation apply:** no ingress, no triggers.
-4. **Drain,** for at most 30 minutes: no API replica, and no job execution, probes included, in any state but Succeeded, Failed or Stopped.
-5. **Cut every runtime login:** NOLOGIN, then sessions ended. A fixed probe job per identity then proves a real reconnect is refused for `spa_app`, `spa_worker` and `spa_dispatcher`. The scanner has no principal.
-6. **CLOSED:** zero live leases first, and the transition itself refuses unless the cut holds.
-7. **Checkpoint** (as `spa_checkpoint`): the vault's keys are checked unrotated first, and the dump's own environment must hold the same keys (by fingerprint); then the dump, the archive and manifest stored create-only.
-8. **Restore-verify:** the same archive is restored into the scratch `spa_verify` by the administrator and verified as `spa_checkpoint`. This verifies the archive; it doesn't authorize any deletion.
-9. **The checkpoint role is cut and `spa_verify` dropped,** whatever happened (a failure, an ambiguous result or a cancellation); a reconnect as `spa_checkpoint` is then proven refused, and the live inventory is read and must equal the state's.
-10. **Proof:** only now is the deletion proof recorded, by the checkpoint writer, for the verified archive, with verification's own time, for that live inventory.
-11. **Destroy:** as in the rules above.
+One approval, then, unattended: the **deactivation apply** (no ingress, no triggers), then the **destroy**, as in the rules above. The window's data goes with it.
 
-A re-dispatched close before its proof resumes past the fence it already holds (CLOSING or CLOSED in the same epoch). A failure, a cancellation or an unknown before the proof means no proof and no destroy: the window stays up, attended, and an issue says what the run shows.
+## 6. Teardown and the reaper
 
-## 6. Teardown, the reaper and partial destroys
-
-- **`teardown`** finishes a destroy that a close proved but didn't start or finish, with the same checks. There is no override.
-- **`reaper`** runs hourly, in the operations queue.
-  - For a window group still holding resources past `expires_at`, it deletes only on a proof for that epoch whose inventory equals the live resources; the destroy checks everything again immediately before applying.
-  - Otherwise it opens or updates an escalation issue, every run. The issue says whether a destroy ran; a failed destroy may have deleted some resources.
-  - It is best effort, not a cost cap.
-- **A destroy that stopped partway** no longer matches its proof, so neither `teardown` nor the reaper will continue it. The attended recovery:
-  1. Read the live inventory and preserve the run's evidence; report what is actually left, never "nothing deleted".
-  2. It proceeds only with the original verified proof, unexpired; every surviving resource in that proof's inventory and tagged with the same epoch; nothing new or replaced.
-  3. Reconcile state (as in section 9) so it matches what is left.
-  4. A fresh destroy plan limited to those survivors, reviewed by the owner, applied only with the owner's explicit authorization.
+- **`teardown`** destroys the window without the deactivation first: for a window that was never activated, or a close that stopped before its destroy. The same destroy checks apply.
+- **`reaper`** runs hourly, in the operations queue. A window group still holding one window's resources past `expires_at` is destroyed, with the same checks. Anything unreadable or mismatched (a partly destroyed window included) deletes nothing and opens or updates an escalation issue, every run. It is best effort, not a cost cap.
+- **A destroy that stopped partway** no longer matches the state's inventory, so neither will continue it: the owner reconciles and destroys what is left, attended.
 
 ## 7. Costs (`cost-report`, hourly, and the gates)
 
@@ -266,6 +222,8 @@ One stage's `spa.db.maintain --hosted`, after the run's approval, in the operati
 Any failure leaves the window deactivated, attended. There is no retry.
 
 ## 9. State recovery (TF-03) and rollback (TF-04)
+
+Implemented, not rehearsed: out of scope for the hosted portfolio deployment.
 
 **Recovery takes the newest valid state forward, never an older one back:**
 

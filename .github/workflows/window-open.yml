@@ -1,11 +1,10 @@
 name: window-open
 
-# Opens a hosted window in the corrected start order. Before any infrastructure changes it
-# reads where this window is: a new one, or a re-run that resumes the same epoch with the same
-# expiry, image and pinned checkpoint, from the database's state and the window's own records
-# (restore-source and restore-verified, create-only). It never restores twice, never reopens a
-# window that has started, and never resets a database: anything else stops, attended.
-# Owner-dispatched from main only; a fresh cost report gates the start and the activation.
+# Opens the hosted deployment: one owner approval, then unattended. The tested image, a fresh
+# cost gate, the base, the image and keys, the apps, the database (provision, migrate, start,
+# OPEN), a fresh cost check and activation. No checkpoint, restore or proof: disaster recovery
+# is out of hosted scope. A re-run continues the same epoch and expiry, and may move the apps
+# to a newer image, until startup enables a runtime login; after that, close and redeploy.
 on:
   workflow_dispatch:
     inputs:
@@ -15,10 +14,6 @@ on:
       expires_at:
         description: When the window must be gone (UTC, YYYY-MM-DDTHH:MM:SSZ), within 10 days; a re-run gives the same.
         required: true
-      first_window:
-        description: There has never been a proved checkpoint; migrate an empty database to head.
-        type: boolean
-        default: false
 
 concurrency:
   group: spa-dev-operations
@@ -100,8 +95,6 @@ jobs:
       expires_at: ${{ steps.epoch.outputs.expires_at }}
       base_digest: ${{ steps.epoch.outputs.base_digest }}
       outputs: ${{ steps.epoch.outputs.outputs }}
-      source_record: ${{ steps.epoch.outputs.source_record }}
-      verified_record: ${{ steps.epoch.outputs.verified_record }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,38 +145,15 @@ jobs:
             if [[ -n "$api" ]] && jq -e --arg n "$api" 'any(.[]; .name == $n)' "$RUNNER_TEMP/live.json" >/dev/null; then
               az containerapp show --name "$api" --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/api.json"
               running="$(jq -r '.properties.template.containers[0].image' "$RUNNER_TEMP/api.json")"
-              # Only a window that isn't active yet resumes; a resumed window keeps its image.
+              # Only a window that isn't active yet resumes.
               [[ -z "$(jq -r '.properties.configuration.ingress // empty' "$RUNNER_TEMP/api.json")" ]] \
                 || { echo "::error::The window is active. Close it before opening again."; exit 1; }
-              [[ "${running##*@}" == "$DIGEST" ]] || { echo "::error::The window runs ${running##*@}, not $DIGEST"; exit 1; }
-              echo "base_digest=\"$DIGEST\"" >> "$GITHUB_OUTPUT"
+              # The base keeps the running image; the apps stage then moves it to this one.
+              echo "base_digest=\"${running##*@}\"" >> "$GITHUB_OUTPUT"
             fi
             triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
               | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
             [[ "$triggers" == "0" ]] || { echo "::error::Job triggers are active. Close the window first."; exit 1; }
-            account="${TF_STATE_STORAGE_ACCOUNT:?}"
-            # Any apply that ran the apps recorded its image: a different release is refused.
-            az storage blob list --auth-mode login --only-show-errors --account-name "$account" \
-              --container-name release-manifests --prefix "$epoch/" --query '[].name' -o json > "$RUNNER_TEMP/names.json"
-            mkdir -p "$RUNNER_TEMP/records"
-            for name in $(jq -r '.[]' "$RUNNER_TEMP/names.json"); do
-              az storage blob download --auth-mode login --only-show-errors --account-name "$account" \
-                --container-name release-manifests --name "$name" --file "$RUNNER_TEMP/records/${name//\//_}" >/dev/null
-            done
-            for file in "$RUNNER_TEMP"/records/*platform-*.json; do
-              [[ -e "$file" ]] || continue
-              recorded="$(jq -r '.vars.image_digest // empty' "$file")"
-              if [[ -n "$recorded" && "$recorded" != "$DIGEST" ]]; then
-                echo "::error::Window $epoch was deployed with $recorded, not $DIGEST"; exit 1
-              fi
-            done
-            for record in restore-source restore-verified; do
-              file="$RUNNER_TEMP/records/${epoch}_$record.json"
-              key="${record#restore-}_record"
-              if [[ -e "$file" ]]; then
-                echo "$key=$(jq -c . "$file")" >> "$GITHUB_OUTPUT"
-              fi
-            done
             {
               echo "epoch=$epoch"
               echo "resume=true"
@@ -193,94 +163,9 @@ jobs:
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "expires_at=$EXPIRES_AT" >> "$GITHUB_OUTPUT"
 
-  relations:
-    # On a resume with a database server: is the database empty? As the administrator, who
-    # exists before any role is provisioned.
-    needs: epoch
-    if: needs.epoch.outputs.resume == 'true' && fromJSON(needs.epoch.outputs.outputs).hosted_target != null
-    runs-on: ubuntu-24.04
-    environment: dev-infra
-    timeout-minutes: 10
-    outputs:
-      count: ${{ steps.count.outputs.count }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - id: count
-        env:
-          OUTPUTS: ${{ needs.epoch.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          token="$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)"
-          count="$(PGPASSWORD="$token" psql "host=$SPA_DB_FQDN dbname=$SPA_DB_NAME user=$SPA_DB_USER sslmode=verify-full sslrootcert=system" \
-            -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('spa', 'auth')")"
-          [[ "$count" =~ ^[0-9]+$ ]] || { echo "::error::Couldn't count the database's relations"; exit 1; }
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-
-  phase:
-    # Where this run resumes (scripts/window/phase.py), or stop. As the migrator for the state.
-    needs: [epoch, relations]
-    if: ${{ !cancelled() && needs.epoch.result == 'success' && needs.relations.result != 'failure' && needs.relations.result != 'cancelled' }}
-    runs-on: ubuntu-24.04
-    environment: dev-migrate
-    timeout-minutes: 10
-    outputs:
-      phase: ${{ steps.phase.outputs.phase }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/python-tools
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        if: needs.relations.outputs.count != '' && needs.relations.outputs.count != '0'
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - id: phase
-        env:
-          OUTPUTS: ${{ needs.epoch.outputs.outputs }}
-          EPOCH: ${{ needs.epoch.outputs.epoch }}
-          COUNT: ${{ needs.relations.outputs.count }}
-          SOURCE: ${{ needs.epoch.outputs.source_record }}
-          VERIFIED: ${{ needs.epoch.outputs.verified_record }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          args=(--epoch "$EPOCH" --relations "${COUNT:-0}"
-                --run-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/")
-          if [[ -n "$COUNT" && "$COUNT" != "0" ]]; then
-            printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-            source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
-            args+=(--state "$(uv run --no-sync python -m spa.db.window state)")
-          fi
-          if [[ -n "$SOURCE" ]]; then
-            printf '%s' "$SOURCE" > "$RUNNER_TEMP/source.json"
-            args+=(--source "$RUNNER_TEMP/source.json")
-          fi
-          if [[ -n "$VERIFIED" ]]; then
-            printf '%s' "$VERIFIED" > "$RUNNER_TEMP/verified.json"
-            args+=(--verified "$RUNNER_TEMP/verified.json")
-          fi
-          phase="$(uv run --no-sync python -m scripts.window.phase "${args[@]}")"
-          echo "This run continues from: $phase"
-          echo "phase=$phase" >> "$GITHUB_OUTPUT"
-
   gate:
     # A fresh cumulative cost report: headroom, days left, no management charge, nothing unknown.
-    needs: [epoch, phase]
-    # Explicit: `relations` is skipped for a new window, and a skip would otherwise carry on.
-    if: ${{ !cancelled() && needs.phase.result == 'success' }}
+    needs: epoch
     uses: ./.github/workflows/c14.yml
     permissions:
       contents: read
@@ -292,7 +177,7 @@ jobs:
 
   base:
     # Everything but the apps: they wait for the image to be in the registry.
-    needs: [epoch, phase, gate]
+    needs: [epoch, gate]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.may-open == 'true' }}
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
@@ -373,25 +258,18 @@ jobs:
         {"window_epoch": "${{ needs.epoch.outputs.epoch }}", "expires_at": "${{ needs.epoch.outputs.expires_at }}",
          "activated": false, "image_digest": "${{ needs.epoch.outputs.digest }}"}
 
-  restore:
-    # As the administrator. Phase restore: provision with every runtime login fenced, pin the
-    # source (the recorded one again, or the newest valid proof, or none for the first window)
-    # before restoring it into the empty database. Phase verify: the pinned source, unverified.
-    # Phase start: nothing to restore or verify. The checkpoint role logs in only to verify.
-    needs: [epoch, phase, apps]
-    if: ${{ !cancelled() && needs.phase.result == 'success' && needs.apps.result == 'success' }}
+  provision:
+    # As the administrator: the project roles, every runtime login fenced, Entra principals
+    # mapped. Idempotent: a re-run verifies what exists.
+    needs: [epoch, apps]
+    if: ${{ !cancelled() && needs.apps.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-infra
-    timeout-minutes: 60
-    outputs:
-      source: ${{ steps.source.outputs.source }}
-      record: ${{ steps.source.outputs.record }}
+    timeout-minutes: 20
     env:
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
-      PHASE: ${{ needs.phase.outputs.phase }}
-      EPOCH: ${{ needs.epoch.outputs.epoch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -403,7 +281,6 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Provision (hosted - runtime logins NOLOGIN, Entra principals mapped)
-        if: needs.phase.outputs.phase == 'restore'
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
           MIGRATOR: ${{ vars.SPA_MIGRATOR_PRINCIPAL_ID }}
@@ -414,254 +291,13 @@ jobs:
           runtime="$(jq -r '.runtime_principals | to_entries | map("\(.key)=\(.value)") | join(",")' "$RUNNER_TEMP/outputs.json")"
           export SPA_PROVISION_ENTRA_PRINCIPALS="$runtime,spa_migrator=$MIGRATOR,spa_checkpoint=$CHECKPOINT"
           uv run --no-sync python -m spa.db.provision
-      - name: The pinned source
-        id: source
-        env:
-          OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          RECORDED: ${{ needs.epoch.outputs.source_record }}
-          FIRST_WINDOW: ${{ inputs.first_window }}
-          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
-          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
-          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
-          SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          account="$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")"
-          if [[ -n "$RECORDED" ]]; then
-            # The record decides; the input must agree with it.
-            kind="$(jq -r '.source' <<< "$RECORDED")"
-            want=restored
-            if [[ "$FIRST_WINDOW" == "true" ]]; then
-              want=first
-            fi
-            if [[ "$kind" != "$want" ]]; then
-              echo "::error::This window recorded source '$kind'; first_window=$FIRST_WINDOW disagrees"; exit 1
-            fi
-            record="$RECORDED"
-          elif [[ "$PHASE" != "restore" ]]; then
-            echo "::error::Phase $PHASE without a recorded source"; exit 1
-          else
-            mode=()
-            if [[ "$FIRST_WINDOW" == "true" ]]; then
-              # No earlier window's work: nothing proved, and no other window ever applied.
-              others="$(az storage blob list --auth-mode login --only-show-errors --account-name "$account" \
-                --container-name release-manifests --query "[?!starts_with(name, '$EPOCH/')] | length(@)" -o tsv)"
-              [[ "$others" == "0" ]] || { echo "::error::Earlier windows exist: this isn't the first window"; exit 1; }
-              mode=(--first)
-            fi
-            record="$(uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/checkpoint" "${mode[@]}")"
-            if [[ "$FIRST_WINDOW" == "true" ]]; then
-              # The first window pins its keys too: a re-run must find the same ones.
-              record="$(jq -c --argjson k "$(uv run --no-sync python -m scripts.window.keys fingerprint)" \
-                '. + {key_fingerprints: $k}' <<< "$record")"
-            fi
-            # Pinned before anything is restored: a re-run restores this one or nothing.
-            printf '%s' "$record" > "$RUNNER_TEMP/source.json"
-            az storage blob upload --auth-mode login --only-show-errors --account-name "$account" \
-              --container-name release-manifests --name "$EPOCH/restore-source.json" \
-              --file "$RUNNER_TEMP/source.json" --overwrite false
-          fi
-          {
-            echo "source=$(jq -r '.source' <<< "$record")"
-            echo "record=$(jq -c . <<< "$record")"
-          } >> "$GITHUB_OUTPUT"
-      - name: The environment's keys are the ones this window's data was made with
-        # Every phase: a resumed start never continues under rotated keys.
-        env:
-          RECORD: ${{ steps.source.outputs.record }}
-          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
-          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
-          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
-          SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          printf '%s' "$RECORD" > "$RUNNER_TEMP/pin.json"
-          if [[ "$(jq -r '.source' "$RUNNER_TEMP/pin.json")" == "first" ]]; then
-            uv run --no-sync python -m scripts.window.keys check --record "$RUNNER_TEMP/pin.json"
-          else
-            rm -rf "$RUNNER_TEMP/keys"
-            uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/keys" --pin "$RUNNER_TEMP/pin.json" >/dev/null
-            uv run --no-sync python -m scripts.window.keys check --manifest "$RUNNER_TEMP/keys/manifest.json"
-          fi
-      - name: Restore the pinned checkpoint into the empty database
-        if: needs.phase.outputs.phase == 'restore' && steps.source.outputs.source == 'restored'
-        env:
-          RECORD: ${{ steps.source.outputs.record }}
-          SPA_PSEUDONYM_KEY: ${{ secrets.SPA_PSEUDONYM_KEY }}
-          SPA_ENVELOPE_KEY: ${{ secrets.SPA_ENVELOPE_KEY }}
-          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
-          SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          token="$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)"
-          objects="$(PGPASSWORD="$token" psql "host=$SPA_DB_FQDN dbname=$SPA_DB_NAME user=$SPA_DB_USER sslmode=verify-full sslrootcert=system" \
-            -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('spa', 'auth')")"
-          [[ "$objects" == "0" ]] || { echo "::error::The database isn't empty ($objects relations); nothing restored"; exit 1; }
-          printf '%s' "$RECORD" > "$RUNNER_TEMP/pin.json"
-          rm -rf "$RUNNER_TEMP/restore"
-          uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/restore" --pin "$RUNNER_TEMP/pin.json" --archive
-          uv run --no-sync python -m spa.db.checkpoint restore \
-            --archive "$RUNNER_TEMP/restore/archive.dump" --manifest "$RUNNER_TEMP/restore/manifest.json" \
-            --database "$SPA_DB_NAME"
-      - name: The checkpoint role may log in, to verify the restore
-        if: steps.source.outputs.source == 'restored' && (needs.phase.outputs.phase == 'restore' || needs.phase.outputs.phase == 'verify')
-        env:
-          OUTPUTS: ${{ needs.apps.outputs.outputs }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window logins --enable spa_checkpoint
-
-  verify-restore:
-    # As spa_checkpoint: counts, outbox state, forced RLS and catalog against the pinned
-    # proof's manifest (downloaded alone, its hash checked). Any difference stops the start.
-    needs: [phase, apps, restore]
-    if: >-
-      ${{ !cancelled() && needs.restore.result == 'success' && needs.restore.outputs.source == 'restored'
-          && (needs.phase.outputs.phase == 'restore' || needs.phase.outputs.phase == 'verify') }}
-    runs-on: ubuntu-24.04
-    environment: dev-checkpoint
-    timeout-minutes: 30
-    outputs:
-      verified-at: ${{ steps.verify.outputs.verified_at }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/python-tools
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Verify
-        id: verify
-        env:
-          OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          RECORD: ${{ needs.restore.outputs.record }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          SPA_STORE_ACCOUNT_URL: https://${{ vars.SPA_DATA_ACCOUNT }}.blob.core.windows.net
-          SPA_STORE_AUTH: entra-oidc
-          SPA_STORE_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          SPA_STORE_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          printf '%s' "$RECORD" > "$RUNNER_TEMP/pin.json"
-          uv run --no-sync python -m scripts.window.select_proof --out "$RUNNER_TEMP/checkpoint" --pin "$RUNNER_TEMP/pin.json"
-          source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.checkpoint verify \
-            --manifest "$RUNNER_TEMP/checkpoint/manifest.json" --database "$SPA_DB_NAME"
-          echo "verified_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
-  cut-checkpoint:
-    # Whatever the restore or verification did, even cancelled: the checkpoint role is fenced
-    # again, its sessions ended. Then, before any state change of this run: nothing left
-    # running from an earlier attempt, and every runtime login fenced again.
-    needs: [apps, restore, verify-restore]
-    if: always() && needs.apps.result == 'success'
-    runs-on: ubuntu-24.04
-    environment: dev-infra
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/python-tools
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Cut
-        env:
-          OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window cut spa_checkpoint
-      - name: Quiet, and every runtime login fenced (a resumed run may find them enabled)
-        env:
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          SPA_ADMIN_NAME: ${{ vars.SPA_ADMIN_NAME }}
-        run: |
-          bash scripts/window/drain.sh "$RG" "$RUNNER_TEMP/outputs.json" 600
-          source scripts/window/db.sh admin "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window cut spa_app spa_worker spa_dispatcher spa_scanner
-
-  probe-checkpoint:
-    # An actual reconnect as spa_checkpoint must be refused by the fence itself.
-    needs: [apps, cut-checkpoint]
-    if: always() && needs.cut-checkpoint.result == 'success'
-    runs-on: ubuntu-24.04
-    environment: dev-checkpoint
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/python-tools
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Probe (DENIED, or the start stops)
-        env:
-          OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
-          source scripts/window/db.sh checkpoint "$RUNNER_TEMP/outputs.json"
-          uv run --no-sync python -m spa.db.window probe-login
-
-  record-verified:
-    # The resume evidence: this window's restore verified, the role fenced again. Create-only.
-    needs: [epoch, restore, verify-restore, probe-checkpoint]
-    if: ${{ !cancelled() && needs.verify-restore.result == 'success' && needs.probe-checkpoint.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: dev-infra
-    timeout-minutes: 5
-    steps:
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - env:
-          EPOCH: ${{ needs.epoch.outputs.epoch }}
-          RECORD: ${{ needs.restore.outputs.record }}
-          VERIFIED_AT: ${{ needs.verify-restore.outputs.verified-at }}
-          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-        run: |
-          jq -n --arg epoch "$EPOCH" --argjson source "$RECORD" --arg at "$VERIFIED_AT" --arg run "$RUN" \
-            '{epoch: $epoch, source: $source, verified_at: $at, run: $run}' > "$RUNNER_TEMP/verified.json"
-          az storage blob upload --auth-mode login --only-show-errors \
-            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
-            --name "$EPOCH/restore-verified.json" --file "$RUNNER_TEMP/verified.json" --overwrite false
 
   start-state:
-    # As the migrator: the first window migrates; then RESTORING in this epoch (a re-run
-    # resumes it), the restore obligations and lease reconcile, all before any runtime login.
-    needs: [epoch, phase, apps, restore, probe-checkpoint, record-verified]
-    if: >-
-      !cancelled() && needs.probe-checkpoint.result == 'success' && needs.restore.result == 'success'
-      && (needs.record-verified.result == 'success'
-          || (needs.record-verified.result == 'skipped'
-              && (needs.restore.outputs.source == 'first' || needs.phase.outputs.phase == 'start')))
+    # As the migrator: migrate to head (idempotent), then RESTORING in this epoch, before any
+    # runtime login. Re-running is supported up to here; once startup has enabled a runtime
+    # login, provisioning refuses it, so a later failure is closed and redeployed.
+    needs: [epoch, apps, provision]
+    if: ${{ !cancelled() && needs.provision.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: dev-migrate
     timeout-minutes: 30
@@ -675,38 +311,22 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Begin or resume the restore
+      - name: Migrate, then begin
+        id: begin
         env:
           OUTPUTS: ${{ needs.apps.outputs.outputs }}
-          SOURCE: ${{ needs.restore.outputs.source }}
           EPOCH: ${{ needs.epoch.outputs.epoch }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
         run: |
           printf '%s' "$OUTPUTS" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
-          if [[ "$SOURCE" == "first" ]]; then
-            # Idempotent at head; a resumed first window that already began is left as it is.
-            uv run --no-sync python -m spa.db.migrate upgrade head
-          fi
+          uv run --no-sync python -m spa.db.migrate upgrade head
           uv run --no-sync python -m spa.db.window begin-restore --epoch "$EPOCH"
-      - name: Restore obligations, then lease reconcile
-        env:
-          EPOCH: ${{ needs.epoch.outputs.epoch }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-        run: |
-          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
-          # CP1 produces no erasure obligation files (there is no erasure yet): the directory
-          # is empty by construction, and the step refuses any file it is given.
-          mkdir -p "$RUNNER_TEMP/obligations"
-          [[ -z "$(ls -A "$RUNNER_TEMP/obligations")" ]] || { echo "::error::Unexpected obligation files"; exit 1; }
-          uv run --no-sync python -m spa.db.window obligations --dir "$RUNNER_TEMP/obligations" --epoch "$EPOCH"
-          uv run --no-sync python -m spa.db.window reconcile --epoch "$EPOCH"
 
   startup:
-    # Qualify before any runtime login (every one was fenced again before start-state); then
-    # only the worker and dispatcher log in, and the startup sweep runs once. It must succeed.
+    # Qualify before any runtime login (provisioning created them fenced); then only the
+    # worker and dispatcher log in, and the startup sweep runs once. It must succeed.
     needs: [apps, start-state]
     if: ${{ !cancelled() && needs.start-state.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -746,8 +366,8 @@ jobs:
         run: bash scripts/window/run-job.sh "$RG" "$(jq -r '.job_names.startup' "$RUNNER_TEMP/outputs.json")" 600
 
   open:
-    # OPEN is the last state change: exactly the startup logins, the API, scanner and
-    # checkpoint role fenced with no session, no membership left over from the restore.
+    # OPEN is the last state change: exactly the startup logins, with the API, scanner and
+    # checkpoint role fenced and no session.
     needs: [epoch, apps, startup]
     if: ${{ !cancelled() && needs.startup.result == 'success' }}
     runs-on: ubuntu-24.04
