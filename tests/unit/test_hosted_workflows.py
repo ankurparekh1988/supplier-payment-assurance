@@ -827,3 +827,25 @@ def test_teardown_refuses_anything_but_an_inactive_window(
     assert result == code
     if code:
         assert "window-close" in shown
+
+
+# --- identities with no Azure role sign in at tenant level ----------------------------------
+
+_NO_SUBSCRIPTION = ("AZURE_CLIENT_ID_MIGRATE", "AZURE_CLIENT_ID_CHECKPOINT")
+
+
+def test_identities_without_a_subscription_role_sign_in_at_tenant_level() -> None:
+    # The migrator only needs a database token; azure/login fails without a subscription
+    # unless it's told none is expected.
+    found = []
+    for path in WORKFLOWS.glob("*.yml"):
+        for name, job in _load(path)["jobs"].items():
+            for step in job.get("steps", []):
+                if not str(step.get("uses", "")).startswith("azure/login@"):
+                    continue
+                inputs = step.get("with", {})
+                if any(i in str(inputs.get("client-id")) for i in _NO_SUBSCRIPTION):
+                    found.append(f"{path.name}:{name}")
+                    assert inputs.get("allow-no-subscriptions") is True, f"{path.name}:{name}"
+                    assert "subscription-id" not in inputs, f"{path.name}:{name}"
+    assert len(found) == 4
