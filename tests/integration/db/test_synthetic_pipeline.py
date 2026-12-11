@@ -96,7 +96,7 @@ async def test_an_interrupted_campaign_resumes_proves_itself_and_repeats(
     assert "campaign.resume" in caplog.text
     # M2: both overlapping months published at once, with shared periods, under 2 s.
     m2 = [r.getMessage() for r in caplog.records if r.getMessage().startswith("campaign.m2.result")]
-    assert len(m2) == 2 and all("established=true" in line for line in m2), m2
+    assert len(m2) == 2 and all("established=true overlapped=true" in line for line in m2), m2
     held = [float(line.split("max_lock_hold_s=")[1].split()[0]) for line in m2]
     assert all(0 < hold < jobs.M2_LOCK_LIMIT for hold in held)
     assert caplog.text.count("campaign.readback") == 2 and "ok=false" not in caplog.text

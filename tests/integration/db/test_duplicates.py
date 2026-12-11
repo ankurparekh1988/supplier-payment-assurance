@@ -784,6 +784,10 @@ async def _bounded_writes(
     assert (result.flags, result.reversal_rows) == (PAIRS, 400)
     assert result.run_id is not None and result.lock_hold is not None
     assert result.lock_hold < 2.0, result.lock_hold
+    # When the publication ran: it holds the locks, so it can't be shorter than the hold.
+    assert result.published is not None
+    started, ended = result.published
+    assert started.tzinfo is not None and (ended - started).total_seconds() >= result.lock_hold
     run = result.run_id
     module = _migration()
     checks = {

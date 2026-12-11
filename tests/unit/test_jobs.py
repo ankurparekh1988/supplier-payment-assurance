@@ -318,11 +318,22 @@ def test_sizes_are_for_the_synthetic_source_only(size: str) -> None:
 # --- campaign: the hosted run's fixed sequence, as the worker ---------------------------------
 
 
+class _History:
+    def __init__(self, foreign: set[Any]) -> None:
+        self._foreign = foreign
+
+    async def provenance(self, tenant: Any, adapter: str) -> int:
+        return 1 if tenant in self._foreign else 0
+
+
 def _record_campaign(
-    monkeypatch: pytest.MonkeyPatch, results: dict[str, int] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    results: dict[str, int] | None = None,
+    foreign: set[Any] | None = None,
 ) -> list[Any]:
     calls: list[Any] = []
     outcome = results or {}
+    monkeypatch.setattr(jobs, "PostgresCampaignStore", lambda engine: _History(foreign or set()))
 
     def step(name: str) -> Any:
         async def recorded(*args: Any, **kwargs: Any) -> int:
@@ -367,6 +378,21 @@ def test_the_campaign_runs_both_tenants_in_order(monkeypatch: pytest.MonkeyPatch
 def test_the_expected_results_are_the_planted_ones() -> None:
     assert jobs.expected(jobs._LEEDS) == (39_086, 160)
     assert jobs.expected(jobs._SMALL) == (1_400, 53)
+    a, b = jobs.planted(jobs._LEEDS), jobs.planted(jobs._SMALL)
+    assert (a.total(), b.total(), max(a.values()), max(b.values())) == (160, 53, 1, 1)
+    # March's 3rd pairs with only as many of February's 28th as February planted.
+    assert "Synthetic Boundary 202602 002 Ltd" in a and "Synthetic Boundary 202602 003 Ltd" not in a
+    assert "Synthetic Boundary 202603 019 Ltd" in a and "Synthetic Planted 202604 049 Ltd" in a
+
+
+def test_a_tenant_with_other_history_is_refused_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = jobs.CAMPAIGN_TENANTS
+    calls = _record_campaign(monkeypatch, foreign={a})
+    assert _campaign() == 1
+    assert not any(c[1] == a for c in calls)
+    assert ("verify", b) in calls
 
 
 def test_a_failed_step_fails_the_campaign_but_the_rest_still_runs(

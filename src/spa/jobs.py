@@ -67,6 +67,7 @@ import itertools
 import logging
 import signal
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from types import MappingProxyType
@@ -474,14 +475,38 @@ def expected(sized: Mapping[str, int]) -> tuple[int, int]:
     return sum(s["records"] for s in plan), sum(s["pairs"] for s in plan) + boundary
 
 
+def planted(sized: Mapping[str, int]) -> Counter[str]:
+    """The supplier names a tenant's campaign must flag, each exactly once.
+
+    Args:
+        sized (Mapping[str, int]): The sizes of its March and April.
+
+    Returns:
+        Counter[str]: Each planted pair's supplier name, and each boundary pair's.
+    """
+    names: Counter[str] = Counter()
+    plan = _plan(sized)
+    for i, (period, sizes) in enumerate(zip(CAMPAIGN_MONTHS, plan, strict=True)):
+        names.update(f"Synthetic Planted {period:%Y%m} {j:03d} Ltd" for j in range(sizes["pairs"]))
+        if i:
+            before = CAMPAIGN_MONTHS[i - 1]
+            shared = min(plan[i - 1]["boundary"], sizes["boundary"])
+            names.update(f"Synthetic Boundary {before:%Y%m} {j:03d} Ltd" for j in range(shared))
+    return names
+
+
 async def _run_month(
     tenant: UUID, period: date, sizes: Mapping[str, int], engine: AsyncEngine, gate: Gate,
     store: PostgresCampaignStore, detect: bool = True,
 ) -> int:  # fmt: skip
     # An interrupted run can leave the month staged: normalize it once, then ingest (the
     # same bytes match that version, so nothing is staged twice).
+    adapter = SyntheticSource.spec.adapter_version
     state = await store.current(tenant, period)
-    if state is not None and state.status == "STAGED":
+    if await store.foreign(tenant, period, adapter) or (state and state.adapter_version != adapter):
+        logger.error("campaign.refused tenant=%s period=%s reason=not_synthetic", tenant, period)
+        return 1
+    if state is not None and state.state == "PENDING":
         logger.info(
             "campaign.resume tenant=%s period=%s manifest=%s", tenant, period, state.manifest_id
         )
@@ -507,10 +532,13 @@ async def _m2(tenant: UUID, engine: AsyncEngine, gate: Gate, store: PostgresCamp
     scopes = await store.scopes(tenant, runs)
     for period, result in zip(pair, results, strict=True):
         scope = scopes.get(result.run_id, []) if result.run_id else []
+        began, ended = result.published or (None, None)
         logger.info(
-            "campaign.m2 tenant=%s period=%s outcome=%s lock_hold_s=%r run=%s scope=%s",
+            "campaign.m2 tenant=%s period=%s outcome=%s lock_hold_s=%r run=%s scope=%s "
+            "published_from=%s published_to=%s",
             tenant, f"{period:%Y-%m}", result.outcome, result.lock_hold, result.run_id,
             ",".join(f"{p:%Y-%m}" for p in scope),
+            began.isoformat() if began else "-", ended.isoformat() if ended else "-",
         )  # fmt: skip
     status = 0
     for result in results:
@@ -524,13 +552,18 @@ async def _m2(tenant: UUID, engine: AsyncEngine, gate: Gate, store: PostgresCamp
         if published
         else set()
     )
-    established = len(published) == 2 and len(holds) == 2 and bool(shared)
+    # Both publications ran at the same time: each began before the other ended.
+    intervals = [r.published for r in published if r.published is not None]
+    overlapped = len(intervals) == 2 and max(s for s, _ in intervals) < min(e for _, e in intervals)
+    established = len(published) == 2 and len(holds) == 2 and bool(shared) and overlapped
     held = max(holds) if holds else None
     if holds and held is not None and held >= M2_LOCK_LIMIT:
         status = 1
     logger.info(
-        "campaign.m2.result tenant=%s established=%s max_lock_hold_s=%r shared_periods=%s",
-        tenant, str(established).lower(), held, ",".join(f"{p:%Y-%m}" for p in sorted(shared)),
+        "campaign.m2.result tenant=%s established=%s overlapped=%s max_lock_hold_s=%r "
+        "shared_periods=%s",
+        tenant, str(established).lower(), str(overlapped).lower(), held,
+        ",".join(f"{p:%Y-%m}" for p in sorted(shared)),
     )  # fmt: skip
     return status
 
@@ -540,35 +573,43 @@ async def _verify(tenant: UUID, sized: Mapping[str, int], store: PostgresCampaig
     found = await store.readback(tenant, CAMPAIGN_MONTHS)
     problems = []
     for (period, month), sizes in zip(found.months.items(), _plan(sized), strict=True):
+        label = f"{period:%Y-%m}"
         if month is None:
-            problems.append(f"{period:%Y-%m}: nothing staged")
+            problems.append(f"{label}: no current version")
         elif month.adapter_version != SyntheticSource.spec.adapter_version:
-            problems.append(f"{period:%Y-%m}: not synthetic ({month.adapter_version})")
-        elif not (month.verified and month.resolved and month.detected):
+            problems.append(f"{label}: not synthetic ({month.adapter_version})")
+        elif not (month.state == "CURRENT" and month.resolved and month.detected):
             problems.append(
-                f"{period:%Y-%m}: verified={month.verified} resolved={month.resolved} "
-                f"detected={month.detected}"
+                f"{label}: state={month.state} resolved={month.resolved} detected={month.detected}"
             )
         elif (month.rows_normalized, month.rows_rejected) != (sizes["records"], 0):
             problems.append(
-                f"{period:%Y-%m}: normalized={month.rows_normalized} rejected={month.rows_rejected}"
+                f"{label}: normalized={month.rows_normalized} rejected={month.rows_rejected}"
             )
-    if (found.payments, found.pairs) != (payments, pairs):
-        problems.append(
-            f"payments={found.payments} (expected {payments}) "
-            f"pairs={found.pairs} (expected {pairs})"
-        )
+    if found.payments != payments:
+        problems.append(f"payments={found.payments} (expected {payments})")
+    # Exactly the planted pairs: one each, same supplier and amount at both ends.
+    names = Counter(
+        str(earlier)
+        for earlier, later, same in found.pairs
+        if earlier and earlier == later and same
+    )
+    if len(found.pairs) != pairs or names != planted(sized):
+        missing = (planted(sized) - names).total()
+        problems.append(f"pairs={len(found.pairs)} (expected {pairs}), {missing} planted missing")
     if found.foreign_endpoints:
-        problems.append(f"{found.foreign_endpoints} flag(s) outside the tenant")
+        problems.append(f"{found.foreign_endpoints} current flag(s) outside the tenant")
     if not found.sealed_build:
-        problems.append("no sealed case build")
+        problems.append("the latest case build isn't sealed")
+    if not found.decidable:
+        problems.append("no case is ready for review")
     for problem in problems:
         logger.error("campaign.readback tenant=%s %s", tenant, problem)
     logger.info(
         "campaign.readback tenant=%s ok=%s payments=%d pairs=%d foreign_endpoints=%d "
-        "sealed_build=%s",
-        tenant, str(not problems).lower(), found.payments, found.pairs, found.foreign_endpoints,
-        str(found.sealed_build).lower(),
+        "sealed_build=%s decidable=%d",
+        tenant, str(not problems).lower(), found.payments, len(found.pairs),
+        found.foreign_endpoints, str(found.sealed_build).lower(), found.decidable,
     )  # fmt: skip
     return 1 if problems else 0
 
@@ -596,6 +637,11 @@ async def campaign(engine: AsyncEngine, gate: Gate) -> int:
     first, overlapping, after = CAMPAIGN_MONTHS[0], CAMPAIGN_MONTHS[1:3], CAMPAIGN_MONTHS[3:]
     for tenant, sized in zip(CAMPAIGN_TENANTS, (_LEEDS, _SMALL), strict=True):
         logger.info("campaign.tenant tenant=%s", tenant)
+        if await store.provenance(tenant, SyntheticSource.spec.adapter_version):
+            # Refused before any write: this tenant's history isn't all synthetic.
+            logger.error("campaign.refused tenant=%s reason=not_synthetic_history", tenant)
+            status = 1
+            continue
         month = functools.partial(_run_month, tenant, engine=engine, gate=gate, store=store)
         steps: list[Callable[[], Awaitable[int]]] = [
             functools.partial(month, first, _SMALL),
