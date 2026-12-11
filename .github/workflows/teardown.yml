@@ -34,3 +34,28 @@ jobs:
     with:
       stage: destroy
       destroy: true
+
+  residuals:
+    # The group itself stays; nothing in it may.
+    needs: destroy
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 10
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - env:
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          az group show --name "$RG" --query name -o tsv > /dev/null
+          az resource list --resource-group "$RG" --query '[].{type: type, name: name}' -o tsv > "$RUNNER_TEMP/left.txt"
+          if [[ -s "$RUNNER_TEMP/left.txt" ]]; then
+            cat "$RUNNER_TEMP/left.txt"
+            echo "::error::$(wc -l < "$RUNNER_TEMP/left.txt") resource(s) left in $RG: run teardown again"; exit 1
+          fi
+          echo "$RG holds no resources"
+

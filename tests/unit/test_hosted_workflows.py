@@ -1,6 +1,7 @@
 """Deploy and teardown steps run as written, with az and Terraform stubbed: what they conclude."""
 
 import itertools
+import json
 import os
 import re
 import shutil
@@ -307,8 +308,16 @@ def test_the_smoke_test_follows_either_path() -> None:
 
 _PLAN = _step(_load(WORKFLOWS / "terraform.yml")["jobs"]["plan"]["steps"], "id", "plan")["run"]
 _ADMIN = "module.platform.azurerm_postgresql_flexible_server_active_directory_administrator.deploy"
+_GROUP_ID = "/subscriptions/s1/resourceGroups/rg-spa-dev-uks"
+_SERVER = "providers/Microsoft.DBforPostgreSQL/flexibleServers/psql"
+_ADMIN_ID = f"{_GROUP_ID}/{_SERVER}/administrators/a"
 _TF = f"""echo "$*" >> "$RUNNER_TEMP/calls"
-[[ "$2" == "state" && "$3" == "list" ]] && echo '{_ADMIN}'
+case "$2 $3" in
+  "state list") echo '{_ADMIN}' ;;
+  "state show") echo '  id = "'"${{ADMIN_ID:-{_ADMIN_ID}}}"'"' ;;
+  "output -json")
+    echo '{{"resource_group_name": {{"value": "'"${{STATE_RG:-rg-spa-dev-uks}}"'"}}}}' ;;
+esac
 for arg in "$@"; do [[ "$arg" == -out=* ]] && echo plan > "${{arg#-out=}}"; done
 exit 0"""
 # This interpreter, wherever python3 resolves to something else (Windows' Store alias).
@@ -318,32 +327,58 @@ _TERRAFORM = """case "$1" in
 esac"""
 
 
+def _plan_step(tmp_path: Path, destroy: str, **extra: str) -> tuple[int, dict[str, str], str]:
+    env = {
+        "DESTROY": destroy, "STAGE": "x", "TF_VAR_alert_email": "a@b.c",
+        "GITHUB_WORKSPACE": str(REPO), "RG": "rg-spa-dev-uks", "SUBSCRIPTION": "s1", **extra,
+    }  # fmt: skip
+    stubs = {"tf_stub": _TF, "terraform": _TERRAFORM, "python3": _PYTHON3}
+    return _run(_PLAN.replace("scripts/terraform.sh", "tf_stub"), tmp_path, env, stubs)
+
+
 @needs_bash
 @pytest.mark.parametrize("destroy", ["true", "false"])
 def test_a_plan_is_guarded_and_a_destroy_drops_the_admin_first(
     tmp_path: Path, destroy: str
 ) -> None:
-    env = {
-        "DESTROY": destroy,
-        "STAGE": "x",
-        "TF_VAR_alert_email": "a@b.c",
-        "GITHUB_WORKSPACE": str(REPO),
-    }
-    stubs = {"tf_stub": _TF, "terraform": _TERRAFORM, "python3": _PYTHON3}
-    code, outputs, shown = _run(
-        _PLAN.replace("scripts/terraform.sh", "tf_stub"), tmp_path, env, stubs
-    )
+    code, outputs, shown = _plan_step(tmp_path, destroy)
     assert code == 0, shown
-    assert re.fullmatch(
-        "[0-9a-f]{64}", outputs["hash"].lstrip("\\")
-    )  # Windows paths get a backslash
+    # Windows paths get a backslash.
+    assert re.fullmatch("[0-9a-f]{64}", outputs["hash"].lstrip("\\"))
     calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert "The plan holds" in shown
     if destroy == "true":
-        assert calls[1] == f"platform state rm {_ADMIN}" and "-destroy" in calls[2]
-        assert "The plan deletes nothing" not in shown
+        removed = calls.index(f"platform state rm {_ADMIN}")
+        assert calls.index("platform output -json") < removed  # the target, checked first
+        assert "-destroy" in calls[removed + 1]
     else:
-        assert all("state" not in c for c in calls) and "-destroy" not in calls[0]
-        assert "The plan deletes nothing" in shown
+        assert all("state" not in c and "output" not in c for c in calls)
+        assert "-destroy" not in calls[0]
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"STATE_RG": "rg-other"},
+        {"ADMIN_ID": _ADMIN_ID.replace("rg-spa-dev-uks", "rg-other")},
+    ],
+    ids=["state of another group", "admin of another group"],
+)
+def test_a_teardown_outside_its_group_destroys_nothing(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    code, _, shown = _plan_step(tmp_path, "true", **extra)
+    assert code == 1 and "nothing destroyed" in shown
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert not any(c.startswith("platform state rm") or "-destroy" in c for c in calls)
+
+
+def test_teardown_verifies_its_group_is_left_empty() -> None:
+    residuals = TEARDOWN["residuals"]
+    assert residuals["needs"] == "destroy" and "!cancelled()" in residuals["if"]
+    run = residuals["steps"][-1]["run"]
+    assert "az resource list" in run and "left in" in run
 
 
 # --- smoke: a cold start is waited out, for liveness and for readiness ------------------------
@@ -412,3 +447,75 @@ def test_the_seed_runs_the_module_and_never_shows_the_ids(tmp_path: Path) -> Non
     called = (tmp_path / "uv-args").read_text(encoding="utf-8").split()
     assert called == ["run", "--no-sync", "python", "-m", "scripts.hosted.seed_member"]
     assert _SEED_OID not in shown
+
+
+# --- hosted-run campaign: seeded first, then the fixed job, as the deployer ---------------------
+
+_HOSTED = _load(WORKFLOWS / "hosted-run.yml")
+_CAMPAIGN = _HOSTED["jobs"]["campaign"]
+
+
+def test_the_campaign_seeds_first_then_runs_the_fixed_job() -> None:
+    modes = (_HOSTED.get("on") or _HOSTED[True])["workflow_dispatch"]["inputs"]["mode"]["options"]
+    assert modes == ["seed", "campaign"]
+    assert "campaign" in _HOSTED["jobs"]["seed"]["if"]
+    assert {"seed", "target"} <= set(_needs(_CAMPAIGN)) and _CAMPAIGN[
+        "if"
+    ] == "inputs.mode == 'campaign'"
+    assert _CAMPAIGN["environment"] == "dev-infra"
+    run = _step(_CAMPAIGN["steps"], "name", "The campaign job, once")["run"]
+    assert 'scripts/window/run-job.sh "$RG" "$JOB" 3900' in run
+    assert "--command" not in run and "--args" not in run  # never overridden
+
+
+_LOG = REPO / "scripts" / "hosted" / "campaign-log.sh"
+_LA = """case "$1 $2 $3" in
+  "config set extension.use_dynamic_install=yes_without_prompt"*) exit 0 ;;
+  "resource list "*) echo log-spa-dev ;;
+  "monitor log-analytics workspace") echo customer ;;
+  "monitor log-analytics query") cat "$RUNNER_TEMP/rows.json" ;;
+  *) echo "unexpected az $*" >&2; exit 9 ;;
+esac"""
+
+
+@needs_bash
+def test_the_campaign_log_is_masked_but_keeps_the_campaign_tenants(tmp_path: Path) -> None:
+    lines = [
+        "campaign.tenant tenant=00000000-0000-4000-8000-00000000a9a9",
+        "duplicates.run manifest=11111111-2222-4333-8444-555555555555 lock_ms=12",
+        "contact someone@example.com",
+        "campaign.finished status=0",
+    ]
+    (tmp_path / "rows.json").write_text(json.dumps([{"Log_s": line} for line in lines]))
+    out = tmp_path / "campaign.log"
+    script = f'bash "{_LOG.as_posix()}" rg exec-1 "{out.as_posix()}"'
+    code, _, shown = _run(script, tmp_path, {}, {"az": _LA, "sleep": "exit 0"})
+    assert code == 0, shown
+    assert out.read_text().splitlines() == [
+        "campaign.tenant tenant=00000000-0000-4000-8000-00000000a9a9",
+        "duplicates.run manifest=<id> lock_ms=12",
+        "contact <address>",
+        "campaign.finished status=0",
+    ]
+
+
+@needs_bash
+def test_a_log_without_its_last_line_fails_and_an_odd_execution_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "rows.json").write_text(json.dumps([{"Log_s": "campaign.tenant"}]))
+    out = (tmp_path / "campaign.log").as_posix()
+    # No wait: the last line never arrives.
+    code, _, shown = _run(
+        f'SPA_LOG_WAIT_SECONDS=0 bash "{_LOG.as_posix()}" rg exec-1 "{out}"',
+        tmp_path, {}, {"az": _LA, "sleep": "exit 0"},
+    )  # fmt: skip
+    assert code == 1 and "hasn't arrived" in shown
+    code, _, _ = _run(f'bash "{_LOG.as_posix()}" rg "x; rm" "{out}"', tmp_path, {}, {"az": _LA})
+    assert code == 1
+
+
+def test_the_campaign_refuses_to_overlap_an_earlier_execution_and_keeps_its_log() -> None:
+    run = _step(_CAMPAIGN["steps"], "name", "The campaign job, once")["run"]
+    assert "An earlier campaign execution hasn't ended" in run
+    assert run.index("job execution list") < run.index("run-job.sh")
+    log = _step(_CAMPAIGN["steps"], "name", "The execution's log, sanitized")
+    assert "campaign-log.sh" in log["run"] and "!cancelled()" in log["if"]

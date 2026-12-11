@@ -13,6 +13,8 @@ shift 3
 execution="$(az containerapp job start --resource-group "$group" --name "$job" "$@" --query name -o tsv)"
 [[ -n "$execution" ]] || { echo "::error::$job didn't start"; exit 1; }
 echo "$job: execution $execution started"
+# For later steps (the execution's logs), when run in Actions.
+[[ -z "${GITHUB_OUTPUT:-}" ]] || echo "execution=$execution" >> "$GITHUB_OUTPUT"
 
 deadline=$((SECONDS + timeout))
 while :; do

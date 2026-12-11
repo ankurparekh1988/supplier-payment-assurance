@@ -5,7 +5,8 @@ Run one of::
     python -m spa.jobs consume [--once]     # queue worker, as spa_worker
     python -m spa.jobs dispatch [--startup] # sweep and poison publication, as spa_dispatcher
     python -m spa.jobs prune                # outbox and raw staging retention, as spa_worker
-    python -m spa.jobs ingest leeds --tenant <uuid> --period YYYY-MM [--force-fetch]
+    python -m spa.jobs ingest leeds|synthetic --tenant <uuid> --period YYYY-MM [--force-fetch]
+                              [--records N --pairs N --boundary N]  # synthetic only
                                             # one council month into staging, then a new
                                             # version is normalized, as spa_worker
     python -m spa.jobs normalize --tenant <uuid> --manifest <uuid>
@@ -18,6 +19,8 @@ Run one of::
                                             # or the oldest without a current run (<= 100)
     python -m spa.jobs cases --tenant <uuid>
                                             # build the tenant's duplicate review cases
+    python -m spa.jobs campaign             # the hosted run: synthetic months for two test
+                                            # tenants, re-detection, cases (spa_worker)
 
 ``ingest`` and ``normalize`` resolve suppliers once the version is verified, unless
 ``--no-resolve`` is given (used before the name rule is frozen). Resolution is its own
@@ -59,18 +62,23 @@ nothing retries automatically.
 import argparse
 import asyncio
 import contextlib
+import functools
+import itertools
 import logging
 import signal
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from types import MappingProxyType
+from typing import Final
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
+from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
 from spa.adapters.storage_queue import queue_opener
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher
@@ -85,6 +93,7 @@ from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Handler, Timings
+from spa.db.campaign import PostgresCampaignStore
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import identity_engine, require_identity
@@ -113,10 +122,32 @@ _IDENTITY = {
     "resolve": "spa_worker",
     "detect": "spa_worker",
     "cases": "spa_worker",
+    "campaign": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
-SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
-"""Council adapters by name. Kent waits for K1; Camden for its own work item."""
+SOURCES: Mapping[str, type[Source]] = MappingProxyType(
+    {"leeds": LeedsSource, "synthetic": SyntheticSource}
+)
+"""Council adapters by name. Kent waits for K1; Camden for its own work item. ``synthetic``
+is the Leeds layout generated for hosted runs (Azure holds synthetic data only)."""
+_SIZES = ("records", "pairs", "boundary")
+
+
+def ingest_source(args: argparse.Namespace) -> Source:
+    """The source an ingest reads, sized for ``synthetic``.
+
+    Args:
+        args (argparse.Namespace): The parsed arguments.
+
+    Returns:
+        Source: The adapter.
+    """
+    if args.source == "synthetic":
+        sizes = {name: getattr(args, name) for name in _SIZES if getattr(args, name) is not None}
+        return SyntheticSource(**sizes)
+    return SOURCES[args.source]()
+
+
 MAPPINGS: Mapping[str, SourceMapping] = MappingProxyType({"leeds-spending": LeedsMapping()})
 """Normalization mappings by source key."""
 
@@ -378,6 +409,8 @@ async def _database_job(args: argparse.Namespace) -> int:
                 return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
 
             return await prune([("outbox", outbox), ("staging", staging)])
+        if args.command == "campaign":
+            return await campaign(engine, gate)
         builder = CaseBuilder(PostgresCaseStore(engine), gate)
         if args.command == "cases":
             return built(await builder.run(args.tenant), args.tenant)
@@ -385,6 +418,270 @@ async def _database_job(args: argparse.Namespace) -> int:
         if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
             status = built(await builder.run(args.tenant), args.tenant)
         return status
+
+
+CAMPAIGN_TENANTS: Final = (
+    UUID("00000000-0000-4000-8000-00000000a9a9"),
+    UUID("00000000-0000-4000-8000-00000000b9b9"),
+)
+"""The hosted run's tenants, reserved for synthetic data: the sign-in check's test tenant,
+and one for isolation."""
+CAMPAIGN_MONTHS: Final = tuple(date(2026, month, 1) for month in range(2, 9))
+"""February to August 2026: March and April are the overlapping pair, and every other
+month covers them (Leeds reads one month before through four after)."""
+M2_LOCK_LIMIT: Final = 2.0
+"""Seconds a publication may hold its period locks (the strict hosted objective)."""
+_SMALL: Final = {"records": 200, "pairs": 5, "boundary": 3}
+_LEEDS: Final = {"records": LEEDS_SIZE, "pairs": 50, "boundary": 20}
+
+
+def _synthetic(
+    tenant: UUID, period: date, sizes: Mapping[str, int], detect: bool = True
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        command="ingest", source="synthetic", tenant=tenant, period=period, force_fetch=False,
+        manifest=None, limit=None, from_period=None, no_resolve=False, no_detect=not detect,
+        no_cases=True, **sizes,
+    )  # fmt: skip
+
+
+def _normalize(tenant: UUID, manifest: UUID, detect: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        command="normalize", source=None, tenant=tenant, manifest=manifest, limit=None,
+        from_period=None, no_resolve=False, no_detect=not detect, no_cases=True,
+    )  # fmt: skip
+
+
+async def _build(tenant: UUID, engine: AsyncEngine, gate: Gate) -> int:
+    return built(await CaseBuilder(PostgresCaseStore(engine), gate).run(tenant), tenant)
+
+
+def _plan(sized: Mapping[str, int]) -> list[Mapping[str, int]]:
+    return [_SMALL, sized, sized, *[_SMALL] * (len(CAMPAIGN_MONTHS) - 3)]
+
+
+def expected(sized: Mapping[str, int]) -> tuple[int, int]:
+    """Payments and distinct flagged pairs a tenant's campaign must store.
+
+    Args:
+        sized (Mapping[str, int]): The sizes of its March and April.
+
+    Returns:
+        tuple[int, int]: Payments, and the planted pairs plus each month's 3rd paired with
+        the month before's 28th (as many as both months plant).
+    """
+    plan = _plan(sized)
+    boundary = sum(min(a["boundary"], b["boundary"]) for a, b in itertools.pairwise(plan))
+    return sum(s["records"] for s in plan), sum(s["pairs"] for s in plan) + boundary
+
+
+def planted(sized: Mapping[str, int]) -> Counter[str]:
+    """The supplier names a tenant's campaign must flag, each exactly once.
+
+    Args:
+        sized (Mapping[str, int]): The sizes of its March and April.
+
+    Returns:
+        Counter[str]: Each planted pair's supplier name, and each boundary pair's.
+    """
+    names: Counter[str] = Counter()
+    plan = _plan(sized)
+    for i, (period, sizes) in enumerate(zip(CAMPAIGN_MONTHS, plan, strict=True)):
+        names.update(f"Synthetic Planted {period:%Y%m} {j:03d} Ltd" for j in range(sizes["pairs"]))
+        if i:
+            before = CAMPAIGN_MONTHS[i - 1]
+            shared = min(plan[i - 1]["boundary"], sizes["boundary"])
+            names.update(f"Synthetic Boundary {before:%Y%m} {j:03d} Ltd" for j in range(shared))
+    return names
+
+
+async def _run_month(
+    tenant: UUID, period: date, sizes: Mapping[str, int], engine: AsyncEngine, gate: Gate,
+    store: PostgresCampaignStore, detect: bool = True,
+) -> int:  # fmt: skip
+    # An interrupted run can leave the month staged: normalize it once, then ingest (the
+    # same bytes match that version, so nothing is staged twice).
+    adapter = SyntheticSource.spec.adapter_version
+    state = await store.current(tenant, period)
+    if await store.foreign(tenant, period, adapter) or (state and state.adapter_version != adapter):
+        logger.error("campaign.refused tenant=%s period=%s reason=not_synthetic", tenant, period)
+        return 1
+    if state is not None and state.state == "PENDING":
+        logger.info(
+            "campaign.resume tenant=%s period=%s manifest=%s", tenant, period, state.manifest_id
+        )
+        status = await _detecting_job(_normalize(tenant, state.manifest_id, detect), engine, gate)
+        if status:
+            return status
+    return await _detecting_job(_synthetic(tenant, period, sizes, detect), engine, gate)
+
+
+async def _m2(tenant: UUID, engine: AsyncEngine, gate: Gate, store: PostgresCampaignStore) -> int:
+    # Both overlapping months' detections at once: each publication takes its period locks.
+    pair = CAMPAIGN_MONTHS[1:3]
+    states = [await store.current(tenant, period) for period in pair]
+    if any(s is None or not s.verified for s in states):
+        logger.error(
+            "campaign.m2 tenant=%s refused: the overlapping months aren't normalized", tenant
+        )
+        return 1
+    manifests = [s.manifest_id for s in states if s is not None]
+    detector = Detector(PostgresDuplicateStore(engine), gate)
+    results = await asyncio.gather(*(detector.run(tenant, m) for m in manifests))
+    runs = [r.run_id for r in results if r.run_id is not None]
+    scopes = await store.scopes(tenant, runs)
+    for period, result in zip(pair, results, strict=True):
+        scope = scopes.get(result.run_id, []) if result.run_id else []
+        began, ended = result.published or (None, None)
+        logger.info(
+            "campaign.m2 tenant=%s period=%s outcome=%s lock_hold_s=%r run=%s scope=%s "
+            "published_from=%s published_to=%s",
+            tenant, f"{period:%Y-%m}", result.outcome, result.lock_hold, result.run_id,
+            ",".join(f"{p:%Y-%m}" for p in scope),
+            began.isoformat() if began else "-", ended.isoformat() if ended else "-",
+        )  # fmt: skip
+    status = 0
+    for result in results:
+        status |= _detected(result, tenant)
+    if status == MAINTENANCE_EXIT:
+        return status
+    published = [r for r in results if r.outcome is Detection.DETECTED]
+    holds = [r.lock_hold for r in published if r.lock_hold is not None]
+    shared = (
+        set.intersection(*(set(scopes.get(r.run_id, [])) for r in published if r.run_id))
+        if published
+        else set()
+    )
+    # Both publications ran at the same time: each began before the other ended.
+    intervals = [r.published for r in published if r.published is not None]
+    overlapped = len(intervals) == 2 and max(s for s, _ in intervals) < min(e for _, e in intervals)
+    established = len(published) == 2 and len(holds) == 2 and bool(shared) and overlapped
+    held = max(holds) if holds else None
+    if holds and held is not None and held >= M2_LOCK_LIMIT:
+        status = 1
+    logger.info(
+        "campaign.m2.result tenant=%s established=%s overlapped=%s max_lock_hold_s=%r "
+        "shared_periods=%s",
+        tenant, str(established).lower(), str(overlapped).lower(), held,
+        ",".join(f"{p:%Y-%m}" for p in sorted(shared)),
+    )  # fmt: skip
+    return status
+
+
+async def _verify(tenant: UUID, sized: Mapping[str, int], store: PostgresCampaignStore) -> int:
+    payments, pairs = expected(sized)
+    found = await store.readback(tenant, CAMPAIGN_MONTHS)
+    problems = []
+    for (period, month), sizes in zip(found.months.items(), _plan(sized), strict=True):
+        label = f"{period:%Y-%m}"
+        if month is None:
+            problems.append(f"{label}: no current version")
+        elif month.adapter_version != SyntheticSource.spec.adapter_version:
+            problems.append(f"{label}: not synthetic ({month.adapter_version})")
+        elif not (month.state == "CURRENT" and month.resolved and month.detected):
+            problems.append(
+                f"{label}: state={month.state} resolved={month.resolved} detected={month.detected}"
+            )
+        elif (month.rows_normalized, month.rows_rejected) != (sizes["records"], 0):
+            problems.append(
+                f"{label}: normalized={month.rows_normalized} rejected={month.rows_rejected}"
+            )
+    if found.payments != payments:
+        problems.append(f"payments={found.payments} (expected {payments})")
+    # Exactly the planted pairs: one each, same supplier and amount at both ends.
+    names = Counter(
+        str(earlier)
+        for earlier, later, same in found.pairs
+        if earlier and earlier == later and same
+    )
+    if len(found.pairs) != pairs or names != planted(sized):
+        missing = (planted(sized) - names).total()
+        problems.append(f"pairs={len(found.pairs)} (expected {pairs}), {missing} planted missing")
+    if found.foreign_endpoints:
+        problems.append(f"{found.foreign_endpoints} current flag(s) outside the tenant")
+    if not found.sealed_build:
+        problems.append("the latest case build isn't sealed")
+    if not found.decidable:
+        problems.append("no case is ready for review")
+    for problem in problems:
+        logger.error("campaign.readback tenant=%s %s", tenant, problem)
+    logger.info(
+        "campaign.readback tenant=%s ok=%s payments=%d pairs=%d foreign_endpoints=%d "
+        "sealed_build=%s decidable=%d",
+        tenant, str(not problems).lower(), found.payments, len(found.pairs),
+        found.foreign_endpoints, str(found.sealed_build).lower(), found.decidable,
+    )  # fmt: skip
+    return 1 if problems else 0
+
+
+async def campaign(engine: AsyncEngine, gate: Gate) -> int:
+    """The hosted run: synthetic months for both tenants, re-detection, cases, then proof.
+
+    For each tenant: February; March and April, normalized and resolved, then both
+    detected at once (M2: their publications contend for the same period locks); May to
+    August; re-detection from February; the case build; and a readback that must find
+    every month verified, resolved and detected, the exact payments and planted pairs,
+    and a sealed build. A month an earlier run left staged is normalized once and resumed.
+    A step needing maintenance stops everything (exit 3); any other failure fails the run
+    but the rest still runs. Safe to rerun: each step reuses what is already stored.
+
+    Args:
+        engine (AsyncEngine): The worker's engine.
+        gate (Gate): The window gate.
+
+    Returns:
+        int: 0 when everything held and was read back, 3 for maintenance, 1 otherwise.
+    """
+    store = PostgresCampaignStore(engine)
+    status = 0
+    first, overlapping, after = CAMPAIGN_MONTHS[0], CAMPAIGN_MONTHS[1:3], CAMPAIGN_MONTHS[3:]
+    for tenant, sized in zip(CAMPAIGN_TENANTS, (_LEEDS, _SMALL), strict=True):
+        logger.info("campaign.tenant tenant=%s", tenant)
+        if await store.provenance(tenant, SyntheticSource.spec.adapter_version):
+            # Refused before any write: this tenant's history isn't all synthetic.
+            logger.error("campaign.refused tenant=%s reason=not_synthetic_history", tenant)
+            status = 1
+            continue
+        month = functools.partial(_run_month, tenant, engine=engine, gate=gate, store=store)
+        steps: list[Callable[[], Awaitable[int]]] = [
+            functools.partial(month, first, _SMALL),
+            *[functools.partial(month, period, sized, detect=False) for period in overlapping],
+            functools.partial(_m2, tenant, engine, gate, store),
+            *[functools.partial(month, period, _SMALL) for period in after],
+            functools.partial(_redetect, tenant, engine, gate),
+            functools.partial(_build, tenant, engine, gate),
+            functools.partial(_verify, tenant, sized, store),
+        ]
+        for step in steps:
+            result = await step()
+            if result == MAINTENANCE_EXIT:
+                logger.error("campaign.stopped tenant=%s reason=maintenance_required", tenant)
+                return MAINTENANCE_EXIT
+            status |= result
+    logger.info("campaign.finished status=%d", 1 if status else 0)
+    return 1 if status else 0
+
+
+async def _redetect(tenant: UUID, engine: AsyncEngine, gate: Gate) -> int:
+    duplicates = PostgresDuplicateStore(engine)
+    args = argparse.Namespace(
+        tenant=tenant, manifest=None, from_period=CAMPAIGN_MONTHS[0], limit=24
+    )
+    return await _detect(args, Detector(duplicates, gate), duplicates)
+
+
+async def _synthetic_boundary(args: argparse.Namespace, engine: AsyncEngine) -> str | None:
+    # The campaign tenants hold synthetic data only, and synthetic data stays in them.
+    synthetic, reserved = args.source == "synthetic", args.tenant in CAMPAIGN_TENANTS
+    if synthetic and not reserved:
+        return "synthetic_outside_campaign_tenants"
+    if reserved and not synthetic:
+        return "campaign_tenant_is_synthetic_only"
+    if synthetic:
+        adapter = SyntheticSource.spec.adapter_version
+        if await PostgresCampaignStore(engine).foreign(args.tenant, args.period, adapter):
+            return "other_adapter_version_present"
+    return None
 
 
 async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
@@ -423,7 +720,10 @@ async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Ga
             status = await resolve_then_detect(chained, args.manifest)
         logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
         return status
-    ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
+    if refusal := await _synthetic_boundary(args, engine):
+        logger.error("ingest.refused reason=%s", refusal)
+        return 1
+    ingestor = Ingestor(ingest_source(args), PostgresIngestStore(engine), gate)
     try:
         result = await ingestor.run(args.tenant, args.period, args.force_fetch)
     except WindowClosedError as exc:
@@ -498,7 +798,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases"):
+    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases", "campaign"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -551,10 +851,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--from-period", type=_month, help="detect: resume from this month")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
+    for size in _SIZES:
+        parser.add_argument(f"--{size}", type=int, help=f"ingest synthetic: {size} per month")
     args = parser.parse_args(argv)
     ingest = args.command == "ingest"
     if ingest and (args.source is None or args.tenant is None or args.period is None):
         parser.error("ingest needs a source, --tenant and --period")
+    if any(getattr(args, size) is not None for size in _SIZES):
+        if args.source != "synthetic":
+            parser.error("--records, --pairs and --boundary are for ingest synthetic only")
+        try:
+            ingest_source(args)
+        except ValueError as exc:
+            parser.error(str(exc))
     normalize = args.command == "normalize"
     resolving = args.command == "resolve"
     detecting = args.command == "detect"

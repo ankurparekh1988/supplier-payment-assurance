@@ -1,14 +1,16 @@
 """The jobs entry point: its arguments, its settings, and what a scheduler sees."""
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import date
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
 
 from spa import jobs
+from spa.app.ingest import Download
 from spa.app.lifecycle import Job, RunMode, WindowClosedError, WindowState, allowed
 from spa.settings import DatabaseJobSettings
 
@@ -294,3 +296,151 @@ async def test_a_database_job_admits_through_the_database_window_only_when_confi
     args = jobs.parse_args(["detect", "--tenant", TENANT, "--no-cases"])
     assert await jobs._database_job(args) == 3
     assert seen["admission"] == admission
+
+
+def test_synthetic_ingest_takes_its_sizes() -> None:
+    sized = ["ingest", "synthetic", "--tenant", TENANT, "--period", "2026-09"]
+    args = jobs.parse_args([*sized, "--records", "500", "--pairs", "4", "--boundary", "3"])
+    source = jobs.ingest_source(args)
+    assert source.spec.adapter_version == "leeds-synthetic/1"
+    month = asyncio.run(source.fetch(date(2026, 9, 1), None))
+    assert isinstance(month, Download) and len(month.body.splitlines()) == 501
+    leeds = jobs.ingest_source(jobs.parse_args(_ingest()))
+    assert leeds.spec.adapter_version == "leeds/1"
+
+
+@pytest.mark.parametrize("size", ["--records", "--pairs", "--boundary"])
+def test_sizes_are_for_the_synthetic_source_only(size: str) -> None:
+    with pytest.raises(SystemExit):
+        jobs.parse_args([*_ingest(), size, "5"])
+
+
+# --- campaign: the hosted run's fixed sequence, as the worker ---------------------------------
+
+
+class _History:
+    def __init__(self, foreign: set[Any]) -> None:
+        self._foreign = foreign
+
+    async def provenance(self, tenant: Any, adapter: str) -> int:
+        return 1 if tenant in self._foreign else 0
+
+
+def _record_campaign(
+    monkeypatch: pytest.MonkeyPatch,
+    results: dict[str, int] | None = None,
+    foreign: set[Any] | None = None,
+) -> list[Any]:
+    calls: list[Any] = []
+    outcome = results or {}
+    monkeypatch.setattr(jobs, "PostgresCampaignStore", lambda engine: _History(foreign or set()))
+
+    def step(name: str) -> Any:
+        async def recorded(*args: Any, **kwargs: Any) -> int:
+            call = (
+                (name, *args[:2], kwargs.get("detect", True))
+                if name == "month"
+                else (name, args[0])
+            )
+            calls.append(call)
+            return outcome.get(f"{name}:{args[0]}:{args[1] if name == 'month' else ''}", 0)
+
+        return recorded
+
+    for name, attr in (("month", "_run_month"), ("m2", "_m2"), ("redetect", "_redetect"),
+                       ("cases", "_build"), ("verify", "_verify")):  # fmt: skip
+        monkeypatch.setattr(jobs, attr, step(name))
+    return calls
+
+
+def _campaign() -> int:
+    return asyncio.run(jobs.campaign(cast(Any, None), cast(Any, None)))
+
+
+def test_the_campaign_runs_both_tenants_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _record_campaign(monkeypatch)
+    assert _campaign() == 0
+    feb, mar, apr, *after = jobs.CAMPAIGN_MONTHS
+    for tenant in jobs.CAMPAIGN_TENANTS:
+        mine = [c for c in calls if c[1] == tenant]
+        assert mine == [
+            ("month", tenant, feb, True),
+            ("month", tenant, mar, False),  # staged, normalized and resolved; detected in M2
+            ("month", tenant, apr, False),
+            ("m2", tenant),
+            *[("month", tenant, period, True) for period in after],
+            ("redetect", tenant),
+            ("cases", tenant),
+            ("verify", tenant),
+        ]
+
+
+def test_the_expected_results_are_the_planted_ones() -> None:
+    assert jobs.expected(jobs._LEEDS) == (39_086, 160)
+    assert jobs.expected(jobs._SMALL) == (1_400, 53)
+    a, b = jobs.planted(jobs._LEEDS), jobs.planted(jobs._SMALL)
+    assert (a.total(), b.total(), max(a.values()), max(b.values())) == (160, 53, 1, 1)
+    # March's 3rd pairs with only as many of February's 28th as February planted.
+    assert "Synthetic Boundary 202602 002 Ltd" in a and "Synthetic Boundary 202602 003 Ltd" not in a
+    assert "Synthetic Boundary 202603 019 Ltd" in a and "Synthetic Planted 202604 049 Ltd" in a
+
+
+def test_a_tenant_with_other_history_is_refused_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = jobs.CAMPAIGN_TENANTS
+    calls = _record_campaign(monkeypatch, foreign={a})
+    assert _campaign() == 1
+    assert not any(c[1] == a for c in calls)
+    assert ("verify", b) in calls
+
+
+def test_a_failed_step_fails_the_campaign_but_the_rest_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = jobs.CAMPAIGN_TENANTS
+    calls = _record_campaign(monkeypatch, {f"verify:{a}:": 1})
+    assert _campaign() == 1
+    assert ("verify", b) in calls
+
+
+def test_maintenance_stops_every_later_write_with_exit_3(monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = jobs.CAMPAIGN_TENANTS
+    calls = _record_campaign(monkeypatch, {f"month:{a}:{jobs.CAMPAIGN_MONTHS[1]}": 3})
+    assert _campaign() == jobs.MAINTENANCE_EXIT
+    assert calls[-1] == ("month", a, jobs.CAMPAIGN_MONTHS[1], False)
+    assert not any(c[1] == b for c in calls)
+
+
+class _Manifests:
+    def __init__(self, foreign: int) -> None:
+        self._foreign = foreign
+
+    async def foreign(self, tenant: Any, period: Any, adapter: str) -> int:
+        assert adapter == "leeds-synthetic/1"
+        return self._foreign
+
+
+@pytest.mark.parametrize(
+    ("source", "tenant", "foreign", "refusal"),
+    [
+        ("synthetic", TENANT, 0, "synthetic_outside_campaign_tenants"),
+        ("leeds", jobs.CAMPAIGN_TENANTS[0], 0, "campaign_tenant_is_synthetic_only"),
+        ("synthetic", jobs.CAMPAIGN_TENANTS[1], 1, "other_adapter_version_present"),
+        ("synthetic", jobs.CAMPAIGN_TENANTS[0], 0, None),
+        ("leeds", TENANT, 0, None),
+    ],
+)
+def test_synthetic_data_stays_in_the_campaign_tenants(
+    monkeypatch: pytest.MonkeyPatch, source: str, tenant: Any, foreign: int, refusal: str | None
+) -> None:
+    monkeypatch.setattr(jobs, "PostgresCampaignStore", lambda engine: _Manifests(foreign))
+    args = jobs.parse_args(["ingest", source, "--tenant", str(tenant), "--period", "2026-09"])
+    found = asyncio.run(jobs._synthetic_boundary(args, cast(Any, None)))
+    assert found == refusal
+
+
+def test_the_campaign_runs_as_the_worker_and_takes_no_options() -> None:
+    assert jobs.parse_args(["campaign"]).command == "campaign"
+    with pytest.raises(SystemExit):
+        jobs.parse_args(["campaign", "--tenant", TENANT])

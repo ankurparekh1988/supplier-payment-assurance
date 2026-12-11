@@ -52,6 +52,15 @@ locals {
       schedule = var.daily_schedule
       timeout  = 300
     }
+    # The hosted run (hosted-run campaign): synthetic months for two test tenants through
+    # the whole pipeline. A fixed command, started by hand.
+    campaign = {
+      identity = "worker"
+      command  = ["python", "-m", "spa.jobs", "campaign"]
+      trigger  = "manual"
+      schedule = null
+      timeout  = 3600
+    }
     # The window start's one controlled run: the republish sweep in startup mode. A fixed
     # command, so nothing is overridden when it is started.
     startup = {

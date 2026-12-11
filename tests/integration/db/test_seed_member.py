@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from scripts.hosted.seed_member import TEST_TENANT, seed_member
+from scripts.hosted.seed_member import ISOLATION_TENANT, TEST_TENANT, seed_member
 
 from tests.integration.db.support import Cluster, connect, rows, run
 
@@ -43,7 +43,8 @@ async def _remove(cluster: Cluster) -> None:
             await rows(
                 connection, f"DELETE FROM {table} WHERE tenant_id = :tenant", tenant=TEST_TENANT
             )
-        await rows(connection, "DELETE FROM spa.tenant WHERE id = :tenant", tenant=TEST_TENANT)
+        for tenant in (TEST_TENANT, ISOLATION_TENANT):
+            await rows(connection, "DELETE FROM spa.tenant WHERE id = :tenant", tenant=tenant)
 
 
 @pytest.fixture
@@ -62,6 +63,8 @@ def test_the_migrator_seeds_one_admin_member_and_a_rerun_changes_nothing(
     run(_seed(cluster, OID, TID))
     assert _members(cluster) == [(OID, TID, "admin")]
     assert _elsewhere(cluster) == others  # only the test tenant is touched
+    found = run(_read(cluster, "SELECT status FROM spa.tenant WHERE id = :t", t=ISOLATION_TENANT))
+    assert [row[0] for row in found] == ["ACTIVE"]  # the campaign's second tenant, no members
 
 
 def test_another_person_replaces_the_earlier_member(seeded: Cluster) -> None:

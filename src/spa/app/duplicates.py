@@ -18,7 +18,7 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Protocol
@@ -200,6 +200,8 @@ class DetectResult:
         work (dict[str, int] | None): Counted work.
         seconds (float | None): Whole-run wall time.
         lock_hold (float | None): Publication lock hold, seconds.
+        published (tuple[datetime, datetime] | None): When this run's publication began and
+            ended (UTC), lock waits included; None if it didn't publish.
     """
 
     manifest_id: UUID
@@ -213,6 +215,7 @@ class DetectResult:
     work: dict[str, int] | None = None
     seconds: float | None = None
     lock_hold: float | None = None
+    published: tuple[datetime, datetime] | None = None
 
     @property
     def ok(self) -> bool:
@@ -362,11 +365,14 @@ class Detector:
         evidence = prepared
         slots, detection = evidence.slots, evidence.detection
         await self._gate.check(Job.INGEST)
+        started = datetime.now(UTC)
         try:
             lock_hold = await self._store.publish(tenant_id, evidence)
             created = lock_hold is not None
         except CommitUnknownError:
             lock_hold, created = None, True  # the readback decides
+        # When the publication ran, so concurrent ones can be shown to overlap.
+        published = None if lock_hold is None else (started, datetime.now(UTC))
         found = await self._readback(tenant_id, evidence)
         return DetectResult(
             manifest_id,
@@ -379,6 +385,7 @@ class Detector:
             work=detection.work,
             seconds=time.perf_counter() - began,
             lock_hold=lock_hold,
+            published=published,
         )
 
     async def prepare(
