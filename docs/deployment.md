@@ -137,13 +137,19 @@ After one approval, for the commit given:
 
 A sweep scheduled before the first start fails and runs again at its next schedule.
 
-## 5. Teardown (`teardown`, owner-dispatched)
+## 5. Hosted runs (`hosted-run`, owner-dispatched)
+
+Work against the deployed app, after one approval, in the same queue:
+
+- **`seed`:** the sign-in check's test tenant and its one admin member, written as the migrator (`scripts/hosted/seed_member.py`). The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)).
+
+## 6. Teardown (`teardown`, owner-dispatched)
 
 At the end of the project, after one approval: the server's Entra admin leaves state (deleting the server removes it and every role; deleting it first fails while it owns the roles it created), then a destroy plan and its apply. The platform's data goes with it; the resource group stays.
 
 azurerm can report a Container Apps delete as failed although Azure completed it. Run `teardown` again: its refresh drops what is gone, and it destroys the rest.
 
-## 6. Costs
+## 7. Costs
 
 The bootstrap's monthly budget and anomaly alert email the owner. Scheduled jobs run a few minutes a day, and the API scales to zero, so the platform's standing cost is mostly the database server. `teardown` ends it.
 

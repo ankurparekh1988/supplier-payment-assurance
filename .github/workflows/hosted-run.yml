@@ -1,0 +1,96 @@
+name: hosted-run
+
+# Owner-dispatched work against the deployed app, after one approval. `seed`: the sign-in
+# check's test tenant and its one admin member (the owner, from the dev-migrate secrets
+# SPA_SEED_OID and SPA_SEED_TID), written as the migrator. Then sign in with the harness:
+# SPA_A9_API=<api_url> npm run a9 (docs/security-model.md).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to run.
+        type: choice
+        options: [seed]
+        required: true
+
+concurrency:
+  group: spa-dev-operations
+  queue: max
+
+permissions:
+  contents: read
+  id-token: write
+
+# Explicit bash: Actions' default shell runs without pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  approve:
+    runs-on: ubuntu-24.04
+    environment: dev-approve
+    timeout-minutes: 5
+    steps:
+      - run: echo "Hosted run approved"
+
+  target:
+    # The database server and name from the platform's outputs, read as gh-plan.
+    needs: approve
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 10
+    outputs:
+      hosted: ${{ steps.read.outputs.hosted }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/terraform-setup
+        with:
+          settings: ${{ vars.TERRAFORM_SETTINGS }}
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: read
+        env:
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+        run: |
+          hosted="$(scripts/terraform.sh platform output -json \
+            | jq -c '{hosted_target: {fqdn: .hosted_target.value.fqdn, database: .hosted_target.value.database}}')"
+          [[ "$(jq -r '.hosted_target.fqdn // empty' <<< "$hosted")" != "" ]] \
+            || { echo "::error::Nothing is deployed"; exit 1; }
+          echo "hosted=$hosted" >> "$GITHUB_OUTPUT"
+
+  seed:
+    if: inputs.mode == 'seed'
+    needs: target
+    runs-on: ubuntu-24.04
+    environment: dev-migrate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          # No Azure role: it only exchanges its token for the database's.
+          allow-no-subscriptions: true
+      - name: The test tenant and its admin member
+        env:
+          HOSTED: ${{ needs.target.outputs.hosted }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_SEED_OID: ${{ secrets.SPA_SEED_OID }}
+          SPA_SEED_TID: ${{ secrets.SPA_SEED_TID }}
+        run: |
+          [[ -n "$SPA_SEED_OID" && -n "$SPA_SEED_TID" ]] \
+            || { echo "::error::Set SPA_SEED_OID and SPA_SEED_TID in dev-migrate"; exit 1; }
+          printf '%s' "$HOSTED" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m scripts.hosted.seed_member
