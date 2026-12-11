@@ -7,7 +7,6 @@ output "hosted_target" {
     fqdn      = azurerm_postgresql_flexible_server.this.fqdn
     port      = 5432
     database  = azurerm_postgresql_flexible_server_database.spa.name
-    epoch     = var.window_epoch
   }
 }
 
@@ -65,23 +64,7 @@ output "resource_group_name" {
   value       = data.azurerm_resource_group.window.name
 }
 
-output "inventory" {
-  description = "Every resource this window created, for the deletion proof and the reaper."
-  value = sort(compact(concat(
-    [for identity in azurerm_user_assigned_identity.runtime : identity.id],
-    [
-      azurerm_storage_account.window.id,
-      azurerm_container_registry.this.id,
-      azurerm_key_vault.this.id,
-      azurerm_log_analytics_workspace.this.id,
-      azurerm_postgresql_flexible_server.this.id,
-      azurerm_container_app_environment.this.id,
-      azurerm_monitor_action_group.window.id,
-      azurerm_monitor_metric_alert.database_storage.id,
-    ],
-    [for app in azurerm_container_app.api : app.id],
-    [for job in azurerm_container_app_job.this : job.id],
-    [for job in azurerm_container_app_job.probe : job.id],
-    [for alert in azurerm_monitor_metric_alert.failed_sweep : alert.id],
-  )))
+output "api_url" {
+  description = "The API's public URL, once the image exists: the smoke test's target."
+  value       = local.with_image ? "https://${azurerm_container_app.api[0].ingress[0].fqdn}" : null
 }

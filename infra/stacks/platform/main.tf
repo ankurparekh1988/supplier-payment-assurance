@@ -24,11 +24,9 @@ locals {
   location = data.azurerm_resource_group.window.location
 
   tags = merge(var.tags, {
-    project      = var.name_prefix
-    environment  = var.environment
-    window_epoch = var.window_epoch
-    expires_at   = var.expires_at
-    managed-by   = "terraform"
+    project     = var.name_prefix
+    environment = var.environment
+    managed-by  = "terraform"
   })
 
   # Each runtime process is its own managed identity and its own database login.

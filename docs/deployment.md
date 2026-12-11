@@ -1,55 +1,27 @@
 # Deployment
 
-How the hosted window is set up, opened, closed and torn down on Azure. Nothing here has been
-applied yet; the infrastructure and workflows are validated offline (format, validate,
-mock-provider tests, the deploy guard and the lock-bypass lint) in CI.
+How the platform is set up, deployed and torn down on Azure: Terraform creates the
+infrastructure, and the app runs as a container image on Azure Container Apps.
 
-The window is temporary: a few authorized days, then the platform and its data are destroyed.
-Disaster recovery is out of scope for this portfolio deployment: hosted runs take no
-checkpoint and restore nothing. The checkpoint, restore and state-recovery tooling is
-implemented and tested locally, not rehearsed hosted. What outlives every window (state and the
-identities) is the bootstrap's.
+One workflow deploys a tested commit of `main` (`deploy`), and one destroys everything at the
+end of the project (`teardown`). Disaster recovery is out of scope for this portfolio
+deployment: the checkpoint, restore and state-recovery tooling is implemented and tested
+locally, not rehearsed hosted. What outlives the platform (state and the identities) is the
+bootstrap's.
 
 | Layer | Where | Lifetime | Applied by |
 | --- | --- | --- | --- |
-| Bootstrap (`infra/deployments/bootstrap`) | `rg-spa-bootstrap-uks`, plus the empty `rg-spa-dev-uks` and its rights | Persistent | The owner, from a workstation, between windows only |
-| Platform (`infra/deployments/platform`) | `rg-spa-dev-uks` | One window | The workflows, after approval |
+| Bootstrap (`infra/deployments/bootstrap`) | `rg-spa-bootstrap-uks`, plus the empty `rg-spa-dev-uks` and its rights | Persistent | The owner, from a workstation |
+| Platform (`infra/deployments/platform`) | `rg-spa-dev-uks` | Until teardown | `deploy` and `teardown`, after approval |
 
 ## Rules that always hold
 
-- **The state lease.** Every plan of record, apply, destroy and state operation takes it.
-  - Nothing passes `-lock=false`, `force-unlock` or `state push`; CI fails the build if anything does.
-  - A stuck lease stops the operation and is escalated, never broken.
-- **One operation at a time, in order.** Every workflow that touches the window (open, close, teardown, maintain, the reaper, and the cost report's stop) is in the `spa-dev-operations` concurrency group with `queue: max`.
-  - Queued runs wait in order (up to 100) and are never cancelled or replaced, so a scheduled reaper can't displace the owner's waiting close.
-  - Each run checks what it needs inside its own turn; nothing relies on polling for other runs.
-- **Where changes run.**
-  - The platform changes only in the pipeline, signed in with GitHub's OIDC token.
-  - The bootstrap changes only from the owner's workstation, and only while the window group is empty and every window workflow is disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`).
-- **Approvals.** Each owner-dispatched run (open, close, teardown, hosted maintenance) waits for one approval, in `dev-approve`, before anything else; then it runs unattended, applies included. Scheduled stops (cost, nonterminal) deactivate without waiting.
-  - Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values). The plan guard, the cost gate and the alert-address checks refuse on their own; no person reads a plan before its apply.
-  - It is encrypted, kept for one day, and applied unchanged (its hash is checked). Re-running only a failed apply uses that same reviewed plan; if state moved meanwhile, Terraform refuses the stale plan.
-- **Every other apply re-reads the window** just before applying: every live resource must still carry the run's epoch, and only the base apply may find the group empty, so a run queued behind a close or another open can't touch the newer window. Except switching it off, nothing is applied once the window has expired; a billable apply (the base and an activation) also needs its cost gate's report from the last 30 minutes, so approval latency never stands in for headroom. Each apply attempt is recorded before it starts, for the window-day count; an attempt that fails and leaves the group empty records that too, which ends its interval.
-- **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). Jobs have their real triggers from creation, and activation only adds the API's ingress (an in-place update), so no plan replaces a job.
-- **The server's Entra admin leaves state before a destroy is planned.** This happens only once the live group is proved to be the inventory. Deleting the server removes the admin and every role; removing the admin first fails while it owns the roles it created.
-- **Recovery from azurerm's false delete failure.** azurerm reports Container Apps deletes as failed while polling, though Azure completes them. `scripts/window/false_delete.py` allows one more pass only when every error is that failure, on a resource the reviewed plan deletes or replaces. Any other error stops and escalates.
-  - A destroy refreshes and re-reads the live epoch-tagged inventory, never beyond the one proved before the first pass. It proves the new plan deletes exactly that inventory, applies it, and checks nothing is left.
-  - An activation or switch-off recreates only the jobs it was replacing, through a targeted plan that may only create them.
-    - Before that apply, an activation again needs the window unexpired and its cost gate fresh.
-    - The stage succeeds only once the live state is what the reviewed plan intended: each job's trigger, the API's ingress, and every alert's scopes existing.
-    - Otherwise it stops and escalates, with no third apply.
-  - The release manifest records it all: that the first apply failed, what the recovery did (`applied`, `nothing-live` or `recreated-jobs`), the recovery plan's hash and when the group was read empty. `nothing-live` means nothing was applied, and state may still list what Azure deleted.
-- **Every workflow step runs with `pipefail`** (`defaults: run: shell: bash`), so a failure piped into a command that succeeds still fails the step.
-- **Release manifests.** Each apply writes `release-manifests/<epoch>/<deployment>-<stage>-<run>-<attempt>.json`, create-only. It records what reproduces the apply:
-  - the non-secret inputs themselves: the Terraform variables and the `TERRAFORM_SETTINGS` values;
-  - once the keys exist, their immutable Key Vault version IDs (references, never values);
-  - the backend account, container and key, and the state's lineage and serial;
-  - the configuration commit and workflow, the lock file hash, the Terraform and provider versions;
-  - the plan hash and the approving run and environment.
-- **Destroys.**
-  - Immediately before the apply, inside the queue: the live resources are read again; every one must carry this epoch's tag; they must equal the state's inventory; and the plan must delete exactly them (`plan_guard.py destroy`).
-  - Only known deletions pass: the inventoried resources, their children in the same group, and the state-only name suffix. Anything else (another group or subscription, the group itself, an unknown ID) stops the destroy.
-  - The window's resource group itself is never deleted.
+- **The state lease.** Every plan, apply and state operation takes it. Nothing passes `-lock=false`, `force-unlock` or `state push`; CI fails the build if anything does. A stuck lease is escalated, never broken.
+- **One operation at a time.** `deploy` and `teardown` share the `spa-dev-operations` concurrency group with `queue: max`: queued runs wait in order and are never replaced.
+- **Where changes run.** The platform changes only in the pipeline, signed in with GitHub's OIDC token. The bootstrap changes only from the owner's workstation, while the platform's group is empty and both workflows are disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`).
+- **One approval per run.** Each run waits for one approval, in `dev-approve`, then runs unattended. Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values), encrypted, kept for a day and applied unchanged (its hash is checked).
+- **A deploy deletes nothing.** Any deploy plan that would delete, replace or forget a resource stops before its apply (`scripts/window/plan_guard.py`). Jobs have their real triggers from creation and the API has its ingress from creation, so a deploy only creates and updates in place. A failed deploy is fixed forward by deploying again.
+- **Every workflow step runs with `pipefail`** (`defaults: run: shell: bash`).
 
 ## 1. Bootstrap (the owner, once, and for any later change)
 
@@ -66,12 +38,12 @@ TF_VAR_monthly_budget=<the billing-currency equivalent of US$25, rounded down to
 SPA_WINDOW_RESOURCE_GROUP=rg-spa-dev-uks
 ```
 
-Before a bootstrap change, disable the window workflows (`gh workflow disable` for `window-open`, `window-close`, `teardown`, `maintain`, `reaper` and `cost-report`) and let any run finish. Then run `scripts/bootstrap.sh`. Before changing anything, it checks:
+Before a bootstrap change, disable the deploy workflows (`gh workflow disable` for `deploy` and `teardown`) and let any run finish. Then run `scripts/bootstrap.sh`. Before changing anything, it checks:
 
 - the subscription;
 - that the repository issues immutable OIDC subjects;
 - that the window group holds no resources;
-- that every window workflow is disabled and no run is active or waiting.
+- that `deploy` and `teardown` are disabled and no run is active or waiting.
 
 The first run creates everything with local state, then moves that state into the new state account and records `TF_STATE_*` in `.env`. It prints the values for the GitHub configuration. Re-enable the workflows afterwards.
 
@@ -104,8 +76,8 @@ In order, each with the owner's explicit authorization:
 
 1. **A read-only preflight:** region, quotas, providers, existing resources, and the month's cost so far. No spend.
 2. **The bootstrap, priced, in one apply.** The stack creates the controls (identities, the budget and anomaly alert, the empty window group and its rights) and the persistent storage (state and data, cents a month) together, so they are authorized together. The authorization states the storage price, the budget amount in the billing currency with the conversion rate, the alert address, that the subscription can take the anomaly alert, and the exact reviewed plan. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the anomaly alert and the cost report still see the whole subscription, with other projects' spend shown as unattributed.
-3. **Verify the controls before any window,** with nothing billed: the GitHub environments and variables, a first cost report, a reaper dry run on the empty window group, the nonterminal check finding no active window, and the state account's protection and the identities' scopes as created.
-4. **Each window.**
+3. **Verify the controls before the first deploy,** with nothing billed: the GitHub environments and variables, and the state account's protection and the identities' scopes as created.
+4. **Deploy** (section 4).
 
 ## 2. GitHub configuration
 
@@ -114,7 +86,6 @@ In order, each with the owner's explicit authorization:
 - `dev-approve` has the owner as required reviewer and holds no credentials.
 - `dev-infra` deploys from `main` only.
 - `dev-plan`, `dev-migrate`, `dev-checkpoint`, `dev-reaper` and `dev-cost` deploy from `main` only.
-- The reaper's and the cost report's environments have no reviewer: they run on a schedule.
 
 **Repository variables:**
 
@@ -132,10 +103,10 @@ In order, each with the owner's explicit authorization:
 **Environment secrets:**
 
 - `PLAN_ENCRYPTION_KEY` (a random passphrase) in `dev-plan`, `dev-infra` and `dev-reaper`.
-- `ALERT_EMAIL` (where the window's alerts go) in `dev-plan` only: the plan is the only step that needs it, since the apply uses the saved plan. The variable is sensitive, so plans show it redacted. It's never a setting or variable, because those are exported to job environments that public logs show; `terraform-setup` refuses them if they hold it.
-- `SPA_PSEUDONYM_KEY` and `SPA_ENVELOPE_KEY` in `dev-infra` and `dev-checkpoint`. They are set in the window's vault by the open workflow, granted per secret, and never reach Terraform state.
+- `ALERT_EMAIL` (where the platform's alerts go) in `dev-plan` only: the plan is the only step that needs it, since the apply uses the saved plan. The variable is sensitive, so plans show it redacted. It's never a setting or variable, because those are exported to job environments that public logs show; `terraform-setup` refuses them if they hold it.
+- `SPA_PSEUDONYM_KEY` and `SPA_ENVELOPE_KEY` in `dev-infra` and `dev-checkpoint`. They are set in the platform's vault by `deploy`, granted per secret, and never reach Terraform state.
 
-**Image:** CI on `main` publishes the scanned, smoke-tested image to `ghcr.io/<owner>/supplier-payment-assurance:<sha>` with a build-provenance attestation. A window deploys only that digest, after `gh attestation verify`.
+**Image:** CI on `main` publishes the scanned, smoke-tested image to `ghcr.io/<owner>/supplier-payment-assurance:<sha>` with a build-provenance attestation. `deploy` deploys only that digest, after `gh attestation verify`.
 
 ## 3. The database's network exposure
 
@@ -143,119 +114,43 @@ PostgreSQL has no private networking: Container Apps on the Consumption plan hav
 
 - password authentication is off: every login needs an Entra token for its own role;
 - TLS is verified on every connection;
-- the server is destroyed with the window.
+- the server is destroyed by `teardown`.
 
-In the window, a connection without a valid Entra token is shown refused. What remains open is reachability itself: the endpoint is visible to scanners, and connection attempts can load the small server. No other network infrastructure is added.
+Once deployed, a connection without a valid Entra token is shown refused. What remains open is reachability itself: the endpoint is visible to scanners, and connection attempts can load the small server. No other network infrastructure is added.
 
-## 4. Open a window (`window-open`, owner-dispatched from `main`)
+## 4. Deploy (`deploy`, owner-dispatched from `main`)
 
-Inputs: the commit on `main`, and `expires_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`), in the future and within 10 days. A re-run gives exactly the window's recorded expiry: it can't extend a window.
+After one approval, for the commit given:
 
-One approval, then, unattended:
+1. **Verify.** The commit is on `main`, its CI passed, and its image's build-provenance attestation checks.
+2. **Infrastructure.** One plan and apply of the whole platform, with the apps (if any) still on the image they run.
+3. **Import.** The digest into the platform's registry, confirmed by digest; the keys into the vault once, granted per secret.
+4. **Apps.** The API and the jobs move to the new image: an in-place update.
+5. **Database.** A database already OPEN is migrated to head (idempotent). Anything else gets the one-time start, once:
+   - provision (as the administrator): the project roles, every runtime login NOLOGIN, Entra principals mapped;
+   - migrate to head, then RESTORING in a new epoch (as the migrator);
+   - qualify with no runtime login; enable the worker and dispatcher logins; qualify again; run the `startup` job once (it must succeed);
+   - OPEN, then the API's login.
 
-1. **Verify.** The commit is the one this run is from, on `main`, its CI passed, and its image's attestation verifies.
-2. **Epoch** (read from Azure before anything changes). A new window gets a new UUID version 7; a re-run reads it back from the resources' `window_epoch` tag. A window that is active (the API has ingress) is refused: close it first.
-3. **Cost gate.** A fresh cumulative cost report must allow the window (section 7).
-4. **Base apply.** Everything but the apps, with `activated=false`. On a re-run the apps keep the image they run until step 6.
-5. **Import.** The digest into the window registry, confirmed by digest; the keys into the vault once, granted per secret.
-6. **Apps apply.** The API and the jobs, running that digest, with no ingress. The jobs have their real triggers from creation; a sweep before provisioning fails and runs again at its next schedule.
-7. **Provision** (as the administrator): the project roles, every runtime login NOLOGIN, Entra principals mapped. On Azure the checkpoint role is created without BYPASSRLS, which the Entra administrator can't grant; it stays fenced and unused.
-8. **Start** (as the migrator): migrate to head, then RESTORING in this epoch.
-9. **Startup and OPEN.** Qualify with no runtime login; enable the worker and dispatcher logins; qualify again; run the `startup` job once (it must succeed); then OPEN.
-10. **The API's login,** a second fresh cost gate, then the **activation apply**: the API's ingress, an in-place update.
+   Provisioning refuses a runtime login that is already enabled, so a first deploy that fails after its startup is torn down and deployed again.
+6. **Smoke test.** `/health` and `/ready` answer 200, and an unauthenticated `/api/v1/me` gets 401.
 
-A run that fails before startup enables a runtime login is re-dispatched with the same inputs and continues: provisioning, migration and `begin-restore` are idempotent. After that point provisioning refuses the enabled login, so the window is closed and opened again.
+A sweep scheduled before the first start fails and runs again at its next schedule.
 
-## 5. Close a window (`window-close`, owner-dispatched)
+## 5. Teardown (`teardown`, owner-dispatched)
 
-One approval, then, unattended: the **deactivation apply** (no ingress), then the **destroy**, as in the rules above. The window's data goes with it.
+At the end of the project, after one approval: the server's Entra admin leaves state (deleting the server removes it and every role; deleting it first fails while it owns the roles it created), then a destroy plan and its apply. The platform's data goes with it; the resource group stays.
 
-## 6. Teardown and the reaper
+azurerm can report a Container Apps delete as failed although Azure completed it. Run `teardown` again: its refresh drops what is gone, and it destroys the rest.
 
-- **`teardown`** destroys the window without the deactivation first: for a window that was never activated, or a close that stopped before its destroy. The same destroy checks apply.
-- **`reaper`** runs hourly, in the operations queue. A window group still holding one window's resources past `expires_at` is destroyed, with the same checks. Anything unreadable or mismatched (a partly destroyed window included) deletes nothing and opens or updates an escalation issue, every run. It is best effort, not a cost cap.
-- **A destroy that stopped partway** no longer matches the state's inventory, so neither will continue it: the owner reconciles and destroys what is left, attended.
+## 6. Costs
 
-## 7. Costs (`cost-report`, hourly, and the gates)
+The bootstrap's monthly budget and anomaly alert email the owner. Scheduled jobs run a few minutes a day, and the API scales to zero, so the platform's standing cost is mostly the database server. `teardown` ends it.
 
-The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
+## What isn't proven until deployed
 
-- month-to-date cost per resource and meter for the project's two groups, from a query by resource ID and meter (deleted resources included), and the rest of the subscription's spend as one unattributed total. The report is public, so resources appear as group and name, with no subscription, and another project's resources are never named;
-- the billing currency, the newest usage day (the query reaches three days back early in a month, without counting those days' cost), and any value the API didn't report (unknown, never zero);
-- the Container Apps management meter: any positive quantity stops new windows and is escalated, to close attended and price the fallback;
-- billed window days this month, cumulative across windows, from the release manifests (at most 10);
-- Container Apps replica-seconds this month: job executions' start and end times (counted from the month's start) plus the API's per-minute `Replicas` metric, from this window's app's creation. A minute with no sample counts at the app's limit of one replica, never zero; an impossible value is unknown. Container Apps keeps only each job's 100 most recent executions, so the report runs hourly and keeps a ledger between runs (the newest `c14-ledger-<month>` artifact from this repository's `main` only). Anything that can't be known (a full listing newer than the ledger that doesn't reach back to the month's start, an unreadable metric, a window whose final snapshot was incomplete or missing) is recorded in the ledger and stays unknown for the rest of the month: a later report never clears it. Every destroy first takes a final usage snapshot (measurement only), and a window is final only if that snapshot and everything before it were complete;
-- resources past their expiry, and checkpoint notices 7 days and 1 day before expiry for the owner's recorded disposition;
-- checkpoint blobs, versions and soft-deleted copies kept past their deadline: 35 days from the checkpoint's own creation (its manifest), plus one day for a soft-deleted copy. Upload time and the lifecycle policy's delay don't extend it; a checkpoint whose creation can't be read is reported as unknown. The owner records each disposition (and each 7- and 1-day notice) in the weekly entry and verifies the purge; an expired checkpoint is never restored or renewed.
-
-**The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, no management charge (a missing management-meter value or currency is unknown, not zero), and within 10 billed days in every month the window touches. Window days run from each window's first apply attempt (recorded before the apply starts) to its destroy, so a failed apply or one crossing midnight is counted; a window with an attempt but no resources, no destroy and no failed-and-empty record (the runner died between them) is unknown; the others still count. Reconciling it is an attended owner decision, recorded with the evidence that nothing existed. **At 640,000 (80% of 800,000), or when usage is unknown, or when the report itself fails** while a window is active, the report deactivates it (no ingress) after the owner approves, in the operations queue, then confirms the ingress is off. The jobs keep their schedules, a few minutes of runtime a day. The owner stops the window by hand if that approval can't wait. Nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4). A report's schedule and an approval's latency are no cap: the attended timed stop remains.
-
-**A report that can't be made** (a failed Azure CLI call, or incomplete data) is UNKNOWN, never a pass:
-
-- It shows only a classified cause: throttled, unauthenticated, forbidden, not found, rejected, service error, network or unclassified, with the HTTP status when known. It never shows the CLI's own text, which can hold identifiers or request bodies.
-- It has no stop value, may not open a window, and writes no ledger, so the last valid ledger stays the newest.
-- Whether a window exists comes only from an unfiltered read of the window group itself. Only an empty array, read successfully, means no window. Resources without one window's `window_epoch` and `expires_at` are refused and escalated, never taken for absent, and a malformed read is UNKNOWN.
-- The workflow takes a status only when it's complete and agrees with the exit code: 0 or 1 for a measurement (a snapshot always 0), 2 for a failure. Anything else is UNKNOWN, and a ledger is uploaded only after a valid, completed measurement or snapshot.
-- Its caller treats it like the stop line while a window may be live. A window group read successfully and found empty is no window for the cost report and the nonterminal check; close, teardown and maintenance still refuse it.
-
-Anything needing action fails the run and opens or updates an issue. If the schedule doesn't run, the owner checks costs manually that day and records it in the weekly entry.
-
-**Nonterminal rows (owner-approved attended alternative to an alert).** `nonterminal-check` runs every 15 minutes. While a window is active, the scheduled sweep (not the probe job) must have succeeded in the last 20 minutes, its own summary line must be in the log (no line is unknown, never "fine"), and the log must show no outbox row nonterminal for more than 45 minutes and no failed check. For 20 minutes after an activation the first sweeps are still due: the owner is attending it (the sweep's own lines, from the dispatcher's metadata-only read: counts, no payload or tenant). A breach or an unknown opens an issue at once. Lost coverage also deactivates an active window after the owner's approval. No unattended active operation without this coverage: if the owner can't attend, the window is closed (below). It costs runner minutes and log queries within the workspace's free allowance. The failed-sweep alert and the close's drain don't replace it. The log table's column names are confirmed in the window.
-
-**The attended fallback (`outbox-age`, owner-dispatched).** The sweep's log lines are advisory. Positive evidence of coverage comes from this check:
-
-- It's bound to the deployed window: `window-context` gives the epoch, and the database's window must be OPEN in that epoch.
-- It runs as `spa_migrator` (`gh-migrate`, `dev-migrate`), over the window's usual connection, in one read-only transaction.
-- It reads each tenant's live outbox rows under the ordinary row policy: their count, those over 45 minutes, and the oldest age. Aggregates only, from fixed statements, bounded by the role's statement limits and 60 seconds in all. A row is overdue if the count finds it or the oldest age, taken at the end of the read and rounded up, is past 45 minutes.
-- Each completed check leaves its evidence (`outbox-age-<epoch>`). The next check takes only the newest left by this workflow on `main`, and validates all of it (window, times, counts, and a result that follows from them) before measuring from it. Evidence from elsewhere, or an artifact without its file, is UNKNOWN. Checks run one at a time: a dispatch during a run waits its turn.
-
-How it's run:
-
-1. **Qualification, before activation.** Optional evidence: once the window is OPEN, the owner may dispatch the check once; `qualified` means identity, connection, row policy and the read itself work, and nothing is overdue. The open run doesn't wait for it.
-2. **Baseline.** Coverage runs from the activation, read from what is deployed: the API's last change while it has ingress (`window-context`, `active_since`). The first check must observe within 15 minutes of it; an unreadable activation time is UNKNOWN. Evidence from before the activation, the qualification included, doesn't count toward it.
-3. **Cadence.** The owner dispatches it every 10 minutes while the window is active. The 15-minute limit applies between actual observations (the database's clock), from the previous check's first read to this check's last, so queueing and setup time count against it, not dispatch times.
-4. **UNKNOWN, never a fresh start.** Missing previous evidence after the first 15 minutes, a gap, out-of-order or unusable evidence, a failed check, a line or evidence file that doesn't match this window, or a completed check whose evidence wasn't uploaded (`incomplete`).
-
-An overdue row or an UNKNOWN opens or updates the issue. **The owner's response:** for UNKNOWN, dispatch the check again at once, and record the interval that wasn't covered in the issue; a later completed check measures from the last real observation, so the gap stays on record. For an overdue row, investigate the dispatcher and the row's tenant at once. If either can't be resolved while attended, or the owner has to leave, close the window.
-
-**Deactivation and reactivation.** A window is deactivated by `window-close` (its step 3), by the cost report's stop, by `nonterminal-check` on lost coverage, and inside `maintain`. Only `maintain` reactivates, and only the window it deactivated itself, on a fresh cost report. There is no owner pause and resume: a window deactivated any other way isn't reactivated, it's closed. To confirm a window is off outside a close (whose drain confirms it), dispatch `outbox-age`: it reads ingress and triggers from what is deployed, and with neither it runs as the qualification, not an active check (a state it can't read is UNKNOWN). So each window's active period runs from its activation to its close, attended throughout; work that spans days uses one window a day, each restored from the previous one's checkpoint.
-
-## 8. Hosted maintenance (`maintain`)
-
-One stage's `spa.db.maintain --hosted`, after the run's approval, in the operations queue:
-
-1. The window is deactivated if it was active, and confirmed quiet: no ingress, no triggers, nothing running, and the live epoch equal to the state's. Jobs now keep their triggers, so this step refuses until `maintain` is reworked.
-2. Maintenance runs once, as the migrator, with the target taken only from the deployment outputs.
-3. A window that was active is reactivated only on a fresh cost report with headroom.
-
-Any failure leaves the window deactivated, attended. There is no retry.
-
-## 9. State recovery (TF-03) and rollback (TF-04)
-
-Implemented, not rehearsed: out of scope for the hosted portfolio deployment.
-
-**Recovery takes the newest valid state forward, never an older one back:**
-
-1. Pause writers: disable the window workflows and wait until no run is active or waiting.
-2. Confirm the lease. If a holder is still running, wait for it. If the lease is held with no holder running, stop and escalate: it is never broken.
-3. Preserve: copy the current state blob and its recent versions aside, untouched.
-4. Choose the newest valid state: the version with the highest serial in the current lineage that parses and whose resources match the live inventory and the latest release manifest.
-5. If that isn't the current version, restore it under the lease: acquire the blob lease, copy the chosen version over the current blob, release the lease. Nothing uses `state push` or rewrites lineage.
-6. With the lease released, run a fresh plan from the latest release manifest's configuration commit and inputs; it must converge (import or reconcile what Azure has that state lacks).
-7. Re-enable the workflows.
-
-A partial apply is recovered the same way. Rehearsals use an isolated resource group under their own explicit state key, never the window's state.
-
-**Rollback** (TF-04) is its own reviewed procedure, never a normal open: it starts from the previous approved release manifest and the latest valid state, and its configuration commit, inputs, image digest and tooling go through a reviewed plan; nothing is applied that the reviewer hasn't seen. A normal open deploys only the commit it runs from (`scripts/window/same-revision.sh`).
-
-## What isn't proven until the authorized window
-
-These are proven only on Azure, in an authorized window, before anything relies on them:
-
-- Entra sign-in and NOLOGIN refusal for each principal; `BYPASSRLS` for the checkpoint role; TLS to the server;
+- Entra sign-in and NOLOGIN refusal for each principal; TLS to the server;
 - the database's network exposure as described in section 3, with the connection and refusal tests;
-- that the custom deployer and reaper roles, the plan identity's secret listing, and every data-plane grant cover what the workflows do, without widening;
-- the failed-sweep metric's name; the `Replicas` metric and job execution listing used for replica-seconds;
-- the Cost Management query's live response (columns, paging, units);
-- that nothing Azure adds on its own makes the live inventory differ from the proved one;
-- every hosted gate: TF-01 to TF-05, the hosted performance and concurrency gate, A1 billing.
+- that the custom deployer role, the plan identity's secret listing and every data-plane grant cover what the workflows do, without widening;
+- the failed-sweep metric's name;
+- the hosted performance and concurrency gate.

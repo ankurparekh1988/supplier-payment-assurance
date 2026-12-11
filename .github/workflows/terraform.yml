@@ -1,54 +1,31 @@
 name: terraform
 
-# One plan of record and its apply, for the window workflows. The plan runs as gh-plan and
-# holds the state lease; the saved plan is shown in full for the approver, encrypted, kept a
-# day, and applied unchanged by the approving identity in its own environment. An ordinary
-# plan deletes, replaces or forgets nothing. A destroy deletes exactly the proved inventory: just before its apply, the live
-# epoch and inventory are read again and must equal the state's, the proof's and the plan's. The caller holds the spa-dev-operations queue.
+# One plan of the platform and its apply. The plan runs as gh-plan (it holds the state lease
+# and the alert address), is shown in full in the run summary, and is applied unchanged by
+# gh-deploy. An ordinary plan deletes, replaces or forgets nothing; only teardown destroys.
 on:
   workflow_call:
     inputs:
-      deployment:
-        description: The deployment (platform).
-        type: string
-        required: true
       stage:
-        description: Which apply in the calling run (base, apps, activate, deactivate, destroy).
+        description: A name for this apply within the calling run (infra, apps or destroy).
         type: string
         required: true
       vars:
         description: JSON object of Terraform variables (non-secret).
         type: string
-        required: true
+        default: "{}"
       destroy:
-        description: Plan a destroy (always proof-checked).
+        description: Plan a destroy (teardown only).
         type: boolean
         default: false
-      apply-as:
-        description: Who applies (deploy or reaper), with its environment.
-        type: string
-        default: deploy
-      epoch:
-        description: The window's epoch.
-        type: string
-        required: true
-      expected-deletions:
-        description: For a destroy, the JSON array of resource IDs from state it must delete, exactly.
-        type: string
-        default: "[]"
-      gate-at:
-        description: For a billable apply (base, activate), when its cost gate reported (UTC).
-        type: string
-        default: ""
     outputs:
       outputs:
-        description: The deployment's Terraform outputs (JSON), after the apply.
+        description: The platform's Terraform outputs (JSON), after the apply.
         value: ${{ jobs.apply.outputs.outputs }}
 
 permissions:
   contents: read
   id-token: write
-  actions: read # the usage snapshot reads the month's ledger artifact
 
 # Explicit bash: Actions' default shell runs without pipefail.
 defaults:
@@ -80,10 +57,6 @@ jobs:
         env:
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
           DESTROY: ${{ inputs.destroy }}
-          EXPECTED: ${{ inputs.expected-deletions }}
-          EPOCH: ${{ inputs.epoch }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          DEPLOYMENT: ${{ inputs.deployment }}
           STAGE: ${{ inputs.stage }}
           # Only the plan needs it (the apply uses the saved plan); a sensitive variable.
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
@@ -92,41 +65,25 @@ jobs:
           args=(plan -input=false -out="$RUNNER_TEMP/tf.plan")
           if [[ "$DESTROY" == "true" ]]; then
             args+=(-destroy)
-            # Deleting the server removes its Entra admin and every role. Removing the admin
-            # first fails (PG16) while it still owns the roles it created. Only once the live
-            # group is exactly this window's inventory, and only the admin of its server.
-            bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live0.txt"
-            jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | sort -u > "$RUNNER_TEMP/expected0.txt"
-            diff "$RUNNER_TEMP/expected0.txt" "$RUNNER_TEMP/live0.txt" \
-              || { echo "::error::The live resources differ from the state's inventory"; exit 1; }
+            # Deleting the server removes its Entra admin and every role; deleting the admin
+            # first fails (PG16) while it still owns the roles it created.
             admin='module.platform.azurerm_postgresql_flexible_server_active_directory_administrator.deploy'
-            admin_id="$(scripts/terraform.sh "$DEPLOYMENT" show -json \
-              | jq -r --arg a "$admin" '[.. | objects | select(.address? == $a) | .values.id] | first // "" | ascii_downcase')"
-            if [[ -n "$admin_id" ]]; then
-              grep -qxF "${admin_id%%/administrators/*}" "$RUNNER_TEMP/live0.txt" \
-                || { echo "::error::The admin in state isn't on this window's server"; exit 1; }
-              scripts/terraform.sh "$DEPLOYMENT" state rm "$admin"
+            if scripts/terraform.sh platform state list | grep -qxF "$admin"; then
+              scripts/terraform.sh platform state rm "$admin"
             fi
           fi
-          scripts/terraform.sh "$DEPLOYMENT" "${args[@]}"
-          cd "infra/deployments/$DEPLOYMENT"
+          scripts/terraform.sh platform "${args[@]}"
+          cd infra/deployments/platform
           terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
-          if [[ "$DESTROY" == "true" ]]; then
-            jq -r '.[]' <<< "$EXPECTED" > "$RUNNER_TEMP/inventory.txt"
-            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" destroy "$RUNNER_TEMP/plan.json" \
-              "$RUNNER_TEMP/inventory.txt" --epoch "$EPOCH"
-          else
-            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" ordinary "$RUNNER_TEMP/plan.json"
+          if [[ "$DESTROY" != "true" ]]; then
+            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" "$RUNNER_TEMP/plan.json"
           fi
-          # The whole plan for the approver (sensitive values are redacted by Terraform).
+          # The whole plan in the run summary (sensitive values are redacted by Terraform).
           terraform show -no-color "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.txt"
-          if (( $(wc -c < "$RUNNER_TEMP/plan.txt") > 900000 )); then
-            echo "::error::The plan is too large to show for review; stop and review it attended."; exit 1
-          fi
           {
-            echo "## $DEPLOYMENT $STAGE plan"
+            echo "## platform $STAGE plan"
             echo '```'
-            cat "$RUNNER_TEMP/plan.txt"
+            head -c 900000 "$RUNNER_TEMP/plan.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "hash=$(sha256sum "$RUNNER_TEMP/tf.plan" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -139,40 +96,21 @@ jobs:
             -in "$RUNNER_TEMP/tf.plan" -out "$RUNNER_TEMP/tf.plan.enc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Not per attempt: re-running only a failed apply finds the plan that was reviewed.
-          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
+          name: plan-${{ inputs.stage }}
           path: ${{ runner.temp }}/tf.plan.enc
           retention-days: 1
           if-no-files-found: error
           overwrite: true
 
-  usage:
-    # Before a destroy: the window's job executions and API replicas into the month's ledger,
-    # since they can't be listed once the resources are gone. Measures only; never blocks.
-    needs: plan
-    if: inputs.destroy
-    uses: ./.github/workflows/c14.yml
-    permissions:
-      contents: read
-      id-token: write
-      actions: read
-    with:
-      snapshot: true
-      purpose: snapshot-${{ inputs.stage }}
-
   apply:
-    needs: [plan, usage]
-    # A failed measurement is recorded as unknown by the next report; it never keeps a
-    # proved window running.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.usage.result != 'cancelled' }}
+    needs: plan
     runs-on: ubuntu-24.04
-    # Approval: dev-infra (deploy) or dev-reaper (reaper).
-    environment: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
+    environment: dev-infra
     timeout-minutes: 90
     outputs:
       outputs: ${{ steps.outputs.outputs.json }}
     env:
-      ARM_CLIENT_ID: ${{ inputs.apply-as == 'reaper' && vars.AZURE_CLIENT_ID_REAPER || vars.AZURE_CLIENT_ID_DEPLOY }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,9 +121,9 @@ jobs:
           vars: ${{ inputs.vars }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: plan-${{ inputs.deployment }}-${{ inputs.stage }}
+          name: plan-${{ inputs.stage }}
           path: ${{ runner.temp }}
-      - name: Decrypt and check the plan is the one reviewed
+      - name: Decrypt and check the plan is the one made
         env:
           PLAN_KEY: ${{ secrets.PLAN_ENCRYPTION_KEY }}
           EXPECTED: ${{ needs.plan.outputs.plan-hash }}
@@ -196,204 +134,14 @@ jobs:
             || { echo "::error::The plan changed after it was made"; exit 1; }
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ env.ARM_CLIENT_ID }}
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Immediately before the destroy, live = state = plan
-        if: inputs.destroy
-        env:
-          EXPECTED: ${{ inputs.expected-deletions }}
-          EPOCH: ${{ inputs.epoch }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          DEPLOYMENT: ${{ inputs.deployment }}
-        run: |
-          # Names are reused across windows, so the live epoch tag is read again, not assumed.
-          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
-          jq -r '.[] | ascii_downcase' <<< "$EXPECTED" | sort -u > "$RUNNER_TEMP/state.txt"
-          if ! diff "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live.txt"; then
-            echo "::error::The live resources differ from the state's inventory. Nothing is deleted; escalate."; exit 1
-          fi
-          scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
-          python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/live.txt" --epoch "$EPOCH"
-      - name: Immediately before any other apply, still this window, in time, with fresh headroom
-        if: ${{ !inputs.destroy }}
-        env:
-          EPOCH: ${{ inputs.epoch }}
-          STAGE: ${{ inputs.stage }}
-          VARS_JSON: ${{ inputs.vars }}
-          GATE_AT: ${{ inputs.gate-at }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-        run: |
-          now="$(date -u +%s)"
-          # Switching off is always allowed; anything else needs the window unexpired.
-          if [[ "$STAGE" != "deactivate" ]]; then
-            expires="$(date -u -d "$(jq -r '.expires_at' <<< "$VARS_JSON")" +%s)"
-            (( now < expires )) || { echo "::error::The window expired while this apply waited: close it"; exit 1; }
-          fi
-          # A billable apply needs its cost gate's report from the last 30 minutes: approval
-          # latency must not stand in for headroom.
-          if [[ "$STAGE" == "base" || "$STAGE" == "activate" ]]; then
-            [[ -n "$GATE_AT" ]] || { echo "::error::A billable apply without its cost gate"; exit 1; }
-            age=$(( now - $(date -u -d "$GATE_AT" +%s) ))
-            (( age >= 0 && age <= 1800 )) \
-              || { echo "::error::The cost gate is ${age}s old; re-run for a fresh report"; exit 1; }
-          fi
-          # The queue may have run a close or another open since the caller read the window:
-          # every live resource carries this epoch, and only the base apply may find none.
-          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live.txt"
-          if [[ "$STAGE" != "base" && ! -s "$RUNNER_TEMP/live.txt" ]]; then
-            echo "::error::Window $EPOCH has no resources left: nothing is applied"; exit 1
-          fi
-      - name: Record the apply attempt (counts toward window days even if it fails)
-        id: started
-        if: ${{ !inputs.destroy }}
-        env:
-          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-        run: |
-          jq -n --arg epoch "${{ inputs.epoch }}" --arg stage "${{ inputs.stage }}" \
-            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{epoch: $epoch, stage: $stage, kind: "apply-start", started_at: $at}' > "$RUNNER_TEMP/start.json"
-          az storage blob upload --auth-mode login --only-show-errors \
-            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
-            --name "${{ inputs.epoch }}/apply-start-${{ inputs.stage }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
-            --file "$RUNNER_TEMP/start.json" --overwrite false
       - name: Apply the saved plan (takes the state lease)
-        id: apply
-        # A failed destroy, activation or switch-off is judged by the next steps.
-        continue-on-error: ${{ inputs.destroy || inputs.stage == 'activate' || inputs.stage == 'deactivate' }}
-        env:
-          DEPLOYMENT: ${{ inputs.deployment }}
-        run: |
-          scripts/terraform.sh "$DEPLOYMENT" apply -input=false -json "$RUNNER_TEMP/tf.plan" \
-            | tee "$RUNNER_TEMP/apply.jsonl" \
-            | jq -r --unbuffered '."@message" + (if .type == "diagnostic" then "\n" + (.diagnostic.detail // "") else "" end)'
-      - name: A destroy the provider falsely failed takes one more pass within its proof
-        if: ${{ inputs.destroy && steps.apply.outcome == 'failure' }}
-        env:
-          EPOCH: ${{ inputs.epoch }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          DEPLOYMENT: ${{ inputs.deployment }}
-          # A destroy plan never uses it; the real address stays in dev-plan.
-          TF_VAR_alert_email: destroy-only@invalid.example
-        run: |
-          python3 scripts/window/false_delete.py classify destroy "$RUNNER_TEMP/apply.jsonl" "$RUNNER_TEMP/plan.json"
-          # The refresh drops what Azure already deleted.
-          scripts/terraform.sh "$DEPLOYMENT" plan -destroy -input=false -out="$RUNNER_TEMP/tf2.plan"
-          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/live2.txt"
-          # Never beyond the inventory proved before the first pass.
-          outside="$(comm -13 "$RUNNER_TEMP/state.txt" "$RUNNER_TEMP/live2.txt")"
-          [[ -z "$outside" ]] || { echo "::error::Live resources outside the proved inventory: $outside"; exit 1; }
-          if [[ -s "$RUNNER_TEMP/live2.txt" ]]; then
-            scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf2.plan" > "$RUNNER_TEMP/plan2.json"
-            python3 scripts/window/plan_guard.py destroy "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/live2.txt" --epoch "$EPOCH"
-            echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
-            echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
-            scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
-            outcome=applied
-          else
-            # Nothing to apply; state may still list what Azure deleted.
-            outcome=nothing-live
-          fi
-          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
-          [[ ! -s "$RUNNER_TEMP/after.txt" ]] || { echo "::error::Window $EPOCH still has live resources"; exit 1; }
-          echo "Verified: nothing of window $EPOCH is left live"
-          if [[ "$outcome" == applied ]]; then echo "RECOVERY=applied" >> "$GITHUB_ENV"
-          else echo "RECOVERY=nothing-live" >> "$GITHUB_ENV"; fi
-          echo "VERIFIED_EMPTY_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-      - name: An activation or switch-off the provider falsely failed recreates only those jobs
-        if: ${{ !inputs.destroy && (inputs.stage == 'activate' || inputs.stage == 'deactivate') && steps.apply.outcome == 'failure' }}
-        env:
-          DEPLOYMENT: ${{ inputs.deployment }}
-          STAGE: ${{ inputs.stage }}
-          VARS_JSON: ${{ inputs.vars }}
-          GATE_AT: ${{ inputs.gate-at }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          # Only the jobs are planned and the alert isn't theirs; the real address stays in dev-plan.
-          TF_VAR_alert_email: recovery-only@invalid.example
-        run: |
-          scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
-          python3 scripts/window/false_delete.py classify replace "$RUNNER_TEMP/apply.jsonl" "$RUNNER_TEMP/plan.json" \
-            > "$RUNNER_TEMP/jobs.txt"
-          targets=()
-          while IFS= read -r address; do targets+=("-target=$address"); done < "$RUNNER_TEMP/jobs.txt"
-          # Azure already deleted them: the refreshed plan creates them with the new trigger.
-          scripts/terraform.sh "$DEPLOYMENT" plan -input=false "${targets[@]}" -out="$RUNNER_TEMP/tf2.plan"
-          scripts/terraform.sh "$DEPLOYMENT" show -json "$RUNNER_TEMP/tf2.plan" > "$RUNNER_TEMP/plan2.json"
-          python3 scripts/window/false_delete.py confine "$RUNNER_TEMP/plan2.json" "$RUNNER_TEMP/jobs.txt"
-          python3 scripts/window/plan_guard.py ordinary "$RUNNER_TEMP/plan2.json"
-          # As before the first apply: an activation needs the window unexpired and its cost
-          # gate fresh; switching off is always allowed.
-          if [[ "$STAGE" == "activate" ]]; then
-            now="$(date -u +%s)"
-            expires="$(date -u -d "$(jq -r '.expires_at' <<< "$VARS_JSON")" +%s)"
-            (( now < expires )) || { echo "::error::The window expired: close it"; exit 1; }
-            [[ -n "$GATE_AT" ]] || { echo "::error::A billable apply without its cost gate"; exit 1; }
-            age=$(( now - $(date -u -d "$GATE_AT" +%s) ))
-            (( age >= 0 && age <= 1800 )) \
-              || { echo "::error::The cost gate is ${age}s old; close and re-run for a fresh report"; exit 1; }
-          fi
-          echo "SECOND_PLAN=$RUNNER_TEMP/tf2.plan" >> "$GITHUB_ENV"
-          echo "second plan $(sha256sum "$RUNNER_TEMP/tf2.plan" | cut -d' ' -f1)"
-          scripts/terraform.sh "$DEPLOYMENT" apply -input=false "$RUNNER_TEMP/tf2.plan"
-          # Success only once the actual state is what the reviewed plan intended: each job's
-          # trigger, the API's ingress, and every alert's scopes existing. No third apply.
-          python3 scripts/window/false_delete.py intended "$RUNNER_TEMP/plan.json" | sort > "$RUNNER_TEMP/intended.txt"
-          {
-            for id in $(az resource list -g "$RG" --resource-type Microsoft.App/jobs --query "[].id" -o tsv); do
-              az resource show --ids "$id" -o json | jq -r '"job \(.name) \(.properties.configuration.triggerType)"'
-            done
-            for id in $(az resource list -g "$RG" --resource-type Microsoft.App/containerApps --query "[].id" -o tsv); do
-              az resource show --ids "$id" -o json | jq -r '.properties.configuration.ingress as $i
-                | "ingress \(.name) \(if $i == null then "none" elif $i.external then "external" else "internal" end)"'
-            done
-            for id in $(az resource list -g "$RG" --resource-type Microsoft.Insights/metricAlerts --query "[].id" -o tsv); do
-              alert="$(az resource show --ids "$id" -o json)"
-              scoped=yes
-              for scope in $(jq -r '.properties.scopes[]' <<< "$alert"); do
-                az resource show --ids "$scope" -o none 2>/dev/null || scoped=no
-              done
-              [[ "$scoped" == no ]] || jq -r '"alert \(.name)"' <<< "$alert"
-            done
-          } | sort > "$RUNNER_TEMP/actual.txt"
-          missing="$(comm -23 "$RUNNER_TEMP/intended.txt" "$RUNNER_TEMP/actual.txt")"
-          if [[ -n "$missing" ]]; then
-            echo "::error::After the recovery the window isn't as reviewed; escalate. Not live:"
-            printf '%s\n' "$missing"; exit 1
-          fi
-          echo "Verified: every job's trigger, the API's ingress and every alert's scopes are as reviewed"
-          echo "RECOVERY=recreated-jobs" >> "$GITHUB_ENV"
-      - name: A failed apply that left nothing ends the window's day count
-        # Otherwise its recorded attempt would stay unknown: resources it left are live and
-        # counted; none left means its interval ends now. An unreadable group records nothing.
-        if: ${{ !inputs.destroy && (failure() || cancelled()) && steps.started.outcome == 'success' }}
-        env:
-          EPOCH: ${{ inputs.epoch }}
-          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
-          SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-        run: |
-          bash scripts/window/live-inventory.sh "$RG" "$EPOCH" "$RUNNER_TEMP/after.txt"
-          if [[ -s "$RUNNER_TEMP/after.txt" ]]; then
-            echo "The window holds resources: they are counted while live."; exit 0
-          fi
-          jq -n --arg epoch "$EPOCH" --arg stage "${{ inputs.stage }}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{epoch: $epoch, stage: $stage, kind: "apply-ended-empty", ended_at: $at}' > "$RUNNER_TEMP/ended.json"
-          az storage blob upload --auth-mode login --only-show-errors \
-            --account-name "$(jq -r '.TF_STATE_STORAGE_ACCOUNT' <<< "$SETTINGS")" --container-name release-manifests \
-            --name "$EPOCH/apply-ended-empty-${{ inputs.stage }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
-            --file "$RUNNER_TEMP/ended.json" --overwrite false
-      - name: Release manifest
-        working-directory: infra/deployments/${{ inputs.deployment }}
-        env:
-          VARS_JSON: ${{ inputs.vars }}
-          TERRAFORM_SETTINGS: ${{ vars.TERRAFORM_SETTINGS }}
-          APPROVAL_ENVIRONMENT: ${{ inputs.apply-as == 'reaper' && 'dev-reaper' || 'dev-infra' }}
-        run: |
-          bash "$GITHUB_WORKSPACE/scripts/window/release-manifest.sh" \
-            "${{ inputs.deployment }}" "${{ inputs.stage }}" "$RUNNER_TEMP/tf.plan" "${{ inputs.epoch }}"
+        run: scripts/terraform.sh platform apply -input=false "$RUNNER_TEMP/tf.plan"
       - name: Outputs
         id: outputs
-        working-directory: infra/deployments/${{ inputs.deployment }}
+        working-directory: infra/deployments/platform
         run: |
           {
             echo "json<<OUTPUTS_EOF"
