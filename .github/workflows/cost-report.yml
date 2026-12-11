@@ -130,11 +130,9 @@ jobs:
         run: |
           ingress="$(az containerapp list --resource-group "$RG" --only-show-errors -o json \
             | jq '[.[] | select(.properties.configuration.ingress != null)] | length')"
-          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
-            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
-          [[ "$ingress" == "0" && "$triggers" == "0" ]] \
-            || { echo "::error::Still active after the stop: $ingress ingress, $triggers triggers"; exit 1; }
-          echo "Stopped: no ingress, every job manual"
+          # Jobs keep their schedules (minutes a day); the API's ingress is what activation adds.
+          [[ "$ingress" == "0" ]] || { echo "::error::Still active after the stop: $ingress ingress"; exit 1; }
+          echo "Stopped: no ingress"
 
   escalate:
     needs: [report, retention, context, stop, stopped]

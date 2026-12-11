@@ -20,7 +20,7 @@ on:
       digest:
         value: ${{ jobs.read.outputs.digest }}
       active:
-        description: The API has ingress or a job has a non-manual trigger.
+        description: The API has ingress (jobs keep their triggers from creation).
         value: ${{ jobs.read.outputs.active }}
       active_since:
         description: When the current active period began (UTC); empty if inactive or unreadable.
@@ -92,9 +92,8 @@ jobs:
             ingress="$(jq -r '.properties.configuration.ingress // empty' "$RUNNER_TEMP/api.json")"
           fi
           az containerapp job list --resource-group "$RG" --only-show-errors -o json > "$RUNNER_TEMP/jobs.json"
-          triggers="$(jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length' "$RUNNER_TEMP/jobs.json")"
           active=false since=""
-          if [[ -n "$ingress" || "$triggers" != "0" ]]; then
+          if [[ -n "$ingress" ]]; then
             active=true
             # For the attended age check only: unreadable is empty, which it treats as UNKNOWN.
             since="$(jq -rn --slurpfile api "$RUNNER_TEMP/api.json" --slurpfile jobs "$RUNNER_TEMP/jobs.json" \

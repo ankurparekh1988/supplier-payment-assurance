@@ -43,9 +43,7 @@ jobs:
           result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$2"; }
           ingress="$(az containerapp list --resource-group "$RG" --only-show-errors -o json \
             | jq '[.[] | select(.properties.configuration.ingress != null)] | length')"
-          triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
-            | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
-          if [[ "$ingress" == "0" && "$triggers" == "0" ]]; then
+          if [[ "$ingress" == "0" ]]; then
             result inactive "No active window: nothing to monitor."; exit 0
           fi
           # The scheduled sweep itself, not the maintenance identity's probe job.

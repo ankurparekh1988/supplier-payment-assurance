@@ -553,20 +553,30 @@ def _since(tmp_path: Path, api: Any, jobs: Any) -> tuple[int, str]:
 
 
 @needs_jq
-def test_activation_began_at_the_earliest_change_among_what_it_switched_on(tmp_path: Path) -> None:
+def test_activation_began_when_the_api_got_its_ingress(tmp_path: Path) -> None:
+    # Jobs keep their triggers from creation, so only the API's ingress marks activation.
     api = _app("2026-12-14T15:00:20.1234567+00:00")
-    jobs = [_job("2026-12-14T15:00:05Z"), _job("2026-12-14T16:00:00Z", trigger="Manual")]
-    assert _since(tmp_path, api, jobs) == (0, "2026-12-14T15:00:05Z")
-    # An API without ingress wasn't switched on: only the triggered job counts.
+    jobs = [_job("2026-12-14T09:00:05Z"), _job("2026-12-14T16:00:00Z", trigger="Manual")]
+    assert _since(tmp_path, api, jobs) == (0, "2026-12-14T15:00:20Z")
     quiet = _app("2026-12-14T13:00:00Z", ingress=False)
-    assert _since(tmp_path, quiet, [_job("2026-12-14T15:00:05Z")]) == (0, "2026-12-14T15:00:05Z")
+    assert _since(tmp_path, quiet, [_job("2026-12-14T15:00:05Z")]) == (0, "")
 
 
 @needs_jq
 @pytest.mark.parametrize("at", [None, "2026-12-14T16:00:05+01:00", "yesterday"])
 def test_an_unreadable_change_time_gives_no_activation_time(tmp_path: Path, at: Any) -> None:
-    code, since = _since(tmp_path, _app("2026-12-14T15:00:20Z"), [_job(at)])
+    code, since = _since(tmp_path, _app(at), [_job("2026-12-14T15:00:20Z")])
     assert code != 0 or since == ""
+
+
+@pytest.mark.parametrize(
+    "name", ["cost-report", "nonterminal-check", "window-context", "window-open"]
+)
+def test_a_window_is_active_while_the_api_has_ingress(name: str) -> None:
+    # Jobs are always scheduled; reading their triggers would call every window active.
+    text = (REPO / ".github" / "workflows" / f"{name}.yml").read_text(encoding="utf-8")
+    assert "triggerType" not in text
+    assert "ingress" in text
 
 
 def test_window_context_reports_the_activation_time_without_failing_its_callers() -> None:

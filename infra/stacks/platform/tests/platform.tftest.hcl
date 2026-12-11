@@ -182,11 +182,13 @@ run "imported_not_activated" {
   }
 
   assert {
-    condition = alltrue([
-      for job in azurerm_container_app_job.this :
-      length(job.manual_trigger_config) == 1 && length(job.schedule_trigger_config) == 0 && length(job.event_trigger_config) == 0
-    ])
-    error_message = "Before activation every job is manual: only the open workflow starts one."
+    condition = (
+      length(azurerm_container_app_job.this["worker"].event_trigger_config) == 1
+      && length(azurerm_container_app_job.this["maintenance"].schedule_trigger_config) == 1
+      && length(azurerm_container_app_job.this["daily"].schedule_trigger_config) == 1
+      && length(azurerm_container_app_job.this["startup"].manual_trigger_config) == 1
+    )
+    error_message = "Every job has its real trigger from creation: activation never replaces one."
   }
 
   assert {

@@ -156,9 +156,6 @@ jobs:
               # The base keeps the running image; the apps stage then moves it to this one.
               echo "base_digest=\"${running##*@}\"" >> "$GITHUB_OUTPUT"
             fi
-            triggers="$(az containerapp job list --resource-group "$RG" --only-show-errors -o json \
-              | jq '[.[] | select(.properties.configuration.triggerType != "Manual")] | length')"
-            [[ "$triggers" == "0" ]] || { echo "::error::Job triggers are active. Close the window first."; exit 1; }
             {
               echo "epoch=$epoch"
               echo "resume=true"

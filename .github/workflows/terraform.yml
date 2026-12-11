@@ -3,8 +3,7 @@ name: terraform
 # One plan of record and its apply, for the window workflows. The plan runs as gh-plan and
 # holds the state lease; the saved plan is shown in full for the approver, encrypted, kept a
 # day, and applied unchanged by the approving identity in its own environment. An ordinary
-# plan deletes, replaces or forgets nothing, except jobs replaced to switch trigger (they hold
-# no data). A destroy deletes exactly the proved inventory: just before its apply, the live
+# plan deletes, replaces or forgets nothing. A destroy deletes exactly the proved inventory: just before its apply, the live
 # epoch and inventory are read again and must equal the state's, the proof's and the plan's. The caller holds the spa-dev-operations queue.
 on:
   workflow_call:

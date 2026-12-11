@@ -5,9 +5,7 @@ Usage:
     python scripts/window/plan_guard.py destroy <plan.json> <inventory file> --epoch <uuid>
 
 ``ordinary``: any plan other than a destroy deletes, replaces or forgets nothing. Data lives
-in the database, queues and vault, so a delete outside the proved destroy could lose it. The
-one exception is replacing a Container Apps job: it holds no data, its identity is a separate
-resource, and switching between manual and scheduled or queue triggers can't happen in place.
+in the database, queues and vault, so a delete outside the proved destroy could lose it.
 
 ``destroy``: the plan only deletes. Its top-level deletions equal the inventory (ARM IDs,
 one per line), each tagged with this window's epoch, since names are reused across windows.
@@ -24,9 +22,6 @@ from typing import Any
 
 # Resources that exist only in Terraform state; deleting them touches nothing in Azure.
 STATE_ONLY = frozenset({"random_string"})
-# Stateless resources an ordinary plan may replace, never just delete.
-REPLACEABLE = frozenset({"azurerm_container_app_job"})
-REPLACE = ({"delete", "create"}, 2)
 # /subscriptions/<s>/resourceGroups/<g>/providers/<namespace>/<type>/<name>
 TOP_LEVEL_SLASHES = 8
 IGNORED = (["no-op"], ["read"])
@@ -49,13 +44,8 @@ def ordinary(plan_path: Path) -> list[str]:
     return [
         f"an ordinary plan may not {'/'.join(c['change']['actions'])} {c['address']}"
         for c in _changes(plan_path)
-        if {"delete", "forget"} & set(c["change"]["actions"]) and not _replaceable(c)
+        if {"delete", "forget"} & set(c["change"]["actions"])
     ]
-
-
-def _replaceable(change: dict[str, Any]) -> bool:
-    actions = change["change"]["actions"]
-    return change.get("type") in REPLACEABLE and (set(actions), len(actions)) == REPLACE
 
 
 def _group_prefix(inventory: set[str]) -> str | None:
