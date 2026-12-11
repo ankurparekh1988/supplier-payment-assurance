@@ -1,16 +1,18 @@
 name: hosted-run
 
-# Owner-dispatched work against the deployed app, after one approval. `seed`: the sign-in
-# check's test tenant and its one admin member (the owner, from the dev-migrate secrets
-# SPA_SEED_OID and SPA_SEED_TID), written as the migrator. Then sign in with the harness:
-# SPA_A9_API=<api_url> npm run a9 (docs/security-model.md).
+# Owner-dispatched work against the deployed app, after one approval.
+# - seed: the sign-in check's test tenant and its one admin member (the owner, from the
+#   dev-migrate secrets SPA_SEED_OID and SPA_SEED_TID) and the campaign's second tenant,
+#   written as the migrator. Then sign in with the harness: SPA_A9_API=<api_url> npm run a9.
+# - campaign: the seed, then the campaign job (python -m spa.jobs campaign, as the worker):
+#   synthetic months for both tenants through the whole pipeline, then the cases.
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: What to run.
         type: choice
-        options: [seed]
+        options: [seed, campaign]
         required: true
 
 concurrency:
@@ -59,13 +61,15 @@ jobs:
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
         run: |
           hosted="$(scripts/terraform.sh platform output -json \
-            | jq -c '{hosted_target: {fqdn: .hosted_target.value.fqdn, database: .hosted_target.value.database}}')"
+            | jq -c '{hosted_target: {fqdn: .hosted_target.value.fqdn, database: .hosted_target.value.database},
+                      campaign_job: .job_names.value.campaign}')"
           [[ "$(jq -r '.hosted_target.fqdn // empty' <<< "$hosted")" != "" ]] \
             || { echo "::error::Nothing is deployed"; exit 1; }
           echo "hosted=$hosted" >> "$GITHUB_OUTPUT"
 
   seed:
-    if: inputs.mode == 'seed'
+    # Idempotent: the campaign seeds first.
+    if: inputs.mode == 'seed' || inputs.mode == 'campaign'
     needs: target
     runs-on: ubuntu-24.04
     environment: dev-migrate
@@ -94,3 +98,27 @@ jobs:
           printf '%s' "$HOSTED" > "$RUNNER_TEMP/outputs.json"
           source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
           uv run --no-sync python -m scripts.hosted.seed_member
+
+  campaign:
+    if: inputs.mode == 'campaign'
+    needs: [target, seed]
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: The campaign job, once
+        env:
+          JOB: ${{ fromJSON(needs.target.outputs.hosted).campaign_job }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: |
+          [[ -n "$JOB" && "$JOB" != "null" ]] || { echo "::error::No campaign job: deploy first"; exit 1; }
+          # The job's own bound is an hour; its log holds every step's outcome and timing.
+          bash scripts/window/run-job.sh "$RG" "$JOB" 3900

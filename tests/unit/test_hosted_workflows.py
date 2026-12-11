@@ -412,3 +412,22 @@ def test_the_seed_runs_the_module_and_never_shows_the_ids(tmp_path: Path) -> Non
     called = (tmp_path / "uv-args").read_text(encoding="utf-8").split()
     assert called == ["run", "--no-sync", "python", "-m", "scripts.hosted.seed_member"]
     assert _SEED_OID not in shown
+
+
+# --- hosted-run campaign: seeded first, then the fixed job, as the deployer ---------------------
+
+_HOSTED = _load(WORKFLOWS / "hosted-run.yml")
+_CAMPAIGN = _HOSTED["jobs"]["campaign"]
+
+
+def test_the_campaign_seeds_first_then_runs_the_fixed_job() -> None:
+    modes = (_HOSTED.get("on") or _HOSTED[True])["workflow_dispatch"]["inputs"]["mode"]["options"]
+    assert modes == ["seed", "campaign"]
+    assert "campaign" in _HOSTED["jobs"]["seed"]["if"]
+    assert {"seed", "target"} <= set(_needs(_CAMPAIGN)) and _CAMPAIGN[
+        "if"
+    ] == "inputs.mode == 'campaign'"
+    assert _CAMPAIGN["environment"] == "dev-infra"
+    run = _step(_CAMPAIGN["steps"], "name", "The campaign job, once")["run"]
+    assert 'scripts/window/run-job.sh "$RG" "$JOB" 3900' in run
+    assert "--command" not in run and "--args" not in run  # never overridden

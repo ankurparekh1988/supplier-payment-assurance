@@ -102,3 +102,10 @@ VAT, where Leeds and Camden amounts include irrecoverable VAT.
 - Where a publisher shows original payments without later corrections, a corrected
   payment can resemble a duplicate. Such flags are labelled accordingly and stay review
   candidates; nothing is decided automatically.
+
+## Synthetic months (hosted runs)
+
+Azure holds synthetic data only. `python -m spa.jobs ingest synthetic` generates a month in the pinned Leeds layout, deterministically from the period (`spa/adapters/councils/synthetic.py`): every name and organisation field is synthetic, and the manifest records adapter `leeds-synthetic/1`, licence `synthetic` and a `synthetic://` URL. Normalization, resolution and detection run unchanged.
+
+Exactly these rows share a supplier and an amount (at least £500.00, within 14 days): `--pairs` pairs within the month (the 10th and 13th), and `--boundary` rows on the 28th that pair with the next month's 3rd. Every other row's amount is unique, so detection should flag exactly the planted pairs.
+

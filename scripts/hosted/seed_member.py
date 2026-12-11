@@ -1,4 +1,5 @@
-"""Seed the sign-in check's test tenant and one admin member, as the migrator.
+"""Seed the sign-in check's test tenant and one admin member, and the campaign's second
+tenant, as the migrator.
 
 Usage:
     python -m scripts.hosted.seed_member
@@ -22,12 +23,15 @@ from spa.db.auth import database_target
 from spa.settings import MigratorSettings
 
 TEST_TENANT = UUID("00000000-0000-4000-8000-00000000a9a9")
+ISOLATION_TENANT = UUID("00000000-0000-4000-8000-00000000b9b9")
+"""The campaign's second tenant (``spa.jobs.CAMPAIGN_TENANTS``): active, with no members."""
 
 # The migrator owns these tables and is one of the roles the tenant policy names, so with
 # the test tenant selected it writes that tenant's rows under forced row-level security.
 _STATEMENTS = (
     "SELECT set_config('app.tenant_id', :tenant, true)",
-    "INSERT INTO spa.tenant (id, status) VALUES (:tenant, 'ACTIVE') ON CONFLICT DO NOTHING",
+    "INSERT INTO spa.tenant (id, status) VALUES (:tenant, 'ACTIVE'), (:isolation, 'ACTIVE') "
+    "ON CONFLICT DO NOTHING",
     "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
     "VALUES (:tenant, :oid, 'MEMBER') ON CONFLICT DO NOTHING",
     "UPDATE spa.membership SET revoked_at = now() WHERE tenant_id = :tenant "
@@ -49,7 +53,12 @@ async def seed_member(connection: AsyncConnection, oid: UUID, tid: UUID) -> None
         oid (UUID): The member's Entra object ID.
         tid (UUID): The member's directory (tenant) ID.
     """
-    params = {"tenant": str(TEST_TENANT), "oid": str(oid), "tid": str(tid)}
+    params = {
+        "tenant": str(TEST_TENANT),
+        "isolation": str(ISOLATION_TENANT),
+        "oid": str(oid),
+        "tid": str(tid),
+    }
     for statement in _STATEMENTS:
         await connection.execute(text(statement), params)
 

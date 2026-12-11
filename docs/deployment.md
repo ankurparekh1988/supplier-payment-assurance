@@ -142,6 +142,7 @@ A sweep scheduled before the first start fails and runs again at its next schedu
 Work against the deployed app, after one approval, in the same queue:
 
 - **`seed`:** the sign-in check's test tenant and its one admin member, written as the migrator (`scripts/hosted/seed_member.py`). The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)).
+- **`campaign`:** the seed (which also creates a second, member-less test tenant), then the manual `campaign` job, once: `python -m spa.jobs campaign` as the worker, with a fixed command and a one-hour bound. For each tenant it ingests synthetic months February to August 2026 (the `synthetic` source below), with March and April at once so their detections contend for the same period locks; it then re-detects from February and builds the cases. The first tenant's March and April are Leeds-size (19,043 records). The job's log holds each step's outcome, its timing and each publication's lock hold (`lock_ms`).
 
 ## 6. Teardown (`teardown`, owner-dispatched)
 

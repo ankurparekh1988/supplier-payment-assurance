@@ -5,7 +5,8 @@ Run one of::
     python -m spa.jobs consume [--once]     # queue worker, as spa_worker
     python -m spa.jobs dispatch [--startup] # sweep and poison publication, as spa_dispatcher
     python -m spa.jobs prune                # outbox and raw staging retention, as spa_worker
-    python -m spa.jobs ingest leeds --tenant <uuid> --period YYYY-MM [--force-fetch]
+    python -m spa.jobs ingest leeds|synthetic --tenant <uuid> --period YYYY-MM [--force-fetch]
+                              [--records N --pairs N --boundary N]  # synthetic only
                                             # one council month into staging, then a new
                                             # version is normalized, as spa_worker
     python -m spa.jobs normalize --tenant <uuid> --manifest <uuid>
@@ -18,6 +19,8 @@ Run one of::
                                             # or the oldest without a current run (<= 100)
     python -m spa.jobs cases --tenant <uuid>
                                             # build the tenant's duplicate review cases
+    python -m spa.jobs campaign             # the hosted run: synthetic months for two test
+                                            # tenants, re-detection, cases (spa_worker)
 
 ``ingest`` and ``normalize`` resolve suppliers once the version is verified, unless
 ``--no-resolve`` is given (used before the name rule is frozen). Resolution is its own
@@ -65,12 +68,14 @@ import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from types import MappingProxyType
+from typing import Final
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
+from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
 from spa.adapters.storage_queue import queue_opener
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher
@@ -113,10 +118,32 @@ _IDENTITY = {
     "resolve": "spa_worker",
     "detect": "spa_worker",
     "cases": "spa_worker",
+    "campaign": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
-SOURCES: Mapping[str, type[Source]] = MappingProxyType({"leeds": LeedsSource})
-"""Council adapters by name. Kent waits for K1; Camden for its own work item."""
+SOURCES: Mapping[str, type[Source]] = MappingProxyType(
+    {"leeds": LeedsSource, "synthetic": SyntheticSource}
+)
+"""Council adapters by name. Kent waits for K1; Camden for its own work item. ``synthetic``
+is the Leeds layout generated for hosted runs (Azure holds synthetic data only)."""
+_SIZES = ("records", "pairs", "boundary")
+
+
+def ingest_source(args: argparse.Namespace) -> Source:
+    """The source an ingest reads, sized for ``synthetic``.
+
+    Args:
+        args (argparse.Namespace): The parsed arguments.
+
+    Returns:
+        Source: The adapter.
+    """
+    if args.source == "synthetic":
+        sizes = {name: getattr(args, name) for name in _SIZES if getattr(args, name) is not None}
+        return SyntheticSource(**sizes)
+    return SOURCES[args.source]()
+
+
 MAPPINGS: Mapping[str, SourceMapping] = MappingProxyType({"leeds-spending": LeedsMapping()})
 """Normalization mappings by source key."""
 
@@ -378,6 +405,8 @@ async def _database_job(args: argparse.Namespace) -> int:
                 return (await StagingPruner(PostgresStagingStore(engine), gate).run()).ok
 
             return await prune([("outbox", outbox), ("staging", staging)])
+        if args.command == "campaign":
+            return await campaign(engine, gate)
         builder = CaseBuilder(PostgresCaseStore(engine), gate)
         if args.command == "cases":
             return built(await builder.run(args.tenant), args.tenant)
@@ -385,6 +414,63 @@ async def _database_job(args: argparse.Namespace) -> int:
         if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
             status = built(await builder.run(args.tenant), args.tenant)
         return status
+
+
+CAMPAIGN_TENANTS: Final = (
+    UUID("00000000-0000-4000-8000-00000000a9a9"),
+    UUID("00000000-0000-4000-8000-00000000b9b9"),
+)
+"""The hosted run's tenants: the sign-in check's test tenant, and one for isolation."""
+CAMPAIGN_MONTHS: Final = tuple(date(2026, month, 1) for month in range(2, 9))
+"""February to August 2026: March and April are the overlapping pair, and every other
+month covers them (Leeds reads one month before through four after)."""
+_SMALL: Final = {"records": 200, "pairs": 5, "boundary": 3}
+_LEEDS: Final = {"records": LEEDS_SIZE, "pairs": 50, "boundary": 20}
+
+
+def _synthetic(tenant: UUID, period: date, sizes: Mapping[str, int]) -> argparse.Namespace:
+    return argparse.Namespace(
+        command="ingest", source="synthetic", tenant=tenant, period=period, force_fetch=False,
+        manifest=None, limit=None, from_period=None, no_resolve=False, no_detect=False,
+        no_cases=True, **sizes,
+    )  # fmt: skip
+
+
+async def _build(tenant: UUID, engine: AsyncEngine, gate: Gate) -> int:
+    return built(await CaseBuilder(PostgresCaseStore(engine), gate).run(tenant), tenant)
+
+
+async def campaign(engine: AsyncEngine, gate: Gate) -> int:
+    """The hosted run: synthetic months for both tenants, then re-detection and the cases.
+
+    For each tenant: February, then March and April at once (their detections read each
+    other's month, so their publications contend for the same period locks), then May to
+    August. The first tenant's March and April are Leeds-size; everything else is small.
+    Each step's outcome is logged as usual; a failure fails the run, but the rest still runs.
+
+    Args:
+        engine (AsyncEngine): The worker's engine.
+        gate (Gate): The window gate.
+
+    Returns:
+        int: 0 when every step held, 1 otherwise.
+    """
+    status = 0
+    first, overlapping, after = CAMPAIGN_MONTHS[0], CAMPAIGN_MONTHS[1:3], CAMPAIGN_MONTHS[3:]
+    for tenant, sized in zip(CAMPAIGN_TENANTS, (_LEEDS, _SMALL), strict=True):
+        logger.info("campaign.tenant tenant=%s", tenant)
+        status |= await _detecting_job(_synthetic(tenant, first, _SMALL), engine, gate)
+        both = [_detecting_job(_synthetic(tenant, p, sized), engine, gate) for p in overlapping]
+        for result in await asyncio.gather(*both):
+            status |= result
+        for period in after:
+            status |= await _detecting_job(_synthetic(tenant, period, _SMALL), engine, gate)
+        duplicates = PostgresDuplicateStore(engine)
+        redetect = argparse.Namespace(tenant=tenant, manifest=None, from_period=first, limit=24)
+        status |= await _detect(redetect, Detector(duplicates, gate), duplicates)
+        status |= await _build(tenant, engine, gate)
+    logger.info("campaign.finished status=%d", status)
+    return 1 if status else 0
 
 
 async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
@@ -423,7 +509,7 @@ async def _detecting_job(args: argparse.Namespace, engine: AsyncEngine, gate: Ga
             status = await resolve_then_detect(chained, args.manifest)
         logger.info("normalize.resources peak_rss_kib=%s", _peak_memory_kib() or "-")
         return status
-    ingestor = Ingestor(SOURCES[args.source](), PostgresIngestStore(engine), gate)
+    ingestor = Ingestor(ingest_source(args), PostgresIngestStore(engine), gate)
     try:
         result = await ingestor.run(args.tenant, args.period, args.force_fetch)
     except WindowClosedError as exc:
@@ -498,7 +584,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases"):
+    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases", "campaign"):
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -551,10 +637,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--from-period", type=_month, help="detect: resume from this month")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
+    for size in _SIZES:
+        parser.add_argument(f"--{size}", type=int, help=f"ingest synthetic: {size} per month")
     args = parser.parse_args(argv)
     ingest = args.command == "ingest"
     if ingest and (args.source is None or args.tenant is None or args.period is None):
         parser.error("ingest needs a source, --tenant and --period")
+    if any(getattr(args, size) is not None for size in _SIZES):
+        if args.source != "synthetic":
+            parser.error("--records, --pairs and --boundary are for ingest synthetic only")
+        try:
+            ingest_source(args)
+        except ValueError as exc:
+            parser.error(str(exc))
     normalize = args.command == "normalize"
     resolving = args.command == "resolve"
     detecting = args.command == "detect"

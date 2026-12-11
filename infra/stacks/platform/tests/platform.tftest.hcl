@@ -320,3 +320,21 @@ run "bounded_jobs" {
     error_message = "Each worker execution takes one batch and exits."
   }
 }
+
+run "campaign_job" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = (
+      jsonencode(azurerm_container_app_job.this["campaign"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "campaign"])
+      && length(azurerm_container_app_job.this["campaign"].manual_trigger_config) == 1
+      && azurerm_container_app_job.this["campaign"].replica_timeout_in_seconds == 3600
+      && [for e in azurerm_container_app_job.this["campaign"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_worker@psql-mock.postgres.database.azure.com:5432/spa"
+    )
+    error_message = "The hosted run is a fixed command, started by hand, as the worker, within an hour."
+  }
+}
