@@ -281,7 +281,7 @@ Tokens are never logged.
 
 ## Not covered yet
 
-- **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens.
+- **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens. Against the deployed API, start it with `SPA_A9_API=<the API's https URL> npm run a9`: the browser stays on the registered `http://localhost:5174/` and the harness's proxy forwards `/api`.
 - **Distributed rate limiting:** step-up `challenge` and `complete` are limited per verified token subject (directory and object id, never a header: 5 at once, then one every 5 s) and globally (60 at once, then 2 per second), answering 429. The state is per process, so it resets on restart and isn't shared between revisions running side by side.
 - **Membership administration:** no endpoints yet.
 - **Sensitive business actions:** none exists yet. Outbox recovery is the first sensitive action; business decisions arrive with their features.

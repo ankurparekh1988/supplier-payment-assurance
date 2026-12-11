@@ -16,6 +16,10 @@ export default defineConfig({
     host: 'localhost',
     port: 5174,
     strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    // The local API by default; SPA_A9_API names a hosted one (its HTTPS origin). The browser
+    // stays on the registered redirect URI either way, so no CORS is needed.
+    proxy: {
+      '/api': { target: process.env.SPA_A9_API ?? 'http://127.0.0.1:8000', changeOrigin: true },
+    },
   },
 })
