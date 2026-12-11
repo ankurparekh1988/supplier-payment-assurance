@@ -62,12 +62,6 @@ locals {
       timeout  = 300
     }
   }
-
-  # Before activation every job is manual: the open workflow starts the startup job once, and
-  # nothing else runs. The startup job is always manual.
-  job_trigger = {
-    for name, job in local.jobs : name => var.activated ? job.trigger : "manual"
-  }
 }
 
 resource "azurerm_container_app" "api" {
@@ -196,7 +190,7 @@ resource "azurerm_container_app_job" "this" {
   }
 
   dynamic "manual_trigger_config" {
-    for_each = local.job_trigger[each.key] == "manual" ? [1] : []
+    for_each = each.value.trigger == "manual" ? [1] : []
     content {
       parallelism              = 1
       replica_completion_count = 1
@@ -204,7 +198,7 @@ resource "azurerm_container_app_job" "this" {
   }
 
   dynamic "schedule_trigger_config" {
-    for_each = local.job_trigger[each.key] == "schedule" ? [1] : []
+    for_each = each.value.trigger == "schedule" ? [1] : []
     content {
       cron_expression          = each.value.schedule
       parallelism              = 1
@@ -213,7 +207,7 @@ resource "azurerm_container_app_job" "this" {
   }
 
   dynamic "event_trigger_config" {
-    for_each = local.job_trigger[each.key] == "event" ? [1] : []
+    for_each = each.value.trigger == "event" ? [1] : []
     content {
       parallelism              = 1
       replica_completion_count = 1

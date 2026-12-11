@@ -30,7 +30,7 @@ identities) is the bootstrap's.
   - Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values). The plan guard, the cost gate and the alert-address checks refuse on their own; no person reads a plan before its apply.
   - It is encrypted, kept for one day, and applied unchanged (its hash is checked). Re-running only a failed apply uses that same reviewed plan; if state moved meanwhile, Terraform refuses the stale plan.
 - **Every other apply re-reads the window** just before applying: every live resource must still carry the run's epoch, and only the base apply may find the group empty, so a run queued behind a close or another open can't touch the newer window. Except switching it off, nothing is applied once the window has expired; a billable apply (the base and an activation) also needs its cost gate's report from the last 30 minutes, so approval latency never stands in for headroom. Each apply attempt is recorded before it starts, for the window-day count; an attempt that fails and leaves the group empty records that too, which ends its interval.
-- **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). The one exception is replacing a Container Apps job: activation and deactivation switch its trigger between manual and scheduled or queue, which Azure can't do in place, and a job holds no data (its identity is a separate resource). Any other replacement is handled attended, never applied.
+- **Ordinary plans delete nothing.** Any plan other than a proved destroy that would delete, replace or forget a resource stops before approval (`scripts/window/plan_guard.py ordinary`). Jobs have their real triggers from creation, and activation only adds the API's ingress (an in-place update), so no plan replaces a job.
 - **The server's Entra admin leaves state before a destroy is planned.** This happens only once the live group is proved to be the inventory. Deleting the server removes the admin and every role; removing the admin first fails while it owns the roles it created.
 - **Recovery from azurerm's false delete failure.** azurerm reports Container Apps deletes as failed while polling, though Azure completes them. `scripts/window/false_delete.py` allows one more pass only when every error is that failure, on a resource the reviewed plan deletes or replaces. Any other error stops and escalates.
   - A destroy refreshes and re-reads the live epoch-tagged inventory, never beyond the one proved before the first pass. It proves the new plan deletes exactly that inventory, applies it, and checks nothing is left.
@@ -154,21 +154,21 @@ Inputs: the commit on `main`, and `expires_at` in UTC (`YYYY-MM-DDTHH:MM:SSZ`), 
 One approval, then, unattended:
 
 1. **Verify.** The commit is the one this run is from, on `main`, its CI passed, and its image's attestation verifies.
-2. **Epoch** (read from Azure before anything changes). A new window gets a new UUID version 7; a re-run reads it back from the resources' `window_epoch` tag. A window that is active (ingress or job triggers) is refused: close it first.
+2. **Epoch** (read from Azure before anything changes). A new window gets a new UUID version 7; a re-run reads it back from the resources' `window_epoch` tag. A window that is active (the API has ingress) is refused: close it first.
 3. **Cost gate.** A fresh cumulative cost report must allow the window (section 7).
 4. **Base apply.** Everything but the apps, with `activated=false`. On a re-run the apps keep the image they run until step 6.
 5. **Import.** The digest into the window registry, confirmed by digest; the keys into the vault once, granted per secret.
-6. **Apps apply.** The API and the jobs, running that digest, with no ingress and every job trigger manual.
+6. **Apps apply.** The API and the jobs, running that digest, with no ingress. The jobs have their real triggers from creation; a sweep before provisioning fails and runs again at its next schedule.
 7. **Provision** (as the administrator): the project roles, every runtime login NOLOGIN, Entra principals mapped. On Azure the checkpoint role is created without BYPASSRLS, which the Entra administrator can't grant; it stays fenced and unused.
 8. **Start** (as the migrator): migrate to head, then RESTORING in this epoch.
 9. **Startup and OPEN.** Qualify with no runtime login; enable the worker and dispatcher logins; qualify again; run the `startup` job once (it must succeed); then OPEN.
-10. **The API's login,** a second fresh cost gate, then the **activation apply**: ingress and the job triggers.
+10. **The API's login,** a second fresh cost gate, then the **activation apply**: the API's ingress, an in-place update.
 
 A run that fails before startup enables a runtime login is re-dispatched with the same inputs and continues: provisioning, migration and `begin-restore` are idempotent. After that point provisioning refuses the enabled login, so the window is closed and opened again.
 
 ## 5. Close a window (`window-close`, owner-dispatched)
 
-One approval, then, unattended: the **deactivation apply** (no ingress, no triggers), then the **destroy**, as in the rules above. The window's data goes with it.
+One approval, then, unattended: the **deactivation apply** (no ingress), then the **destroy**, as in the rules above. The window's data goes with it.
 
 ## 6. Teardown and the reaper
 
@@ -188,7 +188,7 @@ The report (C14, `scripts/cost/c14.py`, as `gh-cost`, read only) covers:
 - resources past their expiry, and checkpoint notices 7 days and 1 day before expiry for the owner's recorded disposition;
 - checkpoint blobs, versions and soft-deleted copies kept past their deadline: 35 days from the checkpoint's own creation (its manifest), plus one day for a soft-deleted copy. Upload time and the lifecycle policy's delay don't extend it; a checkpoint whose creation can't be read is reported as unknown. The owner records each disposition (and each 7- and 1-day notice) in the weekly entry and verifies the purge; an expired checkpoint is never restored or renewed.
 
-**The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, no management charge (a missing management-meter value or currency is unknown, not zero), and within 10 billed days in every month the window touches. Window days run from each window's first apply attempt (recorded before the apply starts) to its destroy, so a failed apply or one crossing midnight is counted; a window with an attempt but no resources, no destroy and no failed-and-empty record (the runner died between them) is unknown; the others still count. Reconciling it is an attended owner decision, recorded with the evidence that nothing existed. **At 640,000 (80% of 800,000), or when usage is unknown, or when the report itself fails** while a window is active, the report deactivates it (no ingress, no triggers) after the owner approves, in the operations queue, then confirms ingress and triggers are off. The owner stops the window by hand if that approval can't wait. Nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4). A report's schedule and an approval's latency are no cap: the attended timed stop remains.
+**The gates.** A window opens, and is activated or reactivated, only on a fresh report that knows everything and leaves room: under 640,000 replica-seconds, no management charge (a missing management-meter value or currency is unknown, not zero), and within 10 billed days in every month the window touches. Window days run from each window's first apply attempt (recorded before the apply starts) to its destroy, so a failed apply or one crossing midnight is counted; a window with an attempt but no resources, no destroy and no failed-and-empty record (the runner died between them) is unknown; the others still count. Reconciling it is an attended owner decision, recorded with the evidence that nothing existed. **At 640,000 (80% of 800,000), or when usage is unknown, or when the report itself fails** while a window is active, the report deactivates it (no ingress) after the owner approves, in the operations queue, then confirms the ingress is off. The jobs keep their schedules, a few minutes of runtime a day. The owner stops the window by hand if that approval can't wait. Nothing restarts without measured headroom, and the close's own cost is measured against what is left (E4). A report's schedule and an approval's latency are no cap: the attended timed stop remains.
 
 **A report that can't be made** (a failed Azure CLI call, or incomplete data) is UNKNOWN, never a pass:
 
@@ -212,7 +212,7 @@ Anything needing action fails the run and opens or updates an issue. If the sche
 How it's run:
 
 1. **Qualification, before activation.** Optional evidence: once the window is OPEN, the owner may dispatch the check once; `qualified` means identity, connection, row policy and the read itself work, and nothing is overdue. The open run doesn't wait for it.
-2. **Baseline.** Coverage runs from the activation, read from what is deployed: the earliest last change among the API with ingress and the jobs with a trigger (`window-context`, `active_since`). The first check must observe within 15 minutes of it; an unreadable activation time is UNKNOWN. Evidence from before the activation, the qualification included, doesn't count toward it.
+2. **Baseline.** Coverage runs from the activation, read from what is deployed: the API's last change while it has ingress (`window-context`, `active_since`). The first check must observe within 15 minutes of it; an unreadable activation time is UNKNOWN. Evidence from before the activation, the qualification included, doesn't count toward it.
 3. **Cadence.** The owner dispatches it every 10 minutes while the window is active. The 15-minute limit applies between actual observations (the database's clock), from the previous check's first read to this check's last, so queueing and setup time count against it, not dispatch times.
 4. **UNKNOWN, never a fresh start.** Missing previous evidence after the first 15 minutes, a gap, out-of-order or unusable evidence, a failed check, a line or evidence file that doesn't match this window, or a completed check whose evidence wasn't uploaded (`incomplete`).
 
@@ -224,7 +224,7 @@ An overdue row or an UNKNOWN opens or updates the issue. **The owner's response:
 
 One stage's `spa.db.maintain --hosted`, after the run's approval, in the operations queue:
 
-1. The window is deactivated if it was active, and confirmed quiet: no ingress, no triggers, nothing running, and the live epoch equal to the state's.
+1. The window is deactivated if it was active, and confirmed quiet: no ingress, no triggers, nothing running, and the live epoch equal to the state's. Jobs now keep their triggers, so this step refuses until `maintain` is reworked.
 2. Maintenance runs once, as the migrator, with the target taken only from the deployment outputs.
 3. A window that was active is reactivated only on a fresh cost report with headroom.
 
