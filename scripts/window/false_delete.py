@@ -21,18 +21,21 @@ Exit 0 when the check holds, 1 when it doesn't, 2 on bad arguments.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 POLLING = 'polling support for the Content-Type "" was not implemented'
-# What each mode may retry: resource type -> the summary's start.
+# How azurerm's error names each type's resource: its summary's start, and the name's label.
+ERRORS = {
+    "azurerm_container_app_job": ("deleting Job (", "Job Name"),
+    "azurerm_container_app": ("deleting Container App (", "Container App Name"),
+}
+# What each mode may retry.
 DELETES = {
-    "destroy": {
-        "azurerm_container_app_job": "deleting Job (",
-        "azurerm_container_app": "deleting Container App (",
-    },
-    "replace": {"azurerm_container_app_job": "deleting Job ("},
+    "destroy": ("azurerm_container_app_job", "azurerm_container_app"),
+    "replace": ("azurerm_container_app_job",),
 }
 PLANNED = {"destroy": [["delete"]], "replace": [["delete", "create"], ["create", "delete"]]}
 IGNORED = (["no-op"], ["read"])
@@ -44,16 +47,16 @@ def _type(address: str) -> str:
     return parts[0] if parts else ""
 
 
-def _errors(log: Path) -> list[dict[str, Any]]:
-    errors = []
+def _entries(log: Path) -> list[dict[str, Any]]:
+    entries = []
     for line in log.read_text(encoding="utf-8").splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
             continue  # init output and other plain lines
-        if isinstance(entry, dict) and entry.get("@level") == "error":
-            errors.append(entry.get("diagnostic") or {})
-    return errors
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
 
 
 def _changes(plan: Path) -> dict[str, list[str]]:
@@ -61,8 +64,32 @@ def _changes(plan: Path) -> dict[str, list[str]]:
     return {c["address"]: c["change"]["actions"] for c in data.get("resource_changes", [])}
 
 
+def _names(plan: Path) -> dict[tuple[str, str], list[str]]:
+    # (type, name before the apply) -> addresses: how a provider error's name finds its resource.
+    data = json.loads(plan.read_text(encoding="utf-8"))
+    names: dict[tuple[str, str], list[str]] = {}
+    for change in data.get("resource_changes", []):
+        name = (change["change"].get("before") or {}).get("name")
+        if name:
+            names.setdefault((_type(change["address"]), name), []).append(change["address"])
+    return names
+
+
+def _named(summary: str, kinds: tuple[str, ...]) -> tuple[str, str] | None:
+    # The false failure's (type, resource name), or None for any other error.
+    for kind in kinds:
+        start, label = ERRORS[kind]
+        found = re.search(rf'\n{label}: "([^"]+)"\): ', summary)
+        if summary.startswith(start) and POLLING in summary and found:
+            return kind, found.group(1)
+    return None
+
+
 def classify(mode: str, log: Path, plan: Path) -> tuple[list[str], list[str]]:
     """The failed addresses when only the false delete failure occurred.
+
+    azurerm's error names the resource only in its text, so its name finds the reviewed plan's
+    address, which must be one Terraform itself reported as a failed delete.
 
     Args:
         mode (str): ``destroy`` or ``replace``.
@@ -72,19 +99,30 @@ def classify(mode: str, log: Path, plan: Path) -> tuple[list[str], list[str]]:
     Returns:
         tuple[list[str], list[str]]: The failed addresses, and the problems (empty when it holds).
     """
-    errors, planned = _errors(log), _changes(plan)
+    entries, planned, names = _entries(log), _changes(plan), _names(plan)
+    errors = [e.get("diagnostic") or {} for e in entries if e.get("@level") == "error"]
+    failed = {
+        str(e["hook"]["resource"]["addr"])
+        for e in entries
+        if e.get("type") == "apply_errored" and e["hook"].get("action") == "delete"
+    }
     if not errors:
         return [], ["the apply failed without reporting an error"]
     addresses, problems = [], []
     for error in errors:
-        address, summary = str(error.get("address", "")), str(error.get("summary", ""))
-        start = DELETES[mode].get(_type(address))
-        if start is None or not summary.startswith(start) or POLLING not in summary:
-            problems.append(f"not the false delete failure: {address or '?'}: {summary[:120]}")
+        summary = str(error.get("summary", ""))
+        named = _named(summary, DELETES[mode])
+        matches = names.get(named, []) if named else []
+        address = matches[0] if len(matches) == 1 else ""
+        if not address or error.get("address", address) != address:
+            problems.append(f"not the false delete failure: {summary[:160]}")
         elif planned.get(address) not in PLANNED[mode]:
             problems.append(f"the reviewed plan doesn't {mode} {address}")
+        elif address not in failed:
+            problems.append(f"Terraform didn't report {address}'s delete failing")
         else:
             addresses.append(address)
+    problems += [f"{a}'s delete failed without the false failure" for a in failed - {*addresses}]
     return addresses, problems
 
 
