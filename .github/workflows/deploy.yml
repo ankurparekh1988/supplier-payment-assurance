@@ -393,13 +393,14 @@ jobs:
       - env:
           URL: ${{ fromJSON(needs.apps.outputs.outputs).api_url }}
         run: |
-          # The API scales from zero: allow its first start.
-          for _ in $(seq 1 30); do
-            [[ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/health")" == "200" ]] && break
-            sleep 10
+          # The API scales from zero, and its first database connection takes longer than the
+          # readiness budget: wait out both, within five minutes each.
+          answers() { [[ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/$1")" == "200" ]]; }
+          for check in health ready; do
+            for _ in $(seq 1 30); do answers "$check" && break; sleep 10; done
           done
-          [[ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/health")" == "200" ]] || { echo "::error::Not live"; exit 1; }
-          [[ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/ready")" == "200" ]] || { echo "::error::Not ready"; exit 1; }
+          answers health || { echo "::error::Not live"; exit 1; }
+          answers ready || { echo "::error::Not ready"; exit 1; }
           code="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/v1/me")"
           [[ "$code" == "401" ]] || { echo "::error::An unauthenticated call got $code, not 401"; exit 1; }
           echo "Deployed: live, ready, sign-in enforced"
