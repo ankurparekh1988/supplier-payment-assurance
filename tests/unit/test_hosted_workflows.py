@@ -344,3 +344,34 @@ def test_a_plan_is_guarded_and_a_destroy_drops_the_admin_first(
     else:
         assert all("state" not in c for c in calls) and "-destroy" not in calls[0]
         assert "The plan deletes nothing" in shown
+
+
+# --- smoke: a cold start is waited out, for liveness and for readiness ------------------------
+
+_SMOKE = DEPLOY["smoke"]["steps"][0]["run"]
+# Health answers at once; readiness fails twice (the first database connection), then holds.
+_CURL = """url="${@: -1}"
+case "$url" in
+  */health) echo 200 ;;
+  */ready) n=$(cat "$RUNNER_TEMP/ready" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$RUNNER_TEMP/ready"
+    (( n < 2 )) && echo 503 || echo 200 ;;
+  */api/v1/me) echo 401 ;;
+esac"""
+
+
+@needs_bash
+def test_the_smoke_test_waits_for_readiness_after_a_cold_start(tmp_path: Path) -> None:
+    stubs = {"curl": _CURL, "sleep": "exit 0"}
+    code, _, shown = _run(_SMOKE, tmp_path, {"URL": "https://api.example"}, stubs)
+    assert code == 0, shown
+    assert "sign-in enforced" in shown
+
+
+@needs_bash
+def test_the_smoke_test_still_fails_when_never_ready(tmp_path: Path) -> None:
+    never = _CURL.replace("(( n < 2 ))", "(( n < 1000 ))")
+    code, _, shown = _run(
+        _SMOKE, tmp_path, {"URL": "https://api.example"}, {"curl": never, "sleep": "exit 0"}
+    )
+    assert code == 1 and "Not ready" in shown
