@@ -115,10 +115,29 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: The campaign job, once
+        id: run
         env:
           JOB: ${{ fromJSON(needs.target.outputs.hosted).campaign_job }}
           RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
         run: |
           [[ -n "$JOB" && "$JOB" != "null" ]] || { echo "::error::No campaign job: deploy first"; exit 1; }
+          # Never alongside an earlier execution: it must have ended.
+          running="$(az containerapp job execution list --resource-group "$RG" --name "$JOB" -o json \
+            | jq '[.[] | select(.properties.status != "Succeeded" and .properties.status != "Failed"
+                              and .properties.status != "Stopped" and .properties.status != "Degraded")] | length')"
+          [[ "$running" == "0" ]] || { echo "::error::An earlier campaign execution hasn't ended"; exit 1; }
           # The job's own bound is an hour; its log holds every step's outcome and timing.
           bash scripts/window/run-job.sh "$RG" "$JOB" 3900
+      - name: The execution's log, sanitized
+        if: ${{ !cancelled() && steps.run.outputs.execution != '' }}
+        env:
+          EXECUTION: ${{ steps.run.outputs.execution }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+        run: bash scripts/hosted/campaign-log.sh "$RG" "$EXECUTION" "$RUNNER_TEMP/campaign.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.run.outputs.execution != '' }}
+        with:
+          name: campaign-log-${{ steps.run.outputs.execution }}
+          path: ${{ runner.temp }}/campaign.log
+          retention-days: 30
+          if-no-files-found: error

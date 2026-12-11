@@ -49,3 +49,33 @@ def test_a_plan_never_deletes_or_replaces(tmp_path: Path, address: str, actions:
 def test_a_plan_is_required(tmp_path: Path) -> None:
     args = [sys.executable, str(SCRIPT)]
     assert subprocess.run(args, capture_output=True, check=False).returncode == 2  # noqa: S603
+
+
+GROUP = "/subscriptions/s1/resourceGroups/rg-spa-dev-uks/"
+
+
+def _deleting(address: str, resource_id: str, actions: list[str] | None = None) -> dict[str, Any]:
+    change = {"actions": actions or ["delete"], "before": {"id": resource_id}}
+    return {"address": address, "type": address.split(".")[0], "change": change}
+
+
+def _destroy(tmp_path: Path, changes: list[dict[str, Any]]) -> int:
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"resource_changes": changes}))
+    args = [sys.executable, str(SCRIPT), str(plan), "--destroy-within", GROUP]
+    return subprocess.run(args, capture_output=True, check=False).returncode  # noqa: S603
+
+
+def test_a_teardown_may_delete_only_inside_its_group(tmp_path: Path) -> None:
+    inside = [
+        _deleting("azurerm_x.a", GROUP.upper() + "providers/Microsoft.App/jobs/caj-spa-worker"),
+        _deleting("azurerm_x.b", GROUP + "providers/Microsoft.KeyVault/vaults/kv/secrets/s"),
+        _deleting("random_string.suffix", "x1y2z3"),  # state only
+    ]
+    assert _destroy(tmp_path, inside) == 0
+    other_group = "/subscriptions/s1/resourceGroups/rg-other/providers/Microsoft.App/jobs/j"
+    assert _destroy(tmp_path, [*inside, _deleting("azurerm_x.c", other_group)]) == 1
+    the_group = _deleting("azurerm_resource_group.g", GROUP.rstrip("/"))
+    assert _destroy(tmp_path, [*inside, the_group]) == 1  # never the group itself
+    created = _deleting("azurerm_x.d", GROUP + "providers/x/y/z", ["create"])
+    assert _destroy(tmp_path, [*inside, created]) == 1

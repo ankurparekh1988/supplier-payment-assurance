@@ -58,24 +58,38 @@ jobs:
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_PLAN }}
           DESTROY: ${{ inputs.destroy }}
           STAGE: ${{ inputs.stage }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           # Only the plan needs it (the apply uses the saved plan); a sensitive variable.
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
         run: |
           [[ -n "$TF_VAR_alert_email" ]] || { echo "::error::The ALERT_EMAIL secret (dev-plan) is missing"; exit 1; }
           args=(plan -input=false -out="$RUNNER_TEMP/tf.plan")
+          group="/subscriptions/$SUBSCRIPTION/resourceGroups/$RG"
           if [[ "$DESTROY" == "true" ]]; then
             args+=(-destroy)
+            # The state must be the platform in this group before anything leaves it.
+            target="$(scripts/terraform.sh platform output -json | jq -r '.resource_group_name.value // empty')"
+            [[ "$target" == "$RG" ]] \
+              || { echo "::error::The state's platform isn't in $RG ('$target'): nothing destroyed"; exit 1; }
             # Deleting the server removes its Entra admin and every role; deleting the admin
-            # first fails (PG16) while it still owns the roles it created.
+            # first fails (PG16) while it still owns the roles it created. Only this group's.
             admin='module.platform.azurerm_postgresql_flexible_server_active_directory_administrator.deploy'
             if scripts/terraform.sh platform state list | grep -qxF "$admin"; then
+              admin_id="$(scripts/terraform.sh platform state show -no-color "$admin" \
+                | sed -nE 's/^ *id *= *"(.*)"$/\1/p' | head -n 1)"
+              [[ "${admin_id,,}" == "${group,,}/providers/microsoft.dbforpostgresql/"* ]] \
+                || { echo "::error::The database admin in state isn't in $RG: nothing destroyed"; exit 1; }
               scripts/terraform.sh platform state rm "$admin"
             fi
           fi
           scripts/terraform.sh platform "${args[@]}"
           cd infra/deployments/platform
           terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
-          if [[ "$DESTROY" != "true" ]]; then
+          if [[ "$DESTROY" == "true" ]]; then
+            python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" "$RUNNER_TEMP/plan.json" \
+              --destroy-within "$group/"
+          else
             python3 "$GITHUB_WORKSPACE/scripts/window/plan_guard.py" "$RUNNER_TEMP/plan.json"
           fi
           # The whole plan in the run summary (sensitive values are redacted by Terraform).

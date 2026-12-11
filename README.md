@@ -115,7 +115,7 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
-| Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Implemented**, validated offline (mock-provider tests, deploy guard); nothing is applied or deployed |
+| Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing, Entra sign-in with step-up checked against the deployed API. The hosted campaign (M1, M2) is pending |
 
 ## Performance and scalability
 
@@ -275,12 +275,15 @@ every number it shows appears in its quoted evidence.
   the size limits (100,000 records per file, 11 months per detection, 10,000 flags per
   run and the rest) are declared design assumptions, each with a safe refusal beyond it,
   not capacities proven under load
-  ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)). Nothing
-  is deployed, and no production readiness is claimed.
-- **The hosted window isn't proven on Azure yet.** Entra sign-in for the database and
-  queues, the backup role's `BYPASSRLS` on Azure PostgreSQL, whether `NOLOGIN` refuses an
-  Entra login, and TLS to the server are verified only on the real server. Locally they
-  are covered by a non-superuser administrator and a password standing in for the token.
+  ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)). The
+  platform is deployed to Azure with synthetic data only, and no production readiness is
+  claimed.
+- **Hosted qualification is under way.** The platform is deployed, and Entra sign-in to
+  the deployed API (with step-up) is checked. The hosted campaign, synthetic months
+  through the whole pipeline with the duplicate publication's lock hold measured (M1, M2),
+  is pending. Database and queue sign-in run on the real server for every deploy; locally
+  they are covered by a non-superuser administrator and a password standing in for the
+  token.
 - **One job at a time, locally.** At the design cap, publishing a month's duplicate
   candidates held its period locks for 2.002 s, just over the 2.0-second objective. An
   import or normalization of the same months at that moment could time out and roll
