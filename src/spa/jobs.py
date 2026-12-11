@@ -67,6 +67,7 @@ import itertools
 import logging
 import signal
 import sys
+import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
@@ -914,8 +915,30 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_run(args))
     except Exception as exc:
         # Only the class name: messages can carry connection details.
-        logger.error("outbox.job_failed command=%s error=%s", args.command, type(exc).__name__)
+        logger.error(
+            "outbox.job_failed command=%s error=%s%s where=%s",
+            args.command,
+            type(exc).__name__,
+            _sqlstate(exc),
+            _where(exc),
+        )
         return 1
+
+
+def _sqlstate(exc: Exception) -> str:
+    # The database's error code says what failed without its message.
+    state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return f" sqlstate={state}" if isinstance(state, str) else ""
+
+
+def _where(exc: Exception) -> str:
+    # The innermost frame in the app's own code: the step that failed, not the driver.
+    found = "-"
+    for frame, _ in traceback.walk_tb(exc.__traceback__):
+        module = str(frame.f_globals.get("__name__", ""))
+        if module == "spa" or module.startswith("spa."):
+            found = f"{module}:{frame.f_code.co_name}"
+    return found
 
 
 if __name__ == "__main__":

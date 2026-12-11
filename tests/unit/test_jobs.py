@@ -8,6 +8,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from spa import jobs
 from spa.app.ingest import Download
@@ -42,6 +43,27 @@ def test_an_error_exits_nonzero_and_logs_only_its_class(
     assert jobs.main(["prune"]) == 1
     assert "outbox.job_failed command=prune error=ConnectionError" in caplog.text
     assert "detail-marker-7f3a" not in caplog.text
+
+
+def test_a_database_error_logs_its_sqlstate_and_where_it_was_raised(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _quiet(monkeypatch)
+
+    class _DriverError(Exception):
+        sqlstate = "55P03"
+
+    async def broken(args: object) -> int:
+        raise DBAPIError("SELECT detail-marker-9c1e", None, _DriverError("detail-marker-9c1e"))
+
+    monkeypatch.setattr(jobs, "_run", broken)
+    assert jobs.main(["prune"]) == 1
+    # Where: the innermost frame in the app's own code (here the entry point itself).
+    assert (
+        "outbox.job_failed command=prune error=DBAPIError sqlstate=55P03 where=spa.jobs:main"
+        in caplog.text
+    )
+    assert "detail-marker-9c1e" not in caplog.text
 
 
 TENANT = "00000000-0000-4000-8000-0000000008a1"
