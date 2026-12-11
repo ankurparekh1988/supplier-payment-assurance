@@ -15,32 +15,6 @@ variable "environment" {
   default     = "dev"
 }
 
-variable "window_epoch" {
-  description = "This window's epoch (UUID version 7), the same on every re-run of its open."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", var.window_epoch))
-    error_message = "The window epoch is a lower-case UUID version 7."
-  }
-}
-
-variable "expires_at" {
-  description = "When the window's resources must be gone (UTC, RFC 3339): the reaper's deadline."
-  type        = string
-
-  validation {
-    condition     = can(formatdate("YYYY", var.expires_at)) && endswith(var.expires_at, "Z")
-    error_message = "Use an RFC 3339 UTC time, for example 2026-12-31T18:00:00Z."
-  }
-}
-
-variable "activated" {
-  description = "Ingress and job triggers exist only when true: set by the activation apply after OPEN."
-  type        = bool
-  default     = false
-}
-
 variable "image_repository" {
   description = "Repository of the imported image in the registry."
   type        = string

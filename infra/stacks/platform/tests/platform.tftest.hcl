@@ -71,8 +71,6 @@ override_resource {
 
 variables {
   resource_group_name   = "rg-spa-dev-uks"
-  window_epoch          = "019b0000-0000-7000-8000-000000000001"
-  expires_at            = "2026-12-31T18:00:00Z"
   deploy_principal_id   = "00000000-0000-0000-0000-0000000000d1"
   deploy_principal_name = "id-spa-gh-deploy"
   entra_api_client_id   = "00000000-0000-0000-0000-0000000000e1"
@@ -133,9 +131,9 @@ run "before_the_image" {
   assert {
     condition = alltrue([
       for tags in [azurerm_postgresql_flexible_server.this.tags, azurerm_container_registry.this.tags, azurerm_key_vault.this.tags] :
-      tags["window_epoch"] == var.window_epoch && tags["expires_at"] == var.expires_at && tags["project"] == "spa"
+      tags["project"] == "spa" && !contains(keys(tags), "window_epoch") && !contains(keys(tags), "expires_at")
     ])
-    error_message = "Every window resource carries its epoch and expiry, for the reaper."
+    error_message = "Resources carry the project tags, and no window epoch or expiry."
   }
 
   assert {
@@ -157,10 +155,9 @@ run "before_the_image" {
     condition = (
       output.hosted_target.port == 5432
       && output.hosted_target.database == "spa"
-      && output.hosted_target.epoch == var.window_epoch
       && output.hosted_target.fqdn == "psql-mock.postgres.database.azure.com"
     )
-    error_message = "The deployment outputs name the approved server, database and epoch."
+    error_message = "The deployment outputs name the approved server and database."
   }
 
   assert {
@@ -169,7 +166,7 @@ run "before_the_image" {
   }
 }
 
-run "imported_not_activated" {
+run "imported" {
   command = apply
 
   variables {
@@ -177,8 +174,8 @@ run "imported_not_activated" {
   }
 
   assert {
-    condition     = length(azurerm_container_app.api[0].ingress) == 0 && azurerm_container_app.api[0].template[0].min_replicas == 0
-    error_message = "Before activation the API has no ingress, so nothing scales it up."
+    condition     = length(azurerm_container_app.api[0].ingress) == 1 && azurerm_container_app.api[0].template[0].min_replicas == 0 && azurerm_container_app.api[0].template[0].max_replicas == 1
+    error_message = "The API has its ingress from creation; it scales to zero, one replica at most."
   }
 
   assert {
@@ -220,7 +217,6 @@ run "fixed_startup_and_probes" {
 
   variables {
     image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-    activated    = true
   }
 
   assert {
@@ -228,7 +224,7 @@ run "fixed_startup_and_probes" {
       jsonencode(azurerm_container_app_job.this["startup"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "dispatch", "--startup"])
       && length(azurerm_container_app_job.this["startup"].manual_trigger_config) == 1
     )
-    error_message = "The startup sweep is a fixed command and stays manual even when the window is active."
+    error_message = "The startup sweep is a fixed command and always manual."
   }
 
   assert {
@@ -242,17 +238,16 @@ run "fixed_startup_and_probes" {
   }
 }
 
-run "activated" {
+run "deployed" {
   command = apply
 
   variables {
     image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-    activated    = true
   }
 
   assert {
-    condition     = length(azurerm_container_app.api[0].ingress) == 1 && azurerm_container_app.api[0].template[0].max_replicas == 1
-    error_message = "Activation adds the ingress; one replica at most."
+    condition     = output.api_url == "https://${azurerm_container_app.api[0].ingress[0].fqdn}"
+    error_message = "The deployment outputs the API's URL, for the smoke test."
   }
 
   assert {
@@ -262,7 +257,7 @@ run "activated" {
       && length(azurerm_container_app_job.this["maintenance"].schedule_trigger_config) == 1
       && length(azurerm_container_app_job.this["daily"].schedule_trigger_config) == 1
     )
-    error_message = "Activation adds the queue trigger (managed identity, no keys) and the schedules."
+    error_message = "The worker has its queue trigger (managed identity, no keys); the others their schedules."
   }
 
   assert {
@@ -303,22 +298,11 @@ run "a_tag_is_never_an_image" {
   expect_failures = [var.image_digest]
 }
 
-run "the_epoch_is_a_uuid_v7" {
-  command = plan
-
-  variables {
-    window_epoch = "00000000-0000-4000-8000-000000000001"
-  }
-
-  expect_failures = [var.window_epoch]
-}
-
 run "bounded_jobs" {
   command = apply
 
   variables {
     image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-    activated    = true
   }
 
   assert {

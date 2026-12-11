@@ -4,9 +4,6 @@ module "platform" {
   resource_group_name     = var.resource_group_name
   name_prefix             = var.name_prefix
   environment             = var.environment
-  window_epoch            = var.window_epoch
-  expires_at              = var.expires_at
-  activated               = var.activated
   image_repository        = var.image_repository
   image_digest            = var.image_digest
   deploy_principal_id     = var.deploy_principal_id

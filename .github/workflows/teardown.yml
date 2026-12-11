@@ -1,9 +1,8 @@
 name: teardown
 
-# Destroys the window's resources without switching anything off first: for a window that was
-# never activated, or a close that stopped before its destroy. The same guard as the close:
-# the live epoch and inventory, read again immediately before the apply, must equal the plan's
-# deletions.
+# Destroys the platform at the end of the project: one owner approval, then a destroy plan and
+# its apply. azurerm may report a Container Apps delete as failed although Azure completed it;
+# running teardown again then destroys what is left.
 on:
   workflow_dispatch:
 
@@ -14,7 +13,6 @@ concurrency:
 permissions:
   contents: read
   id-token: write
-  actions: read
 
 # Explicit bash: Actions' default shell runs without pipefail.
 defaults:
@@ -23,39 +21,16 @@ defaults:
 
 jobs:
   approve:
-    # The run's one owner approval; every later job, applies included, follows it unattended.
-    # The cost gate, plan guard and privacy checks still refuse on their own.
     runs-on: ubuntu-24.04
     environment: dev-approve
     timeout-minutes: 5
     steps:
       - run: echo "Teardown approved"
 
-  context:
-    needs: approve
-    uses: ./.github/workflows/window-context.yml
-
-  inactive:
-    # Teardown never switches anything off: an active window, or an unknown one, is closed.
-    needs: context
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - env:
-          ACTIVE: ${{ needs.context.outputs.active }}
-        run: |
-          [[ "$ACTIVE" == "false" ]]             || { echo "::error::The window is active or unknown ('$ACTIVE'): use window-close."; exit 1; }
-
   destroy:
-    needs: [context, inactive]
+    needs: approve
     uses: ./.github/workflows/terraform.yml
     secrets: inherit
     with:
-      deployment: platform
       stage: destroy
       destroy: true
-      epoch: ${{ needs.context.outputs.epoch }}
-      expected-deletions: ${{ toJSON(fromJSON(needs.context.outputs.outputs).inventory) }}
-      vars: >-
-        {"window_epoch": "${{ needs.context.outputs.epoch }}", "expires_at": "${{ needs.context.outputs.expires_at }}",
-         "activated": false, "image_digest": ${{ needs.context.outputs.digest && format('"{0}"', needs.context.outputs.digest) || 'null' }}}

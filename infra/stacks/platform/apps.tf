@@ -108,18 +108,15 @@ resource "azurerm_container_app" "api" {
     key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.envelope_secret_name}"
   }
 
-  # No ingress until the activation apply, after OPEN: nothing can reach the API before it.
-  dynamic "ingress" {
-    for_each = var.activated ? [1] : []
-    content {
-      external_enabled = true
-      target_port      = 8000
-      transport        = "http"
+  # Entra sign-in protects every route but the health checks.
+  ingress {
+    external_enabled = true
+    target_port      = 8000
+    transport        = "http"
 
-      traffic_weight {
-        latest_revision = true
-        percentage      = 100
-      }
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
     }
   }
 

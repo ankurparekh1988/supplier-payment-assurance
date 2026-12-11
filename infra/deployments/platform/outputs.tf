@@ -38,6 +38,6 @@ output "resource_group_name" {
   value = module.platform.resource_group_name
 }
 
-output "inventory" {
-  value = module.platform.inventory
+output "api_url" {
+  value = module.platform.api_url
 }
