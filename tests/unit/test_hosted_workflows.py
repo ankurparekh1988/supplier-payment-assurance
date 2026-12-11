@@ -172,7 +172,7 @@ def test_the_import_confirms_the_digest_the_registry_actually_reports(tmp_path: 
 
 # --- one owner approval per dispatched run --------------------------------------------------
 
-_DISPATCHED = ("deploy.yml", "teardown.yml")
+_DISPATCHED = ("deploy.yml", "teardown.yml", "hosted-run.yml")
 
 
 def _needs(job: dict[str, Any]) -> list[str]:
@@ -227,7 +227,7 @@ def test_identities_without_a_subscription_role_sign_in_at_tenant_level() -> Non
                     found.append(f"{path.name}:{name}")
                     assert inputs.get("allow-no-subscriptions") is True, f"{path.name}:{name}"
                     assert "subscription-id" not in inputs, f"{path.name}:{name}"
-    assert len(found) == 3  # deploy: database, migrate, open
+    assert len(found) == 4  # deploy: database, migrate, open; hosted-run: seed
 
 
 @pytest.mark.parametrize("workflow", sorted(p.name for p in WORKFLOWS.glob("*.yml")))
@@ -255,7 +255,7 @@ def test_the_deploy_is_one_chain_from_the_tested_image_to_the_smoke_test() -> No
 
 def test_no_workflow_restores_proves_or_reaps() -> None:
     names = {p.name for p in WORKFLOWS.glob("*.yml")}
-    assert names == {"ci.yml", "deploy.yml", "teardown.yml", "terraform.yml"}
+    assert names == {"ci.yml", "deploy.yml", "hosted-run.yml", "teardown.yml", "terraform.yml"}
     text = "\n".join(p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml"))
     assert not re.search(r"checkpoint proof|live-inventory|reaper|expires_at|window_epoch", text)
 
@@ -375,3 +375,40 @@ def test_the_smoke_test_still_fails_when_never_ready(tmp_path: Path) -> None:
         _SMOKE, tmp_path, {"URL": "https://api.example"}, {"curl": never, "sleep": "exit 0"}
     )
     assert code == 1 and "Not ready" in shown
+
+
+# --- hosted-run seed: the owner's IDs come only from secrets and are never shown -------------
+
+_SEED = _load(WORKFLOWS / "hosted-run.yml")["jobs"]["seed"]
+_SEED_RUN = _step(_SEED["steps"], "name", "The test tenant and its admin member")["run"]
+_SEED_ENV = {
+    "HOSTED": '{"hosted_target": {"fqdn": "psql.example", "database": "spa"}}',
+    "AZURE_CLIENT_ID": "client",
+    "AZURE_TENANT_ID": "tenant",
+}
+_SEED_OID = "11111111-1111-4111-8111-111111111111"
+
+
+def test_the_seed_runs_as_the_migrator_with_ids_only_from_secrets() -> None:
+    assert _SEED["environment"] == "dev-migrate"
+    env = _step(_SEED["steps"], "name", "The test tenant and its admin member")["env"]
+    assert env["SPA_SEED_OID"] == "${{ secrets.SPA_SEED_OID }}"
+    assert env["SPA_SEED_TID"] == "${{ secrets.SPA_SEED_TID }}"
+
+
+@needs_bash
+def test_the_seed_refuses_without_the_member_ids(tmp_path: Path) -> None:
+    env = {**_SEED_ENV, "SPA_SEED_OID": "", "SPA_SEED_TID": ""}
+    code, _, shown = _run(_SEED_RUN, tmp_path, env, {"uv": "exit 9"})
+    assert code == 1 and "Set SPA_SEED_OID" in shown
+
+
+@needs_bash
+def test_the_seed_runs_the_module_and_never_shows_the_ids(tmp_path: Path) -> None:
+    env = {**_SEED_ENV, "SPA_SEED_OID": _SEED_OID, "SPA_SEED_TID": _SEED_OID}
+    uv = 'echo "$*" > "$RUNNER_TEMP/uv-args"; echo "Test member ready"'
+    code, _, shown = _run(_SEED_RUN, tmp_path, env, {"uv": uv})
+    assert code == 0, shown
+    called = (tmp_path / "uv-args").read_text(encoding="utf-8").split()
+    assert called == ["run", "--no-sync", "python", "-m", "scripts.hosted.seed_member"]
+    assert _SEED_OID not in shown
