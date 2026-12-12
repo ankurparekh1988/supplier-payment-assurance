@@ -32,8 +32,8 @@ locals {
   jobs = {
     worker = {
       identity = "worker"
-      # One batch per execution, then exit: the scaler starts another while messages wait.
-      command  = ["python", "-m", "spa.jobs", "consume", "--once"]
+      # Each execution drains the queue, then exits; the scaler starts another when work waits.
+      command  = ["python", "-m", "spa.jobs", "consume", "--drain"]
       trigger  = "event"
       schedule = null
       timeout  = 300
@@ -230,6 +230,9 @@ resource "azurerm_container_app_job" "this" {
             accountName = azurerm_storage_account.window.name
             queueName   = var.queue_work
             queueLength = "1"
+            # The worker may peek but not read the queue's properties, which the default count
+            # needs. A peek sees at most 32 messages, so the worker drains (spa.jobs).
+            queueLengthStrategy = "visibleonly"
           }
           identity_id = azurerm_user_assigned_identity.runtime[each.value.identity].id
         }

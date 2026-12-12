@@ -1,5 +1,6 @@
-// A9 harness: one real Entra sign-in against the local API. Shows claim presence and
-// step outcomes only; tokens stay in MSAL's session cache and are never displayed.
+// A9 harness: one real Entra sign-in against the local or hosted API, then the CP1 case
+// flow in the test tenant. Shows claim presence and step outcomes only; tokens stay in
+// MSAL's session cache and are never displayed, and neither are IDs or amounts.
 import { createStandardPublicClientApplication, type AuthenticationResult } from '@azure/msal-browser'
 
 type Claims = Record<string, unknown>
@@ -22,10 +23,15 @@ const has = (claims: Claims, name: string): string => (name in claims ? 'present
 const same = (a: unknown, b: unknown): string =>
   a === undefined || b === undefined ? 'n/a (claim absent)' : a === b ? 'yes' : 'no'
 
-async function call(path: string, token: string, body?: unknown): Promise<Response> {
+async function call(
+  path: string,
+  token: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
   return fetch(path, {
     method: body === undefined && !path.endsWith('/challenge') ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -122,7 +128,77 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
     ? ((await afterRefresh.json()) as { fresh_auth_at?: string }).fresh_auth_at
     : undefined
   report('silent refresh: server fresh sign-in time unchanged', same(freshAfterStepUp, freshAfterRefresh))
+
+  // 4. CP1: the session is still fresh (15 minutes), so a decision is allowed.
+  await caseFlow(third.accessToken)
   report('check finished', 'yes')
+}
+
+// The campaign's second tenant: active, and the signed-in person isn't a member of it.
+const OTHER_TENANT = '00000000-0000-4000-8000-00000000b9b9'
+
+type CaseSummary = {
+  id: string
+  status: string
+  evidence_current: boolean
+  version: number
+  revision_no: number
+}
+
+async function caseFlow(token: string): Promise<void> {
+  const summary = await call('/api/v1/cases/summary', token)
+  report('CP1 tenant summary (expect 200)', await outcome(summary))
+  if (summary.ok) {
+    const s = (await summary.json()) as { state: string; coverage: string | null }
+    report('CP1 evidence state and coverage', `${s.state}, ${s.coverage ?? 'none'}`)
+  }
+  const list = await call('/api/v1/cases?limit=20', token)
+  report('CP1 open cases (expect 200)', await outcome(list))
+  if (!list.ok) return
+  const { items } = (await list.json()) as { items: CaseSummary[] }
+  report('CP1 open cases on the first page', String(items.length))
+  // A non-final query: the case stays open for review, only its version moves on.
+  const target = items.find((c) => c.evidence_current && c.status === 'REVIEW_REQUIRED')
+  if (target === undefined) {
+    report('CP1 a decidable case', 'none found')
+    return
+  }
+  const path = `/api/v1/cases/${target.id}`
+  report('CP1 case detail (expect 200)', await outcome(await call(path, token)))
+  report('CP1 case members (expect 200)', await outcome(await call(`${path}/members?limit=5`, token)))
+
+  const since = new Date(Date.now() - 60_000).toISOString()
+  const seen = { expected_version: target.version, revision_no: target.revision_no }
+  const query = { decision: 'BUDGET_HOLDER_QUERY', ...seen }
+  const key = { 'Idempotency-Key': crypto.randomUUID() }
+  const decided = await call(`${path}/decisions`, token, query, key)
+  report('CP1 decision: budget-holder query (expect 200)', await outcome(decided))
+  const replay = await call(`${path}/decisions`, token, query, key)
+  const replayed = replay.ok ? ((await replay.json()) as { replayed: boolean }).replayed : undefined
+  report('CP1 same request, same key (expect 200, replayed)',
+    `${await outcome(replay)}${replayed === true ? ', replayed' : ''}`)
+  const reused = { decision: 'NOT_DUPLICATE', ...seen }
+  report('CP1 same key, another decision (expect 409 idempotency_conflict)',
+    await outcome(await call(`${path}/decisions`, token, reused, key)))
+  const fresh = { 'Idempotency-Key': crypto.randomUUID() }
+  report('CP1 the version seen before the query (expect 409 conflict_version)',
+    await outcome(await call(`${path}/decisions`, token, query, fresh)))
+
+  const other = { 'X-Tenant': OTHER_TENANT }
+  report('CP1 another tenant\'s cases (expect 404 not_found)',
+    await outcome(await call('/api/v1/cases?limit=1', token, undefined, other)))
+  report('CP1 this case through another tenant (expect 404 not_found)',
+    await outcome(await call(path, token, undefined, other)))
+
+  const audit = await call(
+    `/api/v1/audit-events?limit=100&after_occurred_at=${encodeURIComponent(since)}`, token)
+  report('CP1 audit events (expect 200)', await outcome(audit))
+  if (!audit.ok) return
+  const events = ((await audit.json()) as { items: { action: string; object_id: string | null }[] })
+    .items.filter((e) => e.object_id === target.id)
+  const count = (action: string): string => String(events.filter((e) => e.action === action).length)
+  report('CP1 audit: the query, recorded once (expect 1)', count('case.queried'))
+  report('CP1 audit: refused decisions on this case', count('case.decision_refused'))
 }
 
 const form = document.getElementById('settings') as HTMLFormElement

@@ -17,8 +17,10 @@
     <h1>Local sign-in check</h1>
     <p class="note">
       A developer harness, not product UI. It signs in with Microsoft Entra, calls the
-      local API through this server's proxy, and shows only which claims are present and
-      whether each step passed. It never displays a token or a claim value.
+      API through this server's proxy, and shows only which claims are present and
+      whether each step passed. It never displays a token or a claim value. After the
+      sign-in steps it runs the case flow in the test tenant: it reads the cases and
+      records one budget-holder query, a non-final decision that leaves the case open.
     </p>
     <form id="settings">
       <label>Directory (tenant) ID <input id="tenant" required autocomplete="off" /></label>

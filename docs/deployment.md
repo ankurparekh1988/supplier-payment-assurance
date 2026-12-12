@@ -135,13 +135,16 @@ After one approval, for the commit given:
    Provisioning refuses a runtime login that is already enabled, so a first deploy that fails after its startup is torn down and deployed again.
 6. **Smoke test.** `/health` and `/ready` answer 200, and an unauthenticated `/api/v1/me` gets 401.
 
+The worker starts on its queue trigger, which counts visible messages by peeking. The worker's identity may peek and process messages but not read the queue's properties, which the default count needs, and its roles come from the bootstrap's allow-list. A peek sees at most 32 messages, so each execution drains the queue (for up to 240 s) rather than taking one message; at 32 or more waiting the trigger can't count, and only a running worker brings the queue back under it. Storage Queue Data Reader for the worker would remove that limit; it needs a bootstrap change.
+
 A sweep scheduled before the first start fails and runs again at its next schedule.
 
 ## 5. Hosted runs (`hosted-run`, owner-dispatched)
 
 Work against the deployed app, after one approval, in the same queue:
 
-- **`seed`:** the sign-in check's test tenant and its one admin member, written as the migrator (`scripts/hosted/seed_member.py`). The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)).
+- **`seed`:** the sign-in check's test tenant and its one member, written as the migrator (`scripts/hosted/seed_member.py`). The member is the tenant's admin and its assurance analyst, so one test person can read the audit log and decide cases. The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)). After the sign-in steps it reads the test tenant's cases, records one budget-holder query (non-final; the case stays open), and checks the replay, the conflicts, another tenant's 404 and the audit event.
+  - **Queue smoke:** each seed also writes one `queue_smoke` outbox event, which has no handler. The next sweep publishes it, the queue trigger starts the worker, and the worker fails it until it is dead and sent to the poison queue (about five failures, 30 s apart and growing).
 - **`campaign`:** the seed (which also creates a second, member-less test tenant), then the manual `campaign` job, once: `python -m spa.jobs campaign` as the worker, with a fixed command and a one-hour bound. It refuses to start while an earlier execution hasn't ended.
   - **Per tenant:** February; March and April, normalized and resolved, then both detected at once (M2: their publications contend for the same period locks); May to August; re-detection from February; the case build. The first tenant's March and April are Leeds-size (19,043 records).
   - **M2:** each overlapping publication's outcome, read scope, unrounded lock hold and the UTC interval the publication ran (`campaign.m2`), then whether both published, with shared periods and intervals that actually overlapped, and the longest hold (`campaign.m2.result`). A hold of 2 s or more fails the run; a repeat publishes nothing new, so it doesn't re-establish M2.

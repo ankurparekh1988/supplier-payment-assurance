@@ -109,6 +109,7 @@ def _ingest() -> list[str]:
         ["ingest", "leeds", "--tenant", TENANT, "--period", "2026-09-01"],
         ["prune", "--tenant", TENANT],  # ingest options elsewhere
         ["consume", "--force-fetch"],
+        ["consume", "--once", "--drain"],  # one or the other
         ["detect"],  # no tenant
         ["detect", "--tenant", TENANT, "--manifest", TENANT, "--limit", "3"],
         ["detect", "--tenant", TENANT, "--manifest", TENANT, "--from-period", "2026-09"],
@@ -466,3 +467,8 @@ def test_the_campaign_runs_as_the_worker_and_takes_no_options() -> None:
     assert jobs.parse_args(["campaign"]).command == "campaign"
     with pytest.raises(SystemExit):
         jobs.parse_args(["campaign", "--tenant", TENANT])
+
+
+def test_consume_drains_on_request() -> None:
+    assert jobs.parse_args(["consume", "--drain"]).drain is True
+    assert jobs.parse_args(["consume"]).drain is False

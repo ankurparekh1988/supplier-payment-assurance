@@ -2,7 +2,7 @@
 
 Run one of::
 
-    python -m spa.jobs consume [--once]     # queue worker, as spa_worker
+    python -m spa.jobs consume [--once | --drain]  # queue worker, as spa_worker
     python -m spa.jobs dispatch [--startup] # sweep and poison publication, as spa_dispatcher
     python -m spa.jobs prune                # outbox and raw staging retention, as spa_worker
     python -m spa.jobs ingest leeds|synthetic --tenant <uuid> --period YYYY-MM [--force-fetch]
@@ -70,7 +70,7 @@ import sys
 import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import date
+from datetime import date, timedelta
 from types import MappingProxyType
 from typing import Final
 from uuid import UUID
@@ -114,6 +114,10 @@ logger = logging.getLogger("spa.jobs")
 HANDLERS: Mapping[str, Handler] = MappingProxyType({})
 """Handlers by event type. Each feature PR registers its own; until then any event
 fails until DEAD rather than being run or reported done."""
+
+DRAIN_BUDGET: Final = timedelta(seconds=240)
+"""How long a draining worker keeps taking messages. The queue trigger peeks at most 32
+messages and can't count past that, so each execution empties the queue it can."""
 
 _IDENTITY = {
     "consume": "spa_worker",
@@ -792,9 +796,14 @@ async def _queue_job(args: argparse.Namespace) -> int:
             # Not available on Windows event loops; Ctrl+C still ends the process there.
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, stop.set)
+        if args.drain:
+            # Stop taking messages well inside the execution's 300 s, so the last one ends.
+            loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)
         async with queue(settings.queue_work) as work:
             consumer = Consumer(PostgresWorkerStore(engine), work, key, HANDLERS, gate, timings)
-            await consume(consumer, work, stop, timings.visibility, once=args.once)
+            await consume(
+                consumer, work, stop, timings.visibility, once=args.once, drain=args.drain
+            )
         return 0
 
 
@@ -835,7 +844,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m spa.jobs")
     parser.add_argument("command", choices=sorted(_IDENTITY))
     parser.add_argument("source", nargs="?", choices=sorted(SOURCES), help="ingest: the council")
-    parser.add_argument("--once", action="store_true", help="consume: one batch, then exit")
+    passes = parser.add_mutually_exclusive_group()
+    passes.add_argument("--once", action="store_true", help="consume: one batch, then exit")
+    passes.add_argument(
+        "--drain", action="store_true", help="consume: until the queue is empty, then exit"
+    )
     parser.add_argument("--startup", action="store_true", help="dispatch: startup mode")
     parser.add_argument("--tenant", type=_tenant, help="ingest, normalize, resolve, detect: tenant")
     parser.add_argument("--manifest", type=_tenant, help="normalize, resolve, detect: the version")
