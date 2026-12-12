@@ -134,6 +134,7 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
   report('check finished', 'yes')
 }
 
+const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 // The campaign's second tenant: active, and the signed-in person isn't a member of it.
 const OTHER_TENANT = '00000000-0000-4000-8000-00000000b9b9'
 
@@ -190,8 +191,9 @@ async function caseFlow(token: string): Promise<void> {
   report('CP1 this case through another tenant (expect 404 not_found)',
     await outcome(await call(path, token, undefined, other)))
 
-  const audit = await call(
-    `/api/v1/audit-events?limit=100&after_occurred_at=${encodeURIComponent(since)}`, token)
+  // The cursor is a pair; the smallest ID with the start time means every event after it.
+  const after = `after_occurred_at=${encodeURIComponent(since)}&after_id=${NIL_UUID}`
+  const audit = await call(`/api/v1/audit-events?limit=100&${after}`, token)
   report('CP1 audit events (expect 200)', await outcome(audit))
   if (!audit.ok) return
   const events = ((await audit.json()) as { items: { action: string; object_id: string | null }[] })
