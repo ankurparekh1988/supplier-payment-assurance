@@ -316,8 +316,16 @@ run "bounded_jobs" {
   }
 
   assert {
-    condition     = jsonencode(azurerm_container_app_job.this["worker"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "consume", "--once"])
-    error_message = "Each worker execution takes one batch and exits."
+    condition     = jsonencode(azurerm_container_app_job.this["worker"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "consume", "--drain"])
+    error_message = "Each worker execution drains the queue and exits."
+  }
+
+  assert {
+    # The worker may peek but not read the queue's properties; peek-counting needs only that.
+    condition = (
+      azurerm_container_app_job.this["worker"].event_trigger_config[0].scale[0].rules[0].metadata["queueLengthStrategy"] == "visibleonly"
+    )
+    error_message = "The worker's trigger counts visible messages by peeking."
   }
 }
 

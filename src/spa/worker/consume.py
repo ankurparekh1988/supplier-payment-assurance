@@ -26,6 +26,7 @@ async def consume(
     visibility: timedelta,
     *,
     once: bool = False,
+    drain: bool = False,
 ) -> int:
     """Receive and handle messages until ``stop`` is set (or after one pass).
 
@@ -35,6 +36,8 @@ async def consume(
         stop (asyncio.Event): Set to finish after the current message.
         visibility (timedelta): How long a received message stays hidden.
         once (bool): Make one pass and return; for tests and manual runs.
+        drain (bool): Return once a pass receives nothing: the queue is empty, unavailable
+            or refused. A hosted execution then frees its slot for the next trigger.
 
     Returns:
         int: Messages handled.
@@ -50,7 +53,7 @@ async def consume(
         for message in messages:
             await consumer.handle(message)
             handled += 1
-        if once:
+        if once or (drain and not messages):
             break
         if not messages:
             # Wakes at once when asked to stop.

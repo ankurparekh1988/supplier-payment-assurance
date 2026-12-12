@@ -222,6 +222,30 @@ async def test_once_makes_one_pass() -> None:
     assert (handled, consumer.seen) == (1, ["a"])
 
 
+async def test_drain_takes_messages_until_the_queue_is_empty() -> None:
+    stop = asyncio.Event()
+    consumer = _Consumer(stop, stop_after=99)
+    queue = _Queue([_messages("a"), _messages("b"), _messages("c")])
+    handled = await consume(consumer, queue, stop, timedelta(seconds=30), drain=True)  # type: ignore[arg-type]
+    assert (handled, consumer.seen, queue.receives) == (3, ["a", "b", "c"], 4)
+
+
+async def test_drain_ends_when_asked_to_stop() -> None:
+    stop = asyncio.Event()
+    consumer = _Consumer(stop, stop_after=1)
+    queue = _Queue([_messages("a"), _messages("b")])
+    handled = await consume(consumer, queue, stop, timedelta(seconds=30), drain=True)  # type: ignore[arg-type]
+    assert (handled, consumer.seen) == (1, ["a"])
+
+
+async def test_drain_ends_when_the_window_refuses() -> None:
+    stop = asyncio.Event()
+    consumer = _Consumer(stop, stop_after=99, open_=False)
+    queue = _Queue([_messages("a")])
+    handled = await consume(consumer, queue, stop, timedelta(seconds=30), drain=True)  # type: ignore[arg-type]
+    assert (handled, queue.receives) == (0, 0)
+
+
 async def test_a_refused_window_receives_nothing() -> None:
     stop = asyncio.Event()
     consumer = _Consumer(stop, stop_after=99, open_=False)

@@ -5,8 +5,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from scripts.hosted.seed_member import ISOLATION_TENANT, TEST_TENANT, seed_member
+from scripts.hosted.seed_member import ISOLATION_TENANT, QUEUE_SMOKE, TEST_TENANT, seed_member
 
+from spa import jobs
 from tests.integration.db.support import Cluster, connect, rows, run
 
 OID = UUID("11111111-1111-4111-8111-111111111111")
@@ -27,7 +28,7 @@ async def _read(cluster: Cluster, sql: str, **params: Any) -> list[Any]:
 def _members(cluster: Cluster) -> list[Any]:
     sql = (
         "SELECT subject_oid, directory_tid, role FROM spa.membership "
-        "WHERE tenant_id = :tenant AND revoked_at IS NULL"
+        "WHERE tenant_id = :tenant AND revoked_at IS NULL ORDER BY role"
     )
     return list(run(_read(cluster, sql, tenant=TEST_TENANT)))
 
@@ -39,7 +40,7 @@ def _elsewhere(cluster: Cluster) -> int:
 
 async def _remove(cluster: Cluster) -> None:
     async with connect(cluster, "admin") as connection, connection.begin():
-        for table in ("spa.membership", "spa.membership_subject"):
+        for table in ("spa.outbox", "spa.membership", "spa.membership_subject"):
             await rows(
                 connection, f"DELETE FROM {table} WHERE tenant_id = :tenant", tenant=TEST_TENANT
             )
@@ -54,14 +55,14 @@ def seeded(cluster: Cluster) -> Iterator[Cluster]:
     run(_remove(cluster))
 
 
-def test_the_migrator_seeds_one_admin_member_and_a_rerun_changes_nothing(
+def test_the_migrator_seeds_one_member_and_a_rerun_changes_nothing(
     seeded: Cluster,
 ) -> None:
     cluster = seeded
     others = _elsewhere(cluster)
     run(_seed(cluster, OID, TID))
     run(_seed(cluster, OID, TID))
-    assert _members(cluster) == [(OID, TID, "admin")]
+    assert _members(cluster) == [(OID, TID, "admin"), (OID, TID, "assurance_analyst")]
     assert _elsewhere(cluster) == others  # only the test tenant is touched
     found = run(_read(cluster, "SELECT status FROM spa.tenant WHERE id = :t", t=ISOLATION_TENANT))
     assert [row[0] for row in found] == ["ACTIVE"]  # the campaign's second tenant, no members
@@ -71,4 +72,17 @@ def test_another_person_replaces_the_earlier_member(seeded: Cluster) -> None:
     cluster = seeded
     run(_seed(cluster, OID, TID))
     run(_seed(cluster, OTHER, TID))
-    assert _members(cluster) == [(OTHER, TID, "admin")]
+    assert _members(cluster) == [(OTHER, TID, "admin"), (OTHER, TID, "assurance_analyst")]
+
+
+def test_each_run_queues_one_smoke_event_that_no_handler_takes(seeded: Cluster) -> None:
+    cluster = seeded
+    run(_seed(cluster, OID, TID))
+    run(_seed(cluster, OID, TID))
+    sql = (
+        "SELECT event_type, actor_kind, actor_service, status, count(*) FROM spa.outbox "
+        "WHERE tenant_id = :tenant GROUP BY 1, 2, 3, 4"
+    )
+    found = run(_read(cluster, sql, tenant=TEST_TENANT))
+    assert [tuple(row) for row in found] == [(QUEUE_SMOKE, "SERVICE", "hosted_seed", "PENDING", 2)]
+    assert QUEUE_SMOKE not in jobs.HANDLERS  # it fails until DEAD, through the poison queue
