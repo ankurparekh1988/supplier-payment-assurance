@@ -115,7 +115,7 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
 | Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
-| Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing, Entra sign-in with step-up checked against the deployed API. The hosted campaign (M1, M2) is pending |
+| Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
 
 ## Performance and scalability
 
@@ -278,12 +278,13 @@ every number it shows appears in its quoted evidence.
   ([declared limits](docs/evidence/detect-full-size-local.md#declared-limits)). The
   platform is deployed to Azure with synthetic data only, and no production readiness is
   claimed.
-- **Hosted qualification is under way.** The platform is deployed, and Entra sign-in to
-  the deployed API (with step-up) is checked. The hosted campaign, synthetic months
-  through the whole pipeline with the duplicate publication's lock hold measured (M1, M2),
-  is pending. Database and queue sign-in run on the real server for every deploy; locally
-  they are covered by a non-superuser administrator and a password standing in for the
-  token.
+- **Hosted checks are functional, on a small environment.** The campaign ran Leeds-size
+  synthetic months through the whole pipeline, and the case flow ran through the deployed
+  API with a real Entra sign-in ([hosted evidence](docs/evidence/hosted-cp1.md)). The
+  environment scales to zero on the smallest tiers, so a cold start takes about 24 s, and
+  none of it is hosted throughput. Database and queue sign-in run on the real server for
+  every deploy; locally they are covered by a non-superuser administrator and a password
+  standing in for the token.
 - **One job at a time, locally.** At the design cap, publishing a month's duplicate
   candidates held its period locks for 2.002 s, just over the 2.0-second objective. An
   import or normalization of the same months at that moment could time out and roll

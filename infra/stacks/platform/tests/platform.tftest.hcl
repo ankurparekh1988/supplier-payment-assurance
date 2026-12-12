@@ -307,12 +307,12 @@ run "bounded_jobs" {
 
   assert {
     condition = (
-      azurerm_container_app_job.this["maintenance"].replica_timeout_in_seconds == 60
+      azurerm_container_app_job.this["maintenance"].replica_timeout_in_seconds == 120
       && alltrue([for name in ["worker", "daily", "startup"] : azurerm_container_app_job.this[name].replica_timeout_in_seconds == 300])
       && alltrue([for name, job in azurerm_container_app_job.probe : job.replica_timeout_in_seconds == 120])
       && alltrue([for name, job in merge(azurerm_container_app_job.this, azurerm_container_app_job.probe) : job.replica_retry_limit == 0])
     )
-    error_message = "The sweep runs at most 60 s, the other jobs 300 s and the probes 120 s, never retried."
+    error_message = "The sweep runs at most 120 s, the other jobs 300 s and the probes 120 s, never retried."
   }
 
   assert {
