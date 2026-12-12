@@ -49,9 +49,17 @@ jobs:
         run: bash scripts/ci/gitleaks_scan.sh
 
   python:
-    name: python checks
+    # The suite split across jobs, each with its own PostgreSQL and Azurite (roles are
+    # cluster-wide and the test databases have fixed names). scripts/ci/shards.py lists
+    # each shard's files; the default shard also runs the static checks and any test file
+    # no shard lists. test-coverage then proves every test ran exactly once.
+    name: python checks (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [unit, integration-1, integration-2, integration-3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,12 +70,16 @@ jobs:
       - name: Install (locked)
         run: uv sync --locked
       - name: Ruff lint
+        if: matrix.shard == 'unit'
         run: uv run ruff check .
       - name: Ruff format
+        if: matrix.shard == 'unit'
         run: uv run ruff format --check .
       - name: Mypy (strict)
+        if: matrix.shard == 'unit'
         run: uv run mypy src tests scripts
       - name: Import contracts
+        if: matrix.shard == 'unit'
         run: uv run lint-imports
       - name: Start PostgreSQL 16 (random per-run password)
         run: |
@@ -96,7 +108,7 @@ jobs:
           done
           echo "SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true" >> "$GITHUB_ENV"
           echo "SPA_TEST_BLOB_CONNECTION=UseDevelopmentStorage=true" >> "$GITHUB_ENV"
-      - name: Tests (unit, architecture, integration on PostgreSQL 16 and Azurite)
+      - name: Tests (${{ matrix.shard }}, on PostgreSQL 16 and Azurite)
         # The integration suite provisions the roles itself, with random per-run passwords,
         # and migrates as spa_migrator. A skipped test fails the run.
         env:
@@ -105,16 +117,54 @@ jobs:
           SPA_TEST_CLUSTER_DISPOSABLE: "1"
           # pg_dump and pg_restore run inside it: the same 16.x build as the server.
           SPA_TEST_PG_CONTAINER: ci-postgres
-        # The slowest tests and set-ups in the log, and every test's time in the report:
-        # the measurements the test split is balanced from.
-        run: uv run pytest -v --durations=25 --junitxml="$RUNNER_TEMP/pytest.xml"
+          SHARD: ${{ matrix.shard }}
+        # The slowest tests in the log, and every test's time in the report: the measurements
+        # the split is balanced from, and the record test-coverage checks.
+        run: |
+          mapfile -t files < <(uv run python -m scripts.ci.shards files "$SHARD")
+          (( ${#files[@]} > 0 )) || exit 1
+          uv run pytest -v --durations=25 --junitxml="$RUNNER_TEMP/pytest.xml" "${files[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: pytest-timings
+          name: pytest-timings-${{ matrix.shard }}
           path: ${{ runner.temp }}/pytest.xml
           retention-days: 7
           if-no-files-found: ignore
+
+  test-coverage:
+    # Fails if any collected test ran in no shard or in more than one: a file missed by the
+    # split, or listed twice, never passes silently.
+    name: every test ran exactly once
+    needs: [python]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install (locked)
+        run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pytest-timings-*
+          path: ${{ runner.temp }}/reports
+      - name: Collect the whole suite once and compare
+        env:
+          # Collection only: nothing connects. Set so no integration module skips itself.
+          SPA_REQUIRE_INTEGRATION: "1"
+          SPA_TEST_DATABASE_URL: postgresql+asyncpg://collect@127.0.0.1:1/spa
+          SPA_TEST_QUEUE_CONNECTION: UseDevelopmentStorage=true
+          SPA_TEST_BLOB_CONNECTION: UseDevelopmentStorage=true
+        run: |
+          uv run pytest --collect-only -q > "$RUNNER_TEMP/collected.txt"
+          shopt -s nullglob
+          reports=("$RUNNER_TEMP"/reports/*/pytest.xml)
+          (( ${#reports[@]} == 4 )) || { echo "expected 4 shard reports, found ${#reports[@]}"; exit 1; }
+          uv run python -m scripts.ci.shards check "$RUNNER_TEMP/collected.txt" "${reports[@]}"
 
   python-audit:
     name: python dependency audit
@@ -248,7 +298,7 @@ jobs:
     # and attest it, so a window deploys only an attested digest from this repository's CI.
     name: publish image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [secrets, python, python-audit, infra, web, image]
+    needs: [secrets, python, test-coverage, python-audit, infra, web, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -287,7 +337,7 @@ jobs:
     # skipped, cancelled or failed all fail the gate.
     name: ci-gate
     if: always()
-    needs: [secrets, python, python-audit, infra, web, image]
+    needs: [secrets, python, test-coverage, python-audit, infra, web, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -296,4 +346,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          echo "$RESULTS" | jq -e 'length == 6 and all(. == "success")' > /dev/null
+          echo "$RESULTS" | jq -e 'length == 7 and all(. == "success")' > /dev/null
