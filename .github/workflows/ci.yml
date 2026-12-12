@@ -73,12 +73,7 @@ jobs:
         run: |
           password="$(openssl rand -hex 24)"
           echo "::add-mask::$password"
-          # Durability is off: the database is thrown away with the runner. CI timings are
-          # therefore never performance evidence for README.md or docs/evidence/.
-          docker run --detach --name ci-postgres --publish 127.0.0.1:5432:5432 \
-            --env POSTGRES_USER=spa --env POSTGRES_PASSWORD="$password" --env POSTGRES_DB=spa \
-            pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          docker run --detach --name ci-postgres --publish 127.0.0.1:5432:5432             --env POSTGRES_USER=spa --env POSTGRES_PASSWORD="$password" --env POSTGRES_DB=spa             pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
           for _ in $(seq 1 30); do
             docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1 && break
             sleep 2
