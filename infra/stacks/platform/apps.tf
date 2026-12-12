@@ -43,7 +43,9 @@ locals {
       command  = ["python", "-m", "spa.jobs", "dispatch"]
       trigger  = "schedule"
       schedule = var.sweep_schedule
-      timeout  = 60 # the cost register's sweep bound
+      # The cost register's sweep bound. Start-up (image, Python, Entra, database) takes most
+      # of a run; 60 s left too little margin and stopped finished runs.
+      timeout = 120
     }
     daily = {
       identity = "worker"
