@@ -105,7 +105,16 @@ jobs:
           SPA_TEST_CLUSTER_DISPOSABLE: "1"
           # pg_dump and pg_restore run inside it: the same 16.x build as the server.
           SPA_TEST_PG_CONTAINER: ci-postgres
-        run: uv run pytest -v
+        # The slowest tests and set-ups in the log, and every test's time in the report:
+        # the measurements the test split is balanced from.
+        run: uv run pytest -v --durations=25 --junitxml="$RUNNER_TEMP/pytest.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pytest-timings
+          path: ${{ runner.temp }}/pytest.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
   python-audit:
     name: python dependency audit
