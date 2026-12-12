@@ -305,7 +305,12 @@ def _identity(p: Person) -> Any:
     return HumanIdentity(p.oid, p.tid, p.sid)
 
 
-@pytest.mark.parametrize("header", [str(TENANT_B), "not-a-uuid", str(uuid4()), ""])
+@pytest.mark.parametrize(
+    "header",
+    [str(TENANT_B), "not-a-uuid", str(uuid4()), ""],
+    # Stable IDs: CI checks each collected test ran once, by ID, across its jobs.
+    ids=["foreign", "malformed", "unknown", "empty"],
+)
 async def test_a_foreign_unknown_or_malformed_tenant_is_not_found(env: Env, header: str) -> None:
     clerk = person(env, CLERK)
     await clerk.sign_in()
