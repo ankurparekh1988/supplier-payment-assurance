@@ -1,5 +1,6 @@
 """Deploy and teardown steps run as written, with az and Terraform stubbed: what they conclude."""
 
+import base64
 import itertools
 import json
 import os
@@ -228,7 +229,7 @@ def test_identities_without_a_subscription_role_sign_in_at_tenant_level() -> Non
                     found.append(f"{path.name}:{name}")
                     assert inputs.get("allow-no-subscriptions") is True, f"{path.name}:{name}"
                     assert "subscription-id" not in inputs, f"{path.name}:{name}"
-    assert len(found) == 4  # deploy: database, migrate, open; hosted-run: seed
+    assert len(found) == 5  # deploy: database, migrate, open; hosted-run: seed, foreign-case
 
 
 @pytest.mark.parametrize("workflow", sorted(p.name for p in WORKFLOWS.glob("*.yml")))
@@ -457,7 +458,7 @@ _CAMPAIGN = _HOSTED["jobs"]["campaign"]
 
 def test_the_campaign_seeds_first_then_runs_the_fixed_job() -> None:
     modes = (_HOSTED.get("on") or _HOSTED[True])["workflow_dispatch"]["inputs"]["mode"]["options"]
-    assert modes == ["seed", "campaign"]
+    assert modes == ["seed", "campaign", "denials"]
     assert "campaign" in _HOSTED["jobs"]["seed"]["if"]
     assert {"seed", "target"} <= set(_needs(_CAMPAIGN)) and _CAMPAIGN[
         "if"
@@ -519,3 +520,103 @@ def test_the_campaign_refuses_to_overlap_an_earlier_execution_and_keeps_its_log(
     assert run.index("job execution list") < run.index("run-job.sh")
     log = _step(_CAMPAIGN["steps"], "name", "The execution's log, sanitized")
     assert "campaign-log.sh" in log["run"] and "!cancelled()" in log["if"]
+
+
+# --- hosted-run denials: each GitHub identity refuses a job its trust doesn't name ------------
+
+_OIDC = REPO / "scripts" / "hosted" / "oidc-denials.sh"
+_IDENTITIES = ("CHECKPOINT", "COST", "DEPLOY", "MIGRATE", "PLAN", "REAPER")
+_CLIENTS = {f"AZURE_CLIENT_ID_{n}": f"client-{n.lower()}-0000" for n in _IDENTITIES}
+_SUBJECT = "repo:o/r:environment:dev-plan"
+_ASSERTION = "e30." + base64.urlsafe_b64encode(json.dumps({"sub": _SUBJECT}).encode()).decode()
+# GitHub's token endpoint answers the assertion; Entra answers each exchange by client ID:
+# a token for the clients in $ACCEPT, otherwise a refusal with code $REFUSAL (or 700213).
+_ENTRA = f"""out=""; client=""; prev=""
+for a in "$@"; do
+  [[ "$prev" == "-o" ]] && out="$a"
+  [[ "$a" == client_id=* ]] && client="${{a#client_id=}}"
+  prev="$a"
+done
+if [[ "$*" == *AzureADTokenExchange* ]]; then
+  echo '{{"value": "{_ASSERTION.rstrip("=")}.sig"}}'; exit 0
+fi
+case " $ACCEPT " in
+  *" $client "*) echo '{{"access_token": "SECRET-TOKEN"}}' > "$out"; printf 200 ;;
+  *) echo "{{\\"error_codes\\": [${{REFUSAL:-700213}}]}}" > "$out"; printf 400 ;;
+esac"""
+_OIDC_ENV = {
+    **_CLIENTS,
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/?v=1",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token",
+}
+
+
+def _denials(tmp_path: Path, trusted: str, **env: str) -> tuple[int, str]:
+    script = f'bash "{_OIDC.as_posix()}" directory {trusted}'
+    code, _, shown = _run(script, tmp_path, {**_OIDC_ENV, **env}, {"curl": _ENTRA})
+    return code, shown
+
+
+@needs_bash
+def test_the_trusted_identity_signs_in_and_every_other_is_refused(tmp_path: Path) -> None:
+    code, shown = _denials(tmp_path, "PLAN", ACCEPT="client-plan-0000")
+    assert code == 0, shown
+    assert f"Subject: {_SUBJECT}" in shown
+    assert "PLAN: accepted" in shown
+    for name in set(_IDENTITIES) - {"PLAN"}:
+        assert f"{name}: refused AADSTS700213" in shown
+    assert "SECRET-TOKEN" not in shown and not any(c in shown for c in _CLIENTS.values())
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("trusted", "accept", "refusal"),
+    [
+        ("none", "client-deploy-0000", "700213"),  # an untrusted job signed in
+        ("PLAN", "", "700213"),  # the trusted one was refused: the request is wrong
+        ("none", "", "7000215"),  # refused, but not for the subject
+    ],
+)
+def test_any_other_outcome_fails_the_check(
+    tmp_path: Path, trusted: str, accept: str, refusal: str
+) -> None:
+    code, shown = _denials(tmp_path, trusted, ACCEPT=accept, REFUSAL=refusal)
+    assert code == 1, shown
+    assert "SECRET-TOKEN" not in shown
+
+
+@needs_bash
+def test_the_check_refuses_a_missing_identity(tmp_path: Path) -> None:
+    code, shown = _denials(tmp_path, "none", AZURE_CLIENT_ID_COST="")
+    assert code == 1 and "COST" in shown
+
+
+_JOBS = _HOSTED["jobs"]
+
+
+def test_the_denials_run_from_no_environment_and_from_the_plans_with_every_identity() -> None:
+    modes = (_HOSTED.get("on") or _HOSTED[True])["workflow_dispatch"]["inputs"]["mode"]["options"]
+    assert "denials" in modes
+    for job, environment, trusted in (
+        ("oidc-untrusted", None, "none"),
+        ("oidc-plan", "dev-plan", "PLAN"),
+    ):
+        spec = _JOBS[job]
+        assert spec["if"] == "inputs.mode == 'denials'" and spec.get("environment") == environment
+        step = _step(spec["steps"], "name", "Each identity's sign-in")
+        assert step["run"].strip() == (
+            f'scripts/hosted/oidc-denials.sh "$AZURE_TENANT_ID" {trusted}'
+        )
+        assert {k: v for k, v in step["env"].items() if k in _CLIENTS} == {
+            k: f"${{{{ vars.{k} }}}}" for k in _CLIENTS
+        }
+        assert not any(str(s.get("uses", "")).startswith("azure/login@") for s in spec["steps"])
+
+
+def test_another_tenants_case_is_read_as_the_migrator() -> None:
+    spec = _JOBS["foreign-case"]
+    assert spec["if"] == "inputs.mode == 'denials'" and spec["environment"] == "dev-migrate"
+    assert "target" in _needs(spec)
+    run = _step(spec["steps"], "name", "One case of the second tenant")["run"]
+    assert "scripts/window/db.sh migrator" in run
+    assert "python -m scripts.hosted.foreign_case" in run

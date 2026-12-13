@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from scripts.hosted.foreign_case import first_case
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -324,6 +325,17 @@ async def test_another_tenants_case_is_not_found(api: ApiEnv) -> None:
     assert_problem(await other.get(f"/api/v1/cases/{case.id}", TENANT_B), 404, "not_found")
     assert_problem(await decide(other, case, tenant=TENANT_B), 404, "not_found")
     assert (await other.get("/api/v1/cases", TENANT_B)).json()["items"] == []
+
+
+async def test_the_hosted_isolation_check_reads_one_case_of_a_tenant_as_the_migrator(
+    api: ApiEnv,
+) -> None:
+    [case] = await _covered(api)
+    async with connect(api.cluster, "spa_migrator", database=DATABASE) as connection:
+        async with connection.begin():
+            assert await first_case(connection, TENANT_A) == case.id
+        async with connection.begin():
+            assert await first_case(connection, TENANT_B) is None
 
 
 async def test_summary_is_never_read_as_a_case_id_and_pages_are_bounded(api: ApiEnv) -> None:

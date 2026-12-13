@@ -6,13 +6,16 @@ name: hosted-run
 #   written as the migrator. Then sign in with the harness: SPA_A9_API=<api_url> npm run a9.
 # - campaign: the seed, then the campaign job (python -m spa.jobs campaign, as the worker):
 #   synthetic months for both tenants through the whole pipeline, then the cases.
+# - denials: each GitHub identity's sign-in from a job its trust doesn't name (refused) and
+#   from dev-plan (only the plan identity signs in), and one case ID of the second tenant
+#   for the harness's isolation check (its "another tenant's case ID" field).
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: What to run.
         type: choice
-        options: [seed, campaign]
+        options: [seed, campaign, denials]
         required: true
 
 concurrency:
@@ -141,3 +144,74 @@ jobs:
           path: ${{ runner.temp }}/campaign.log
           retention-days: 30
           if-no-files-found: error
+
+  oidc-untrusted:
+    # No environment: the subject is the branch, which no identity trusts.
+    if: inputs.mode == 'denials'
+    needs: approve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Each identity's sign-in
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID_CHECKPOINT: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_CLIENT_ID_COST: ${{ vars.AZURE_CLIENT_ID_COST }}
+          AZURE_CLIENT_ID_DEPLOY: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_CLIENT_ID_MIGRATE: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_CLIENT_ID_PLAN: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          AZURE_CLIENT_ID_REAPER: ${{ vars.AZURE_CLIENT_ID_REAPER }}
+        run: |
+          scripts/hosted/oidc-denials.sh "$AZURE_TENANT_ID" none
+
+  oidc-plan:
+    # dev-plan's subject: only the plan identity trusts it.
+    if: inputs.mode == 'denials'
+    needs: approve
+    runs-on: ubuntu-24.04
+    environment: dev-plan
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Each identity's sign-in
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID_CHECKPOINT: ${{ vars.AZURE_CLIENT_ID_CHECKPOINT }}
+          AZURE_CLIENT_ID_COST: ${{ vars.AZURE_CLIENT_ID_COST }}
+          AZURE_CLIENT_ID_DEPLOY: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          AZURE_CLIENT_ID_MIGRATE: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_CLIENT_ID_PLAN: ${{ vars.AZURE_CLIENT_ID_PLAN }}
+          AZURE_CLIENT_ID_REAPER: ${{ vars.AZURE_CLIENT_ID_REAPER }}
+        run: |
+          scripts/hosted/oidc-denials.sh "$AZURE_TENANT_ID" PLAN
+
+  foreign-case:
+    if: inputs.mode == 'denials'
+    needs: target
+    runs-on: ubuntu-24.04
+    environment: dev-migrate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: One case of the second tenant
+        env:
+          HOSTED: ${{ needs.target.outputs.hosted }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_MIGRATE }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          printf '%s' "$HOSTED" > "$RUNNER_TEMP/outputs.json"
+          source scripts/window/db.sh migrator "$RUNNER_TEMP/outputs.json"
+          uv run --no-sync python -m scripts.hosted.foreign_case
