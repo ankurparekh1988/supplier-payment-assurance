@@ -5,7 +5,10 @@ import { ApiError, createClient } from './api/client'
 import type { Me } from './api/contracts'
 import { Session, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
+import { Announcer } from './announce'
 import { label } from './format'
+import { PageHeading } from './PageHeading'
+import { useRoute } from './routes'
 import { StatusPanel } from './status/StatusPanel'
 
 type SignIn =
@@ -31,6 +34,12 @@ export function App({ source, config }: Props) {
   const client = useMemo(() => (source ? createClient(session, source) : null), [session, source])
   const [signIn, setSignIn] = useState<SignIn>({ kind: 'checking' })
   const busy = useRef(false)
+  const { route, changes } = useRoute()
+
+  // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
+  useEffect(() => {
+    if (changes > 0) session.bump('route')
+  }, [changes, session])
 
   const load = useCallback(async () => {
     if (source === null || client === null) return
@@ -94,8 +103,17 @@ export function App({ source, config }: Props) {
   }
 
   return (
+    <Announcer>
     <div className="shell">
-      <a className="skip-link" href="#main">
+      {/* The hash is the route, so the skip link moves focus itself instead of linking to #main. */}
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault()
+          document.getElementById('main')?.focus()
+        }}
+      >
         Skip to main content
       </a>
       <header className="brand">
@@ -138,7 +156,15 @@ export function App({ source, config }: Props) {
           </Notice>
         )}
         {config === 'ready' && signIn.kind === 'refused' && <Notice heading="Case review">{signIn.text}</Notice>}
-        {signIn.kind === 'signed-in' && <h1 tabIndex={-1}>Cases</h1>}
+        {signIn.kind === 'signed-in' && route.kind === 'queue' && <PageHeading focus={changes > 0}>Cases</PageHeading>}
+        {signIn.kind === 'signed-in' && route.kind === 'not-found' && (
+          <>
+            <PageHeading focus={changes > 0}>Page not found</PageHeading>
+            <p>
+              <a href="#/">Back to cases</a>
+            </p>
+          </>
+        )}
         <StatusPanel />
       </main>
 
@@ -147,6 +173,7 @@ export function App({ source, config }: Props) {
         are not customers or endorsers.
       </footer>
     </div>
+    </Announcer>
   )
 }
 
