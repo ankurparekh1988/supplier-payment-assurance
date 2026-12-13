@@ -7,9 +7,16 @@ opted in. Tokens are minted locally by ``tests.tokens.Issuer``; every server rul
 (sessions, step-up, freshness, roles, versions, idempotency) is the real one.
 
 Run: ``uv run python -m tests.e2e.launcher --port 8765 --dist web/dist-e2e``
+
+``--entra`` is the owner's local sign-in check instead: the product build (built with
+real ``VITE_ENTRA_*`` values), real Microsoft sign-in verified against the real keys, the
+same disposable database with the two-case world, and the person named by
+``SPA_E2E_MEMBER_OID`` as an assurance analyst. No ``/__e2e`` routes in that mode.
 """
 
 import argparse
+import os
+import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -26,7 +33,13 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from spa.adapters.entra import issuer
+from spa.adapters.entra import (
+    FETCH_BUDGET_SECONDS,
+    EntraConfig,
+    EntraVerifier,
+    https_fetch,
+    issuer,
+)
 from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
@@ -50,6 +63,7 @@ from tests.integration.db.people import (
     APPROVER,
     AUDITOR,
     CLERK,
+    seed_member,
     seed_people,
 )
 from tests.integration.db.support import Cluster, new_passwords, require_disposable_cluster, run
@@ -121,6 +135,10 @@ class Signer:
         return self.access(name), self.provider.sign(id_claims(nonce, at, **own))
 
 
+_KEY = secrets.token_bytes(40)
+"""A per-run pseudonym key: audit pseudonyms from this disposable run mean nothing later."""
+
+
 class _Probe:
     async def check(self) -> None:
         return None
@@ -161,13 +179,17 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
     ]  # fmt: skip
 
 
-def build_app(cluster: Cluster, dist: Path, provider: Issuer | None = None) -> FastAPI:
+def build_app(
+    cluster: Cluster, dist: Path, provider: Issuer | None = None, entra: EntraConfig | None = None
+) -> FastAPI:
     """Compose the real app with the test-only ``/__e2e`` routes in front of it.
 
     Args:
         cluster (Cluster): The disposable cluster holding the ingestion test database.
         dist (Path): The UI build to serve at ``/``.
         provider (Issuer | None): The token issuer; a fresh one when None.
+        entra (EntraConfig | None): Real Microsoft sign-in instead (the owner's check):
+            real keys, the two-case world built at start, and no ``/__e2e`` routes.
 
     Returns:
         FastAPI: The outer app: ``/__e2e`` first, then the real app mounted at ``/``.
@@ -184,14 +206,21 @@ def build_app(cluster: Cluster, dist: Path, provider: Issuer | None = None) -> F
     @asynccontextmanager
     async def identity() -> AsyncIterator[IdentityService]:
         engine = create_async_engine(cluster.url("spa_app", DATABASE), poolclass=NullPool)
+        # No redirects: keys come only from the fixed authority URL, as in production.
+        client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
         try:
-            yield IdentityService(
-                verifier(issuer_, DIRECTORY),
-                PostgresAuthStore(engine),
-                Pseudonyms(b"e" * 40),
-                StepUpLimiter(burst=1_000, global_burst=1_000),
-            )
+            if entra is not None:
+                checked = EntraVerifier(entra, https_fetch(client))
+                yield IdentityService(checked, PostgresAuthStore(engine), Pseudonyms(_KEY))
+            else:
+                yield IdentityService(
+                    verifier(issuer_, DIRECTORY),
+                    PostgresAuthStore(engine),
+                    Pseudonyms(_KEY),
+                    StepUpLimiter(burst=1_000, global_burst=1_000),
+                )
         finally:
+            await client.aclose()
             await engine.dispose()
 
     inner = create_app(
@@ -207,6 +236,8 @@ def build_app(cluster: Cluster, dist: Path, provider: Issuer | None = None) -> F
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with inner.router.lifespan_context(inner), open_env(cluster) as env:
             state["env"] = env
+            if entra is not None:
+                await reset(env, "two-cases", other_tenant=False)
             yield
 
     outer = FastAPI(lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
@@ -262,7 +293,8 @@ def build_app(cluster: Cluster, dist: Path, provider: Issuer | None = None) -> F
         )
         return {"count": int(row.n)}
 
-    outer.include_router(router)
+    if entra is None:
+        outer.include_router(router)
     outer.mount("/", inner)
     return outer
 
@@ -272,6 +304,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--dist", type=Path, required=True)
+    parser.add_argument("--entra", action="store_true", help="real Microsoft sign-in")
     args = parser.parse_args()
     if not (args.dist / "index.html").is_file():
         raise SystemExit(f"no UI build at {args.dist}: run npm run build:e2e first")
@@ -279,9 +312,31 @@ def main() -> None:
     cluster = Cluster(database=DATABASE, passwords=new_passwords())
     prepare_ingest_db(cluster)
     run(seed_people(cluster))
-    print(f"e2e launcher on http://127.0.0.1:{args.port}", flush=True)
-    app = build_app(cluster, args.dist)
+    entra = _entra_config() if args.entra else None
+    if entra is not None:
+        [tid] = sorted(entra.tenants)
+        run(seed_member(cluster, UUID(os.environ["SPA_E2E_MEMBER_OID"]), tid, "assurance_analyst"))
+    host = "localhost" if entra is not None else "127.0.0.1"
+    print(f"e2e launcher on http://{host}:{args.port}", flush=True)
+    app = build_app(cluster, args.dist, entra=entra)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+def _entra_config() -> EntraConfig:
+    # Public identifiers only; the owner sets them in this shell, never in a file here.
+    names = ("SPA_ENTRA_API_CLIENT_ID", "SPA_ENTRA_SPA_CLIENT_ID", "SPA_ENTRA_ALLOWED_TENANTS",
+             "SPA_E2E_MEMBER_OID")  # fmt: skip
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise SystemExit(f"--entra needs {', '.join(missing)}")
+    tenants = frozenset(UUID(t.strip()) for t in os.environ["SPA_ENTRA_ALLOWED_TENANTS"].split(","))
+    if len(tenants) != 1:
+        raise SystemExit("--entra takes exactly one directory in SPA_ENTRA_ALLOWED_TENANTS")
+    return EntraConfig(
+        api_client_id=os.environ["SPA_ENTRA_API_CLIENT_ID"],
+        spa_client_id=os.environ["SPA_ENTRA_SPA_CLIENT_ID"],
+        tenants=tenants,
+    )
 
 
 if __name__ == "__main__":

@@ -62,3 +62,22 @@ async def seed_people(cluster: Cluster) -> None:
                 ),
                 {"t": tenant, "s": subject, "d": DIRECTORY, "k": kind, "r": role, "e": engagement},
             )
+
+
+async def seed_member(cluster: Cluster, oid: UUID, tid: UUID, role: str) -> None:
+    """Add one real person's membership in tenant A (the owner's local sign-in check)."""
+    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(
+            text(
+                "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
+                "VALUES (:t, :s, 'MEMBER') ON CONFLICT DO NOTHING"
+            ),
+            {"t": TENANT_A, "s": oid},
+        )
+        await admin.execute(
+            text(
+                "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, kind, "
+                "role) VALUES (gen_random_uuid(), :t, :s, :d, 'MEMBER', :r)"
+            ),
+            {"t": TENANT_A, "s": oid, "d": tid, "r": role},
+        )
