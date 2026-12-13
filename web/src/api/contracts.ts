@@ -98,7 +98,6 @@ export type Challenge = { nonce: string; expires_in: number }
 export const isChallenge = shape<Challenge>({ nonce: str, expires_in: num })
 
 export type MemberRow = {
-  key: string
   payment_id: string
   role: string
   gross: string
@@ -111,12 +110,11 @@ export type MemberRow = {
   supplier_name: string
 }
 export const isMemberRow = shape<MemberRow>({
-  key: str, payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
+  payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
   credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num, supplier_name: str,
 })
 
 export type FlagRow = {
-  key: string
   pair_key: string
   rule: string
   disposition: string
@@ -127,15 +125,16 @@ export type FlagRow = {
   severity: string
 }
 export const isFlagRow = shape<FlagRow>({
-  key: str, pair_key: str, rule: str, disposition: str, earlier_payment_id: str, later_payment_id: str,
+  pair_key: str, rule: str, disposition: str, earlier_payment_id: str, later_payment_id: str,
   reversal_status: str, credit_payment_id: nullable(str), severity: str,
 })
 
-export type DecisionRow = DecisionView & { key: string }
-export const isDecisionRow = (x: unknown): x is DecisionRow => isDecisionView(x) && str((x as Obj).key)
+// The service drops the internal keyset column before sending rows.
+export type DecisionRow = DecisionView
+export const isDecisionRow = isDecisionView
 
-export type LinkRow = { key: string; related_case_id: string }
-export const isLinkRow = shape<LinkRow>({ key: str, related_case_id: str })
+export type LinkRow = { related_case_id: string }
+export const isLinkRow = shape<LinkRow>({ related_case_id: str })
 
 export type RowsPage<T> = { items: T[]; next_cursor: string | null }
 export function isRowsPage<T>(x: unknown, row: Guard<T>): x is RowsPage<T> {

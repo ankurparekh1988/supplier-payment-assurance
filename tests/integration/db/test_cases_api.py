@@ -27,7 +27,16 @@ from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
-from tests.integration.db.case_env import GATE, builder, cases, covered_world, line, published
+from tests.integration.db.case_env import (
+    GATE,
+    THREE,
+    TWO_CASES,
+    builder,
+    cases,
+    covered_world,
+    line,
+    published,
+)
 from tests.integration.db.ingest_env import (
     DATABASE,
     TENANT_A,
@@ -36,35 +45,21 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
+from tests.integration.db.people import (
+    ANALYST,
+    ANALYST_B,
+    APPROVER,
+    AUDITOR,
+    CLERK,
+    REVIEWER,
+    seed_people,
+)
 from tests.integration.db.support import Cluster, connect, require_database
 from tests.integration.db.test_auth_api import Person, assert_problem
 from tests.tokens import DIRECTORY, OTHER_DIRECTORY, Issuer, verifier
 
 require_database()
 pytestmark = pytest.mark.integration
-
-ANALYST = UUID("22000000-0000-4000-8000-000000000001")
-APPROVER = UUID("22000000-0000-4000-8000-000000000002")
-REVIEWER = UUID("22000000-0000-4000-8000-000000000003")
-CLERK = UUID("22000000-0000-4000-8000-000000000004")
-AUDITOR = UUID("22000000-0000-4000-8000-000000000005")
-ANALYST_B = UUID("22000000-0000-4000-8000-000000000006")
-ENGAGEMENT = UUID("32000000-0000-4000-8000-000000000001")
-PEOPLE = [
-    (TENANT_A, ANALYST, "MEMBER", "assurance_analyst", None),
-    (TENANT_A, APPROVER, "MEMBER", "ap_approver", None),
-    (TENANT_A, REVIEWER, "MEMBER", "compliance_reviewer", None),
-    (TENANT_A, CLERK, "MEMBER", "ap_clerk", None),
-    (TENANT_A, AUDITOR, "AUDITOR", "auditor", ENGAGEMENT),
-    (TENANT_B, ANALYST_B, "MEMBER", "assurance_analyst", None),
-]
-THREE = [
-    line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
-    line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
-    line(3, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
-]
-TWO_CASES = [*THREE, line(5, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
-             line(6, "Beta Gadgets Ltd", "900.00", "06/09/2026")]  # fmt: skip
 
 
 @dataclass
@@ -84,40 +79,6 @@ class ApiEnv:
         return int(row.n)
 
 
-async def _seed_people(cluster: Cluster) -> None:
-    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
-        found = (
-            await admin.execute(
-                text("SELECT 1 FROM spa.membership_subject WHERE subject_oid = :s"), {"s": ANALYST}
-            )
-        ).first()
-        if found:
-            return
-        await admin.execute(
-            text(
-                "INSERT INTO spa.engagement (id, tenant_id, period_start, period_end, "
-                "record_classes) VALUES (:e, :t, '2026-01-01', '2026-12-31', "
-                "ARRAY['payment', 'case'])"
-            ),
-            {"e": ENGAGEMENT, "t": TENANT_A},
-        )
-        for tenant, subject, kind, role, engagement in PEOPLE:
-            await admin.execute(
-                text(
-                    "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
-                    "VALUES (:t, :s, :k) ON CONFLICT DO NOTHING"
-                ),
-                {"t": tenant, "s": subject, "k": kind},
-            )
-            await admin.execute(
-                text(
-                    "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, "
-                    "kind, role, engagement_id) VALUES (gen_random_uuid(), :t, :s, :d, :k, :r, :e)"
-                ),
-                {"t": tenant, "s": subject, "d": DIRECTORY, "k": kind, "r": role, "e": engagement},
-            )
-
-
 class _Probe:
     async def check(self) -> None:
         return None
@@ -125,7 +86,7 @@ class _Probe:
 
 @pytest.fixture
 async def api(env: Env) -> AsyncIterator[ApiEnv]:
-    await _seed_people(env.cluster)
+    await seed_people(env.cluster)
     provider = Issuer()
     provider.add_key(DIRECTORY)
     provider.add_key(OTHER_DIRECTORY)

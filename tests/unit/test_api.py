@@ -110,3 +110,31 @@ async def test_ui_is_not_mounted_without_a_build(tmp_path: Path, dist: str | Non
     async with _client(_app("ok", web_dist_dir=web)) as client:
         response = await client.get("/")
     assert response.status_code == 404
+
+
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self' https://login.microsoftonline.com; frame-src 'none'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
+async def test_the_static_ui_carries_its_security_headers(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<!doctype html><title>ui</title>", encoding="utf-8")
+    (tmp_path / "app.js").write_text("console.log(1)", encoding="utf-8")
+    async with _client(_app("ok", web_dist_dir=tmp_path)) as client:
+        for path in ("/", "/app.js"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert response.headers["content-security-policy"] == CSP
+            assert response.headers["referrer-policy"] == "no-referrer"
+            assert response.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_api_responses_do_not_get_the_ui_policy(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<!doctype html><title>ui</title>", encoding="utf-8")
+    async with _client(_app("ok", web_dist_dir=tmp_path)) as client:
+        ready = await client.get("/ready")
+        missing = await client.get("/api/does-not-exist")
+    assert "content-security-policy" not in ready.headers
+    assert "content-security-policy" not in missing.headers

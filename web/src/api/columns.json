@@ -1,6 +1,24 @@
 {
-  "members": ["key", "payment_id", "role", "gross", "reversal_status", "reversal_source",
-    "credit_payment_id", "payment_date", "period", "record_number", "supplier_name"],
-  "flags": ["key", "pair_key", "rule", "disposition", "earlier_payment_id", "later_payment_id",
-    "reversal_status", "credit_payment_id", "severity"]
+  "members": [
+    "payment_id",
+    "role",
+    "gross",
+    "reversal_status",
+    "reversal_source",
+    "credit_payment_id",
+    "payment_date",
+    "period",
+    "record_number",
+    "supplier_name"
+  ],
+  "flags": [
+    "pair_key",
+    "rule",
+    "disposition",
+    "earlier_payment_id",
+    "later_payment_id",
+    "reversal_status",
+    "credit_payment_id",
+    "severity"
+  ]
 }

@@ -1,0 +1,288 @@
+"""Test-only e2e server: the real API and UI on a disposable database, with test sign-in.
+
+Never part of the image (the Dockerfile copies ``src/`` only) and never part of
+``create_app``: the ``/__e2e`` routes exist only on the app this module composes around
+it. It binds loopback only and refuses to start unless the disposable test cluster is
+opted in. Tokens are minted locally by ``tests.tokens.Issuer``; every server rule
+(sessions, step-up, freshness, roles, versions, idempotency) is the real one.
+
+Run: ``uv run python -m tests.e2e.launcher --port 8765 --dist web/dist-e2e``
+"""
+
+import argparse
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+import httpx
+import uvicorn
+from fastapi import APIRouter, FastAPI, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
+
+from spa.adapters.entra import issuer
+from spa.api.app import create_app
+from spa.app.cases import CaseService
+from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.rate_limit import StepUpLimiter
+from spa.db.auth_store import PostgresAuthStore
+from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
+from tests.integration.db.case_env import published as publish
+from tests.integration.db.ingest_env import (
+    DATABASE,
+    TENANT_A,
+    TENANT_B,
+    Env,
+    open_env,
+    prepare_ingest_db,
+)
+from tests.integration.db.people import (
+    ADMIN,
+    ANALYST,
+    ANALYST_2,
+    ANALYST_B,
+    APPROVER,
+    AUDITOR,
+    CLERK,
+    seed_people,
+)
+from tests.integration.db.support import Cluster, new_passwords, require_disposable_cluster, run
+from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
+
+PEOPLE: dict[str, UUID] = {
+    "analyst": ANALYST,
+    "analyst2": ANALYST_2,
+    "approver": APPROVER,
+    "auditor": AUDITOR,
+    "admin": ADMIN,
+    "clerk": CLERK,
+    "analyst_b": ANALYST_B,
+}
+"""The seeded people a test can sign in as, by name; each has one membership."""
+
+World = Literal["two-cases", "stale", "partial", "none"]
+
+
+class ResetRequest(BaseModel):
+    """Which world to rebuild; ``other_tenant`` also builds one case in tenant B."""
+
+    world: World = "two-cases"
+    other_tenant: bool = False
+
+
+class SessionRequest(BaseModel):
+    """Sign a person in server-side; ``stale`` is past the fresh window, ``expired`` idle."""
+
+    person: str
+    state: Literal["fresh", "stale", "expired"] = "fresh"
+
+
+class StepUpRequest(BaseModel):
+    """The interactive sign-in carrying the server's nonce."""
+
+    person: str
+    nonce: str
+
+
+@dataclass
+class Signer:
+    """Mints tokens the way Entra would, one sign-in session per person."""
+
+    provider: Issuer
+    sids: dict[str, str] = field(default_factory=dict)
+    signed_in_at: dict[str, int] = field(default_factory=dict)
+
+    def _own(self, name: str) -> dict[str, Any]:
+        if name not in PEOPLE:
+            raise HTTPException(404, "no such person")
+        sid = self.sids.setdefault(name, f"sid-{uuid4()}")
+        return {"oid": str(PEOPLE[name]), "sid": sid, "tid": str(DIRECTORY),
+                "iss": issuer(DIRECTORY)}  # fmt: skip
+
+    def access(self, name: str) -> str:
+        """Return an access token from the person's latest sign-in."""
+        own = self._own(name)
+        at = self.signed_in_at.setdefault(name, int(time.time()) - 10)
+        claims = access_claims(**own, auth_time=at, iat=at - 299, nbf=at - 299)
+        return self.provider.sign(claims)
+
+    def sign_in(self, name: str, nonce: str) -> tuple[str, str]:
+        """Record a new interactive sign-in and return its access and ID tokens."""
+        own = self._own(name)
+        # Strictly newer than the last one: the server only moves a session forward.
+        at = max(int(time.time()) - 5, self.signed_in_at.get(name, 0) + 1)
+        self.signed_in_at[name] = at
+        return self.access(name), self.provider.sign(id_claims(nonce, at, **own))
+
+
+class _Probe:
+    async def check(self) -> None:
+        return None
+
+
+async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
+    """Clear every case and ingestion row, then build the named world.
+
+    Args:
+        env (Env): The ingestion environment.
+        world (World): ``two-cases`` (two decidable cases), ``stale`` (the same, then a
+            later month so the evidence is no longer current), ``partial`` (one month only:
+            an incomplete case) or ``none`` (no evidence).
+        other_tenant (bool): Also build one decidable case in tenant B.
+
+    Returns:
+        list[dict[str, object]]: The cases built, with tenant ``a`` or ``b``.
+    """
+    await env.clear()
+    if world in ("two-cases", "stale"):
+        await covered_world(env, TWO_CASES)
+    elif world == "partial":
+        await publish(env, THREE)
+    if world != "none":
+        await builder(env).run(TENANT_A)
+    if world == "stale":
+        await publish(env, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))
+    if other_tenant:
+        await covered_world(env, THREE, TENANT_B)
+        await builder(env).run(TENANT_B)
+    found = await env.sql(
+        "SELECT id, tenant_id, version, revision_no FROM spa.review_case ORDER BY created_at, id"
+    )
+    return [
+        {"id": str(r.id), "tenant": "a" if r.tenant_id == TENANT_A else "b",
+         "version": r.version, "revision_no": r.revision_no}
+        for r in found
+    ]  # fmt: skip
+
+
+def build_app(cluster: Cluster, dist: Path, provider: Issuer | None = None) -> FastAPI:
+    """Compose the real app with the test-only ``/__e2e`` routes in front of it.
+
+    Args:
+        cluster (Cluster): The disposable cluster holding the ingestion test database.
+        dist (Path): The UI build to serve at ``/``.
+        provider (Issuer | None): The token issuer; a fresh one when None.
+
+    Returns:
+        FastAPI: The outer app: ``/__e2e`` first, then the real app mounted at ``/``.
+    """
+    issuer_ = provider or Issuer()
+    if DIRECTORY not in issuer_.keys:
+        issuer_.add_key(DIRECTORY)
+    signer = Signer(issuer_)
+
+    @asynccontextmanager
+    async def probe() -> AsyncIterator[_Probe]:
+        yield _Probe()
+
+    @asynccontextmanager
+    async def identity() -> AsyncIterator[IdentityService]:
+        engine = create_async_engine(cluster.url("spa_app", DATABASE), poolclass=NullPool)
+        try:
+            yield IdentityService(
+                verifier(issuer_, DIRECTORY),
+                PostgresAuthStore(engine),
+                Pseudonyms(b"e" * 40),
+                StepUpLimiter(burst=1_000, global_burst=1_000),
+            )
+        finally:
+            await engine.dispose()
+
+    inner = create_app(
+        probe,
+        readiness_timeout_seconds=1,
+        web_dist_dir=dist,
+        identity_provider=identity,
+        case_provider=lambda service: CaseService(service, GATE),
+    )
+    state: dict[str, Env] = {}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        async with inner.router.lifespan_context(inner), open_env(cluster) as env:
+            state["env"] = env
+            yield
+
+    outer = FastAPI(lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
+    router = APIRouter(prefix="/__e2e")
+
+    async def call(method: str, path: str, token: str, body: object = None) -> httpx.Response:
+        transport = httpx.ASGITransport(app=inner)
+        async with httpx.AsyncClient(transport=transport, base_url="http://e2e") as client:
+            return await client.request(
+                method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+            )
+
+    @router.post("/reset")
+    async def reset_world(body: ResetRequest) -> dict[str, object]:
+        return {"cases": await reset(state["env"], body.world, body.other_tenant)}
+
+    @router.get("/token")
+    async def token(person: str) -> dict[str, str]:
+        return {"access_token": signer.access(person), "account": person}
+
+    @router.post("/step-up")
+    async def step_up(body: StepUpRequest) -> dict[str, str]:
+        access, id_token = signer.sign_in(body.person, body.nonce)
+        return {"access_token": access, "id_token": id_token}
+
+    @router.post("/session")
+    async def session(body: SessionRequest) -> dict[str, str]:
+        # The real step-up, in process: challenge, an interactive sign-in, complete.
+        first = await call("POST", "/api/v1/step-up/challenge", signer.access(body.person))
+        if first.status_code != 200:
+            raise HTTPException(409, f"challenge {first.status_code}")
+        access, id_token = signer.sign_in(body.person, first.json()["nonce"])
+        done = await call("POST", "/api/v1/step-up/complete", access, {"id_token": id_token})
+        if done.status_code != 204:
+            raise HTTPException(409, f"complete {done.status_code}")
+        oid = PEOPLE[body.person]
+        if body.state == "stale":
+            await state["env"].sql(
+                "UPDATE spa.user_session SET fresh_auth_at = fresh_auth_at - interval "
+                "'20 minutes' WHERE subject_oid = :o", o=oid,
+            )  # fmt: skip
+        elif body.state == "expired":
+            await state["env"].sql(
+                "UPDATE spa.user_session SET last_seen_at = clock_timestamp() - interval "
+                "'16 minutes' WHERE subject_oid = :o", o=oid,
+            )  # fmt: skip
+        return {"access_token": access}
+
+    @router.get("/decisions")
+    async def decisions(case: UUID) -> dict[str, int]:
+        [row] = await state["env"].sql(
+            "SELECT count(*) AS n FROM spa.review_decision WHERE case_id = :c", c=case
+        )
+        return {"count": int(row.n)}
+
+    outer.include_router(router)
+    outer.mount("/", inner)
+    return outer
+
+
+def main() -> None:
+    """Prepare the disposable database and serve on loopback until interrupted."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--dist", type=Path, required=True)
+    args = parser.parse_args()
+    if not (args.dist / "index.html").is_file():
+        raise SystemExit(f"no UI build at {args.dist}: run npm run build:e2e first")
+    run(require_disposable_cluster())
+    cluster = Cluster(database=DATABASE, passwords=new_passwords())
+    prepare_ingest_db(cluster)
+    run(seed_people(cluster))
+    print(f"e2e launcher on http://127.0.0.1:{args.port}", flush=True)
+    app = build_app(cluster, args.dist)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

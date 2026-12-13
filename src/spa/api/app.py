@@ -1,6 +1,6 @@
 """FastAPI application factory with liveness and readiness endpoints."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -9,6 +9,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.responses import Response
+from starlette.types import Scope
 
 from spa import __version__
 from spa.api.auth import auth_router, install_problem_handler
@@ -25,6 +27,39 @@ RecoveryProvider = Callable[[IdentityService], AbstractAsyncContextManager[Recov
 """Opens outbox recovery (and its queue client) on top of the identity service."""
 CaseProvider = Callable[[IdentityService], CaseService]
 """Builds the case use cases on top of the identity service."""
+
+
+STATIC_HEADERS: Mapping[str, str] = {
+    # The UI keeps its sign-in tokens in session storage, so script injection is the risk
+    # that matters: only same-origin code, no frames (pop-up sign-in only), and requests
+    # only to this API and Microsoft's sign-in endpoints.
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "connect-src 'self' https://login.microsoftonline.com; frame-src 'none'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+"""Headers on every static UI response; API responses never get them."""
+
+
+class _StaticWithHeaders(StaticFiles):
+    """The built UI, served with ``STATIC_HEADERS``."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        """Serve one static file with the UI's security headers.
+
+        Args:
+            path (str): The file path under the mount.
+            scope (Scope): The ASGI scope.
+
+        Returns:
+            Response: The file response, or StaticFiles' 404.
+        """
+        response = await super().get_response(path, scope)
+        response.headers.update(STATIC_HEADERS)
+        return response
 
 
 class HealthStatus(BaseModel):
@@ -141,6 +176,6 @@ def create_app(
     if web_dist_dir is not None and (web_dist_dir / "index.html").is_file():
         # Mounted last so API routes win. StaticFiles has no SPA fallback, so an unknown
         # path stays a 404 instead of becoming index.html with status 200.
-        app.mount("/", StaticFiles(directory=web_dist_dir, html=True), name="web")
+        app.mount("/", _StaticWithHeaders(directory=web_dist_dir, html=True), name="web")
 
     return app

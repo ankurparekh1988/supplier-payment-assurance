@@ -161,3 +161,12 @@ async def redetect(env: Env, tenant: UUID = TENANT_A) -> None:
     store = PostgresDuplicateStore(env.worker)
     results, _ = await backlog(Detector(store, GATE, dup.fingerprint()), store, tenant, None, 24)
     assert all(r.ok for r in results), results
+
+
+THREE = [
+    line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+    line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+    line(3, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
+]
+TWO_CASES = [*THREE, line(5, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
+             line(6, "Beta Gadgets Ltd", "900.00", "06/09/2026")]  # fmt: skip

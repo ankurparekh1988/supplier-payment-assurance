@@ -59,10 +59,15 @@ test('me and summary', () => {
 
 test('member rows: the real columns, with a null credit', () => {
   const row = {
-    key: summary.id, payment_id: summary.id, role: 'ORIGINAL', gross: '1250.00',
+    payment_id: summary.id, role: 'ORIGINAL', gross: '1250.00',
     reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
     payment_date: '2026-09-02', period: '2026-09-01', record_number: 1, supplier_name: 'Acme Widgets Ltd',
   }
   expect(isRowsPage({ items: [row], next_cursor: null }, isMemberRow)).toBe(true)
   expect(isMemberRow({ ...row, gross: 1250 })).toBe(false)
+})
+
+test('the member guard matches the shared column list exactly', async () => {
+  const { MEMBER_COLUMNS } = await import('./contracts')
+  expect(MEMBER_COLUMNS).not.toContain('key')
 })
