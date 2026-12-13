@@ -39,8 +39,9 @@ the [README](../../README.md#limitations-and-trade-offs)) hasn't been repeated h
 
 The sign-in harness (`web/a9`, run on the owner's machine with `SPA_A9_API` set to the
 deployed API) signed in a real Entra test account in the synthetic test tenant, then ran
-the case flow. Revision `0a8f318` was deployed; the harness ran from `f213695`. Its
-output, as shown (claim presence and outcomes only, never tokens, IDs or amounts):
+the case flow. Revision `0a8f318` was deployed; the harness ran from `f213695`. A second
+run (revision `d6bfe09` deployed, harness from `0f4dc32`) repeated every step with the
+same results and added the case-ID check below. Its output, as shown (claim presence and outcomes only, never tokens, IDs or amounts):
 
 | Step | Result |
 | --- | --- |
@@ -55,6 +56,7 @@ output, as shown (claim presence and outcomes only, never tokens, IDs or amounts
 | Same key, another decision (expect 409 `idempotency_conflict`) | 409 `idempotency_conflict` |
 | The version seen before the query (expect 409 `conflict_version`) | 409 `conflict_version` |
 | Another tenant's cases, and this case through another tenant (expect 404) | 404, 404 |
+| A real case of the other tenant, by its ID, with the test tenant selected (expect 404) | 404 |
 | Audit events (expect 200): the query recorded once; refused decisions on the case | 200: 1; 2 (the two 409s) |
 
 The query is non-final: the case stays open and its version moves once. Coverage is
@@ -80,6 +82,7 @@ figure is a lower bound, never shown as a zero.
 | PostgreSQL 16 | Password sign-in off, Entra only; TLS required (1.2 minimum); no extensions installed |
 | Key Vault and registry | Key Vault RBAC only; registry admin user and anonymous pull off |
 | GitHub sign-in to Azure | Each workflow identity trusts exactly one GitHub environment; the migration identity has no Azure role, only database sign-in |
+| GitHub sign-in refusals | Each of the six identities exchanged a job's GitHub token at Entra ([run 49066729326](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/49066729326)). From a job with no environment (subject: the `main` branch), all six were refused with `AADSTS700213`, no federated credential for the subject. From `dev-plan`, the plan identity signed in, which shows the request was sound, and the other five were refused the same way |
 | Dispatcher sweep | Every 15 minutes (`failed=0 ok=True`). Runs took 30 to 53 s, almost all start-up; on 2026-12-12 three finished their work but overran the 60 s bound and were stopped, which fired the failed-sweep alert. The bound is now 120 s |
 
 ## The queue path: trigger, worker, poison
