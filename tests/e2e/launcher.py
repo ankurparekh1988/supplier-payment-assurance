@@ -254,6 +254,14 @@ def build_app(
     async def reset_world(body: ResetRequest) -> dict[str, object]:
         return {"cases": await reset(state["env"], body.world, body.other_tenant)}
 
+    @router.post("/rebuild")
+    async def rebuild() -> dict[str, int | None]:
+        # A later month, then a new build: the next generation, the same cases' rows.
+        env = state["env"]
+        await publish(env, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))
+        result = await builder(env).run(TENANT_A)
+        return {"generation": result.generation}
+
     @router.get("/token")
     async def token(person: str) -> dict[str, str]:
         return {"access_token": signer.access(person), "account": person}

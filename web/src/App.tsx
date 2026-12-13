@@ -6,6 +6,7 @@ import type { Me } from './api/contracts'
 import { Session, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
 import { Announcer } from './announce'
+import { QueuePage } from './cases/QueuePage'
 import { label } from './format'
 import { PageHeading } from './PageHeading'
 import { useRoute } from './routes'
@@ -156,7 +157,9 @@ export function App({ source, config }: Props) {
           </Notice>
         )}
         {config === 'ready' && signIn.kind === 'refused' && <Notice heading="Case review">{signIn.text}</Notice>}
-        {signIn.kind === 'signed-in' && route.kind === 'queue' && <PageHeading focus={changes > 0}>Cases</PageHeading>}
+        {signIn.kind === 'signed-in' && client !== null && route.kind === 'queue' && (
+          <QueuePage key={`${route.limit}`} client={client} focus={changes > 0} limit={route.limit} />
+        )}
         {signIn.kind === 'signed-in' && route.kind === 'not-found' && (
           <>
             <PageHeading focus={changes > 0}>Page not found</PageHeading>

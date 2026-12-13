@@ -151,3 +151,78 @@ main:focus {
   align-items: center;
   margin-bottom: 1rem;
 }
+
+.shell {
+  max-width: 72rem;
+}
+
+.banner,
+.notice {
+  background: var(--surface);
+  border-left: 4px solid var(--teal);
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+}
+
+.banner .label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.exposure {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  margin-bottom: 1rem;
+}
+
+table.data caption {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.5rem 0;
+}
+
+table.data th,
+table.data td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--muted);
+}
+
+table.data .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: var(--teal);
+}
+
+@media (prefers-color-scheme: dark) {
+  a {
+    color: var(--ok);
+  }
+}
+
+.problem {
+  color: var(--bad);
+}
