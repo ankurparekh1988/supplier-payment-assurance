@@ -37,12 +37,9 @@ export function App({ source, config }: Props) {
   const client = useMemo(() => (source ? createClient(session, source) : null), [session, source])
   const [signIn, setSignIn] = useState<SignIn>({ kind: 'checking' })
   const busy = useRef(false)
-  const { route, changes } = useRoute()
-
   // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
-  useEffect(() => {
-    if (changes > 0) session.bump('route')
-  }, [changes, session])
+  // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
+  const { route, changes } = useRoute(() => session.bump('route'))
 
   const load = useCallback(async () => {
     if (source === null || client === null) return
