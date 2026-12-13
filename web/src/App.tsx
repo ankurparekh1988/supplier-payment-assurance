@@ -1,76 +1,162 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+// The app shell: brand, service status, sign-in state and the routed pages. The server
+// enforces every rule; this only shows truthfully what it answered.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiError, createClient } from './api/client'
+import type { Me } from './api/contracts'
+import { Session, SignInRequired, type TokenSource } from './auth/session'
+import type { ConfigState } from './config'
+import { label } from './format'
+import { StatusPanel } from './status/StatusPanel'
 
-type ServiceState = 'checking' | 'ready' | 'unavailable'
+type SignIn =
+  | { kind: 'checking' }
+  | { kind: 'signed-out'; note?: string }
+  | { kind: 'needs-session'; nonce: string | null; note?: string }
+  | { kind: 'signed-in'; me: Me; account: string }
+  | { kind: 'refused'; text: string }
 
-const LABELS: Record<ServiceState, string> = {
-  checking: 'Checking service status…',
-  ready: 'Service ready',
-  unavailable: 'Service unavailable',
+const REFUSALS: Record<string, string> = {
+  tenant_required: "You belong to several organisations; choosing one isn't available yet.",
+  forbidden: "Your role can't use this service.",
+  unauthenticated: 'Sign in to continue.',
 }
 
-// Only an explicit 200 {"status":"ready"} counts as ready; anything else, including a
-// network error or an unexpected body, is shown as unavailable.
-async function fetchState(signal: AbortSignal): Promise<ServiceState> {
-  try {
-    const response = await fetch('/ready', { signal, cache: 'no-store' })
-    if (!response.ok) return 'unavailable'
-    const body: unknown = await response.json()
-    const ready =
-      typeof body === 'object' && body !== null && (body as { status?: unknown }).status === 'ready'
-    return ready ? 'ready' : 'unavailable'
-  } catch {
-    return signal.aborted ? 'checking' : 'unavailable'
-  }
-}
+type Props = { source: TokenSource | null; config: ConfigState['kind'] }
 
-export function App() {
-  const [state, setState] = useState<ServiceState>('checking')
-  // One in-flight check at a time: starting a check aborts the previous one, so a slow
-  // older response can never overwrite a newer result.
-  const inFlight = useRef<AbortController | null>(null)
+export function App({ source, config }: Props) {
+  // One session per mounted app; mutated only by sign-in events, never during render.
+  const sessionRef = useRef<Session | null>(null)
+  sessionRef.current ??= new Session()
+  const session = sessionRef.current
+  const client = useMemo(() => (source ? createClient(session, source) : null), [session, source])
+  const [signIn, setSignIn] = useState<SignIn>({ kind: 'checking' })
+  const busy = useRef(false)
 
-  const runCheck = useCallback(async () => {
-    inFlight.current?.abort()
-    const controller = new AbortController()
-    inFlight.current = controller
-    const next = await fetchState(controller.signal)
-    if (!controller.signal.aborted) setState(next)
-  }, [])
+  const load = useCallback(async () => {
+    if (source === null || client === null) return
+    const account = await source.account()
+    if (account === null) {
+      setSignIn({ kind: 'signed-out' })
+      return
+    }
+    try {
+      const me = await client.me()
+      session.account = account
+      setSignIn({ kind: 'signed-in', me, account })
+    } catch (error) {
+      if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
+      const code = error instanceof ApiError ? error.code : 'unexpected'
+      if (code === 'stale') return
+      if (code === 'reauth_required' || code === 'unauthenticated') {
+        // A server session starts only with a step-up: fetch its nonce now, so the
+        // pop-up can open straight from the next click.
+        setSignIn({ kind: 'needs-session', nonce: null })
+        try {
+          const { nonce } = await client.challenge()
+          setSignIn({ kind: 'needs-session', nonce })
+        } catch {
+          setSignIn({ kind: 'needs-session', nonce: null, note: "Sign-in couldn't start. Try again." })
+        }
+        return
+      }
+      setSignIn({ kind: 'refused', text: REFUSALS[code] ?? "The service couldn't confirm your sign-in. Try again later." })
+    }
+  }, [client, session, source])
 
-  // Initial state is already 'checking', so the first check only sets the result.
   useEffect(() => {
-    void runCheck()
-    return () => inFlight.current?.abort()
-  }, [runCheck])
+    void load()
+  }, [load])
 
-  const recheck = useCallback(() => {
-    setState('checking')
-    void runCheck()
-  }, [runCheck])
+  const startSignIn = (): void => {
+    if (source === null || busy.current) return
+    busy.current = true
+    source
+      .signIn()
+      .then(load, () => setSignIn({ kind: 'signed-out', note: 'Sign-in was cancelled.' }))
+      .finally(() => (busy.current = false))
+  }
+
+  const continueSignIn = (nonce: string): void => {
+    if (source === null || client === null || busy.current) return
+    busy.current = true
+    source
+      .stepUp(nonce)
+      .then(({ accessToken, idToken }) => client.complete(idToken, accessToken))
+      .then(load, () => load())
+      .finally(() => (busy.current = false))
+  }
+
+  const signOut = (): void => {
+    session.bump('sign-out')
+    session.account = null
+    setSignIn({ kind: 'signed-out' })
+    void source?.signOut()
+  }
 
   return (
-    <main className="shell">
+    <div className="shell">
+      <a className="skip-link" href="#main">
+        Skip to main content
+      </a>
       <header className="brand">
         <p className="brand-company">Brackenford Assurance</p>
-        <h1>Supplier Payment Assurance</h1>
+        <p className="brand-title">Supplier Payment Assurance</p>
         <p className="tagline">Detect risk. Verify evidence. Protect payments.</p>
+        {signIn.kind === 'signed-in' && (
+          <nav aria-label="Account" className="account">
+            <span>Signed in · {signIn.me.roles.map((r) => label('role', r)).join(', ')}</span>
+            <button type="button" onClick={signOut}>
+              Sign out
+            </button>
+          </nav>
+        )}
       </header>
 
-      <section className="status-card" aria-labelledby="status-heading">
-        <h2 id="status-heading">Service status</h2>
-        {/* Status is conveyed by text, not colour alone, and announced to screen readers. */}
-        <p role="status" aria-live="polite" className={`status status-${state}`} data-state={state}>
-          {LABELS[state]}
-        </p>
-        <button type="button" onClick={recheck}>
-          Check again
-        </button>
-      </section>
+      <main id="main" tabIndex={-1}>
+        {config === 'absent' && <Notice heading="Case review">Sign-in isn't set up for this deployment.</Notice>}
+        {config === 'invalid' && <Notice heading="Case review">Sign-in is misconfigured for this deployment.</Notice>}
+        {config === 'ready' && signIn.kind === 'checking' && <Notice heading="Case review">Checking your sign-in…</Notice>}
+        {config === 'ready' && signIn.kind === 'signed-out' && (
+          <Notice heading="Case review">
+            {signIn.note && <span className="note">{signIn.note} </span>}
+            Sign in with your organisation's Microsoft account to review cases.{' '}
+            <button type="button" onClick={startSignIn}>
+              Sign in
+            </button>
+          </Notice>
+        )}
+        {config === 'ready' && signIn.kind === 'needs-session' && (
+          <Notice heading="Case review">
+            {signIn.note ?? 'Confirm it’s you to start or continue your session.'}{' '}
+            <button
+              type="button"
+              disabled={signIn.nonce === null}
+              onClick={() => signIn.nonce !== null && continueSignIn(signIn.nonce)}
+            >
+              Sign in again
+            </button>
+          </Notice>
+        )}
+        {config === 'ready' && signIn.kind === 'refused' && <Notice heading="Case review">{signIn.text}</Notice>}
+        {signIn.kind === 'signed-in' && <h1 tabIndex={-1}>Cases</h1>}
+        <StatusPanel />
+      </main>
 
       <footer className="disclaimer">
         Brackenford Assurance is a fictional demonstration company. Councils named as data sources
         are not customers or endorsers.
       </footer>
-    </main>
+    </div>
+  )
+}
+
+function Notice({ heading, children }: { heading: string; children: React.ReactNode }) {
+  return (
+    <section className="notice" aria-labelledby="notice-heading">
+      <h1 id="notice-heading" tabIndex={-1}>
+        {heading}
+      </h1>
+      <p>{children}</p>
+    </section>
   )
 }

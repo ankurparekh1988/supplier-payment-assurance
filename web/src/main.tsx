@@ -1,13 +1,15 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import { App } from './App'
-import './styles.css'
+// Entry. The registered redirect URI is the site root, so MSAL's sign-in pop-up returns
+// here: that window only hands the response to its opener and stops, without loading the
+// app or calling the API (MSAL v5 redirect bridge). Every other load boots the app.
 
-const root = document.getElementById('root')
-if (!root) throw new Error('missing #root element')
+import { isPopupCallback } from './auth/callback'
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+if (isPopupCallback(window.location, window.opener)) {
+  void import('@azure/msal-browser/redirect-bridge').then(({ broadcastResponseToMainFrame }) =>
+    broadcastResponseToMainFrame().catch(() => {
+      // Nothing to show: the opener reports the failure.
+    }),
+  )
+} else {
+  void import('./boot')
+}
