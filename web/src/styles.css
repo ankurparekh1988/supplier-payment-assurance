@@ -226,3 +226,61 @@ a {
 .problem {
   color: var(--bad);
 }
+
+.facts dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.facts dt {
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.subtitle {
+  color: var(--muted);
+  margin-top: 0;
+}
+
+[role='tablist'] {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 2px solid var(--teal);
+  margin-top: 1.5rem;
+}
+
+[role='tab'] {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-bottom: none;
+  padding: 0.5rem 1rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+[role='tab'][aria-selected='true'] {
+  border-color: var(--teal);
+  background: var(--surface);
+  font-weight: 600;
+}
+
+[role='tabpanel'] {
+  padding: 1rem 0;
+}
+
+.decision,
+.planned {
+  background: var(--surface);
+  padding: 0.75rem 1rem;
+  margin: 1.5rem 0;
+  border: 1px solid var(--muted);
+}
+
+.planned {
+  border-style: dashed;
+}
