@@ -1,0 +1,146 @@
+// The API views this UI reads, typed by hand from the OpenAPI views and checked at runtime:
+// a response that doesn't match is shown as an error, never half-rendered.
+import columns from './columns.json'
+
+type Guard<T> = (x: unknown) => x is T
+type Obj = Record<string, unknown>
+
+const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x)
+const str = (x: unknown): x is string => typeof x === 'string'
+const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const bool = (x: unknown): x is boolean => typeof x === 'boolean'
+const nullable = <T>(g: Guard<T>) => (x: unknown): x is T | null => x === null || g(x)
+const list = <T>(g: Guard<T>) => (x: unknown): x is T[] => Array.isArray(x) && x.every(g)
+const record = <T>(g: Guard<T>) => (x: unknown): x is Record<string, T> =>
+  isObj(x) && Object.values(x).every(g)
+
+function shape<T>(fields: Record<string, Guard<unknown>>): Guard<T> {
+  return (x: unknown): x is T => isObj(x) && Object.entries(fields).every(([k, g]) => g(x[k]))
+}
+
+export const MEMBER_COLUMNS: readonly string[] = columns.members
+export const FLAG_COLUMNS: readonly string[] = columns.flags
+
+export type Me = { tenant_id: string; roles: string[]; engagement: Obj | null; fresh_auth_at: string | null }
+export const isMe = shape<Me>({ tenant_id: str, roles: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str) })
+
+export type TenantSummary = {
+  state: string
+  coverage: string | null
+  potential_exposure: string | null
+  label: string
+  counts: Record<string, number>
+  covered_targets: number
+  gap_targets: number
+  historical: Record<string, string> | null
+}
+export const isTenantSummary = shape<TenantSummary>({
+  state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
+  counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
+})
+
+export type CaseSummary = {
+  id: string
+  family: string
+  status: string
+  severity: string
+  amount: string
+  members: number
+  potential_exposure: string
+  evidence_current: boolean
+  incomplete_reasons: string[]
+  version: number
+  revision_no: number
+}
+export const isCaseSummary = shape<CaseSummary>({
+  id: str, family: str, status: str, severity: str, amount: str, members: num,
+  potential_exposure: str, evidence_current: bool, incomplete_reasons: list(str), version: num,
+  revision_no: num,
+})
+
+export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null }
+export const isCasePage = shape<CasePage>({ items: list(isCaseSummary), next_cursor: nullable(str), generation: nullable(num) })
+
+export type DecisionView = {
+  id: string
+  decision: string
+  final: boolean
+  case_version: number
+  revision_no: number
+  actor_role: string
+  decided_at: string
+}
+export const isDecisionView = shape<DecisionView>({
+  id: str, decision: str, final: bool, case_version: num, revision_no: num, actor_role: str, decided_at: str,
+})
+
+export type CaseDetail = {
+  case: CaseSummary
+  anchor_payment_id: string
+  superseded_by: string | null
+  origin_case_id: string | null
+  decisions: DecisionView[]
+  decisions_total: number
+  links: string[]
+  links_total: number
+}
+export const isCaseDetail = shape<CaseDetail>({
+  case: isCaseSummary, anchor_payment_id: str, superseded_by: nullable(str), origin_case_id: nullable(str),
+  decisions: list(isDecisionView), decisions_total: num, links: list(str), links_total: num,
+})
+
+export type DecisionResponse = { decision_id: string; decision: string; final: boolean; replayed: boolean; case: CaseSummary }
+export const isDecisionResponse = shape<DecisionResponse>({
+  decision_id: str, decision: str, final: bool, replayed: bool, case: isCaseSummary,
+})
+
+export type Challenge = { nonce: string; expires_in: number }
+export const isChallenge = shape<Challenge>({ nonce: str, expires_in: num })
+
+export type MemberRow = {
+  key: string
+  payment_id: string
+  role: string
+  gross: string
+  reversal_status: string
+  reversal_source: string
+  credit_payment_id: string | null
+  payment_date: string
+  period: string
+  record_number: number
+  supplier_name: string
+}
+export const isMemberRow = shape<MemberRow>({
+  key: str, payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
+  credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num, supplier_name: str,
+})
+
+export type FlagRow = {
+  key: string
+  pair_key: string
+  rule: string
+  disposition: string
+  earlier_payment_id: string
+  later_payment_id: string
+  reversal_status: string
+  credit_payment_id: string | null
+  severity: string
+}
+export const isFlagRow = shape<FlagRow>({
+  key: str, pair_key: str, rule: str, disposition: str, earlier_payment_id: str, later_payment_id: str,
+  reversal_status: str, credit_payment_id: nullable(str), severity: str,
+})
+
+export type DecisionRow = DecisionView & { key: string }
+export const isDecisionRow = (x: unknown): x is DecisionRow => isDecisionView(x) && str((x as Obj).key)
+
+export type LinkRow = { key: string; related_case_id: string }
+export const isLinkRow = shape<LinkRow>({ key: str, related_case_id: str })
+
+export type RowsPage<T> = { items: T[]; next_cursor: string | null }
+export function isRowsPage<T>(x: unknown, row: Guard<T>): x is RowsPage<T> {
+  return isObj(x) && list(row)(x.items) && nullable(str)(x.next_cursor)
+}
+
+export type Problem = { status: number; code: string }
+export const isProblem = shape<Problem>({ status: num, code: str })
