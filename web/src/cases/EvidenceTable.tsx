@@ -1,5 +1,6 @@
 // One accessible, paged table for any evidence rows (members, flags, decisions, links).
 // The first page loads when the table first mounts, which is when its tab first opens.
+import { Loader } from '../Loader'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { RowsPage } from '../api/contracts'
@@ -53,7 +54,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
         </button>
       </p>
     )
-  if (rows === null) return <p>Loading…</p>
+  if (rows === null) return <Loader label="Loading" />
   if (rows.length === 0) return <p>{empty}</p>
   return (
     <>

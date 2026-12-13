@@ -10,6 +10,7 @@ import { CasePage } from './cases/CasePage'
 import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
 import { label } from './format'
+import { Loader } from './Loader'
 import { PageHeading } from './PageHeading'
 import { useRoute } from './routes'
 import { StatusPanel } from './status/StatusPanel'
@@ -17,7 +18,7 @@ import { StatusPanel } from './status/StatusPanel'
 type SignIn =
   | { kind: 'checking' }
   | { kind: 'signed-out'; note?: string }
-  | { kind: 'needs-session'; nonce: string | null; note?: string }
+  | { kind: 'needs-session'; note?: string }
   | { kind: 'signed-in'; me: Me; account: string }
   | { kind: 'refused'; text: string }
 
@@ -41,36 +42,52 @@ export function App({ source, config }: Props) {
   // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
   const { route, changes } = useRoute(() => session.bump('route'))
 
-  const load = useCallback(async () => {
-    if (source === null || client === null) return
-    const account = await source.account()
-    if (account === null) {
-      setSignIn({ kind: 'signed-out' })
-      return
-    }
-    try {
-      const me = await client.me()
-      session.account = account
-      setSignIn({ kind: 'signed-in', me, account })
-    } catch (error) {
-      if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
-      const code = error instanceof ApiError ? error.code : 'unexpected'
-      if (code === 'stale') return
-      if (code === 'reauth_required' || code === 'unauthenticated') {
-        // A server session starts only with a step-up: fetch its nonce now, so the
-        // pop-up can open straight from the next click.
-        setSignIn({ kind: 'needs-session', nonce: null })
+  // Signs in to the API. With start set, first begins a server session: fetch the nonce and
+  // sign in carrying it. The product leaves the page for that and the proof comes back on
+  // the next load; the test source hands it back directly.
+  const load = useCallback(
+    async (start = false): Promise<void> => {
+      if (source === null || client === null) return
+      if (start) {
+        setSignIn({ kind: 'checking' })
         try {
           const { nonce } = await client.challenge()
-          setSignIn({ kind: 'needs-session', nonce })
+          const proof = await source.startSession(nonce)
+          if (proof !== null) await client.complete(proof.idToken, proof.accessToken)
         } catch {
-          setSignIn({ kind: 'needs-session', nonce: null, note: "Sign-in couldn't start. Try again." })
+          return setSignIn({ kind: 'needs-session', note: "Sign-in couldn't finish. Try again." })
         }
-        return
       }
-      setSignIn({ kind: 'refused', text: REFUSALS[code] ?? "The service couldn't confirm your sign-in. Try again later." })
-    }
-  }, [client, session, source])
+      const account = await source.account()
+      if (account === null) return setSignIn({ kind: 'signed-out' })
+      try {
+        const me = await client.me()
+        session.account = account
+        setSignIn({ kind: 'signed-in', me, account })
+      } catch (error) {
+        if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
+        const code = error instanceof ApiError ? error.code : 'unexpected'
+        if (code === 'stale') return
+        if (code === 'reauth_required' || code === 'unauthenticated') {
+          // Back from the session redirect: finish it.
+          const proof = source.takeSessionProof()
+          if (proof !== null) {
+            try {
+              await client.complete(proof.idToken, proof.accessToken)
+            } catch {
+              return setSignIn({ kind: 'needs-session', note: "Sign-in couldn't finish. Try again." })
+            }
+            return load()
+          }
+          // Straight after a sign-in, start the session without asking again.
+          if (source.takeFreshSignIn()) return load(true)
+          return setSignIn({ kind: 'needs-session' })
+        }
+        setSignIn({ kind: 'refused', text: REFUSALS[code] ?? "The service couldn't confirm your sign-in. Try again later." })
+      }
+    },
+    [client, session, source],
+  )
 
   useEffect(() => {
     void load()
@@ -81,18 +98,14 @@ export function App({ source, config }: Props) {
     busy.current = true
     source
       .signIn()
-      .then(load, () => setSignIn({ kind: 'signed-out', note: 'Sign-in was cancelled.' }))
+      .then(() => load(), () => setSignIn({ kind: 'signed-out', note: 'Sign-in was cancelled.' }))
       .finally(() => (busy.current = false))
   }
 
-  const continueSignIn = (nonce: string): void => {
-    if (source === null || client === null || busy.current) return
+  const continueSignIn = (): void => {
+    if (busy.current) return
     busy.current = true
-    source
-      .stepUp(nonce)
-      .then(({ accessToken, idToken }) => client.complete(idToken, accessToken))
-      .then(load, () => load())
-      .finally(() => (busy.current = false))
+    void load(true).finally(() => (busy.current = false))
   }
 
   const signOut = (): void => {
@@ -117,13 +130,22 @@ export function App({ source, config }: Props) {
         Skip to main content
       </a>
       <header className="brand">
-        <p className="brand-company">Brackenford Assurance</p>
-        <p className="brand-title">Supplier Payment Assurance</p>
-        <p className="tagline">Detect risk. Verify evidence. Protect payments.</p>
+        <div>
+          <p className="brand-company">Brackenford Assurance</p>
+          <p className="brand-title">Supplier Payment Assurance</p>
+          <p className="tagline">Detect risk. Verify evidence. Protect payments.</p>
+        </div>
         {signIn.kind === 'signed-in' && (
           <nav aria-label="Account" className="account">
-            <span>Signed in · {signIn.me.roles.map((r) => label('role', r)).join(', ')}</span>
-            <button type="button" onClick={signOut}>
+            <span className="avatar" aria-hidden="true">
+              {initials(source?.displayName() ?? null)}
+            </span>
+            <span className="who">
+              <span className="visually-hidden">Signed in as </span>
+              <span className="who-name">{source?.displayName() ?? 'Signed in'}</span>
+              <span className="who-role">{signIn.me.roles.map((r) => label('role', r)).join(', ')}</span>
+            </span>
+            <button type="button" className="quiet" onClick={signOut}>
               Sign out
             </button>
           </nav>
@@ -133,7 +155,7 @@ export function App({ source, config }: Props) {
       <main id="main" tabIndex={-1}>
         {config === 'absent' && <Notice heading="Case review">Sign-in isn't set up for this deployment.</Notice>}
         {config === 'invalid' && <Notice heading="Case review">Sign-in is misconfigured for this deployment.</Notice>}
-        {config === 'ready' && signIn.kind === 'checking' && <Notice heading="Case review">Checking your sign-in…</Notice>}
+        {config === 'ready' && signIn.kind === 'checking' && <Loader label="Checking your sign-in" />}
         {config === 'ready' && signIn.kind === 'signed-out' && (
           <Notice heading="Case review">
             {signIn.note && <span className="note">{signIn.note} </span>}
@@ -145,12 +167,8 @@ export function App({ source, config }: Props) {
         )}
         {config === 'ready' && signIn.kind === 'needs-session' && (
           <Notice heading="Case review">
-            {signIn.note ?? 'Confirm it’s you to start or continue your session.'}{' '}
-            <button
-              type="button"
-              disabled={signIn.nonce === null}
-              onClick={() => signIn.nonce !== null && continueSignIn(signIn.nonce)}
-            >
+            {signIn.note ?? 'Your session has ended. Sign in again to continue.'}{' '}
+            <button type="button" onClick={continueSignIn}>
               Sign in again
             </button>
           </Notice>
@@ -205,6 +223,13 @@ export function App({ source, config }: Props) {
     </div>
     </Announcer>
   )
+}
+
+/** Up to two initials from a display name, for the account badge. */
+function initials(name: string | null): string {
+  if (name === null) return '·'
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  return parts.length === 0 ? '·' : (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase()
 }
 
 function Notice({ heading, children }: { heading: string; children: React.ReactNode }) {

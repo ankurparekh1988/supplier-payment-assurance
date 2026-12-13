@@ -1,5 +1,6 @@
 // One case beside its evidence: facts, member payments, flags, decision history and linked
 // cases, the decision area, and the planned AI investigation area.
+import { Loader } from '../Loader'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, FlagRow, LinkRow, Me, MemberRow } from '../api/contracts'
@@ -77,7 +78,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     return (
       <>
         {back}
-        <p>Loading the case…</p>
+        <Loader label="Loading the case" />
       </>
     )
   if (state.kind === 'error')

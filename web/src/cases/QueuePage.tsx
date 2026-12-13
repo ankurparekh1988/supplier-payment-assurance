@@ -1,5 +1,6 @@
 // The tenant's case queue: what the evidence covers, the labelled potential exposure, and
 // the cases as the API ranks them. Filters map one to one to the API's query.
+import { Loader } from '../Loader'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient, type CaseQuery } from '../api/client'
 import type { CaseSummary, TenantSummary } from '../api/contracts'
@@ -133,7 +134,7 @@ export function QueuePage({ client, focus, limit }: Props) {
         </label>
       </form>
       {notice && <p className="notice-line">{notice}</p>}
-      {load.kind === 'loading' && <p>Loading cases…</p>}
+      {load.kind === 'loading' && <Loader label="Loading cases" />}
       {load.kind === 'error' && (
         <p className="problem">
           {queueError(load.code)}{' '}
@@ -206,7 +207,7 @@ const STATE_TEXT: Record<string, string> = {
 function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string } | null }) {
   return (
     <section className="banner" aria-label="Case evidence">
-      {summary === null && <p>Loading evidence…</p>}
+      {summary === null && <Loader label="Loading evidence" />}
       {/* A refused role is said once, by the list below. */}
       {summary !== null && 'error' in summary && summary.error !== 'forbidden' && <p>{queueError(summary.error)}</p>}
       {summary !== null && !('error' in summary) && <SummaryText s={summary} />}

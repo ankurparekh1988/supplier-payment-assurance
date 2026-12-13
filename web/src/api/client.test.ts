@@ -8,6 +8,10 @@ const source: TokenSource = {
   accessToken: async () => 'token',
   signIn: async () => {},
   stepUp: async () => ({ accessToken: 't', idToken: 'i' }),
+  displayName: () => null,
+  startSession: async () => null,
+  takeSessionProof: () => null,
+  takeFreshSignIn: () => false,
   signOut: async () => {},
 }
 

@@ -10,15 +10,45 @@ test('an analyst signs in through the real API and sees the cases page, CSP inta
   expect(cspViolations).toEqual([])
 })
 
-test('a first sign-in creates the server session with a step-up click', async ({ page }) => {
+test('a first sign-in is one click: the server session starts without asking again', async ({ page }) => {
   await reset(page, 'none')
   await page.addInitScript(() => sessionStorage.setItem('e2e.sign-in-as', 'analyst2'))
   await page.goto('/')
   await page.getByRole('button', { name: 'Sign in' }).click()
-  const again = page.getByRole('button', { name: 'Sign in again' })
-  await expect(again).toBeEnabled()
-  await again.click()
   await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in again' })).toHaveCount(0)
+})
+
+test('an expired session asks for one sign-in, then shows the page it was on', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'expired', `/#/cases/${first.id}`)
+  await page.getByRole('button', { name: 'Sign in again' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
+})
+
+test('the signed-in account sits at the top right of the header', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst')
+  const account = page.getByRole('banner').getByRole('navigation', { name: 'Account' })
+  await expect(account).toContainText('Analyst')
+  await expect(account).toContainText('Assurance analyst')
+  const box = await account.boundingBox()
+  const width = page.viewportSize()?.width ?? 0
+  expect(box && box.x + box.width).toBeGreaterThan(width * 0.75)
+  expect(box && box.y).toBeLessThan(80)
+})
+
+test('a slow case load shows a spinner, not loading text', async ({ page }) => {
+  const [first] = await reset(page)
+  await page.route(`**/api/v1/cases/${first.id}`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    await route.continue()
+  })
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await expect(page.getByRole('progressbar', { name: 'Loading the case' })).toBeVisible()
+  await expect(page.getByText('Loading the case…')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Case facts' })).toBeVisible()
+  await expect(page.getByRole('progressbar')).toHaveCount(0)
 })
 
 test('the pop-up callback window never loads the app or calls the API', async ({ page, context }) => {

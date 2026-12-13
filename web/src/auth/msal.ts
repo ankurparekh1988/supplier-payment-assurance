@@ -1,28 +1,47 @@
-// The product sign-in: MSAL v5 pop-ups only, tokens in this tab's session storage, and no
-// hidden-iframe renewal (the CSP allows no frames). A silent token comes from the cache or
-// the refresh token; when that fails, the person signs in again with a click.
+// The product sign-in (MSAL v5), tokens in this tab's session storage and no hidden-iframe
+// renewal (the CSP allows no frames). Signing in and starting the server session use full-page
+// redirects, so one click and one password do both: the session redirect needs no click and,
+// right after a sign-in, returns from Microsoft without asking anything. A decision's fresh
+// sign-in stays a pop-up so the form isn't lost.
 import {
   type AccountInfo,
+  type AuthenticationResult,
   CacheLookupPolicy,
   createStandardPublicClientApplication,
   type IPublicClientApplication,
 } from '@azure/msal-browser'
 import type { EntraConfig } from '../config'
-import { SignInRequired, type TokenSource } from './session'
+import { type SessionProof, SignInRequired, type TokenSource } from './session'
 
-// The server accepts a step-up sign-in at most 5 minutes old; within 4, the pop-up can
-// complete from the existing Microsoft session instead of asking for the password again.
+// The server accepts a step-up sign-in at most 5 minutes old; within 4, Microsoft can
+// answer from its existing session instead of asking for the password again.
 const RECENT_SIGN_IN_SECONDS = 240
+
+// What the page was doing when it left for Microsoft, and where it was.
+const PENDING = 'spa.redirect'
+const RETURN_TO = 'spa.return-to'
+type Pending = 'sign-in' | 'session'
 
 export class MsalTokenSource implements TokenSource {
   readonly #msal: IPublicClientApplication
   readonly #scopes: string[]
+  #proof: SessionProof | null = null
+  #fresh = false
 
   private constructor(msal: IPublicClientApplication, config: EntraConfig) {
     this.#msal = msal
     this.#scopes = [`api://${config.apiClientId}/access_as_user`]
   }
 
+  /**
+   * Builds the source and finishes any redirect this page is returning from.
+   *
+   * Args:
+   *   config: The directory and app registrations.
+   *
+   * Returns:
+   *   MsalTokenSource: Ready for the app, with any session proof or fresh sign-in recorded.
+   */
   static async create(config: EntraConfig): Promise<MsalTokenSource> {
     const msal = await createStandardPublicClientApplication({
       auth: {
@@ -34,15 +53,54 @@ export class MsalTokenSource implements TokenSource {
       // The server's challenge lives 5 minutes; don't rush typing a password and MFA.
       system: { popupBridgeTimeout: 300_000 },
     })
-    return new MsalTokenSource(msal, config)
+    const source = new MsalTokenSource(msal, config)
+    await source.#finishRedirect()
+    return source
+  }
+
+  async #finishRedirect(): Promise<void> {
+    const pending = sessionStorage.getItem(PENDING) as Pending | null
+    const returnTo = sessionStorage.getItem(RETURN_TO)
+    sessionStorage.removeItem(PENDING)
+    sessionStorage.removeItem(RETURN_TO)
+    let result: AuthenticationResult | null = null
+    try {
+      // We restore the page ourselves, so MSAL doesn't navigate a second time.
+      result = await this.#msal.handleRedirectPromise({ navigateToLoginRequestUrl: false })
+    } catch {
+      // Cancelled or refused at Microsoft: the app shows the sign-in button again.
+    }
+    if (pending !== null) window.history.replaceState(null, '', `/${returnTo ?? ''}`)
+    if (result === null) return
+    this.#msal.setActiveAccount(result.account)
+    if (pending === 'session') this.#proof = { accessToken: result.accessToken, idToken: result.idToken }
+    if (pending === 'sign-in') this.#fresh = true
   }
 
   #current(): AccountInfo | null {
     return this.#msal.getActiveAccount() ?? this.#msal.getAllAccounts()[0] ?? null
   }
 
+  #recent(account: AccountInfo | null): boolean {
+    const signedInAt = Number(account?.idTokenClaims?.auth_time ?? 0)
+    return Date.now() / 1000 - signedInAt < RECENT_SIGN_IN_SECONDS
+  }
+
+  async #leave(pending: Pending, request: Parameters<IPublicClientApplication['acquireTokenRedirect']>[0]): Promise<never> {
+    sessionStorage.setItem(PENDING, pending)
+    sessionStorage.setItem(RETURN_TO, window.location.hash)
+    await this.#msal.acquireTokenRedirect(request)
+    // The page is navigating away; nothing after this runs.
+    return new Promise<never>(() => {})
+  }
+
   async account(): Promise<string | null> {
     return this.#current()?.homeAccountId ?? null
+  }
+
+  displayName(): string | null {
+    const account = this.#current()
+    return account?.name ?? account?.username ?? null
   }
 
   async accessToken(): Promise<string> {
@@ -61,25 +119,41 @@ export class MsalTokenSource implements TokenSource {
   }
 
   async signIn(): Promise<void> {
-    try {
-      const result = await this.#msal.acquireTokenPopup({ scopes: this.#scopes, prompt: 'select_account' })
-      this.#msal.setActiveAccount(result.account)
-    } catch {
-      throw new SignInRequired('sign-in cancelled')
-    }
+    // Ask for the password here, so starting the session right after needs nothing more.
+    await this.#leave('sign-in', { scopes: this.#scopes, prompt: 'login' })
   }
 
-  async stepUp(nonce: string): Promise<{ accessToken: string; idToken: string }> {
+  async startSession(nonce: string): Promise<SessionProof | null> {
     const account = this.#current()
-    const signedInAt = Number(account?.idTokenClaims?.auth_time ?? 0)
-    const recent = Date.now() / 1000 - signedInAt < RECENT_SIGN_IN_SECONDS
+    return this.#leave('session', {
+      scopes: this.#scopes,
+      account: account ?? undefined,
+      nonce,
+      // MSAL v5 passes max_age only this way; the server checks auth_time itself.
+      ...(this.#recent(account) ? {} : { prompt: 'login', extraQueryParameters: { max_age: '0' } }),
+    })
+  }
+
+  takeSessionProof(): SessionProof | null {
+    const proof = this.#proof
+    this.#proof = null
+    return proof
+  }
+
+  takeFreshSignIn(): boolean {
+    const fresh = this.#fresh && this.#recent(this.#current())
+    this.#fresh = false
+    return fresh
+  }
+
+  async stepUp(nonce: string): Promise<SessionProof> {
+    const account = this.#current()
     try {
       const result = await this.#msal.acquireTokenPopup({
         scopes: this.#scopes,
         account: account ?? undefined,
         nonce,
-        // MSAL v5 passes max_age only this way; the server checks auth_time itself.
-        ...(recent ? {} : { prompt: 'login', extraQueryParameters: { max_age: '0' } }),
+        ...(this.#recent(account) ? {} : { prompt: 'login', extraQueryParameters: { max_age: '0' } }),
       })
       this.#msal.setActiveAccount(result.account)
       return { accessToken: result.accessToken, idToken: result.idToken }

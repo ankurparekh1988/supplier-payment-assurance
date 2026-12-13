@@ -1,14 +1,31 @@
 // The sign-in seam. The product passes MSAL; the e2e build passes a test-only source.
 
+/** The ID token from a sign-in that carried the server's nonce, and the access token beside it. */
+export type SessionProof = { accessToken: string; idToken: string }
+
 export interface TokenSource {
   /** An opaque, stable ID of the signed-in account (never displayed), or null. */
   account(): Promise<string | null>
+  /** The signed-in person's name as their directory gives it, for the header; or null. */
+  displayName(): string | null
   /** A current access token, silently; throws SignInRequired when only a click can help. */
   accessToken(): Promise<string>
-  /** Interactive sign-in. Call only from a click handler, before any await. */
+  /** Interactive sign-in that asks for the password. The product leaves the page (a redirect). */
   signIn(): Promise<void>
-  /** Interactive sign-in carrying the server's nonce. Call only from a click handler. */
-  stepUp(nonce: string): Promise<{ accessToken: string; idToken: string }>
+  /**
+   * Start the server session with its nonce. The product leaves the page and brings the
+   * proof back through takeSessionProof; the test source returns it directly.
+   */
+  startSession(nonce: string): Promise<SessionProof | null>
+  /** The proof a startSession redirect brought back, once; otherwise null. */
+  takeSessionProof(): SessionProof | null
+  /**
+   * True once after an interactive sign-in recent enough to start the session without
+   * asking for the password again; false otherwise.
+   */
+  takeFreshSignIn(): boolean
+  /** Pop-up sign-in carrying the server's nonce, for a decision. Call only from a click handler. */
+  stepUp(nonce: string): Promise<SessionProof>
   signOut(): Promise<void>
 }
 
