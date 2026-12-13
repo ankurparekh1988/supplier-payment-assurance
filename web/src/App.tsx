@@ -7,6 +7,7 @@ import { Session, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
 import { Announcer } from './announce'
 import { CasePage } from './cases/CasePage'
+import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
 import { label } from './format'
 import { PageHeading } from './PageHeading'
@@ -162,7 +163,32 @@ export function App({ source, config }: Props) {
           <QueuePage key={`${route.limit}`} client={client} focus={changes > 0} limit={route.limit} />
         )}
         {signIn.kind === 'signed-in' && client !== null && route.kind === 'case' && (
-          <CasePage key={route.id} client={client} id={route.id} me={signIn.me} focus={changes > 0} decision={() => null} />
+          <CasePage
+            key={route.id}
+            client={client}
+            id={route.id}
+            me={signIn.me}
+            focus={changes > 0}
+            decision={({ detail, settle }) =>
+              source !== null && (
+                <DecisionPanel
+                  key={`${detail.case.version}-${detail.case.revision_no}`}
+                  client={client}
+                  source={source}
+                  account={signIn.account}
+                  me={signIn.me}
+                  detail={detail}
+                  onOutcome={(o) =>
+                    settle(
+                      o.kind === 'recorded'
+                        ? o.text
+                        : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
+                    )
+                  }
+                />
+              )
+            }
+          />
         )}
         {signIn.kind === 'signed-in' && route.kind === 'not-found' && (
           <>

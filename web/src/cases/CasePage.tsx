@@ -1,6 +1,6 @@
 // One case beside its evidence: facts, member payments, flags, decision history and linked
 // cases, the decision area, and the planned AI investigation area.
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, FlagRow, LinkRow, Me, MemberRow } from '../api/contracts'
 import { formatDate, formatMoney, label, shortId } from '../format'
@@ -11,7 +11,11 @@ import { PlannedInvestigation } from './PlannedInvestigation'
 import { evidenceText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 
-export type CaseView = { detail: CaseDetail; reload: () => Promise<void> }
+export type CaseView = {
+  detail: CaseDetail
+  /** Reload the case after an outcome, showing a message above the decision area. */
+  settle: (message: string) => void
+}
 
 type Props = {
   client: ApiClient
@@ -37,6 +41,9 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     kind: 'loading',
   })
 
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeRef = useRef<HTMLParagraphElement>(null)
+
   const reload = useCallback(async () => {
     try {
       const detail = await client.detail(id)
@@ -50,6 +57,15 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   useEffect(() => {
     void reload()
   }, [reload])
+
+  useEffect(() => {
+    if (notice !== null) noticeRef.current?.focus()
+  }, [notice])
+
+  const settle = (message: string): void => {
+    setNotice(message)
+    void reload()
+  }
 
   const back = (
     <p>
@@ -227,7 +243,12 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
 
       <section className="decision" aria-labelledby="decision-heading">
         <h2 id="decision-heading">Decision</h2>
-        {reason !== null ? <p>{reason}</p> : decision({ detail, reload })}
+        {notice !== null && (
+          <p ref={noticeRef} tabIndex={-1} className="notice-line">
+            {notice}
+          </p>
+        )}
+        {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
       </section>
 
       <PlannedInvestigation />

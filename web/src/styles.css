@@ -284,3 +284,34 @@ a {
 .planned {
   border-style: dashed;
 }
+
+fieldset {
+  border: none;
+  padding: 0;
+  margin: 0 0 0.75rem;
+}
+
+legend {
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+
+.choice {
+  display: block;
+  padding: 0.25rem 0;
+}
+
+.effect {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.decision-message:empty {
+  display: none;
+}
+
+.notice-line {
+  border-left: 4px solid var(--gold);
+  padding: 0.5rem 0.75rem;
+  background: var(--bg);
+}
