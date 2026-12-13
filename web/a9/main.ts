@@ -46,7 +46,7 @@ async function outcome(response: Response): Promise<string> {
   return `${response.status}${code ? ` ${code}` : ''}`
 }
 
-async function run(tenant: string, client: string, api: string): Promise<void> {
+async function run(tenant: string, client: string, api: string, foreign: string): Promise<void> {
   results.replaceChildren()
   const scope = `api://${api}/access_as_user`
   const msal = await createStandardPublicClientApplication({
@@ -130,7 +130,7 @@ async function run(tenant: string, client: string, api: string): Promise<void> {
   report('silent refresh: server fresh sign-in time unchanged', same(freshAfterStepUp, freshAfterRefresh))
 
   // 4. CP1: the session is still fresh (15 minutes), so a decision is allowed.
-  await caseFlow(third.accessToken)
+  await caseFlow(third.accessToken, foreign)
   report('check finished', 'yes')
 }
 
@@ -146,7 +146,7 @@ type CaseSummary = {
   revision_no: number
 }
 
-async function caseFlow(token: string): Promise<void> {
+async function caseFlow(token: string, foreign: string): Promise<void> {
   const summary = await call('/api/v1/cases/summary', token)
   report('CP1 tenant summary (expect 200)', await outcome(summary))
   if (summary.ok) {
@@ -190,6 +190,12 @@ async function caseFlow(token: string): Promise<void> {
     await outcome(await call('/api/v1/cases?limit=1', token, undefined, other)))
   report('CP1 this case through another tenant (expect 404 not_found)',
     await outcome(await call(path, token, undefined, other)))
+  // A real case of the second tenant, asked for with this tenant selected: object isolation,
+  // not only a refused membership.
+  if (foreign !== '') {
+    report('CP1 another tenant\'s case by its ID, this tenant selected (expect 404 not_found)',
+      await outcome(await call(`/api/v1/cases/${encodeURIComponent(foreign)}`, token)))
+  }
 
   // The cursor is a pair; the smallest ID with the start time means every event after it.
   const after = `after_occurred_at=${encodeURIComponent(since)}&after_id=${NIL_UUID}`
@@ -207,7 +213,7 @@ const form = document.getElementById('settings') as HTMLFormElement
 form.addEventListener('submit', (event) => {
   event.preventDefault()
   const value = (id: string): string => (document.getElementById(id) as HTMLInputElement).value.trim()
-  run(value('tenant'), value('client'), value('api')).catch((error: unknown) => {
+  run(value('tenant'), value('client'), value('api'), value('foreign')).catch((error: unknown) => {
     // MSAL error codes name the failure without echoing tokens.
     const code = (error as { errorCode?: string }).errorCode ?? (error as Error).name
     report('stopped with an error', code)
