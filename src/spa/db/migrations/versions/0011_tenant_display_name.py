@@ -19,10 +19,12 @@ depends_on = None
 def upgrade() -> None:
     """Add the optional, bounded display name and let the app role read it."""
     bind = op.get_bind()
+    # Flat ANDs, not BETWEEN: BETWEEN is stored nested, which a dump and restore flattens,
+    # and the checkpoint's catalog fingerprint must survive a restore unchanged.
     bind.exec_driver_sql(
         "ALTER TABLE spa.tenant ADD COLUMN display_name text "
-        "CHECK (display_name IS NULL OR (char_length(display_name) BETWEEN 1 AND 120 "
-        "AND display_name = btrim(display_name)))"
+        "CHECK (display_name IS NULL OR (char_length(display_name) >= 1 "
+        "AND char_length(display_name) <= 120 AND display_name = btrim(display_name)))"
     )
     bind.exec_driver_sql("GRANT SELECT (display_name) ON spa.tenant TO spa_app")
 

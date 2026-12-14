@@ -5,7 +5,7 @@ import { arrange } from './MembersPanel'
 const row = (id: string, date: string, gross: string, role = 'COPY'): MemberRow => ({
   payment_id: id, role, gross, reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
   payment_date: date, period: `${date.slice(0, 7)}-01`, record_number: 1, supplier_name: 'Acme Widgets Ltd',
-  source: 'leeds-spending', source_name: 'Leeds City Council',
+  source: 'leeds-spending', provenance: 'SYNTHETIC', source_name: 'Leeds City Council',
 })
 const ANY = { from: '', to: '', min: '', max: '' }
 const rows = [row('a', '2026-09-02', '1250.00', 'ORIGINAL'), row('b', '2026-09-08', '99.50'), row('c', '2026-09-05', '1250.00')]

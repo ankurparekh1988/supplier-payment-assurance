@@ -15,6 +15,7 @@ const summary = {
   revision_no: 1,
   sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }],
   suppliers: ['Acme Widgets Ltd'],
+  provenance: 'SYNTHETIC',
 }
 
 test('a case page as the API returns it', () =>
@@ -31,6 +32,14 @@ test('a case without its sources or suppliers is rejected', () => {
   expect(isCasePage({ items: [noSources], next_cursor: null, generation: 1 })).toBe(false)
   expect(isCasePage({ items: [noSuppliers], next_cursor: null, generation: 1 })).toBe(false)
   expect(isCasePage({ items: [{ ...summary, sources: ['leeds-spending'] }], next_cursor: null, generation: 1 })).toBe(false)
+})
+
+test('provenance is one of four classes, and required', () => {
+  for (const provenance of ['PUBLISHED', 'SYNTHETIC', 'MIXED', 'UNKNOWN'])
+    expect(isCasePage({ items: [{ ...summary, provenance }], next_cursor: null, generation: 1 })).toBe(true)
+  expect(isCasePage({ items: [{ ...summary, provenance: 'REAL' }], next_cursor: null, generation: 1 })).toBe(false)
+  const { provenance: _, ...unclassified } = summary
+  expect(isCasePage({ items: [unclassified], next_cursor: null, generation: 1 })).toBe(false)
 })
 
 test('a numeric amount is rejected: money is a string', () =>
@@ -67,7 +76,7 @@ test('me and summary', () => {
     isTenantSummary({
       state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
       counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
-      sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }],
+      sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
     }),
   ).toBe(true)
 })
@@ -77,7 +86,7 @@ test('member rows: the real columns, with a null credit', () => {
     payment_id: summary.id, role: 'ORIGINAL', gross: '1250.00',
     reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
     payment_date: '2026-09-02', period: '2026-09-01', record_number: 1, supplier_name: 'Acme Widgets Ltd',
-    source: 'leeds-spending', source_name: 'Leeds City Council',
+    source: 'leeds-spending', provenance: 'PUBLISHED', source_name: 'Leeds City Council',
   }
   expect(isRowsPage({ items: [row], next_cursor: null }, isMemberRow)).toBe(true)
   expect(isMemberRow({ ...row, gross: 1250 })).toBe(false)

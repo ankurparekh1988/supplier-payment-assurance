@@ -932,12 +932,20 @@ _HEAD_PAYMENTS = (
     "FROM spa.case_evidence_payment x WHERE x.tenant_id = c.tenant_id AND x.case_id = c.id "
     "AND x.revision_no = c.revision_no"
 )
+# Many payments' provenance classes as one (migration 0012's rule; a unit test keeps them
+# equal): unknown wins, then all one class, else published and synthetic together.
+PROVENANCE_COMBINE = (
+    "CASE WHEN count(*) = 0 OR bool_or(provenance = 'UNKNOWN') THEN 'UNKNOWN' "
+    "WHEN bool_and(provenance = 'SYNTHETIC') THEN 'SYNTHETIC' "
+    "WHEN bool_and(provenance = 'PUBLISHED') THEN 'PUBLISHED' ELSE 'MIXED' END"
+)
 _CASE_COLUMNS = (
     "c.id, c.family, c.status, v.severity, v.amount, v.n, v.exposure, v.reasons, c.version, "
     f"c.revision_no, {_CURRENT} AS current, "
     f"ARRAY(SELECT DISTINCT x.source {_HEAD_PAYMENTS} ORDER BY 1) AS sources, "
     f"ARRAY(SELECT DISTINCT x.supplier_name {_HEAD_PAYMENTS} "
-    " AND x.supplier_name IS NOT NULL ORDER BY 1 LIMIT 3) AS suppliers"
+    " AND x.supplier_name IS NOT NULL ORDER BY 1 LIMIT 3) AS suppliers, "
+    f"(SELECT {PROVENANCE_COMBINE} FROM spa.case_provenance(c.id, c.revision_no)) AS provenance"
 )
 _HEAD_JOIN = (
     "FROM spa.review_case c JOIN spa.case_revision v ON v.tenant_id = c.tenant_id "
@@ -971,7 +979,7 @@ _SUMMARY = text(
     " GROUP BY c.status) x) AS counts, "
     "last.aggregate AS last_aggregate, last.gap_targets AS last_gaps, "
     "last.incomplete_components AS last_incomplete, last.targets AS last_targets, "
-    "last.sealed_at AS last_sealed_at "
+    "last.sealed_at AS last_sealed_at, spa.evidence_provenance() AS provenance "
     "FROM e LEFT JOIN spa.case_build_seal s ON s.build_id = e.build_id "
     "LEFT JOIN LATERAL (SELECT s2.aggregate, s2.gap_targets, s2.incomplete_components, "
     " s2.sealed_at, b.targets "
@@ -1005,9 +1013,11 @@ _PAGES = {
     "members": text(
         f"SELECT {_MEMBER_KEY} AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
         "p.reversal_source, p.credit_payment_id, x.payment_date, x.period, x.record_number, "
-        "x.supplier_name, x.source FROM spa.case_payment p JOIN spa.case_evidence_payment x "
+        "x.supplier_name, x.source, coalesce(pv.provenance, 'UNKNOWN') AS provenance "
+        "FROM spa.case_payment p JOIN spa.case_evidence_payment x "
         "ON x.tenant_id = p.tenant_id AND x.case_id = p.case_id "
         "AND x.revision_no = p.revision_no AND x.payment_id = p.payment_id "
+        "LEFT JOIN spa.case_provenance(:c, :r) pv ON pv.payment_id = p.payment_id "
         "WHERE p.case_id = :c AND p.revision_no = :r "
         f'AND (CAST(:after AS text) IS NULL OR ({_MEMBER_KEY}) COLLATE "C" > :after) '
         f'ORDER BY ({_MEMBER_KEY}) COLLATE "C" LIMIT :limit'
@@ -1073,7 +1083,7 @@ def _summary(r: Any) -> CaseSummary:
     return CaseSummary(
         r.id, r.family, r.status, r.severity, f"{r.amount:f}", r.n, f"{r.exposure:f}",
         bool(r.current), tuple(r.reasons), r.version, r.revision_no, sources,
-        tuple(r.suppliers),
+        tuple(r.suppliers), r.provenance,
     )  # fmt: skip
 
 
@@ -1123,13 +1133,15 @@ class PostgresCaseTransaction:
                               "sealed_at": r.last_sealed_at.isoformat()}  # fmt: skip
                 if shown is not None:
                     historical["aggregate"] = shown
-            return TenantSummary(r.state, None, None, {}, 0, 0, historical)
+            return TenantSummary(r.state, None, None, {}, 0, 0, historical, (), r.provenance)
         coverage, shown = _coverage(
             int(r.targets), int(r.gaps), int(r.incomplete_components), r.aggregate
         )
         covered = int(r.targets) - int(r.gaps)
         sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
-        return TenantSummary(r.state, coverage, shown, counts, covered, int(r.gaps), None, sources)
+        return TenantSummary(
+            r.state, coverage, shown, counts, covered, int(r.gaps), None, sources, r.provenance
+        )
 
     async def list_cases(
         self,

@@ -22,6 +22,7 @@ from spa.app.ingest import (
     Ingestor,
     NotModified,
     Observation,
+    SourceSpec,
     StageRequest,
     parse,
 )
@@ -127,7 +128,7 @@ class ScriptedSource:
 
     results: list[Download | NotModified | IngestFailedError]
     offered: list[Observation | None] = field(default_factory=list)
-    spec = SPEC
+    spec: SourceSpec = SPEC
 
     async def fetch(self, period: date, conditional: Observation | None) -> Download | NotModified:
         self.offered.append(conditional)
@@ -148,9 +149,13 @@ class Env:
     def staging(self) -> PostgresStagingStore:
         return PostgresStagingStore(self.worker)
 
-    def ingestor(self, *results: Download | NotModified | IngestFailedError) -> Ingestor:
+    def ingestor(
+        self, *results: Download | NotModified | IngestFailedError, spec: SourceSpec = SPEC
+    ) -> Ingestor:
         return Ingestor(
-            ScriptedSource(list(results)), self.store(), Gate(LocalOpenWindow(), RunMode.NORMAL)
+            ScriptedSource(list(results), spec=spec),
+            self.store(),
+            Gate(LocalOpenWindow(), RunMode.NORMAL),
         )
 
     def normalizer(self, markers: frozenset[str] = frozenset({"REDACTED"})) -> Normalizer:

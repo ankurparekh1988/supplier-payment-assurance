@@ -243,6 +243,16 @@
             "title": "Potential Exposure",
             "type": "string"
           },
+          "provenance": {
+            "enum": [
+              "PUBLISHED",
+              "SYNTHETIC",
+              "MIXED",
+              "UNKNOWN"
+            ],
+            "title": "Provenance",
+            "type": "string"
+          },
           "revision_no": {
             "title": "Revision No",
             "type": "integer"
@@ -299,7 +309,8 @@
           "version",
           "revision_no",
           "sources",
-          "suppliers"
+          "suppliers",
+          "provenance"
         ],
         "title": "CaseSummaryView",
         "type": "object"
@@ -827,6 +838,23 @@
             ],
             "title": "Potential Exposure"
           },
+          "provenance": {
+            "anyOf": [
+              {
+                "enum": [
+                  "PUBLISHED",
+                  "SYNTHETIC",
+                  "MIXED",
+                  "UNKNOWN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provenance"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/SourceView"
@@ -853,7 +881,8 @@
           "covered_targets",
           "gap_targets",
           "historical",
-          "sources"
+          "sources",
+          "provenance"
         ],
         "title": "TenantSummaryView",
         "type": "object"

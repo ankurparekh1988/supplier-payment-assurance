@@ -32,6 +32,11 @@ export const isMe = shape<Me>({
   tenant_id: str, tenant_name: nullable(str), roles: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
 })
 
+/** Where records came from, from each payment's own import (never guessed by the UI). */
+export type Provenance = 'PUBLISHED' | 'SYNTHETIC' | 'MIXED' | 'UNKNOWN'
+const PROVENANCES: readonly string[] = ['PUBLISHED', 'SYNTHETIC', 'MIXED', 'UNKNOWN']
+const isProvenance = (x: unknown): x is Provenance => typeof x === 'string' && PROVENANCES.includes(x)
+
 /** A data source as the server names it; the UI holds no council names of its own. */
 export type SourceRef = { code: string; name: string }
 const isSourceRef = shape<SourceRef>({ code: str, name: str })
@@ -46,11 +51,13 @@ export type TenantSummary = {
   gap_targets: number
   historical: Record<string, string> | null
   sources: SourceRef[]
+  /** The latest build's months combined; null before any build. */
+  provenance: Provenance | null
 }
 export const isTenantSummary = shape<TenantSummary>({
   state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
   counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
-  sources: list(isSourceRef),
+  sources: list(isSourceRef), provenance: nullable(isProvenance),
 })
 
 export type CaseSummary = {
@@ -67,11 +74,13 @@ export type CaseSummary = {
   revision_no: number
   sources: SourceRef[]
   suppliers: string[]
+  /** Its payments and credits: all published, all synthetic, both (MIXED), or unverified. */
+  provenance: Provenance
 }
 export const isCaseSummary = shape<CaseSummary>({
   id: str, family: str, status: str, severity: str, amount: str, members: num,
   potential_exposure: str, evidence_current: bool, incomplete_reasons: list(str), version: num,
-  revision_no: num, sources: list(isSourceRef), suppliers: list(str),
+  revision_no: num, sources: list(isSourceRef), suppliers: list(str), provenance: isProvenance,
 })
 
 export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null }
@@ -126,12 +135,14 @@ export type MemberRow = {
   /** Null when the published record names no supplier (blank or redacted). */
   supplier_name: string | null
   source: string
+  /** This payment's own record: PUBLISHED, SYNTHETIC or UNKNOWN. */
+  provenance: Provenance
   source_name: string
 }
 export const isMemberRow = shape<MemberRow>({
   payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
   credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num,
-  supplier_name: nullable(str), source: str, source_name: str,
+  supplier_name: nullable(str), source: str, provenance: isProvenance, source_name: str,
 })
 
 export type FlagRow = {

@@ -11,6 +11,7 @@
     "record_number",
     "supplier_name",
     "source",
+    "provenance",
     "source_name"
   ],
   "flags": [

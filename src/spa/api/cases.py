@@ -40,6 +40,10 @@ Status = Literal["REVIEW_REQUIRED", "INCOMPLETE", "SUPERSEDED", "CONFIRMED_BY_HU
                  "DISMISSED_BY_HUMAN"]  # fmt: skip
 
 
+Provenance = Literal["PUBLISHED", "SYNTHETIC", "MIXED", "UNKNOWN"]
+"""Where the records came from: a publisher, synthetic generation, both, or unverified."""
+
+
 class SourceView(BaseModel):
     """A data source a case's payments came from."""
 
@@ -63,6 +67,7 @@ class CaseSummaryView(BaseModel):
     revision_no: int
     sources: list[SourceView]
     suppliers: list[str]
+    provenance: Provenance
 
 
 class CasePageView(BaseModel):
@@ -110,6 +115,7 @@ class TenantSummaryView(BaseModel):
     gap_targets: int
     historical: dict[str, str] | None
     sources: list[SourceView]
+    provenance: Provenance | None
 
 
 class RowsView(BaseModel):
@@ -178,7 +184,7 @@ def _summary(s: CaseSummary) -> CaseSummaryView:
         evidence_current=s.evidence_current, incomplete_reasons=list(s.reasons),
         version=s.version, revision_no=s.revision_no,
         sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
-        suppliers=list(s.suppliers),
+        suppliers=list(s.suppliers), provenance=s.provenance,
     )  # fmt: skip
 
 
@@ -232,6 +238,7 @@ def cases_router() -> APIRouter:
             counts=s.counts, covered_targets=s.covered_targets, gap_targets=s.gap_targets,
             historical=s.historical,
             sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
+            provenance=s.provenance,
         )  # fmt: skip
 
     @router.get("", responses=_CONFLICT)

@@ -487,6 +487,8 @@ class CaseSummary:
         revision_no (int): The revision a decision must quote.
         sources (tuple[SourceRef, ...]): Where its member payments came from, by code.
         suppliers (tuple[str, ...]): Up to three distinct named suppliers of its payments.
+        provenance (str): Its payments' records, credits included: ``PUBLISHED``,
+            ``SYNTHETIC``, ``MIXED`` (both) or ``UNKNOWN`` (any unverified).
     """
 
     id: UUID
@@ -502,6 +504,7 @@ class CaseSummary:
     revision_no: int
     sources: tuple[SourceRef, ...] = ()
     suppliers: tuple[str, ...] = ()
+    provenance: str = "UNKNOWN"
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,6 +584,8 @@ class TenantSummary:
         gap_targets (int): Months without one (current build).
         historical (dict[str, str] | None): The last seal's values when not current.
         sources (tuple[SourceRef, ...]): The data sources in the current build.
+        provenance (str | None): The latest build's months, combined as for a case; None
+            before any build.
     """
 
     state: str
@@ -591,6 +596,7 @@ class TenantSummary:
     gap_targets: int
     historical: dict[str, str] | None
     sources: tuple[SourceRef, ...] = ()
+    provenance: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
