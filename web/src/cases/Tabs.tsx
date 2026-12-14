@@ -1,55 +1,37 @@
-// The ARIA tabs pattern: arrow keys, Home and End move between tabs; each panel renders
-// (and so loads) only once its tab has been opened.
-import { type ReactNode, useRef, useState } from 'react'
+// Material UI tabs (arrow keys, Home and End move between tabs); each panel renders, and so
+// loads, only once its tab has been opened.
+import MuiTab from '@mui/material/Tab'
+import MuiTabs from '@mui/material/Tabs'
+import { type ReactNode, useState } from 'react'
 
 export type Tab = { id: string; label: string; panel: () => ReactNode }
 
 export function Tabs({ tabs, label }: { tabs: Tab[]; label: string }) {
   const [selected, setSelected] = useState(0)
   const [opened, setOpened] = useState<Set<number>>(() => new Set([0]))
-  const refs = useRef<(HTMLButtonElement | null)[]>([])
 
   const select = (index: number): void => {
     setSelected(index)
     setOpened((o) => new Set(o).add(index))
-    refs.current[index]?.focus()
-  }
-
-  const onKey = (event: React.KeyboardEvent): void => {
-    const last = tabs.length - 1
-    const moves: Record<string, number> = {
-      ArrowRight: selected === last ? 0 : selected + 1,
-      ArrowLeft: selected === 0 ? last : selected - 1,
-      Home: 0,
-      End: last,
-    }
-    if (event.key in moves) {
-      event.preventDefault()
-      select(moves[event.key])
-    }
   }
 
   return (
     <div className="tabs">
-      <div role="tablist" aria-label={label} onKeyDown={onKey}>
-        {tabs.map((t, i) => (
-          <button
-            key={t.id}
-            ref={(el) => {
-              refs.current[i] = el
-            }}
-            role="tab"
-            type="button"
-            id={`tab-${t.id}`}
-            aria-selected={i === selected}
-            aria-controls={`panel-${t.id}`}
-            tabIndex={i === selected ? 0 : -1}
-            onClick={() => select(i)}
-          >
-            {t.label}
-          </button>
+      <MuiTabs
+        value={selected}
+        onChange={(_, index: number) => select(index)}
+        aria-label={label}
+        // As before: an arrow key opens the tab it moves to.
+        selectionFollowsFocus
+        variant="scrollable"
+        scrollButtons="auto"
+        allowScrollButtonsMobile
+        sx={{ borderBottom: 1, borderColor: 'divider' }}
+      >
+        {tabs.map((t) => (
+          <MuiTab key={t.id} id={`tab-${t.id}`} aria-controls={`panel-${t.id}`} label={t.label} />
         ))}
-      </div>
+      </MuiTabs>
       {tabs.map((t, i) => (
         <div
           key={t.id}
@@ -58,6 +40,7 @@ export function Tabs({ tabs, label }: { tabs: Tab[]; label: string }) {
           aria-labelledby={`tab-${t.id}`}
           hidden={i !== selected}
           tabIndex={0}
+          className="tab-panel"
         >
           {opened.has(i) && t.panel()}
         </div>

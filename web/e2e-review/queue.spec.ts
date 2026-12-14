@@ -60,10 +60,11 @@ test('Next and Previous move a page at a time, and say where you are', async ({ 
   await expect(rows(page)).toHaveCount(1)
   const first = await rows(page).first().getByRole('link').textContent()
   const pager = page.getByRole('navigation', { name: 'Case pages' })
-  await expect(pager).toContainText('Showing 1–1')
+  // The cursor can't count ahead, so the total shows once the last page is reached.
+  await expect(pager).toContainText('1–1 of more than 1')
   await expect(pager.getByRole('button', { name: 'Previous page' })).toBeDisabled()
   await pager.getByRole('button', { name: 'Next page' }).click()
-  await expect(pager).toContainText('Showing 2–2')
+  await expect(pager).toContainText('2–2 of 2')
   await expect(rows(page)).toHaveCount(1)
   await expect(rows(page).first().getByRole('link')).not.toHaveText(first ?? '')
   await expect(pager.getByRole('button', { name: 'Next page' })).toBeDisabled()
@@ -151,4 +152,23 @@ test('an administrator is refused case views', async ({ page }) => {
   await signInAs(page, 'admin')
   await expect(page.getByText("Your role can't view cases.")).toBeVisible()
   await expect(page.getByRole('table')).toHaveCount(0)
+})
+
+test('the queue says it is the recovery review of payments already made', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst')
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  await expect(page.getByText('Payments already made, found in published spending data.')).toBeVisible()
+})
+
+test('choosing more cases per page restarts from the first page', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst', 'fresh', '/#/?limit=1')
+  const pager = page.getByRole('navigation', { name: 'Case pages' })
+  await pager.getByRole('button', { name: 'Next page' }).click()
+  await expect(pager).toContainText('2–2 of 2')
+  await pager.getByLabel('Cases per page').selectOption('25')
+  await expect(rows(page)).toHaveCount(2)
+  await expect(pager).toContainText('1–2 of 2')
+  await expect(pager.getByRole('button', { name: 'Previous page' })).toBeDisabled()
 })

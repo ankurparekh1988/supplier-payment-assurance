@@ -3,7 +3,7 @@ import { expect, reset, signInAs, test } from './fixtures.ts'
 test('an analyst signs in through the real API and sees the cases page, CSP intact', async ({ page, cspViolations }) => {
   await reset(page)
   await signInAs(page, 'analyst')
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Account' })).toContainText('Assurance analyst')
   const csp = (await page.request.get('/')).headers()['content-security-policy']
   expect(csp).toContain("frame-src 'none'")
@@ -15,7 +15,7 @@ test('a first sign-in is one click: the server session starts without asking aga
   await page.addInitScript(() => sessionStorage.setItem('e2e.sign-in-as', 'analyst2'))
   await page.goto('/')
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Sign in again' })).toHaveCount(0)
 })
 
@@ -33,7 +33,7 @@ test('the signed-in account sits at the top right of the header', async ({ page 
   await expect(account).toContainText('Analyst')
   await expect(account).toContainText('Assurance analyst')
   // The organisation is the server's name for the tenant.
-  await expect(account).toContainText('Demo audit team')
+  await expect(account).toContainText('Demo finance team')
   const box = await account.boundingBox()
   const width = page.viewportSize()?.width ?? 0
   expect(box && box.x + box.width).toBeGreaterThan(width * 0.75)

@@ -9,6 +9,19 @@ import { formatMoney, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { PageHeading } from '../PageHeading'
 import { caseHref } from '../routes'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Paper from '@mui/material/Paper'
+import Stack from '@mui/material/Stack'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableContainer from '@mui/material/TableContainer'
+import TableHead from '@mui/material/TableHead'
+import TablePagination from '@mui/material/TablePagination'
+import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
+import Typography from '@mui/material/Typography'
 
 type Props = { client: ApiClient; focus: boolean; limit: number | undefined }
 
@@ -17,6 +30,7 @@ const OPEN = ''
 const NONE: Filters = { status: OPEN, family: '', severity: '', source: '', q: '' }
 // The API's default page size, used when the route doesn't set one.
 const PAGE_SIZE = 50
+const SIZES = [25, 50, 100]
 
 type Load =
   | { kind: 'loading' }
@@ -39,6 +53,7 @@ export function queueError(code: string): string {
 }
 
 export function QueuePage({ client, focus, limit }: Props) {
+  const [size, setSize] = useState(limit ?? PAGE_SIZE)
   const [filters, setFilters] = useState<Filters>(NONE)
   const [draft, setDraft] = useState('')
   const [summary, setSummary] = useState<TenantSummary | { error: string } | null>(null)
@@ -47,7 +62,6 @@ export function QueuePage({ client, focus, limit }: Props) {
   const announce = useAnnounce()
   // Each search or filter change starts a new load; an answer for an older one is dropped.
   const seq = useRef(0)
-  const size = limit ?? PAGE_SIZE
 
   const query = useCallback(
     (cursor?: string): CaseQuery => ({
@@ -56,10 +70,10 @@ export function QueuePage({ client, focus, limit }: Props) {
       severity: filters.severity || undefined,
       source: filters.source || undefined,
       q: filters.q || undefined,
-      limit,
+      limit: size,
       cursor,
     }),
-    [filters, limit],
+    [filters, size],
   )
 
   const first = useCallback(async () => {
@@ -119,7 +133,7 @@ export function QueuePage({ client, focus, limit }: Props) {
     }
   }
 
-  const change = (key: keyof Filters) => (event: React.ChangeEvent<HTMLSelectElement>) => {
+  const change = (key: keyof Filters) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setNotice(null)
     setFilters((f) => ({ ...f, [key]: event.target.value }))
   }
@@ -133,147 +147,188 @@ export function QueuePage({ client, focus, limit }: Props) {
   const sources = summary !== null && !('error' in summary) ? summary.sources : []
   const searching = filters.q !== ''
 
+  const page = load.kind === 'ready' ? load.cursors.length - 1 : 0
+  const shown = load.kind === 'ready' ? page * size + load.items.length : 0
+
   return (
     <>
-      <PageHeading focus={focus}>Cases</PageHeading>
+      <PageHeading focus={focus}>Duplicate recovery review</PageHeading>
+      <Typography color="text.secondary" sx={{ mt: -0.5, mb: 2 }}>
+        Payments already made, found in published spending data.
+      </Typography>
       <EvidenceBanner summary={summary} />
-      <div className="toolbar">
-        <form
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ my: 2, alignItems: { md: 'flex-end' } }}>
+        <Box
+          component="form"
           role="search"
-          className="search"
-          onSubmit={(e) => {
+          onSubmit={(e: React.FormEvent) => {
             e.preventDefault()
             search(draft)
           }}
+          sx={{ display: 'flex', gap: 1, flex: { md: '1 1 22rem' }, maxWidth: { md: '34rem' }, flexWrap: 'wrap', alignItems: 'flex-start' }}
         >
-          <input
+          <TextField
             type="search"
-            aria-label="Search cases"
+            size="small"
             placeholder="Case ID or supplier name"
-            maxLength={100}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            slotProps={{ htmlInput: { 'aria-label': 'Search cases', maxLength: 100 } }}
+            sx={{ flex: '1 1 14rem' }}
           />
-          <button type="submit">Search</button>
+          <Button type="submit" variant="contained">
+            Search
+          </Button>
           {(searching || draft !== '') && (
-            <button type="button" className="quiet" onClick={() => search('')}>
+            <Button type="button" variant="outlined" onClick={() => search('')}>
               Clear search
-            </button>
+            </Button>
           )}
-        </form>
-        <form className="filters" aria-label="Filter cases" onSubmit={(e) => e.preventDefault()}>
-          <label>
-            Status
-            <select value={filters.status} onChange={change('status')}>
-              <option value={OPEN}>Open</option>
-              {['REVIEW_REQUIRED', 'INCOMPLETE', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED'].map((s) => (
-                <option key={s} value={s}>
-                  {label('status', s)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Family
-            <select value={filters.family} onChange={change('family')}>
-              <option value="">All</option>
-              <option value="SAME_SUPPLIER">{label('family', 'SAME_SUPPLIER')}</option>
-              <option value="NEAR_ALIAS">{label('family', 'NEAR_ALIAS')}</option>
-            </select>
-          </label>
-          <label>
-            Severity
-            <select value={filters.severity} onChange={change('severity')}>
-              <option value="">All</option>
-              {['HIGH', 'MEDIUM', 'LOW'].map((s) => (
-                <option key={s} value={s}>
-                  {label('severity', s)}
-                </option>
-              ))}
-            </select>
-          </label>
+        </Box>
+        <Box
+          component="form"
+          aria-label="Filter cases"
+          onSubmit={(e: React.FormEvent) => e.preventDefault()}
+          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 1fr))' }, gap: 1.5, flex: 1 }}
+        >
+          <Choice id="filter-status" label="Status" value={filters.status} onChange={change('status')}>
+            <option value={OPEN}>Open</option>
+            {['REVIEW_REQUIRED', 'INCOMPLETE', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED'].map((s) => (
+              <option key={s} value={s}>
+                {label('status', s)}
+              </option>
+            ))}
+          </Choice>
+          <Choice id="filter-family" label="Family" value={filters.family} onChange={change('family')}>
+            <option value="">All</option>
+            <option value="SAME_SUPPLIER">{label('family', 'SAME_SUPPLIER')}</option>
+            <option value="NEAR_ALIAS">{label('family', 'NEAR_ALIAS')}</option>
+          </Choice>
+          <Choice id="filter-severity" label="Severity" value={filters.severity} onChange={change('severity')}>
+            <option value="">All</option>
+            {['HIGH', 'MEDIUM', 'LOW'].map((s) => (
+              <option key={s} value={s}>
+                {label('severity', s)}
+              </option>
+            ))}
+          </Choice>
           {/* Only worth a control when the evidence holds more than one council's data. */}
           {sources.length > 1 && (
-            <label>
-              Data source
-              <select value={filters.source} onChange={change('source')}>
-                <option value="">All</option>
-                {sources.map((x) => (
-                  <option key={x.code} value={x.code}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Choice id="filter-source" label="Data source" value={filters.source} onChange={change('source')}>
+              <option value="">All</option>
+              {sources.map((x) => (
+                <option key={x.code} value={x.code}>
+                  {x.name}
+                </option>
+              ))}
+            </Choice>
           )}
-        </form>
-      </div>
+        </Box>
+      </Stack>
       {notice && <p className="notice-line">{notice}</p>}
       {load.kind === 'loading' && <Loader label="Loading cases" />}
       {load.kind === 'error' && (
         <p className="problem">
           {queueError(load.code)}{' '}
           {load.code !== 'forbidden' && (
-            <button type="button" onClick={() => void first()}>
+            <Button variant="outlined" size="small" onClick={() => void first()}>
               Try again
-            </button>
+            </Button>
           )}
         </p>
       )}
       {load.kind === 'ready' && load.items.length === 0 && (
-        <p>{searching ? 'No cases match this search.' : 'No cases match these filters.'}</p>
+        <Typography sx={{ my: 3 }}>{searching ? 'No cases match this search.' : 'No cases match these filters.'}</Typography>
       )}
       {load.kind === 'ready' && load.items.length > 0 && (
-        <>
-          <table className="data cards" aria-busy={load.busy}>
-            <caption>Cases, highest severity and potential exposure first</caption>
-            <thead>
-              <tr>
-                <th scope="col">Case ID</th>
-                <th scope="col">Supplier</th>
-                <th scope="col">Data source</th>
-                <th scope="col">Severity</th>
-                <th scope="col" className="num">Amount</th>
-                <th scope="col" className="num">Payments</th>
-                <th scope="col" className="num">Potential exposure</th>
-                <th scope="col">Evidence</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {load.items.map((c) => (
-                <tr key={c.id}>
-                  <th scope="row" data-label="Case">
-                    <a href={caseHref(c.id)} aria-label={`Case ${c.id}`}>
-                      {shortId(c.id)}
-                    </a>
-                  </th>
-                  <td data-label="Supplier">{suppliersText(c.suppliers)}</td>
-                  <td data-label="Data source">{c.sources.map((x) => x.name).join(', ')}</td>
-                  <td data-label="Severity">{label('severity', c.severity)}</td>
-                  <td data-label="Amount" className="num">{formatMoney(c.amount)}</td>
-                  <td data-label="Payments" className="num">{c.members}</td>
-                  <td data-label="Potential exposure" className="num">{formatMoney(c.potential_exposure)}</td>
-                  <td data-label="Evidence">{evidenceText(c)}</td>
-                  <td data-label="Status">{label('status', c.status)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <nav className="pager" aria-label="Case pages">
-            <button type="button" disabled={load.busy || load.cursors.length === 1} onClick={() => void go(-1)}>
-              Previous page
-            </button>
-            <span>
-              Showing {(load.cursors.length - 1) * size + 1}–{(load.cursors.length - 1) * size + load.items.length}
-            </span>
-            <button type="button" disabled={load.busy || load.next === null} onClick={() => void go(1)}>
-              Next page
-            </button>
+        <Paper variant="outlined">
+          <TableContainer>
+            <Table size="small" className="data cards" aria-busy={load.busy}>
+              <caption className="visually-hidden">Cases, highest severity and potential exposure first</caption>
+              <TableHead>
+                <TableRow>
+                  <TableCell scope="col">Case ID</TableCell>
+                  <TableCell scope="col">Supplier</TableCell>
+                  <TableCell scope="col">Data source</TableCell>
+                  <TableCell scope="col">Severity</TableCell>
+                  <TableCell scope="col" align="right">Amount</TableCell>
+                  <TableCell scope="col" align="right">Payments</TableCell>
+                  <TableCell scope="col" align="right">Potential exposure</TableCell>
+                  <TableCell scope="col">Evidence</TableCell>
+                  <TableCell scope="col">Status</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {load.items.map((c) => (
+                  <TableRow key={c.id} hover>
+                    <TableCell component="th" scope="row" data-label="Case ID">
+                      <a href={caseHref(c.id)} aria-label={`Case ${c.id}`} className="mono">
+                        {shortId(c.id)}
+                      </a>
+                    </TableCell>
+                    <TableCell data-label="Supplier">{suppliersText(c.suppliers)}</TableCell>
+                    <TableCell data-label="Data source">{c.sources.map((x) => x.name).join(', ')}</TableCell>
+                    <TableCell data-label="Severity">{label('severity', c.severity)}</TableCell>
+                    <TableCell data-label="Amount" align="right" className="num">
+                      {formatMoney(c.amount)}
+                    </TableCell>
+                    <TableCell data-label="Payments" align="right" className="num">
+                      {c.members}
+                    </TableCell>
+                    <TableCell data-label="Potential exposure" align="right" className="num">
+                      {formatMoney(c.potential_exposure)}
+                    </TableCell>
+                    <TableCell data-label="Evidence">{evidenceText(c)}</TableCell>
+                    <TableCell data-label="Status">{label('status', c.status)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <nav aria-label="Case pages">
+            <TablePagination
+              component="div"
+              page={page}
+              rowsPerPage={size}
+              rowsPerPageOptions={[...new Set([...SIZES, size])].sort((a, b) => a - b)}
+              // The cursor can't count ahead; the total is exact once the last page is reached.
+              count={load.next === null ? shown : -1}
+              onPageChange={(_, next) => void go(next > page ? 1 : -1)}
+              onRowsPerPageChange={(e) => {
+                setNotice(null)
+                setSize(Number(e.target.value))
+              }}
+              getItemAriaLabel={(type) => (type === 'next' ? 'Next page' : type === 'previous' ? 'Previous page' : `${type} page`)}
+              slotProps={{
+                select: { native: true, inputProps: { 'aria-label': 'Cases per page' } },
+                actions: {
+                  previousButton: { disabled: load.busy || page === 0 },
+                  nextButton: { disabled: load.busy || load.next === null },
+                },
+              }}
+              labelRowsPerPage="Per page"
+            />
           </nav>
-        </>
+        </Paper>
       )}
     </>
+  )
+}
+
+/** A labelled native select: real options on every device, sized to the form. */
+function Choice({
+  id, label: text, value, onChange, children,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => void
+  children: React.ReactNode
+}) {
+  return (
+    <TextField id={id} select size="small" label={text} value={value} onChange={onChange} slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}>
+      {children}
+    </TextField>
   )
 }
 
@@ -296,12 +351,12 @@ const STATE_TEXT: Record<string, string> = {
 
 function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string } | null }) {
   return (
-    <section className="banner" aria-label="Case evidence">
+    <Paper component="section" variant="outlined" aria-label="Case evidence" className="banner" sx={{ p: 2, borderLeft: 4, borderLeftColor: 'primary.main' }}>
       {summary === null && <Loader label="Loading evidence" />}
       {/* A refused role is said once, by the list below. */}
       {summary !== null && 'error' in summary && summary.error !== 'forbidden' && <p>{queueError(summary.error)}</p>}
       {summary !== null && !('error' in summary) && <SummaryText s={summary} />}
-    </section>
+    </Paper>
   )
 }
 

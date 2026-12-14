@@ -1,3 +1,5 @@
+import Button from '@mui/material/Button'
+import Paper from '@mui/material/Paper'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 type ServiceState = 'checking' | 'ready' | 'unavailable'
@@ -49,15 +51,24 @@ export function StatusPanel() {
   }, [runCheck])
 
   return (
-    <section className="status-card" aria-labelledby="status-heading">
-      <h2 id="status-heading">Service status</h2>
+    // A small strip below the page, not a card: it matters when something is wrong.
+    <Paper
+      component="section"
+      variant="outlined"
+      className="status-card"
+      aria-labelledby="status-heading"
+      sx={{ mt: 4, px: 2, py: 1, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}
+    >
+      <h2 id="status-heading" className="status-heading">
+        Service status
+      </h2>
       {/* Status is conveyed by text, not colour alone, and announced to screen readers. */}
       <p role="status" aria-live="polite" className={`status status-${state}`} data-state={state}>
         {LABELS[state]}
       </p>
-      <button type="button" onClick={recheck}>
+      <Button size="small" variant="text" onClick={recheck}>
         Check again
-      </button>
-    </section>
+      </Button>
+    </Paper>
   )
 }

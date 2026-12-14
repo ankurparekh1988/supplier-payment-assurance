@@ -7,6 +7,15 @@ import type { MemberRow, RowsPage } from '../api/contracts'
 import { formatDate, formatMoney, formatMonth } from '../format'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import TableSortLabel from '@mui/material/TableSortLabel'
+import TextField from '@mui/material/TextField'
 
 // Enough for any real duplicate case; past it, the panel says it shows the first ones.
 const MAX_ROWS = 1000
@@ -64,9 +73,9 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
     return (
       <p className="problem">
         These payments couldn't be loaded.{' '}
-        <button type="button" onClick={() => void fetchAll()}>
+        <Button variant="outlined" size="small" onClick={() => void fetchAll()}>
           Try again
-        </button>
+        </Button>
       </p>
     )
   if (rows === null) return <Loader label="Loading payments" />
@@ -80,29 +89,22 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
 
   return (
     <>
-      <form className="filters compact" aria-label="Filter payments" onSubmit={(e) => e.preventDefault()}>
-        <label>
-          Paid from
-          <input type="date" value={range.from} onChange={field('from')} />
-        </label>
-        <label>
-          Paid to
-          <input type="date" value={range.to} onChange={field('to')} />
-        </label>
-        <label>
-          Minimum amount
-          <input type="number" inputMode="decimal" min="0" step="0.01" value={range.min} onChange={field('min')} />
-        </label>
-        <label>
-          Maximum amount
-          <input type="number" inputMode="decimal" min="0" step="0.01" value={range.max} onChange={field('max')} />
-        </label>
+      <Box
+        component="form"
+        aria-label="Filter payments"
+        onSubmit={(e: React.FormEvent) => e.preventDefault()}
+        sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 12rem)) auto' }, gap: 1.5, my: 2, alignItems: 'center' }}
+      >
+        <Field id="paid-from" label="Paid from" type="date" value={range.from} onChange={field('from')} />
+        <Field id="paid-to" label="Paid to" type="date" value={range.to} onChange={field('to')} />
+        <Field id="min-amount" label="Minimum amount" type="number" value={range.min} onChange={field('min')} />
+        <Field id="max-amount" label="Maximum amount" type="number" value={range.max} onChange={field('max')} />
         {filtered && (
-          <button type="button" className="quiet" onClick={() => setRange(ANY)}>
+          <Button variant="text" onClick={() => setRange(ANY)} sx={{ justifySelf: 'start' }}>
             Clear filters
-          </button>
+          </Button>
         )}
-      </form>
+      </Box>
       {truncated && <p className="note">Showing the first {MAX_ROWS.toLocaleString('en-GB')} payments; filters apply to these.</p>}
       {filtered && (
         <p className="note" aria-live="polite">
@@ -112,61 +114,83 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
       {shown.length === 0 ? (
         <p>No payments match these filters.</p>
       ) : (
-        <table className="data cards">
-          <caption>Payments in this case, the original first</caption>
-          <thead>
-            <tr>
-              <th scope="col">Payment</th>
-              <th scope="col">Role</th>
-              <th scope="col" aria-sort={sorted('date')}>
-                <button type="button" className="sort" onClick={() => toggle('date')}>
-                  Date <SortMark direction={sorted('date')} />
-                </button>
-              </th>
-              <th scope="col">Published</th>
-              {showSource && <th scope="col">Source</th>}
-              <th scope="col" className="num">Record</th>
-              {showSupplier && <th scope="col">Supplier</th>}
-              <th scope="col" className="num" aria-sort={sorted('amount')}>
-                <button type="button" className="sort" onClick={() => toggle('amount')}>
-                  Amount <SortMark direction={sorted('amount')} />
-                </button>
-              </th>
-              <th scope="col">Reversal</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table size="small" className="data cards">
+          <caption className="visually-hidden">Payments in this case, the original first</caption>
+          <TableHead>
+            <TableRow>
+              <TableCell scope="col">Payment</TableCell>
+              <TableCell scope="col">Role</TableCell>
+              <TableCell scope="col" sortDirection={dir(sorted('date'))}>
+                <TableSortLabel active={sort?.key === 'date'} direction={dir(sorted('date')) || 'asc'} onClick={() => toggle('date')}>
+                  Date
+                </TableSortLabel>
+              </TableCell>
+              <TableCell scope="col">Published</TableCell>
+              {showSource && <TableCell scope="col">Source</TableCell>}
+              <TableCell scope="col" align="right">Record</TableCell>
+              {showSupplier && <TableCell scope="col">Supplier</TableCell>}
+              <TableCell scope="col" align="right" sortDirection={dir(sorted('amount'))}>
+                <TableSortLabel active={sort?.key === 'amount'} direction={dir(sorted('amount')) || 'asc'} onClick={() => toggle('amount')}>
+                  Amount
+                </TableSortLabel>
+              </TableCell>
+              <TableCell scope="col">Reversal</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
             {shown.map((r) => (
-              <tr key={r.payment_id} className={r.role === 'ORIGINAL' ? 'original' : undefined}>
-                <th scope="row" data-label="Payment">
+              <TableRow key={r.payment_id} className={r.role === 'ORIGINAL' ? 'original' : undefined}>
+                <TableCell component="th" scope="row" data-label="Payment">
                   <Id value={r.payment_id} />
-                </th>
-                <td data-label="Role">{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</td>
-                <td data-label="Date">{formatDate(r.payment_date)}</td>
-                <td data-label="Published">{formatMonth(r.period)}</td>
-                {showSource && <td data-label="Source">{r.source_name}</td>}
-                <td data-label="Record" className="num">
+                </TableCell>
+                <TableCell data-label="Role">{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</TableCell>
+                <TableCell data-label="Date">{formatDate(r.payment_date)}</TableCell>
+                <TableCell data-label="Published">{formatMonth(r.period)}</TableCell>
+                {showSource && <TableCell data-label="Source">{r.source_name}</TableCell>}
+                <TableCell data-label="Record" align="right" className="num">
                   {r.record_number}
-                </td>
-                {showSupplier && <td data-label="Supplier">{r.supplier_name ?? 'Not named in the data'}</td>}
-                <td data-label="Amount" className="num">
+                </TableCell>
+                {showSupplier && <TableCell data-label="Supplier">{r.supplier_name ?? 'Not named in the data'}</TableCell>}
+                <TableCell data-label="Amount" align="right" className="num">
                   {formatMoney(r.gross)}
-                </td>
-                <td data-label="Reversal">{r.reversal_status.toLowerCase().replaceAll('_', ' ')}</td>
-              </tr>
+                </TableCell>
+                <TableCell data-label="Reversal">{r.reversal_status.toLowerCase().replaceAll('_', ' ')}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
     </>
   )
 }
 
-function SortMark({ direction }: { direction: 'ascending' | 'descending' | undefined }) {
+/** Material UI's sort direction for an ARIA one; none when the column isn't sorted. */
+const dir = (direction: 'ascending' | 'descending' | undefined): 'asc' | 'desc' | false =>
+  direction === 'ascending' ? 'asc' : direction === 'descending' ? 'desc' : false
+
+/** A small labelled filter field; dates and amounts use the browser's own input. */
+function Field({
+  id, label, type, value, onChange,
+}: {
+  id: string
+  label: string
+  type: 'date' | 'number'
+  value: string
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void
+}) {
   return (
-    <span aria-hidden="true" className="sort-mark">
-      {direction === 'ascending' ? '▲' : direction === 'descending' ? '▼' : '↕'}
-    </span>
+    <TextField
+      id={id}
+      size="small"
+      label={label}
+      type={type}
+      value={value}
+      onChange={onChange}
+      slotProps={{
+        inputLabel: { shrink: true },
+        htmlInput: type === 'number' ? { inputMode: 'decimal', min: '0', step: '0.01' } : {},
+      }}
+    />
   )
 }
 

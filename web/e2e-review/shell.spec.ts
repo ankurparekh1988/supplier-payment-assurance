@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => {
 
 test('the skip link is the first Tab stop and moves focus to the main content', async ({ page }) => {
   await signInAs(page, 'analyst')
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
   await page.keyboard.press('Tab')
   const skip = page.getByRole('link', { name: 'Skip to main content' })
   await expect(skip).toBeFocused()
@@ -18,7 +18,7 @@ test('an unknown route says so, with a way back', async ({ page }) => {
   await signInAs(page, 'analyst', 'fresh', '/#/nope')
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
   await page.getByRole('link', { name: 'Back to cases' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
 })
 
 test('the header shows roles, never names or identifiers', async ({ page }) => {
@@ -32,13 +32,15 @@ test('the header shows roles, never names or identifiers', async ({ page }) => {
 
 test('signing out returns to the signed-out view', async ({ page }) => {
   await signInAs(page, 'analyst')
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  // Sign-out sits in the account menu at the top right.
+  await page.getByRole('navigation', { name: 'Account' }).getByRole('button').click()
+  await page.getByRole('menuitem', { name: 'Sign out' }).click()
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toHaveCount(0)
 })
 
 test('a route change moves focus to the new page heading', async ({ page }) => {
   await signInAs(page, 'analyst', 'fresh', '/#/nope')
   await page.getByRole('link', { name: 'Back to cases' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeFocused()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeFocused()
 })

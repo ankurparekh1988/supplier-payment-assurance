@@ -12,6 +12,15 @@ import { EvidenceTable, Id } from './EvidenceTable'
 import { PlannedInvestigation } from './PlannedInvestigation'
 import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Paper from '@mui/material/Paper'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import Typography from '@mui/material/Typography'
 
 export type CaseView = {
   detail: CaseDetail
@@ -70,9 +79,9 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   }
 
   const back = (
-    <p>
-      <a href="#/">Back to cases</a>
-    </p>
+    <Box component="p" sx={{ mt: 0 }}>
+      <a href="#/">← Back to cases</a>
+    </Box>
   )
 
   if (state.kind === 'loading')
@@ -91,9 +100,9 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           <p className="problem">
             {state.code === 'forbidden' ? queueError('forbidden') : "The case couldn't be loaded."}{' '}
             {state.code !== 'forbidden' && (
-              <button type="button" onClick={() => void reload()}>
+              <Button variant="outlined" size="small" onClick={() => void reload()}>
                 Try again
-              </button>
+              </Button>
             )}
           </p>
         )}
@@ -107,40 +116,55 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     <>
       {back}
       <PageHeading focus={focus}>Case {shortId(c.id)}</PageHeading>
-      <p className="subtitle">
+      <Typography color="text.secondary" sx={{ mt: -0.5, mb: 2 }}>
         {label('family', c.family)} · {label('severity', c.severity)} severity
-      </p>
-      <section aria-label="Case facts" className="facts">
-        <dl>
-          <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
-          <dd>{suppliersText(c.suppliers)}</dd>
-          <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
-          <dd>{c.sources.map((x) => x.name).join(', ')}</dd>
-          <dt>Status</dt>
-          <dd>{label('status', c.status)}</dd>
-          <dt>Amount</dt>
-          <dd>{formatMoney(c.amount)}</dd>
-          <dt>Potential exposure</dt>
-          <dd>{formatMoney(c.potential_exposure)}</dd>
-          <dt>Evidence</dt>
-          <dd>{evidenceText(c)}</dd>
-          <dt>Version</dt>
-          <dd>
-            {c.version} (revision {c.revision_no})
-          </dd>
-        </dl>
-        {detail.superseded_by !== null && (
-          <p>
-            Superseded by <a href={caseHref(detail.superseded_by)}>case {shortId(detail.superseded_by)}</a>
-          </p>
-        )}
-        {detail.origin_case_id !== null && (
-          <p>
-            Continues <a href={caseHref(detail.origin_case_id)}>case {shortId(detail.origin_case_id)}</a>
-          </p>
-        )}
-      </section>
+      </Typography>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '3fr 2fr' }, gap: 2, alignItems: 'start' }}>
+        <Paper component="section" variant="outlined" aria-label="Case facts" className="facts" sx={{ p: 2 }}>
+          <dl>
+            <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
+            <dd>{suppliersText(c.suppliers)}</dd>
+            <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
+            <dd>{c.sources.map((x) => x.name).join(', ')}</dd>
+            <dt>Status</dt>
+            <dd>{label('status', c.status)}</dd>
+            <dt>Amount</dt>
+            <dd>{formatMoney(c.amount)}</dd>
+            <dt>Potential exposure</dt>
+            <dd>{formatMoney(c.potential_exposure)}</dd>
+            <dt>Evidence</dt>
+            <dd>{evidenceText(c)}</dd>
+            <dt>Version</dt>
+            <dd>
+              {c.version} (revision {c.revision_no})
+            </dd>
+          </dl>
+          {detail.superseded_by !== null && (
+            <p>
+              Superseded by <a href={caseHref(detail.superseded_by)}>case {shortId(detail.superseded_by)}</a>
+            </p>
+          )}
+          {detail.origin_case_id !== null && (
+            <p>
+              Continues <a href={caseHref(detail.origin_case_id)}>case {shortId(detail.origin_case_id)}</a>
+            </p>
+          )}
+        </Paper>
 
+        <Paper component="section" variant="outlined" className="decision" aria-labelledby="decision-heading" sx={{ p: 2 }}>
+          <Typography id="decision-heading" component="h2" variant="h6" sx={{ mt: 0, mb: 1 }}>
+            Decision
+          </Typography>
+          {notice !== null && (
+            <p ref={noticeRef} tabIndex={-1} className="notice-line">
+              {notice}
+            </p>
+          )}
+          {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
+        </Paper>
+      </Box>
+
+      <Box sx={{ mt: 3 }}>
       <Tabs
         label="Case evidence"
         tabs={[
@@ -183,29 +207,29 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                 <p>No decisions yet.</p>
               ) : (
                 <>
-                  <table className="data cards">
-                    <caption>Decision history, newest first</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Decided</th>
-                        <th scope="col">Decision</th>
-                        <th scope="col">Final</th>
-                        <th scope="col">Role</th>
-                        <th scope="col" className="num">On version</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                  <Table size="small" className="data cards">
+                    <caption className="visually-hidden">Decision history, newest first</caption>
+                    <TableHead>
+                      <TableRow>
+                        <TableCell scope="col">Decided</TableCell>
+                        <TableCell scope="col">Decision</TableCell>
+                        <TableCell scope="col">Final</TableCell>
+                        <TableCell scope="col">Role</TableCell>
+                        <TableCell scope="col" align="right">On version</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
                       {detail.decisions.map((d) => (
-                        <tr key={d.id}>
-                          <th scope="row" data-label="Decided">{formatDate(d.decided_at)}</th>
-                          <td data-label="Decision">{label('decision', d.decision)}</td>
-                          <td data-label="Final">{d.final ? 'Yes' : 'No'}</td>
-                          <td data-label="Role">{label('role', d.actor_role)}</td>
-                          <td data-label="On version" className="num">{d.case_version}</td>
-                        </tr>
+                        <TableRow key={d.id}>
+                          <TableCell component="th" scope="row" data-label="Decided">{formatDate(d.decided_at)}</TableCell>
+                          <TableCell data-label="Decision">{label('decision', d.decision)}</TableCell>
+                          <TableCell data-label="Final">{d.final ? 'Yes' : 'No'}</TableCell>
+                          <TableCell data-label="Role">{label('role', d.actor_role)}</TableCell>
+                          <TableCell data-label="On version" align="right" className="num">{d.case_version}</TableCell>
+                        </TableRow>
                       ))}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                   {detail.decisions_total > detail.decisions.length && (
                     <p>
                       Showing the latest {detail.decisions.length} of {detail.decisions_total} decisions.
@@ -239,16 +263,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           },
         ]}
       />
-
-      <section className="decision" aria-labelledby="decision-heading">
-        <h2 id="decision-heading">Decision</h2>
-        {notice !== null && (
-          <p ref={noticeRef} tabIndex={-1} className="notice-line">
-            {notice}
-          </p>
-        )}
-        {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
-      </section>
+      </Box>
 
       <PlannedInvestigation />
     </>

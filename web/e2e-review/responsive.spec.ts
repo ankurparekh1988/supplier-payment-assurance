@@ -16,6 +16,11 @@ test('the queue fits a phone screen, with each case as a labelled card', async (
   expect(await fitsWidth(page)).toBe(true)
   // Each cell carries its column name, shown beside the value on narrow screens.
   await expect(rows.first().locator('td[data-label="Potential exposure"]')).toBeVisible()
+  // Number cells keep the column name on the left, like every other card line.
+  await expect(rows.first().locator('td[data-label="Amount"]')).toHaveCSS('flex-direction', 'row')
+  // The search button is button-sized, not stretched to the form's height.
+  const search = (await page.getByRole('button', { name: 'Search', exact: true }).boundingBox())!
+  expect(search.height).toBeLessThan(60)
 })
 
 test('a case and its decision fit a phone screen', async ({ page }) => {

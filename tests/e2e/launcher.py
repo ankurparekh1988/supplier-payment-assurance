@@ -151,7 +151,7 @@ class _Probe:
         return None
 
 
-DEMO_TENANT_NAME = "Demo audit team"
+DEMO_TENANT_NAME = "Demo finance team"
 
 
 async def name_tenant(cluster: Cluster) -> None:

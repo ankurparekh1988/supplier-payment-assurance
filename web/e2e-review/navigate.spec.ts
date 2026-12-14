@@ -12,7 +12,7 @@ test('a case opens from the queue, and Back to cases reloads the queue', async (
   await expect(page.getByRole('region', { name: 'Case facts' })).toContainText('To review')
 
   await page.getByRole('link', { name: 'Back to cases' }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cases')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Duplicate recovery review')
   await expect(rows).toHaveCount(2)
 })
 

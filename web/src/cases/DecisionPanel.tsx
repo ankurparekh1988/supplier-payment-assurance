@@ -7,6 +7,8 @@ import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, Me } from '../api/contracts'
 import { SignInRequired, type TokenSource } from '../auth/session'
 import { label } from '../format'
+import Button from '@mui/material/Button'
+import Radio from '@mui/material/Radio'
 import { canChooseAnother, DECISION_CODES, type DecisionCode, type PendingOperation, reduce } from './decision'
 
 const EFFECT: Record<DecisionCode, string> = {
@@ -174,13 +176,14 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
         <legend>Choose a reason code</legend>
         {DECISION_CODES.map((code) => (
           <label key={code} className="choice">
-            <input
-              type="radio"
+            <Radio
+              size="small"
               name="decision"
               value={code}
               checked={(locked && 'op' in state ? state.op.body.decision : choice) === code}
               disabled={locked}
               onChange={() => setChoice(code)}
+              sx={{ p: 0, mt: '1px' }}
             />
             <span className="choice-text">
               <span className="choice-name">{label('decision', code)}</span>{' '}
@@ -199,16 +202,18 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
         {state.kind === 'refused' && (REFUSED[state.code] ?? "The decision couldn't be recorded.")}
       </p>
       {state.kind === 'unknown' ? (
-        <button type="button" onClick={retry} disabled={sessionEnded && nonce === null}>
+        <Button variant="contained" onClick={retry} disabled={sessionEnded && nonce === null}>
           {sessionEnded ? 'Sign in again' : 'Try again'}
-        </button>
+        </Button>
       ) : (
-        <button
+        <Button
           type="submit"
+          variant="contained"
+          fullWidth
           disabled={submitting || (needsClick ? nonce === null || (state.kind !== 'needs-step-up' && choice === null) : choice === null)}
         >
           {needsClick ? 'Sign in again and record' : 'Record decision'}
-        </button>
+        </Button>
       )}
     </form>
   )

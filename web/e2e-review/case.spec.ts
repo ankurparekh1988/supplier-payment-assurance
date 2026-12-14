@@ -71,7 +71,7 @@ test('the back link returns to the queue', async ({ page }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
   await page.getByRole('link', { name: 'Back to cases' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeFocused()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeFocused()
 })
 
 test('a same-supplier case names its supplier and source once; payments run original first, by date', async ({ page }) => {

@@ -4,6 +4,12 @@ import { Loader } from '../Loader'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { RowsPage } from '../api/contracts'
+import Button from '@mui/material/Button'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
 
 export type Column<Row> = { header: string; render: (row: Row) => ReactNode; numeric?: boolean; rowHeader?: boolean }
 
@@ -49,48 +55,49 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
     return (
       <p className="problem">
         {error}{' '}
-        <button type="button" onClick={() => void fetchPage()}>
+        <Button variant="outlined" size="small" onClick={() => void fetchPage()}>
           Try again
-        </button>
+        </Button>
       </p>
     )
   if (rows === null) return <Loader label={`Loading ${caption.toLowerCase()}`} />
   if (rows.length === 0) return <p>{empty}</p>
   return (
     <>
-      <table className="data cards">
-        <caption>{caption}</caption>
-        <thead>
-          <tr>
+      <Table size="small" className="data cards">
+        <caption className="visually-hidden">{caption}</caption>
+        <TableHead>
+          <TableRow>
             {columns.map((c) => (
-              <th key={c.header} scope="col" className={c.numeric ? 'num' : undefined}>
+              <TableCell key={c.header} scope="col" align={c.numeric ? 'right' : undefined}>
                 {c.header}
-              </th>
+              </TableCell>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHead>
+        <TableBody>
           {rows.map((row) => (
-            <tr key={rowKey(row)}>
-              {columns.map((c) =>
-                c.rowHeader ? (
-                  <th key={c.header} scope="row" data-label={c.header}>
-                    {c.render(row)}
-                  </th>
-                ) : (
-                  <td key={c.header} data-label={c.header} className={c.numeric ? 'num' : undefined}>
-                    {c.render(row)}
-                  </td>
-                ),
-              )}
-            </tr>
+            <TableRow key={rowKey(row)}>
+              {columns.map((c) => (
+                <TableCell
+                  key={c.header}
+                  component={c.rowHeader ? 'th' : undefined}
+                  scope={c.rowHeader ? 'row' : undefined}
+                  data-label={c.header}
+                  align={c.numeric ? 'right' : undefined}
+                  className={c.numeric ? 'num' : undefined}
+                >
+                  {c.render(row)}
+                </TableCell>
+              ))}
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       {next !== null && (
-        <button type="button" onClick={() => void fetchPage(next)}>
+        <Button variant="outlined" sx={{ mt: 1 }} onClick={() => void fetchPage(next)}>
           Show more
-        </button>
+        </Button>
       )}
     </>
   )
