@@ -225,8 +225,12 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                 empty="No linked cases."
                 columns={[
                   {
-                    header: 'Case',
-                    render: (r) => <a href={caseHref(r.related_case_id)}>Case {shortId(r.related_case_id)}</a>,
+                    header: 'Case ID',
+                    render: (r) => (
+                      <a href={caseHref(r.related_case_id)} aria-label={`Case ${r.related_case_id}`}>
+                        {shortId(r.related_case_id)}
+                      </a>
+                    ),
                     rowHeader: true,
                   },
                 ]}

@@ -89,6 +89,9 @@ test('a same-supplier case names its supplier and source once; payments run orig
   const dates = await members.locator('tbody tr td[data-label="Date"]').allTextContents()
   const iso = dates.map((d) => d.split('/').reverse().join('-'))
   expect(iso.slice(1)).toEqual([...iso.slice(1)].sort())
+  // The publication month, named, not a second copy of the date.
+  await expect(members.getByRole('columnheader', { name: 'Published' })).toBeVisible()
+  await expect(members.locator('tbody tr td[data-label="Published"]').first()).toHaveText(/^[A-Z][a-z]{2} \d{4}$/)
 })
 
 test('payments sort by date or amount and filter by date and amount range', async ({ page }) => {

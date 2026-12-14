@@ -229,7 +229,7 @@ export function QueuePage({ client, focus, limit }: Props) {
             <caption>Cases, highest severity and potential exposure first</caption>
             <thead>
               <tr>
-                <th scope="col">Case</th>
+                <th scope="col">Case ID</th>
                 <th scope="col">Supplier</th>
                 <th scope="col">Data source</th>
                 <th scope="col">Severity</th>
@@ -245,7 +245,7 @@ export function QueuePage({ client, focus, limit }: Props) {
                 <tr key={c.id}>
                   <th scope="row" data-label="Case">
                     <a href={caseHref(c.id)} aria-label={`Case ${c.id}`}>
-                      Case {shortId(c.id)}
+                      {shortId(c.id)}
                     </a>
                   </th>
                   <td data-label="Supplier">{suppliersText(c.suppliers)}</td>

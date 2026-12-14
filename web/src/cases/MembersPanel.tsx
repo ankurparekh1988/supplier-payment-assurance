@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { MemberRow, RowsPage } from '../api/contracts'
-import { formatDate, formatMoney } from '../format'
+import { formatDate, formatMoney, formatMonth } from '../format'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
 
@@ -123,7 +123,7 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
                   Date <SortMark direction={sorted('date')} />
                 </button>
               </th>
-              <th scope="col">Period</th>
+              <th scope="col">Published</th>
               {showSource && <th scope="col">Source</th>}
               <th scope="col" className="num">Record</th>
               {showSupplier && <th scope="col">Supplier</th>}
@@ -143,7 +143,7 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
                 </th>
                 <td data-label="Role">{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</td>
                 <td data-label="Date">{formatDate(r.payment_date)}</td>
-                <td data-label="Period">{r.period.slice(0, 7)}</td>
+                <td data-label="Published">{formatMonth(r.period)}</td>
                 {showSource && <td data-label="Source">{r.source_name}</td>}
                 <td data-label="Record" className="num">
                   {r.record_number}

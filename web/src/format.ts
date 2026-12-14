@@ -17,6 +17,14 @@ export function formatDate(iso: string): string {
   return `${day}/${month}/${year}`
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** Format an ISO date as its month ("Sep 2026"): fixed English names, no time-zone shift. */
+export function formatMonth(iso: string): string {
+  const [year, month] = iso.slice(0, 7).split('-')
+  return `${MONTHS[Number(month) - 1]} ${year}`
+}
+
 /** The first 8 characters of an ID, for display beside the full value's accessible name. */
 export const shortId = (id: string): string => id.slice(0, 8)
 

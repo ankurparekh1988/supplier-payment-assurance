@@ -13,7 +13,9 @@ test('current evidence: banner, verbatim label and ranked cases with links', asy
   await expect(banner).toContainText('£')
   await expect(banner).toContainText(LABEL)
   await expect(rows(page)).toHaveCount(2)
-  await expect(rows(page).first().getByRole('link')).toHaveText(/^Case [0-9a-f]{8}$/)
+  // The column already says what the value is; the cell is just the ID.
+  await expect(page.getByRole('columnheader', { name: 'Case ID' })).toBeVisible()
+  await expect(rows(page).first().getByRole('link')).toHaveText(/^[0-9a-f]{8}$/)
   await expect(rows(page).first()).toContainText('£')
 })
 
@@ -94,7 +96,7 @@ test('search finds a case by supplier name or case ID, and Clear shows them all'
   await search.fill(seeded[0].id.slice(0, 8))
   await search.press('Enter')
   await expect(rows(page)).toHaveCount(1)
-  await expect(rows(page).first().getByRole('link')).toHaveText(`Case ${seeded[0].id.slice(0, 8)}`)
+  await expect(rows(page).first().getByRole('link')).toHaveText(seeded[0].id.slice(0, 8))
 
   await search.fill('no such supplier')
   await search.press('Enter')

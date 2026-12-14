@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { formatDate, formatMoney, label, shortId } from './format'
+import { formatDate, formatMoney, formatMonth, label, shortId } from './format'
 
 describe('formatMoney', () => {
   test('groups thousands and keeps pence', () => expect(formatMoney('1250.00')).toBe('£1,250.00'))
@@ -27,3 +27,8 @@ test('formatDate is en-GB and ignores the time zone', () => {
 
 test('shortId keeps the first 8 characters', () =>
   expect(shortId('1a2b3c4d-0000-4000-8000-000000000000')).toBe('1a2b3c4d'))
+
+test('formatMonth names the publication month', () => {
+  expect(formatMonth('2026-09-01')).toBe('Sep 2026')
+  expect(formatMonth('2027-01-01')).toBe('Jan 2027')
+})
