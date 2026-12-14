@@ -340,6 +340,7 @@ def _cursor(*values: str) -> str:
         ("", _cursor("3", "1.00", str(uuid4()))),  # not a severity rank
         ("", _cursor("99999999999", "1.00", str(uuid4()))),
         ("/{case}/members", _cursor("not-a-uuid\u0000")),
+        ("/{case}/members", _cursor(str(uuid4()))),  # the old ID-only member key
         ("/{case}/flags", _cursor("zz" * 32)),
     ],
     ids=[
@@ -351,6 +352,7 @@ def _cursor(*values: str) -> str:
         "rank",
         "rank_overflow",
         "member",
+        "member_id_only",
         "flag",
     ],
 )
@@ -527,3 +529,104 @@ async def test_a_replay_needs_the_permission_still(api: ApiEnv) -> None:
         await api.sql(
             "UPDATE spa.membership SET revoked_at = NULL WHERE subject_oid = :s", s=ANALYST
         )
+
+
+# Review UI reads (SPA-11): member order, data source names, search and the organisation name.
+
+
+async def test_members_list_the_original_first_then_copies_by_date_across_pages(
+    api: ApiEnv,
+) -> None:
+    # Detection is by record, not by date: record 2 is paid last, so ID order or record
+    # order would both be wrong here.
+    lines = [
+        line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+        line(2, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
+        line(3, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+    ]
+    [case] = await _covered(api, lines)
+    analyst = await signed_in(api, ANALYST)
+    seen: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+        page = await analyst.get(f"/api/v1/cases/{case.id}/members", TENANT_A, params=params)
+        assert page.status_code == 200, page.text
+        seen += page.json()["items"]
+        cursor = page.json()["next_cursor"]
+        if cursor is None:
+            break
+    assert [(m["role"], m["payment_date"]) for m in seen] == [
+        ("ORIGINAL", "2026-09-02"), ("COPY", "2026-09-05"), ("COPY", "2026-09-08"),
+    ]  # fmt: skip
+    assert {(m["source"], m["source_name"]) for m in seen} == {
+        ("leeds-spending", "Leeds City Council")
+    }
+
+
+async def test_cases_carry_their_data_sources_by_name(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    [item] = (await analyst.get("/api/v1/cases", TENANT_A)).json()["items"]
+    assert item["sources"] == [{"code": "leeds-spending", "name": "Leeds City Council"}]
+    detail = (await analyst.get(f"/api/v1/cases/{case.id}", TENANT_A)).json()
+    assert detail["case"]["sources"] == item["sources"]
+
+
+async def test_cases_are_searched_by_supplier_name_or_case_id_and_filtered_by_source(
+    api: ApiEnv,
+) -> None:
+    acme, beta = sorted(await _covered(api, TWO_CASES), key=lambda c: c.exposure, reverse=True)
+    analyst = await signed_in(api, ANALYST)
+
+    async def found(**params: Any) -> list[str]:
+        response = await analyst.get("/api/v1/cases", TENANT_A, params=params)
+        assert response.status_code == 200, response.text
+        return [i["id"] for i in response.json()["items"]]
+
+    assert await found(q="gadgets") == [str(beta.id)]
+    assert await found(q="  ACME widgets ") == [str(acme.id)]
+    assert await found(q=str(beta.id)[:8]) == [str(beta.id)]
+    assert await found(q=str(acme.id)) == [str(acme.id)]
+    # LIKE wildcards are literal text, never patterns.
+    assert await found(q="%") == []
+    assert await found(q="_") == []
+    assert sorted(await found(source="leeds-spending")) == sorted([str(acme.id), str(beta.id)])
+    assert await found(source="kent-spending") == []
+    assert await found(q="acme", source="leeds-spending") == [str(acme.id)]
+
+
+@pytest.mark.parametrize(
+    "params", [{"q": ""}, {"q": "   "}, {"q": "x" * 101}, {"source": "Leeds"}, {"source": ""}]
+)
+async def test_a_bad_search_or_source_is_a_client_error(
+    api: ApiEnv, params: dict[str, str]
+) -> None:
+    await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    response = await analyst.get("/api/v1/cases", TENANT_A, params=params)
+    assert response.status_code == 422, response.text
+
+
+async def test_me_names_the_organisation_when_it_has_a_name(api: ApiEnv) -> None:
+    analyst = await signed_in(api, ANALYST)
+    assert (await analyst.get("/api/v1/me", TENANT_A)).json()["tenant_name"] is None
+    await api.sql(
+        "UPDATE spa.tenant SET display_name = 'Brackenford Assurance (demo)' WHERE id = :t",
+        t=TENANT_A,
+    )
+    assert (await analyst.get("/api/v1/me", TENANT_A)).json()["tenant_name"] == (
+        "Brackenford Assurance (demo)"
+    )
+
+
+async def test_cases_name_their_suppliers_and_the_summary_lists_the_evidence_sources(
+    api: ApiEnv,
+) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    items = (await analyst.get("/api/v1/cases", TENANT_A)).json()["items"]
+    assert sorted(i["suppliers"][0] for i in items) == ["Acme Widgets Ltd", "Beta Gadgets Ltd"]
+    assert all(len(i["suppliers"]) == 1 for i in items)
+    summary = (await analyst.get("/api/v1/cases/summary", TENANT_A)).json()
+    assert summary["sources"] == [{"code": "leeds-spending", "name": "Leeds City Council"}]

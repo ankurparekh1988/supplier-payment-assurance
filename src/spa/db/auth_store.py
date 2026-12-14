@@ -185,6 +185,20 @@ class PostgresAuthTransaction:
         )
         return [MembershipRow(tenant, role, engagement_id) for role, engagement_id in result.all()]
 
+    async def tenant_name(self) -> str | None:
+        """Return the selected tenant's display name.
+
+        Returns:
+            str | None: The name, or None when the tenant has none.
+        """
+        name: str | None = await self._connection.scalar(
+            text(
+                "SELECT display_name FROM spa.tenant "
+                "WHERE id = NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+            )
+        )
+        return name
+
     async def touch_session(self, key: SessionKey, token_auth_time: datetime) -> LiveSession | None:
         """Extend a live session in one statement, or report that there is none.
 

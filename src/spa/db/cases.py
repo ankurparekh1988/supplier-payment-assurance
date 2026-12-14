@@ -30,11 +30,13 @@ from spa.app.cases import (
     BuildInProgressError,
     BuildStart,
     CaseDetail,
+    CaseSearch,
     CaseSummary,
     HeadBuild,
     LockedCase,
     PlanStaleError,
     SourceChangedError,
+    SourceRef,
     StoredDecision,
     TenantSummary,
 )
@@ -47,6 +49,7 @@ from spa.domain import case_plan as cp
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, Projection, Supersession, TargetIdentity
 from spa.domain.cases import Family, FlagIn, PaymentIn, RevisionContent, RunIn
+from spa.domain.sources import source_name
 from spa.domain.states import CaseState
 
 CHUNK: Final = 1_000
@@ -924,9 +927,17 @@ _CURRENT = (
     "AND p.build_id = (SELECT build_id FROM e) AND p.case_id = c.id "
     "AND p.revision_no = c.revision_no)"
 )
+# The head revision's member payments, through the evidence view (tenant-scoped by RLS).
+_HEAD_PAYMENTS = (
+    "FROM spa.case_evidence_payment x WHERE x.tenant_id = c.tenant_id AND x.case_id = c.id "
+    "AND x.revision_no = c.revision_no"
+)
 _CASE_COLUMNS = (
     "c.id, c.family, c.status, v.severity, v.amount, v.n, v.exposure, v.reasons, c.version, "
-    f"c.revision_no, {_CURRENT} AS current"
+    f"c.revision_no, {_CURRENT} AS current, "
+    f"ARRAY(SELECT DISTINCT x.source {_HEAD_PAYMENTS} ORDER BY 1) AS sources, "
+    f"ARRAY(SELECT DISTINCT x.supplier_name {_HEAD_PAYMENTS} "
+    " AND x.supplier_name IS NOT NULL ORDER BY 1 LIMIT 3) AS suppliers"
 )
 _HEAD_JOIN = (
     "FROM spa.review_case c JOIN spa.case_revision v ON v.tenant_id = c.tenant_id "
@@ -938,6 +949,11 @@ _LIST = text(
     "WHERE c.status = ANY(CAST(:statuses AS text[])) "
     "AND (CAST(:family AS text) IS NULL OR c.family = CAST(:family AS text)) "
     "AND (CAST(:severity AS text) IS NULL OR v.severity = CAST(:severity AS text)) "
+    "AND (CAST(:supplier AS text) IS NULL OR c.id::text LIKE CAST(:id_start AS text) "
+    f" OR EXISTS (SELECT 1 {_HEAD_PAYMENTS} AND x.supplier_name ILIKE CAST(:supplier AS text) "
+    "  ESCAPE '\\')) "
+    f"AND (CAST(:source AS text) IS NULL OR EXISTS (SELECT 1 {_HEAD_PAYMENTS} "
+    " AND x.source = CAST(:source AS text))) "
     f"AND (CAST(:rank AS integer) IS NULL OR ({_RANK}, -v.exposure, c.id) > "
     "(CAST(:rank AS integer), -CAST(:exposure AS numeric), CAST(:after AS uuid))) "
     f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit"
@@ -947,6 +963,8 @@ _SUMMARY = text(
     "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id) AS targets, "
     "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id "
     " AND t.run_id IS NULL) AS gaps, "
+    "ARRAY(SELECT DISTINCT t.source FROM spa.case_build_target t "
+    " WHERE t.build_id = e.build_id ORDER BY 1) AS sources, "
     "(SELECT coalesce(json_object_agg(x.status, x.n), '{}') FROM (SELECT c.status, "
     " count(*) AS n FROM spa.case_build_case p JOIN spa.review_case c "
     " ON c.tenant_id = p.tenant_id AND c.id = p.case_id WHERE p.build_id = e.build_id "
@@ -975,17 +993,24 @@ _DETAIL = text(
     " AND case_id = c.id) AS links_total "
     f"{_HEAD_JOIN} WHERE c.id = :c"
 )
+# The original first, then copies by payment date, source and record (fixed-width, so the
+# text sorts as the tuple would); the payment ID makes it unique. The service checks it.
+_MEMBER_KEY = (
+    "(CASE p.role WHEN 'ORIGINAL' THEN '0' ELSE '1' END) || "
+    "to_char(x.payment_date, 'YYYYMMDD') || rpad(x.source, 32) || "
+    "lpad(x.record_number::text, 6, '0') || p.payment_id::text"
+)
 _EXISTS = text("SELECT revision_no FROM spa.review_case WHERE id = :c")
 _PAGES = {
     "members": text(
-        "SELECT p.payment_id::text AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
+        f"SELECT {_MEMBER_KEY} AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
         "p.reversal_source, p.credit_payment_id, x.payment_date, x.period, x.record_number, "
-        "x.supplier_name FROM spa.case_payment p JOIN spa.case_evidence_payment x "
+        "x.supplier_name, x.source FROM spa.case_payment p JOIN spa.case_evidence_payment x "
         "ON x.tenant_id = p.tenant_id AND x.case_id = p.case_id "
         "AND x.revision_no = p.revision_no AND x.payment_id = p.payment_id "
         "WHERE p.case_id = :c AND p.revision_no = :r "
-        'AND (CAST(:after AS text) IS NULL OR p.payment_id::text COLLATE "C" > :after) '
-        'ORDER BY p.payment_id::text COLLATE "C" LIMIT :limit'
+        f'AND (CAST(:after AS text) IS NULL OR ({_MEMBER_KEY}) COLLATE "C" > :after) '
+        f'ORDER BY ({_MEMBER_KEY}) COLLATE "C" LIMIT :limit'
     ),
     "flags": text(
         "SELECT f.pair_key AS key, f.pair_key, f.rule, f.disposition, f.earlier_payment_id, "
@@ -1044,9 +1069,11 @@ _HUMAN_AUDIT = text(
 
 
 def _summary(r: Any) -> CaseSummary:
+    sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
     return CaseSummary(
         r.id, r.family, r.status, r.severity, f"{r.amount:f}", r.n, f"{r.exposure:f}",
-        bool(r.current), tuple(r.reasons), r.version, r.revision_no,
+        bool(r.current), tuple(r.reasons), r.version, r.revision_no, sources,
+        tuple(r.suppliers),
     )  # fmt: skip
 
 
@@ -1101,7 +1128,8 @@ class PostgresCaseTransaction:
             int(r.targets), int(r.gaps), int(r.incomplete_components), r.aggregate
         )
         covered = int(r.targets) - int(r.gaps)
-        return TenantSummary(r.state, coverage, shown, counts, covered, int(r.gaps), None)
+        sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
+        return TenantSummary(r.state, coverage, shown, counts, covered, int(r.gaps), None, sources)
 
     async def list_cases(
         self,
@@ -1110,6 +1138,7 @@ class PostgresCaseTransaction:
         severity: str | None,
         limit: int,
         after: tuple[int, str, str] | None,
+        search: CaseSearch | None = None,
     ) -> tuple[list[CaseSummary], int | None]:
         """Return a page of cases and the generation it was read at, in one statement.
 
@@ -1119,6 +1148,7 @@ class PostgresCaseTransaction:
             severity (str | None): A severity filter.
             limit (int): Rows to read.
             after (tuple[int, str, str] | None): The keyset position.
+            search (CaseSearch | None): Checked search text and source filter.
 
         Returns:
             tuple[list[CaseSummary], int | None]: The rows and the generation.
@@ -1135,6 +1165,9 @@ class PostgresCaseTransaction:
                     "exposure": exposure,
                     "after": last,
                     "limit": limit,
+                    "supplier": search.supplier if search else None,
+                    "id_start": search.id_start if search else None,
+                    "source": search.source if search else None,
                 },
             )
         ).all()

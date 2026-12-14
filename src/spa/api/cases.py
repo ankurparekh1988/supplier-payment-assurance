@@ -20,6 +20,7 @@ from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.cases import (
     DETAIL_PAGE_MAX,
     PAGE_MAX,
+    SEARCH_MAX,
     CaseDetail,
     CaseService,
     CaseSummary,
@@ -39,8 +40,15 @@ Status = Literal["REVIEW_REQUIRED", "INCOMPLETE", "SUPERSEDED", "CONFIRMED_BY_HU
                  "DISMISSED_BY_HUMAN"]  # fmt: skip
 
 
+class SourceView(BaseModel):
+    """A data source a case's payments came from."""
+
+    code: str
+    name: str
+
+
 class CaseSummaryView(BaseModel):
-    """A case: its state, its amount and its potential exposure."""
+    """A case: its state, its amount, its potential exposure and its data sources."""
 
     id: UUID
     family: Literal["SAME_SUPPLIER", "NEAR_ALIAS"]
@@ -53,6 +61,8 @@ class CaseSummaryView(BaseModel):
     incomplete_reasons: list[str]
     version: int
     revision_no: int
+    sources: list[SourceView]
+    suppliers: list[str]
 
 
 class CasePageView(BaseModel):
@@ -99,6 +109,7 @@ class TenantSummaryView(BaseModel):
     covered_targets: int
     gap_targets: int
     historical: dict[str, str] | None
+    sources: list[SourceView]
 
 
 class RowsView(BaseModel):
@@ -166,6 +177,8 @@ def _summary(s: CaseSummary) -> CaseSummaryView:
         amount=s.amount, members=s.members, potential_exposure=s.exposure,
         evidence_current=s.evidence_current, incomplete_reasons=list(s.reasons),
         version=s.version, revision_no=s.revision_no,
+        sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
+        suppliers=list(s.suppliers),
     )  # fmt: skip
 
 
@@ -218,6 +231,7 @@ def cases_router() -> APIRouter:
             state=s.state, coverage=s.coverage, potential_exposure=s.aggregate,
             counts=s.counts, covered_targets=s.covered_targets, gap_targets=s.gap_targets,
             historical=s.historical,
+            sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
         )  # fmt: skip
 
     @router.get("", responses=_CONFLICT)
@@ -230,6 +244,8 @@ def cases_router() -> APIRouter:
         severity: Literal["HIGH", "MEDIUM", "LOW"] | None = None,
         limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 50,
         cursor: Annotated[str | None, Query(max_length=512)] = None,
+        q: Annotated[str | None, Query(max_length=SEARCH_MAX)] = None,
+        source: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9-]{0,31}$")] = None,
     ) -> CasePageView:
         """Return a page of cases, highest severity and exposure first.
 
@@ -242,11 +258,15 @@ def cases_router() -> APIRouter:
             severity (str | None): A severity filter.
             limit (int): 1 to 100.
             cursor (str | None): The previous page's cursor.
+            q (str | None): A case ID or its start, or part of a member's supplier name.
+            source (str | None): Only cases with a payment from this data source.
 
         Returns:
             CasePageView: The page.
         """
-        page = await service.list_cases(token, tenant, status, family, severity, limit, cursor)
+        page = await service.list_cases(
+            token, tenant, status, family, severity, limit, cursor, q, source
+        )
         return CasePageView(
             items=[_summary(s) for s in page.items], next_cursor=page.next_cursor,
             generation=page.generation,

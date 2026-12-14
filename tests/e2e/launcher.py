@@ -30,6 +30,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -66,7 +67,13 @@ from tests.integration.db.people import (
     seed_member,
     seed_people,
 )
-from tests.integration.db.support import Cluster, new_passwords, require_disposable_cluster, run
+from tests.integration.db.support import (
+    Cluster,
+    connect,
+    new_passwords,
+    require_disposable_cluster,
+    run,
+)
 from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
 
 PEOPLE: dict[str, UUID] = {
@@ -142,6 +149,18 @@ _KEY = secrets.token_bytes(40)
 class _Probe:
     async def check(self) -> None:
         return None
+
+
+DEMO_TENANT_NAME = "Demo audit team"
+
+
+async def name_tenant(cluster: Cluster) -> None:
+    """Give tenant A an organisation name, as an operator would; tenant B stays unnamed."""
+    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(
+            text("UPDATE spa.tenant SET display_name = :n WHERE id = :t"),
+            {"n": DEMO_TENANT_NAME, "t": TENANT_A},
+        )
 
 
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
@@ -320,6 +339,7 @@ def main() -> None:
     cluster = Cluster(database=DATABASE, passwords=new_passwords())
     prepare_ingest_db(cluster)
     run(seed_people(cluster))
+    run(name_tenant(cluster))
     entra = _entra_config() if args.entra else None
     if entra is not None:
         [tid] = sorted(entra.tenants)

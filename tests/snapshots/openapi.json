@@ -203,7 +203,7 @@
         "type": "object"
       },
       "CaseSummaryView": {
-        "description": "A case: its state, its amount and its potential exposure.",
+        "description": "A case: its state, its amount, its potential exposure and its data sources.",
         "properties": {
           "amount": {
             "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
@@ -256,6 +256,13 @@
             "title": "Severity",
             "type": "string"
           },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "REVIEW_REQUIRED",
@@ -266,6 +273,13 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "suppliers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Suppliers",
+            "type": "array"
           },
           "version": {
             "title": "Version",
@@ -283,7 +297,9 @@
           "evidence_current",
           "incomplete_reasons",
           "version",
-          "revision_no"
+          "revision_no",
+          "sources",
+          "suppliers"
         ],
         "title": "CaseSummaryView",
         "type": "object"
@@ -513,7 +529,7 @@
         "type": "object"
       },
       "MeView": {
-        "description": "The caller as the API sees them; no identifiers or names.",
+        "description": "The caller as the API sees them; the organisation is named, people never are.",
         "properties": {
           "engagement": {
             "anyOf": [
@@ -548,10 +564,22 @@
             "format": "uuid",
             "title": "Tenant Id",
             "type": "string"
+          },
+          "tenant_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Name"
           }
         },
         "required": [
           "tenant_id",
+          "tenant_name",
           "roles",
           "engagement",
           "fresh_auth_at"
@@ -699,6 +727,25 @@
         "title": "RowsView",
         "type": "object"
       },
+      "SourceView": {
+        "description": "A data source a case's payments came from.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "name"
+        ],
+        "title": "SourceView",
+        "type": "object"
+      },
       "StepUpProof": {
         "description": "The ID token from the interactive sign-in that carried the nonce.",
         "properties": {
@@ -780,6 +827,13 @@
             ],
             "title": "Potential Exposure"
           },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
           "state": {
             "enum": [
               "CURRENT",
@@ -798,7 +852,8 @@
           "counts",
           "covered_targets",
           "gap_targets",
-          "historical"
+          "historical",
+          "sources"
         ],
         "title": "TenantSummaryView",
         "type": "object"
@@ -974,7 +1029,7 @@
     },
     "/api/v1/cases": {
       "get": {
-        "description": "Return a page of cases, highest severity and exposure first.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    family (str | None): A family filter.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n\nReturns:\n    CasePageView: The page.",
+        "description": "Return a page of cases, highest severity and exposure first.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    family (str | None): A family filter.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n    q (str | None): A case ID or its start, or part of a member's supplier name.\n    source (str | None): Only cases with a payment from this data source.\n\nReturns:\n    CasePageView: The page.",
         "operationId": "list_cases_api_v1_cases_get",
         "parameters": [
           {
@@ -1071,6 +1126,40 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
             }
           },
           {
@@ -1729,7 +1818,7 @@
     },
     "/api/v1/me": {
       "get": {
-        "description": "Return the caller's tenant, roles, engagement and session freshness.\n\nArgs:\n    service (IdentityService): The identity use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    MeView: The caller, without identifiers.",
+        "description": "Return the caller's tenant and its name, roles, engagement and session freshness.\n\nArgs:\n    service (IdentityService): The identity use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    MeView: The caller, without identifiers.",
         "operationId": "me_api_v1_me_get",
         "parameters": [
           {

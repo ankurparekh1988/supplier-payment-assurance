@@ -264,6 +264,9 @@ class AuthTransaction(Protocol):
     async def now(self) -> datetime:
         """The database clock."""
 
+    async def tenant_name(self) -> str | None:
+        """The selected tenant's display name, if it has one."""
+
     async def record(
         self,
         tenant_id: UUID,

@@ -227,9 +227,10 @@ class EngagementView(BaseModel):
 
 
 class MeView(BaseModel):
-    """The caller as the API sees them; no identifiers or names."""
+    """The caller as the API sees them; the organisation is named, people never are."""
 
     tenant_id: UUID
+    tenant_name: str | None
     roles: list[str]
     engagement: EngagementView | None
     fresh_auth_at: datetime | None
@@ -292,7 +293,7 @@ def auth_router() -> APIRouter:
 
     @router.get("/me", tags=["identity"])
     async def me(service: Service, token: Token, tenant: TenantHeader = None) -> MeView:
-        """Return the caller's tenant, roles, engagement and session freshness.
+        """Return the caller's tenant and its name, roles, engagement and session freshness.
 
         Args:
             service (IdentityService): The identity use cases.
@@ -304,9 +305,11 @@ def auth_router() -> APIRouter:
         """
         async with service.authorize(token, tenant) as request:
             principal = request.principal
+            name = await request.transaction.tenant_name()
         engagement = principal.engagement
         return MeView(
             tenant_id=principal.tenant_id,
+            tenant_name=name,
             roles=sorted(role.value for role in principal.roles),
             engagement=EngagementView(
                 id=engagement.id,

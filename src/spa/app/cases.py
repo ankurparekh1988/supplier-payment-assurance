@@ -43,6 +43,7 @@ from spa.domain import cases
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, CaseCaps, TargetIdentity
 from spa.domain.cases import CaseInvariantError, FlagIn, PaymentIn, RunIn
+from spa.domain.sources import source_name
 from spa.domain.states import CaseState
 
 if TYPE_CHECKING:
@@ -406,6 +407,69 @@ DETAIL_PAGE_MAX = 200
 
 
 @dataclass(frozen=True, slots=True)
+class SourceRef:
+    """A data source a case's payments came from.
+
+    Attributes:
+        code (str): The source code stored on each payment.
+        name (str): Its display name.
+    """
+
+    code: str
+    name: str
+
+
+SEARCH_MAX = 100
+_SOURCE_CODE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_ID_START = re.compile(r"[0-9a-f-]{1,36}")
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSearch:
+    """A case search, already checked and escaped for SQL ``LIKE``.
+
+    Attributes:
+        supplier (str | None): ``%text%`` matching any member's supplier name, any case.
+        id_start (str | None): ``text%`` matching the case ID's start.
+        source (str | None): Only cases with a payment from this source.
+    """
+
+    supplier: str | None
+    id_start: str | None
+    source: str | None
+
+
+def case_search(q: str | None, source: str | None) -> CaseSearch | None:
+    """Check and escape a case search.
+
+    Args:
+        q (str | None): A case ID or its start, or part of a supplier name.
+        source (str | None): A source code.
+
+    Returns:
+        CaseSearch | None: None when there is nothing to search for.
+
+    Raises:
+        InvalidRequestError: Blank or too long text, or a malformed source code.
+    """
+    if q is None and source is None:
+        return None
+    if source is not None and not _SOURCE_CODE.fullmatch(source):
+        raise InvalidRequestError("invalid source")
+    supplier = id_start = None
+    if q is not None:
+        text = " ".join(q.split())
+        if not text or len(text) > SEARCH_MAX:
+            raise InvalidRequestError(f"search must be 1 to {SEARCH_MAX} characters")
+        # Wildcards are text to match, never patterns.
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        supplier = f"%{escaped}%"
+        lowered = text.lower()
+        id_start = f"{lowered}%" if _ID_START.fullmatch(lowered) else None
+    return CaseSearch(supplier, id_start, source)
+
+
+@dataclass(frozen=True, slots=True)
 class CaseSummary:
     """One case as a list shows it.
 
@@ -421,6 +485,8 @@ class CaseSummary:
         reasons (tuple[str, ...]): Why it can't be decided yet.
         version (int): The version a decision must quote.
         revision_no (int): The revision a decision must quote.
+        sources (tuple[SourceRef, ...]): Where its member payments came from, by code.
+        suppliers (tuple[str, ...]): Up to three distinct named suppliers of its payments.
     """
 
     id: UUID
@@ -434,6 +500,8 @@ class CaseSummary:
     reasons: tuple[str, ...]
     version: int
     revision_no: int
+    sources: tuple[SourceRef, ...] = ()
+    suppliers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,6 +580,7 @@ class TenantSummary:
         covered_targets (int): Months with a current run (current build).
         gap_targets (int): Months without one (current build).
         historical (dict[str, str] | None): The last seal's values when not current.
+        sources (tuple[SourceRef, ...]): The data sources in the current build.
     """
 
     state: str
@@ -521,6 +590,7 @@ class TenantSummary:
     covered_targets: int
     gap_targets: int
     historical: dict[str, str] | None
+    sources: tuple[SourceRef, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,7 +656,7 @@ class CaseTransaction(Protocol):
 
     async def list_cases(
         self, status: Sequence[str], family: str | None, severity: str | None, limit: int,
-        after: tuple[int, str, str] | None,
+        after: tuple[int, str, str] | None, search: CaseSearch | None = None,
     ) -> tuple[list[CaseSummary], int | None]:  # fmt: skip
         """A page of cases and the generation it was read at (one statement)."""
 
@@ -678,11 +748,25 @@ def _decode_cursor(cursor: str, size: int) -> list[str]:
     return [str(v) for v in values]
 
 
+# A member's key sorts the original first, then by payment date, source and record:
+# role (1) + date (8) + source padded to 32 + record (6) + payment ID (36).
+_MEMBER_KEY = re.compile(r"[01][0-9]{8}[a-z][a-z0-9 -]{31}[0-9]{6}(?P<id>[0-9a-f-]{36})")
+
+
 def _page_key(kind: str, value: str) -> str:
-    # A flag's key is its pair key (SHA-256 hex); every other page is keyed by a UUID.
+    # A flag's key is its pair key (SHA-256 hex); a member's is its sort key; every other
+    # page is keyed by a UUID.
     if kind == "flags":
         if re.fullmatch(r"[0-9a-f]{64}", value):
             return value
+    elif kind == "members":
+        match = _MEMBER_KEY.fullmatch(value)
+        if match:
+            try:
+                UUID(match["id"])
+                return value
+            except ValueError:
+                pass
     else:
         try:
             return str(UUID(value))
@@ -732,6 +816,8 @@ class CaseService:
         severity: str | None,
         limit: int,
         cursor: str | None,
+        q: str | None = None,
+        source: str | None = None,
     ) -> CasePage:
         """Return a page of cases, highest severity and exposure first.
 
@@ -743,12 +829,15 @@ class CaseService:
             severity (str | None): A severity filter.
             limit (int): 1 to 100.
             cursor (str | None): The previous page's cursor.
+            q (str | None): A case ID, or its start, or part of a member's supplier name.
+            source (str | None): Only cases with a payment from this source.
 
         Returns:
             CasePage: The page. A rebuild between pages may reorder later pages.
         """
         if not 1 <= limit <= PAGE_MAX:
             raise InvalidRequestError("limit must be 1 to 100")
+        search = case_search(q, source)
         after = None
         if cursor is not None:
             rank, exposure, case_id = _decode_cursor(cursor, 3)
@@ -761,7 +850,7 @@ class CaseService:
                 raise InvalidRequestError("invalid cursor")
         async with self._reading(token, tenant) as cases_tx:
             rows, generation = await cases_tx.list_cases(
-                tuple(status or DEFAULT_STATUSES), family, severity, limit + 1, after
+                tuple(status or DEFAULT_STATUSES), family, severity, limit + 1, after, search
             )
         page = rows[:limit]
         last = page[-1] if len(rows) > limit else None
@@ -828,6 +917,8 @@ class CaseService:
         next_cursor = _encode_cursor([page[-1]["key"]]) if len(rows) > limit else None
         for row in page:
             row.pop("key", None)
+            if kind == "members":
+                row["source_name"] = source_name(str(row["source"]))
         return page, next_cursor
 
     async def decide(
