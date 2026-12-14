@@ -143,7 +143,10 @@ export function App({ source, config }: Props) {
             <span className="who">
               <span className="visually-hidden">Signed in as </span>
               <span className="who-name">{source?.displayName() ?? 'Signed in'}</span>
-              <span className="who-role">{signIn.me.roles.map((r) => label('role', r)).join(', ')}</span>
+              <span className="who-role">
+                {signIn.me.roles.map((r) => label('role', r)).join(', ')}
+                {signIn.me.tenant_name !== null && <> · {signIn.me.tenant_name}</>}
+              </span>
             </span>
             <button type="button" className="quiet" onClick={signOut}>
               Sign out

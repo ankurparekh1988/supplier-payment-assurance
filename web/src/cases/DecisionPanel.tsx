@@ -182,7 +182,10 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
               disabled={locked}
               onChange={() => setChoice(code)}
             />
-            {label('decision', code)} <span className="effect">{EFFECT[code]}</span>
+            <span className="choice-text">
+              <span className="choice-name">{label('decision', code)}</span>{' '}
+              <span className="effect">{EFFECT[code]}</span>
+            </span>
           </label>
         ))}
       </fieldset>

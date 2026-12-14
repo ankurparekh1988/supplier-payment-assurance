@@ -54,11 +54,11 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
         </button>
       </p>
     )
-  if (rows === null) return <Loader label="Loading" />
+  if (rows === null) return <Loader label={`Loading ${caption.toLowerCase()}`} />
   if (rows.length === 0) return <p>{empty}</p>
   return (
     <>
-      <table className="data">
+      <table className="data cards">
         <caption>{caption}</caption>
         <thead>
           <tr>
@@ -74,11 +74,11 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
             <tr key={rowKey(row)}>
               {columns.map((c) =>
                 c.rowHeader ? (
-                  <th key={c.header} scope="row">
+                  <th key={c.header} scope="row" data-label={c.header}>
                     {c.render(row)}
                   </th>
                 ) : (
-                  <td key={c.header} className={c.numeric ? 'num' : undefined}>
+                  <td key={c.header} data-label={c.header} className={c.numeric ? 'num' : undefined}>
                     {c.render(row)}
                   </td>
                 ),
@@ -89,7 +89,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
       </table>
       {next !== null && (
         <button type="button" onClick={() => void fetchPage(next)}>
-          Load more
+          Show more
         </button>
       )}
     </>

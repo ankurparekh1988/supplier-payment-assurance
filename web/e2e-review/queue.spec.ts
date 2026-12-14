@@ -52,13 +52,57 @@ test('filters go to the API as they are', async ({ page }) => {
   await request
 })
 
-test('load more pages with the cursor', async ({ page }) => {
+test('Next and Previous move a page at a time, and say where you are', async ({ page }) => {
   await reset(page)
   await signInAs(page, 'analyst', 'fresh', '/#/?limit=1')
   await expect(rows(page)).toHaveCount(1)
-  await page.getByRole('button', { name: 'Load more cases' }).click()
+  const first = await rows(page).first().getByRole('link').textContent()
+  const pager = page.getByRole('navigation', { name: 'Case pages' })
+  await expect(pager).toContainText('Showing 1–1')
+  await expect(pager.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  await pager.getByRole('button', { name: 'Next page' }).click()
+  await expect(pager).toContainText('Showing 2–2')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(rows(page).first().getByRole('link')).not.toHaveText(first ?? '')
+  await expect(pager.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  await pager.getByRole('button', { name: 'Previous page' }).click()
+  await expect(rows(page).first().getByRole('link')).toHaveText(first ?? '')
+})
+
+test('each case shows its supplier and data source', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst')
   await expect(rows(page)).toHaveCount(2)
-  await expect(page.getByRole('button', { name: 'Load more cases' })).toHaveCount(0)
+  const all = (await rows(page).allTextContents()).join(' ')
+  expect(all).toContain('Acme Widgets Ltd')
+  expect(all).toContain('Beta Gadgets Ltd')
+  expect(all).toContain('Leeds City Council')
+  // One data source in the evidence: nothing to choose between, so no source filter.
+  await expect(page.getByLabel('Data source')).toHaveCount(0)
+})
+
+test('search finds a case by supplier name or case ID, and Clear shows them all', async ({ page }) => {
+  const seeded = await reset(page)
+  await signInAs(page, 'analyst')
+  await expect(rows(page)).toHaveCount(2)
+  const search = page.getByRole('searchbox', { name: 'Search cases' })
+  await search.fill('beta')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(rows(page)).toHaveCount(1)
+  await expect(rows(page).first()).toContainText('Beta Gadgets Ltd')
+
+  await search.fill(seeded[0].id.slice(0, 8))
+  await search.press('Enter')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(rows(page).first().getByRole('link')).toHaveText(`Case ${seeded[0].id.slice(0, 8)}`)
+
+  await search.fill('no such supplier')
+  await search.press('Enter')
+  await expect(page.getByText('No cases match this search.')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Clear search' }).click()
+  await expect(rows(page)).toHaveCount(2)
+  await expect(search).toHaveValue('')
 })
 
 test('a rebuild between pages restarts the queue instead of mixing generations', async ({ page }) => {
@@ -67,7 +111,7 @@ test('a rebuild between pages restarts the queue instead of mixing generations',
   await expect(rows(page)).toHaveCount(1)
   const rebuilt = await page.request.post('/__e2e/rebuild')
   expect(((await rebuilt.json()) as { generation: number }).generation).toBe(2)
-  await page.getByRole('button', { name: 'Load more cases' }).click()
+  await page.getByRole('button', { name: 'Next page' }).click()
   await expect(page.getByText('The evidence was rebuilt; showing the queue from the start.')).toBeVisible()
   await expect(rows(page)).toHaveCount(1)
 })
@@ -82,7 +126,7 @@ test('a filter change drops a page still loading for the old filter', async ({ p
     await held
     await route.continue()
   })
-  await page.getByRole('button', { name: 'Load more cases' }).click()
+  await page.getByRole('button', { name: 'Next page' }).click()
   await page.getByLabel('Severity').selectOption('LOW')
   const token = (await (await page.request.get('/__e2e/token?person=analyst')).json()) as { access_token: string }
   const low = await page.request.get('/api/v1/cases?severity=LOW&limit=1', {

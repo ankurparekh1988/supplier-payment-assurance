@@ -366,9 +366,43 @@ legend {
   margin-bottom: 0.5rem;
 }
 
+/* Each reason code is a full-width card: easy to find, easy to hit on a touch screen. */
 .choice {
-  display: block;
-  padding: 0.25rem 0;
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--muted);
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.choice:hover {
+  border-color: var(--teal);
+}
+
+.choice:has(input:checked) {
+  border: 2px solid var(--teal);
+  padding: calc(0.75rem - 1px) calc(1rem - 1px);
+  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
+}
+
+.choice input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.1rem 0 0;
+  accent-color: var(--teal);
+  flex: none;
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.choice-name {
+  font-weight: 600;
 }
 
 .effect {
@@ -384,4 +418,206 @@ legend {
   border-left: 4px solid var(--gold);
   padding: 0.5rem 0.75rem;
   background: var(--bg);
+}
+
+/* Form controls: one size that reads well and is comfortable to tap. Border-box, so a
+   full-width control includes its padding and border instead of overflowing. */
+input,
+select {
+  box-sizing: border-box;
+  min-width: 0;
+  font: inherit;
+  min-height: 2.5rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--muted);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem 2rem;
+  margin: 1rem 0;
+}
+
+.toolbar .filters {
+  margin: 0;
+}
+
+.search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  flex: 1 1 22rem;
+  max-width: 36rem;
+}
+
+.search input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.filters.compact {
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.filters.compact label {
+  font-size: 0.9rem;
+}
+
+.pager button,
+.pager span {
+  white-space: nowrap;
+}
+
+.filters.compact input[type='number'] {
+  max-width: 10rem;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0.5rem 0 1.5rem;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Sortable column headers look like headers, act like buttons. */
+button.sort {
+  background: none;
+  border: none;
+  color: inherit;
+  font-weight: inherit;
+  padding: 0;
+}
+
+.sort-mark {
+  color: var(--muted);
+  font-size: 0.8em;
+}
+
+table.data tr.original th,
+table.data tr.original td {
+  background: color-mix(in srgb, var(--gold) 8%, var(--surface));
+}
+
+.note {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+[role='tablist'] {
+  overflow-x: auto;
+}
+
+[role='tab'] {
+  white-space: nowrap;
+}
+
+/* Narrow screens: no sideways scrolling. The header stacks, and data tables become one
+   card per row, each value beside its column name. */
+@media (max-width: 760px) {
+  .shell {
+    padding: 1.25rem 1rem;
+  }
+
+  h1 {
+    font-size: 1.6rem;
+  }
+
+  .brand {
+    flex-direction: column-reverse;
+  }
+
+  .account {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .who {
+    flex: 1;
+  }
+
+  .toolbar,
+  .search {
+    max-width: none;
+  }
+
+  .filters label {
+    flex: 1 1 8rem;
+  }
+
+  .filters select,
+  .filters input,
+  .filters.compact input[type='number'] {
+    width: 100%;
+    max-width: none;
+  }
+
+  .pager button {
+    padding: 0.5rem 0.75rem;
+  }
+
+  table.data.cards,
+  table.data.cards tbody,
+  table.data.cards tr,
+  table.data.cards th,
+  table.data.cards td {
+    display: block;
+  }
+
+  table.data.cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  table.data.cards caption {
+    display: block;
+  }
+
+  table.data.cards tr {
+    border: 1px solid var(--muted);
+    border-radius: 0.5rem;
+    margin-bottom: 0.75rem;
+    padding: 0.25rem 0;
+  }
+
+  table.data.cards th,
+  table.data.cards td {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border-bottom: none;
+    padding: 0.35rem 0.75rem;
+    text-align: right;
+  }
+
+  table.data.cards [data-label]::before {
+    content: attr(data-label);
+    font-weight: 600;
+    text-align: left;
+    color: var(--muted);
+  }
+
+  .facts dl {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .facts dd {
+    margin-bottom: 0.5rem;
+  }
 }

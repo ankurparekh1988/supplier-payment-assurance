@@ -90,4 +90,6 @@ test('case filters and limit go to the query string', async () => {
   })
   await client.cases({ status: ['REVIEW_REQUIRED', 'INCOMPLETE'], severity: 'HIGH', limit: 1, cursor: 'abc' })
   expect(urls[0]).toBe('/api/v1/cases?status=REVIEW_REQUIRED&status=INCOMPLETE&severity=HIGH&limit=1&cursor=abc')
+  await client.cases({ q: 'acme & sons', source: 'leeds-spending' })
+  expect(urls[1]).toBe('/api/v1/cases?q=acme+%26+sons&source=leeds-spending')
 })

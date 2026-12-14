@@ -21,8 +21,20 @@ function shape<T>(fields: Record<string, Guard<unknown>>): Guard<T> {
 export const MEMBER_COLUMNS: readonly string[] = columns.members
 export const FLAG_COLUMNS: readonly string[] = columns.flags
 
-export type Me = { tenant_id: string; roles: string[]; engagement: Obj | null; fresh_auth_at: string | null }
-export const isMe = shape<Me>({ tenant_id: str, roles: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str) })
+export type Me = {
+  tenant_id: string
+  tenant_name: string | null
+  roles: string[]
+  engagement: Obj | null
+  fresh_auth_at: string | null
+}
+export const isMe = shape<Me>({
+  tenant_id: str, tenant_name: nullable(str), roles: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
+})
+
+/** A data source as the server names it; the UI holds no council names of its own. */
+export type SourceRef = { code: string; name: string }
+const isSourceRef = shape<SourceRef>({ code: str, name: str })
 
 export type TenantSummary = {
   state: string
@@ -33,10 +45,12 @@ export type TenantSummary = {
   covered_targets: number
   gap_targets: number
   historical: Record<string, string> | null
+  sources: SourceRef[]
 }
 export const isTenantSummary = shape<TenantSummary>({
   state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
   counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
+  sources: list(isSourceRef),
 })
 
 export type CaseSummary = {
@@ -51,11 +65,13 @@ export type CaseSummary = {
   incomplete_reasons: string[]
   version: number
   revision_no: number
+  sources: SourceRef[]
+  suppliers: string[]
 }
 export const isCaseSummary = shape<CaseSummary>({
   id: str, family: str, status: str, severity: str, amount: str, members: num,
   potential_exposure: str, evidence_current: bool, incomplete_reasons: list(str), version: num,
-  revision_no: num,
+  revision_no: num, sources: list(isSourceRef), suppliers: list(str),
 })
 
 export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null }
@@ -107,11 +123,15 @@ export type MemberRow = {
   payment_date: string
   period: string
   record_number: number
-  supplier_name: string
+  /** Null when the published record names no supplier (blank or redacted). */
+  supplier_name: string | null
+  source: string
+  source_name: string
 }
 export const isMemberRow = shape<MemberRow>({
   payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
-  credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num, supplier_name: str,
+  credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num,
+  supplier_name: nullable(str), source: str, source_name: str,
 })
 
 export type FlagRow = {

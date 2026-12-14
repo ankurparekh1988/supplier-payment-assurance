@@ -1,15 +1,16 @@
 // One case beside its evidence: facts, member payments, flags, decision history and linked
 // cases, the decision area, and the planned AI investigation area.
 import { Loader } from '../Loader'
+import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
-import type { CaseDetail, FlagRow, LinkRow, Me, MemberRow } from '../api/contracts'
+import type { CaseDetail, FlagRow, LinkRow, Me } from '../api/contracts'
 import { formatDate, formatMoney, label, shortId } from '../format'
 import { PageHeading } from '../PageHeading'
 import { caseHref } from '../routes'
 import { EvidenceTable, Id } from './EvidenceTable'
 import { PlannedInvestigation } from './PlannedInvestigation'
-import { evidenceText, queueError } from './QueuePage'
+import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 
 export type CaseView = {
@@ -111,6 +112,10 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
       </p>
       <section aria-label="Case facts" className="facts">
         <dl>
+          <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
+          <dd>{suppliersText(c.suppliers)}</dd>
+          <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
+          <dd>{c.sources.map((x) => x.name).join(', ')}</dd>
           <dt>Status</dt>
           <dd>{label('status', c.status)}</dd>
           <dt>Amount</dt>
@@ -143,21 +148,10 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
             id: 'members',
             label: `Member payments (${c.members})`,
             panel: () => (
-              <EvidenceTable<MemberRow>
-                caption="Payments in this case"
+              <MembersPanel
                 load={(cursor) => client.rows(c.id, 'members', cursor)}
-                rowKey={(r) => r.payment_id}
-                empty="No payments."
-                columns={[
-                  { header: 'Payment', render: (r) => <Id value={r.payment_id} />, rowHeader: true },
-                  { header: 'Date', render: (r) => formatDate(r.payment_date) },
-                  { header: 'Period', render: (r) => r.period.slice(0, 7) },
-                  { header: 'Record', render: (r) => r.record_number, numeric: true },
-                  { header: 'Supplier', render: (r) => r.supplier_name },
-                  { header: 'Gross', render: (r) => formatMoney(r.gross), numeric: true },
-                  { header: 'Role', render: (r) => r.role.toLowerCase() },
-                  { header: 'Reversal', render: (r) => r.reversal_status.toLowerCase().replaceAll('_', ' ') },
-                ]}
+                showSupplier={c.family !== 'SAME_SUPPLIER' || c.suppliers.length > 1}
+                showSource={c.sources.length > 1}
               />
             ),
           },
@@ -189,7 +183,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                 <p>No decisions yet.</p>
               ) : (
                 <>
-                  <table className="data">
+                  <table className="data cards">
                     <caption>Decision history, newest first</caption>
                     <thead>
                       <tr>
@@ -203,11 +197,11 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                     <tbody>
                       {detail.decisions.map((d) => (
                         <tr key={d.id}>
-                          <th scope="row">{formatDate(d.decided_at)}</th>
-                          <td>{label('decision', d.decision)}</td>
-                          <td>{d.final ? 'Yes' : 'No'}</td>
-                          <td>{label('role', d.actor_role)}</td>
-                          <td className="num">{d.case_version}</td>
+                          <th scope="row" data-label="Decided">{formatDate(d.decided_at)}</th>
+                          <td data-label="Decision">{label('decision', d.decision)}</td>
+                          <td data-label="Final">{d.final ? 'Yes' : 'No'}</td>
+                          <td data-label="Role">{label('role', d.actor_role)}</td>
+                          <td data-label="On version" className="num">{d.case_version}</td>
                         </tr>
                       ))}
                     </tbody>

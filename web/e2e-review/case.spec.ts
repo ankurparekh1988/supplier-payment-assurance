@@ -13,7 +13,9 @@ test('the case file: facts, member payments from real rows, flags and history', 
 
   const members = page.getByRole('tabpanel', { name: /Member payments/ })
   await expect(members.getByRole('table')).toBeVisible()
-  await expect(members.locator('tbody tr').first()).toContainText(/Acme Widgets Ltd|Beta Gadgets Ltd/)
+  await expect(members.locator('tbody tr').first()).toContainText('Original')
+  // A same-supplier case names its supplier once, in the facts, not on every row.
+  await expect(facts).toContainText(/Acme Widgets Ltd|Beta Gadgets Ltd/)
 
   await page.getByRole('tab', { name: /Flags/ }).click()
   await expect(page.getByRole('tabpanel', { name: /Flags/ }).locator('tbody tr').first()).toBeVisible()
@@ -70,4 +72,62 @@ test('the back link returns to the queue', async ({ page }) => {
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
   await page.getByRole('link', { name: 'Back to cases' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Cases' })).toBeFocused()
+})
+
+test('a same-supplier case names its supplier and source once; payments run original first, by date', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  const facts = page.getByRole('region', { name: 'Case facts' })
+  await expect(facts).toContainText(/Acme Widgets Ltd|Beta Gadgets Ltd/)
+  await expect(facts).toContainText('Leeds City Council')
+  const members = page.getByRole('tabpanel', { name: /Member payments/ })
+  await expect(members.getByRole('columnheader', { name: 'Supplier' })).toHaveCount(0)
+  await expect(members.getByRole('columnheader', { name: 'Source' })).toHaveCount(0)
+  await expect(members.locator('tbody tr').first()).toBeVisible()
+  const roles = await members.locator('tbody tr td[data-label="Role"]').allTextContents()
+  expect(roles[0]).toBe('Original')
+  const dates = await members.locator('tbody tr td[data-label="Date"]').allTextContents()
+  const iso = dates.map((d) => d.split('/').reverse().join('-'))
+  expect(iso.slice(1)).toEqual([...iso.slice(1)].sort())
+})
+
+test('payments sort by date or amount and filter by date and amount range', async ({ page }) => {
+  await reset(page)
+  // The three-payment case: £1,250.00 on 2, 5 and 8 September 2026.
+  await signInAs(page, 'analyst')
+  await page.getByRole('row', { name: /Acme Widgets Ltd/ }).getByRole('link').click()
+  const members = page.getByRole('tabpanel', { name: /Member payments/ })
+  const rowsIn = members.locator('tbody tr')
+  await expect(rowsIn).toHaveCount(3)
+
+  await members.getByRole('button', { name: /Date/ }).click()
+  await expect(members.getByRole('columnheader', { name: /Date/ })).toHaveAttribute('aria-sort', 'ascending')
+  await members.getByRole('button', { name: /Date/ }).click()
+  await expect(members.getByRole('columnheader', { name: /Date/ })).toHaveAttribute('aria-sort', 'descending')
+  await expect(rowsIn.first().locator('td[data-label="Date"]')).toHaveText('08/09/2026')
+
+  await members.getByRole('button', { name: /Amount/ }).click()
+  await expect(members.getByRole('columnheader', { name: /Amount/ })).toHaveAttribute('aria-sort', 'ascending')
+
+  await members.getByLabel('Paid from').fill('2026-09-04')
+  await expect(rowsIn).toHaveCount(2)
+  await expect(members).toContainText('Showing 2 of 3 payments')
+  await members.getByLabel('Minimum amount').fill('2000')
+  await expect(rowsIn).toHaveCount(0)
+  await expect(members).toContainText('No payments match these filters.')
+  await members.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(rowsIn).toHaveCount(3)
+})
+
+test('each decision is a clear, full-width choice that names its effect', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  const decision = page.getByRole('region', { name: 'Decision' })
+  const query = decision.getByRole('radio', { name: /Query with budget holder/ })
+  await decision.getByText('Query with budget holder').click()
+  await expect(query).toBeChecked()
+  const card = decision.locator('label.choice').filter({ hasText: 'Query with budget holder' })
+  await expect(card).toContainText('keeps the case open')
+  const [cardBox, panelBox] = [await card.boundingBox(), await decision.boundingBox()]
+  expect(cardBox && panelBox && cardBox.width / panelBox.width).toBeGreaterThan(0.8)
 })

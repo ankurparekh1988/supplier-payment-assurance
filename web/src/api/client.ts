@@ -22,7 +22,16 @@ export class ApiError extends Error {
 }
 
 export type DecisionBody = { decision: string; expected_version: number; revision_no: number }
-export type CaseQuery = { status?: string[]; family?: string; severity?: string; cursor?: string; limit?: number }
+export type CaseQuery = {
+  status?: string[]
+  family?: string
+  severity?: string
+  /** A case ID or its start, or part of a supplier name. */
+  q?: string
+  source?: string
+  cursor?: string
+  limit?: number
+}
 export type RowKind = 'members' | 'flags' | 'decisions' | 'links'
 type RowOf = { members: MemberRow; flags: FlagRow; decisions: DecisionRow; links: LinkRow }
 const ROW_GUARDS = { members: isMemberRow, flags: isFlagRow, decisions: isDecisionRow, links: isLinkRow }
@@ -89,6 +98,8 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
     for (const s of q.status ?? []) params.append('status', s)
     if (q.family) params.set('family', q.family)
     if (q.severity) params.set('severity', q.severity)
+    if (q.q) params.set('q', q.q)
+    if (q.source) params.set('source', q.source)
     if (q.limit !== undefined) params.set('limit', String(q.limit))
     if (q.cursor) params.set('cursor', q.cursor)
     const text = params.toString()
