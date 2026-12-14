@@ -1,32 +1,53 @@
-// One Material UI theme in the Brackenford palette, light and dark from the system setting.
+// One Material UI theme on the fixed tokens (tokens.ts) and type scale (SPA-11 design
+// §16.2), light and dark from the system setting. Cards 8px, controls 6px, rows 44px.
 import { createTheme } from '@mui/material/styles'
+import { FONT, TOKENS } from './tokens'
+
+const palette = (t: (typeof TOKENS)['light'] | (typeof TOKENS)['dark']) => ({
+  primary: { main: t.primary, dark: t['primary-hover'], contrastText: t['on-primary'] },
+  secondary: { main: t.warning },
+  success: { main: t.success },
+  warning: { main: t.warning },
+  error: { main: t.danger },
+  info: { main: t.info },
+  background: { default: t.page, paper: t.surface },
+  text: { primary: t.text, secondary: t['text-muted'], disabled: t.disabled },
+  divider: t.border,
+})
+
+const CONTROL = 6
 
 export const theme = createTheme({
   cssVariables: { colorSchemeSelector: 'media' },
-  colorSchemes: {
-    light: {
-      palette: {
-        primary: { main: '#1f6f6b', contrastText: '#ffffff' },
-        secondary: { main: '#8a6a1f' },
-        error: { main: '#9b2c2c' },
-        background: { default: '#f7f8fa', paper: '#ffffff' },
-        text: { primary: '#1b2a41', secondary: '#47566b' },
-      },
-    },
-    dark: {
-      palette: {
-        primary: { main: '#5cc5bd', contrastText: '#0f1724' },
-        secondary: { main: '#d9b45a' },
-        error: { main: '#f08c8c' },
-        background: { default: '#0f1724', paper: '#18243a' },
-        text: { primary: '#e8edf4', secondary: '#b6c2d3' },
-      },
-    },
-  },
-  typography: { fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif", button: { textTransform: 'none' } },
+  colorSchemes: { light: { palette: palette(TOKENS.light) }, dark: { palette: palette(TOKENS.dark) } },
   shape: { borderRadius: 8 },
+  typography: {
+    fontFamily: FONT,
+    fontSize: 14,
+    htmlFontSize: 16,
+    fontWeightRegular: 400,
+    fontWeightMedium: 600,
+    fontWeightBold: 600,
+    h1: { fontSize: '28px', lineHeight: '36px', fontWeight: 600 },
+    h2: { fontSize: '18px', lineHeight: '26px', fontWeight: 600 },
+    h3: { fontSize: '16px', lineHeight: '24px', fontWeight: 600 },
+    body1: { fontSize: '14px', lineHeight: '20px' },
+    body2: { fontSize: '14px', lineHeight: '20px' },
+    button: { fontSize: '14px', lineHeight: '20px', fontWeight: 600, textTransform: 'none' },
+    caption: { fontSize: '12px', lineHeight: '16px' },
+    overline: { fontSize: '12px', lineHeight: '16px', fontWeight: 600, letterSpacing: '0.04em' },
+  },
   components: {
-    MuiButton: { defaultProps: { disableElevation: true } },
-    MuiTableCell: { styleOverrides: { head: { fontWeight: 600 } } },
+    MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: CONTROL } } },
+    MuiOutlinedInput: { styleOverrides: { root: { borderRadius: CONTROL } } },
+    MuiChip: { styleOverrides: { root: { borderRadius: CONTROL } } },
+    MuiPaper: { styleOverrides: { outlined: { borderColor: 'var(--border)' } } },
+    MuiToolbar: { styleOverrides: { root: { minHeight: 64, '@media (min-width: 600px)': { minHeight: 64 } } } },
+    MuiTableCell: {
+      styleOverrides: {
+        root: { fontSize: '14px', lineHeight: '20px', borderColor: 'var(--border)', height: 44 },
+        head: { fontWeight: 600, backgroundColor: 'var(--surface-subtle)' },
+      },
+    },
   },
 })

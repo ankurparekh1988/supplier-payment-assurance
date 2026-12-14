@@ -91,6 +91,11 @@ sequenceDiagram
 
 ## Tenancy and security (planned)
 
+- **One tenant is one paying organisation.** Its own people hold its memberships and make
+  its decisions; the vendor hosts the platform and holds no business membership in any
+  tenant. Tenants and their first members are provisioned by a controlled operator
+  script, not a self-service portal. The same build can run for a single organisation
+  with one tenant.
 - A tenant comes only from the signed-in user's server-side membership, never from a
   header or a request body. PostgreSQL forced row-level security enforces the same
   boundary again, with restrictive policies for compliance-only and auditor scopes.

@@ -1,7 +1,7 @@
 import { expect, reset, signInAs, test } from './fixtures.ts'
 
 // Moving between pages by link and by the browser's Back button, not by loading a URL.
-test('a case opens from the queue, and Back to cases reloads the queue', async ({ page }) => {
+test('a case opens from the queue, and the Recovery review breadcrumb reloads the queue', async ({ page }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', '/#/')
   const rows = page.getByRole('table').locator('tbody tr')
@@ -11,7 +11,7 @@ test('a case opens from the queue, and Back to cases reloads the queue', async (
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
   await expect(page.getByRole('region', { name: 'Case facts' })).toContainText('To review')
 
-  await page.getByRole('link', { name: 'Back to cases' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Recovery review' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Duplicate recovery review')
   await expect(rows).toHaveCount(2)
 })

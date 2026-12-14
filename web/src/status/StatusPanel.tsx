@@ -1,5 +1,5 @@
 import Button from '@mui/material/Button'
-import Paper from '@mui/material/Paper'
+import Box from '@mui/material/Box'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 type ServiceState = 'checking' | 'ready' | 'unavailable'
@@ -51,17 +51,12 @@ export function StatusPanel() {
   }, [runCheck])
 
   return (
-    // A small strip below the page, not a card: it matters when something is wrong.
-    <Paper
-      component="section"
-      variant="outlined"
-      className="status-card"
-      aria-labelledby="status-heading"
-      sx={{ mt: 4, px: 2, py: 1, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}
-    >
-      <h2 id="status-heading" className="status-heading">
+    // A compact line: it matters when something is wrong, so it stays small otherwise.
+    <Box component="section" aria-labelledby="status-heading" className="status-panel" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+      <h2 id="status-heading" className="visually-hidden">
         Service status
       </h2>
+      <span aria-hidden="true" className={`status-dot status-${state}`} />
       {/* Status is conveyed by text, not colour alone, and announced to screen readers. */}
       <p role="status" aria-live="polite" className={`status status-${state}`} data-state={state}>
         {LABELS[state]}
@@ -69,6 +64,6 @@ export function StatusPanel() {
       <Button size="small" variant="text" onClick={recheck}>
         Check again
       </Button>
-    </Paper>
+    </Box>
   )
 }

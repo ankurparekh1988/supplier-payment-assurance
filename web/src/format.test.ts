@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { formatDate, formatMoney, formatMonth, label, shortId } from './format'
+import { exposureNote, formatDate, formatMoney, formatMonth, label, organisationName, provenanceText, shortId } from './format'
 
 describe('formatMoney', () => {
   test('groups thousands and keeps pence', () => expect(formatMoney('1250.00')).toBe('£1,250.00'))
@@ -17,7 +17,14 @@ describe('labels', () => {
   test('a known status', () => expect(label('status', 'REVIEW_REQUIRED')).toBe('To review'))
   test('an unknown value is shown raw, not hidden', () =>
     expect(label('status', 'BRAND_NEW')).toBe('BRAND_NEW'))
-  test('a role wire value', () => expect(label('role', 'assurance_analyst')).toBe('Assurance analyst'))
+  test('a role wire value', () => expect(label('role', 'assurance_analyst')).toBe('Payment assurance analyst'))
+})
+
+describe('organisationName', () => {
+  test("the server's name for the tenant", () => expect(organisationName('Demo Organisation A')).toBe('Demo Organisation A'))
+  // Never guessed from anything else, such as a data source.
+  test('a neutral label when the server has none', () => expect(organisationName(null)).toBe('Your organisation'))
+  test('a blank name counts as none', () => expect(organisationName('  ')).toBe('Your organisation'))
 })
 
 test('formatDate is en-GB and ignores the time zone', () => {
@@ -31,4 +38,30 @@ test('shortId keeps the first 8 characters', () =>
 test('formatMonth names the publication month', () => {
   expect(formatMonth('2026-09-01')).toBe('Sep 2026')
   expect(formatMonth('2027-01-01')).toBe('Jan 2027')
+})
+
+describe('provenanceText', () => {
+  const leeds = [{ code: 'leeds-spending', name: 'Leeds City Council' }]
+  test('published records name their publisher', () =>
+    expect(provenanceText('PUBLISHED', leeds)).toBe('Leeds City Council · Published expenditure'))
+  test('synthetic records say so, naming only the file format', () =>
+    expect(provenanceText('SYNTHETIC', leeds)).toBe('Leeds City Council expenditure format · Synthetic data'))
+  test('mixed', () => expect(provenanceText('MIXED', leeds)).toBe('Contains published and synthetic records'))
+  // Unverified is never shown as published.
+  test('unknown', () => expect(provenanceText('UNKNOWN', leeds)).toBe('Source provenance unavailable'))
+  test('several sources are listed', () =>
+    expect(provenanceText('PUBLISHED', [...leeds, { code: 'kent', name: 'Kent County Council' }])).toBe(
+      'Leeds City Council, Kent County Council · Published expenditure',
+    ))
+})
+
+describe('exposureNote', () => {
+  test('published evidence: potential, not confirmed', () => expect(exposureNote('PUBLISHED')).toBe('Not confirmed loss.'))
+  test('synthetic evidence is never an actual loss', () =>
+    expect(exposureNote('SYNTHETIC')).toBe('Synthetic records: not an actual council loss.'))
+  test('mixed', () => expect(exposureNote('MIXED')).toBe('Includes synthetic records: not an actual council loss.'))
+  test('unknown or none', () => {
+    expect(exposureNote('UNKNOWN')).toBe('Provenance unavailable: not a confirmed loss.')
+    expect(exposureNote(null)).toBe('Provenance unavailable: not a confirmed loss.')
+  })
 })

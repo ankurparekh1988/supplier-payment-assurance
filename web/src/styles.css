@@ -1,32 +1,76 @@
-/* Page-specific styles only: Material UI's theme (theme.ts) styles the components. Brackenford
-   palette tokens for the few elements styled here; contrast checked by axe in CI. */
+/* The fixed palette and type scale (SPA-11 design §16.2). Every colour in the app is one of
+   these tokens; tokens.ts holds the same values for Material UI's theme (a test keeps them
+   equal). Material UI's theme styles the components; this file styles the rest. */
 :root {
-  --teal: #1f6f6b;
-  --gold: #8a6a1f;
-  --muted: #47566b;
-  --ok: #1f6f6b;
-  --bad: #9b2c2c;
-  --surface: #ffffff;
-  --line: color-mix(in srgb, var(--muted) 35%, transparent);
+  --brand-navy: #1B2A41;
+  --brand-teal: #1F6F6B;
+  --brand-gold: #8A6A1F;
+  --page: #F7F8FA;
+  --surface: #FFFFFF;
+  --surface-subtle: #EEF1F5;
+  --text: #1B2A41;
+  --text-muted: #47566B;
+  --border: #D5DCE5;
+  --shell: #1B2A41;
+  --shell-text: #FFFFFF;
+  --shell-muted: #B6C2D3;
+  --primary: #1F6F6B;
+  --primary-hover: #195A57;
+  --on-primary: #FFFFFF;
+  --success: #1F6F6B;
+  --success-bg: #E6F2EF;
+  --warning: #8A6A1F;
+  --warning-bg: #FBF3DC;
+  --danger: #9B2C2C;
+  --danger-bg: #FBEAEA;
+  --info: #315F88;
+  --info-bg: #E8F0F8;
+  --disabled: #66758A;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --muted: #b6c2d3;
-    --gold: #d9b45a;
-    --ok: #5cc5bd;
-    --bad: #f08c8c;
-    --surface: #18243a;
+    --brand-navy: #1B2A41;
+    --brand-teal: #1F6F6B;
+    --brand-gold: #8A6A1F;
+    --page: #0F1724;
+    --surface: #18243A;
+    --surface-subtle: #223149;
+    --text: #E8EDF4;
+    --text-muted: #B6C2D3;
+    --border: #3B4B63;
+    --shell: #1B2A41;
+    --shell-text: #FFFFFF;
+    --shell-muted: #B6C2D3;
+    --primary: #5CC5BD;
+    --primary-hover: #79D2CB;
+    --on-primary: #0F1724;
+    --success: #5CC5BD;
+    --success-bg: #173C3B;
+    --warning: #D9B45A;
+    --warning-bg: #3D3320;
+    --danger: #F08C8C;
+    --danger-bg: #42292E;
+    --info: #9BBDE5;
+    --info-bg: #233B55;
+    --disabled: #8493A8;
   }
 }
 
 a {
-  color: var(--ok);
+  color: var(--primary);
+}
+
+a:hover {
+  color: var(--primary-hover);
 }
 
 .mono {
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 0.95em;
+  font-size: 13px;
 }
 
 .visually-hidden {
@@ -40,87 +84,90 @@ a {
 
 .skip-link {
   position: absolute;
-  left: 1rem;
-  top: -3rem;
-  padding: 0.5rem 0.75rem;
+  left: 16px;
+  top: -48px;
+  padding: 8px 12px;
   background: var(--surface);
-  color: inherit;
-  border: 2px solid var(--teal);
+  color: var(--text);
+  border: 1px solid var(--primary);
+  border-radius: 6px;
   z-index: 1300;
 }
 
 .skip-link:focus {
-  top: 1rem;
+  top: 16px;
+}
+
+/* The type scale's small text: captions, provenance and status labels. */
+.caption,
+.note,
+.provenance {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-muted);
 }
 
 .problem {
-  color: var(--bad);
-}
-
-.note {
-  color: var(--muted);
-  font-size: 0.9rem;
+  color: var(--danger);
 }
 
 .notice-line {
-  border-left: 4px solid var(--gold);
-  padding: 0.5rem 0.75rem;
-  margin: 0.5rem 0 1rem;
+  border-left: 4px solid var(--warning);
+  background: var(--warning-bg);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0 16px;
 }
 
 .notice-line:focus {
   outline: none;
 }
 
-/* Service status strip. */
-.status-heading,
+/* Status words, coloured by meaning (never colour alone): ready, checking, unavailable. */
 .status {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 12px;
+  line-height: 16px;
 }
 
-.status {
-  font-weight: 600;
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .status-ready {
-  color: var(--ok);
+  color: var(--success);
 }
 
 .status-unavailable {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .status-checking {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
-/* Case evidence banner. */
-.banner p {
-  margin: 0.25rem 0;
-}
-
-.banner .label {
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.exposure {
-  font-size: 1.25rem;
+/* Summary metrics on the queue. */
+.metric-value {
+  font-size: 28px;
+  line-height: 36px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Case facts: names beside values on wide screens, stacked on narrow ones. */
 .facts dl {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 0.35rem 1.25rem;
+  gap: 8px 24px;
   margin: 0;
 }
 
 .facts dt {
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .facts dd {
@@ -128,11 +175,11 @@ a {
 }
 
 .tab-panel {
-  padding: 0.5rem 0;
+  padding: 8px 0;
 }
 
 .tab-panel:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 1px solid var(--primary);
 }
 
 table.data .num {
@@ -141,40 +188,39 @@ table.data .num {
 
 table.data tr.original th,
 table.data tr.original td {
-  background: color-mix(in srgb, var(--gold) 10%, transparent);
+  background: var(--warning-bg);
 }
 
 /* Each reason code is a full-width card: easy to find, easy to hit on a touch screen. */
 .decision fieldset {
   border: none;
   padding: 0;
-  margin: 0 0 0.75rem;
+  margin: 0 0 12px;
 }
 
 .decision legend {
   font-weight: 600;
-  margin-bottom: 0.5rem;
+  margin-bottom: 8px;
 }
 
 .choice {
   display: flex;
-  gap: 0.75rem;
+  gap: 12px;
   align-items: flex-start;
-  padding: 0.75rem 1rem;
-  margin-bottom: 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   cursor: pointer;
 }
 
 .choice:hover {
-  border-color: var(--teal);
+  border-color: var(--primary);
 }
 
 .choice:has(input:checked) {
-  border: 2px solid var(--ok);
-  padding: calc(0.75rem - 1px) calc(1rem - 1px);
-  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  border-color: var(--primary);
+  background: var(--success-bg);
 }
 
 .choice-text {
@@ -187,8 +233,9 @@ table.data tr.original td {
 }
 
 .effect {
-  color: var(--muted);
-  font-size: 0.9rem;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .decision-message:empty {
@@ -215,19 +262,19 @@ table.data tr.original td {
   }
 
   table.data.cards tbody tr {
-    border: 1px solid var(--line);
-    border-radius: 0.5rem;
-    margin: 0.5rem;
-    padding: 0.25rem 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin: 8px;
+    padding: 4px 0;
   }
 
   table.data.cards th,
   table.data.cards td {
     display: flex;
     justify-content: space-between;
-    gap: 1rem;
+    gap: 16px;
     border-bottom: none;
-    padding: 0.35rem 0.75rem;
+    padding: 4px 12px;
     text-align: right;
     /* Material UI reverses right-aligned cells; a card keeps the name on the left. */
     flex-direction: row;
@@ -237,7 +284,7 @@ table.data tr.original td {
     content: attr(data-label);
     font-weight: 600;
     text-align: left;
-    color: var(--muted);
+    color: var(--text-muted);
   }
 
   .facts dl {
@@ -246,6 +293,6 @@ table.data tr.original td {
   }
 
   .facts dd {
-    margin-bottom: 0.5rem;
+    margin-bottom: 8px;
   }
 }

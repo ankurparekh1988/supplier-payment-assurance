@@ -67,10 +67,10 @@ test("a case whose evidence isn't current says so and offers no decision", async
   await expect(page.getByRole('radio')).toHaveCount(0)
 })
 
-test('the back link returns to the queue', async ({ page }) => {
+test('the Recovery review breadcrumb returns to the queue', async ({ page }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
-  await page.getByRole('link', { name: 'Back to cases' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Recovery review' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeFocused()
 })
 

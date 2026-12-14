@@ -5,9 +5,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient, type CaseQuery } from '../api/client'
 import type { CaseSummary, TenantSummary } from '../api/contracts'
 import { useAnnounce } from '../announce'
-import { formatMoney, label, shortId } from '../format'
+import { exposureNote, formatMoney, label, provenanceText, shortId } from '../format'
 import { Loader } from '../Loader'
-import { PageHeading } from '../PageHeading'
+import { PageContainer, RECOVERY } from '../PageContainer'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -152,10 +152,7 @@ export function QueuePage({ client, focus, limit }: Props) {
 
   return (
     <>
-      <PageHeading focus={focus}>Duplicate recovery review</PageHeading>
-      <Typography color="text.secondary" sx={{ mt: -0.5, mb: 2 }}>
-        Payments already made, found in published spending data.
-      </Typography>
+      <PageContainer title="Duplicate recovery review" subtitle="Payments already made, found in published spending data." trail={RECOVERY} focus={focus} />
       <EvidenceBanner summary={summary} />
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ my: 2, alignItems: { md: 'flex-end' } }}>
         <Box
@@ -267,7 +264,7 @@ export function QueuePage({ client, focus, limit }: Props) {
                       </a>
                     </TableCell>
                     <TableCell data-label="Supplier">{suppliersText(c.suppliers)}</TableCell>
-                    <TableCell data-label="Data source">{c.sources.map((x) => x.name).join(', ')}</TableCell>
+                    <TableCell data-label="Data source">{provenanceText(c.provenance, c.sources)}</TableCell>
                     <TableCell data-label="Severity">{label('severity', c.severity)}</TableCell>
                     <TableCell data-label="Amount" align="right" className="num">
                       {formatMoney(c.amount)}
@@ -351,45 +348,70 @@ const STATE_TEXT: Record<string, string> = {
 
 function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string } | null }) {
   return (
-    <Paper component="section" variant="outlined" aria-label="Case evidence" className="banner" sx={{ p: 2, borderLeft: 4, borderLeftColor: 'primary.main' }}>
+    <Box component="section" aria-label="Case evidence" sx={{ mb: 3 }}>
       {summary === null && <Loader label="Loading evidence" />}
       {/* A refused role is said once, by the list below. */}
       {summary !== null && 'error' in summary && summary.error !== 'forbidden' && <p>{queueError(summary.error)}</p>}
-      {summary !== null && !('error' in summary) && <SummaryText s={summary} />}
+      {summary !== null && !('error' in summary) && <SummaryCards s={summary} />}
+    </Box>
+  )
+}
+
+/** One summary metric: title, value (a dash when the server has none) and a caption. */
+function Metric({ title, value, caption }: { title: string; value: string; caption: string }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
+      <Typography component="h3" variant="h3">
+        {title}
+      </Typography>
+      <p className="metric-value" style={{ margin: '8px 0' }}>
+        {value}
+      </p>
+      <p className="caption" style={{ margin: 0 }}>
+        {caption}
+      </p>
     </Paper>
   )
 }
 
-function SummaryText({ s }: { s: TenantSummary }) {
+function SummaryCards({ s }: { s: TenantSummary }) {
   const periods = s.covered_targets + s.gap_targets
-  const counts = s.counts
-  const n = (k: string): number => counts[k] ?? 0
+  const n = (k: string): number => s.counts[k] ?? 0
+  const current = s.state === 'CURRENT'
   return (
     <>
-      <p>
-        <strong>Evidence: {label('state', s.state)}</strong>
-        {s.coverage !== null && (
-          <>
-            {' '}
-            · coverage {label('coverage', s.coverage)} ({s.covered_targets} of {periods} periods covered)
-          </>
-        )}
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(4, 1fr)' } }}>
+        <Metric
+          title="Potential exposure"
+          value={s.potential_exposure !== null ? formatMoney(s.potential_exposure) : '—'}
+          caption={exposureNote(s.provenance)}
+        />
+        <Metric
+          title="Cases to review"
+          value={current ? String(n('REVIEW_REQUIRED')) : '—'}
+          caption={
+            current
+              ? `${n('INCOMPLETE')} incomplete · ${n('CONFIRMED_BY_HUMAN')} confirmed · ${n('DISMISSED_BY_HUMAN')} dismissed`
+              : 'Shown when evidence is current'
+          }
+        />
+        <Metric
+          title="Evidence coverage"
+          value={s.coverage !== null ? `${s.covered_targets} of ${periods}` : '—'}
+          caption={s.coverage !== null ? `Months covered · coverage ${label('coverage', s.coverage)}` : 'Shown when evidence is current'}
+        />
+        <Metric title="Evidence currency" value={label('state', s.state)} caption={STATE_TEXT[s.state] ?? 'From the latest evidence build'} />
+      </Box>
+      <p className="caption" style={{ margin: '12px 0 0' }}>
+        {s.label}
       </p>
-      {STATE_TEXT[s.state] && <p>{STATE_TEXT[s.state]}</p>}
-      {s.potential_exposure !== null && (
-        <p className="exposure">
-          Potential exposure {formatMoney(s.potential_exposure)}
-        </p>
-      )}
-      <p className="label">{s.label}</p>
-      {Object.keys(counts).length > 0 && (
-        <p>
-          Open: {n('REVIEW_REQUIRED')} to review · {n('INCOMPLETE')} incomplete · Decided: {n('CONFIRMED_BY_HUMAN')}{' '}
-          confirmed · {n('DISMISSED_BY_HUMAN')} dismissed
+      {s.provenance !== null && (
+        <p className="provenance" style={{ margin: '4px 0 0' }}>
+          Evidence: {provenanceText(s.provenance, s.sources)}
         </p>
       )}
       {s.historical !== null && (
-        <p>
+        <p className="caption" style={{ margin: '4px 0 0' }}>
           Last sealed evidence (historical): coverage {label('coverage', s.historical.coverage ?? 'unknown')}
           {s.historical.aggregate !== undefined && <>, potential exposure {formatMoney(s.historical.aggregate)}</>}
         </p>

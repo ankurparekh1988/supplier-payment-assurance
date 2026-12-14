@@ -9,7 +9,7 @@ export function PageHeading({ children, focus }: { children: ReactNode; focus: b
     if (focus) ref.current?.focus()
   }, [focus])
   return (
-    <Typography ref={ref} component="h1" variant="h4" tabIndex={-1} sx={{ fontWeight: 600, fontSize: { xs: '1.6rem', sm: '2rem' }, mb: 1, outline: 'none' }}>
+    <Typography ref={ref} component="h1" variant="h1" tabIndex={-1} sx={{ mb: 0.5, outline: 'none' }}>
       {children}
     </Typography>
   )

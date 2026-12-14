@@ -5,14 +5,16 @@ import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, FlagRow, LinkRow, Me } from '../api/contracts'
-import { formatDate, formatMoney, label, shortId } from '../format'
-import { PageHeading } from '../PageHeading'
+import { exposureNote, formatDate, formatMoney, label, provenanceText, shortId } from '../format'
+import { token } from '../tokens'
+import { CASES, PageContainer } from '../PageContainer'
 import { caseHref } from '../routes'
 import { EvidenceTable, Id } from './EvidenceTable'
 import { PlannedInvestigation } from './PlannedInvestigation'
 import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 import Box from '@mui/material/Box'
+import Chip from '@mui/material/Chip'
 import Button from '@mui/material/Button'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
@@ -47,6 +49,13 @@ export function notDecidableReason(me: Me, detail: CaseDetail): string | null {
   return null
 }
 
+/** A case status as a chip: to review and incomplete warn, decided is done, the rest neutral. */
+function statusChip(status: string): Record<string, string | number> {
+  const tone =
+    status === 'REVIEW_REQUIRED' || status === 'INCOMPLETE' ? 'warning' : status === 'CONFIRMED_BY_HUMAN' || status === 'DISMISSED_BY_HUMAN' ? 'success' : 'info'
+  return { bgcolor: token(`${tone}-bg`), color: token(tone), fontWeight: 600, fontSize: '12px' }
+}
+
 export function CasePage({ client, id, me, focus, decision }: Props) {
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'ready'; detail: CaseDetail } | { kind: 'error'; code: string }>({
     kind: 'loading',
@@ -78,24 +87,15 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     void reload()
   }
 
-  const back = (
-    <Box component="p" sx={{ mt: 0 }}>
-      <a href="#/">← Back to cases</a>
-    </Box>
-  )
-
   if (state.kind === 'loading')
     return (
-      <>
-        {back}
+      <PageContainer title={`Case ${shortId(id)}`} trail={CASES} focus={focus}>
         <Loader label="Loading the case" />
-      </>
+      </PageContainer>
     )
   if (state.kind === 'error')
     return (
-      <>
-        {back}
-        <PageHeading focus={focus}>{state.code === 'not_found' ? 'Case not found' : 'Case unavailable'}</PageHeading>
+      <PageContainer title={state.code === 'not_found' ? 'Case not found' : 'Case unavailable'} trail={CASES} focus={focus}>
         {state.code !== 'not_found' && (
           <p className="problem">
             {state.code === 'forbidden' ? queueError('forbidden') : "The case couldn't be loaded."}{' '}
@@ -106,7 +106,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
             )}
           </p>
         )}
-      </>
+      </PageContainer>
     )
 
   const { detail } = state
@@ -114,24 +114,31 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   const reason = notDecidableReason(me, detail)
   return (
     <>
-      {back}
-      <PageHeading focus={focus}>Case {shortId(c.id)}</PageHeading>
-      <Typography color="text.secondary" sx={{ mt: -0.5, mb: 2 }}>
-        {label('family', c.family)} · {label('severity', c.severity)} severity
-      </Typography>
+      <PageContainer
+        title={`Case ${shortId(c.id)}`}
+        subtitle={`${label('family', c.family)} · ${label('severity', c.severity)} severity`}
+        trail={CASES}
+        focus={focus}
+      />
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, mb: 2 }}>
+        <Chip size="small" label={label('status', c.status)} sx={statusChip(c.status)} />
+        <span className="provenance">{provenanceText(c.provenance, c.sources)}</span>
+      </Box>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '3fr 2fr' }, gap: 2, alignItems: 'start' }}>
         <Paper component="section" variant="outlined" aria-label="Case facts" className="facts" sx={{ p: 2 }}>
           <dl>
             <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
             <dd>{suppliersText(c.suppliers)}</dd>
             <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
-            <dd>{c.sources.map((x) => x.name).join(', ')}</dd>
+            <dd>{provenanceText(c.provenance, c.sources)}</dd>
             <dt>Status</dt>
             <dd>{label('status', c.status)}</dd>
             <dt>Amount</dt>
             <dd>{formatMoney(c.amount)}</dd>
             <dt>Potential exposure</dt>
-            <dd>{formatMoney(c.potential_exposure)}</dd>
+            <dd>
+              {formatMoney(c.potential_exposure)} <span className="caption">{exposureNote(c.provenance)}</span>
+            </dd>
             <dt>Evidence</dt>
             <dd>{evidenceText(c)}</dd>
             <dt>Version</dt>
@@ -152,7 +159,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
         </Paper>
 
         <Paper component="section" variant="outlined" className="decision" aria-labelledby="decision-heading" sx={{ p: 2 }}>
-          <Typography id="decision-heading" component="h2" variant="h6" sx={{ mt: 0, mb: 1 }}>
+          <Typography id="decision-heading" component="h2" variant="h2" sx={{ mt: 0, mb: 1 }}>
             Decision
           </Typography>
           {notice !== null && (
@@ -162,6 +169,10 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           )}
           {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
         </Paper>
+        {/* The planned AI area sits under the one real action, never above it. */}
+        <Box sx={{ gridColumn: { md: 2 } }}>
+          <PlannedInvestigation />
+        </Box>
       </Box>
 
       <Box sx={{ mt: 3 }}>
@@ -175,7 +186,8 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
               <MembersPanel
                 load={(cursor) => client.rows(c.id, 'members', cursor)}
                 showSupplier={c.family !== 'SAME_SUPPLIER' || c.suppliers.length > 1}
-                showSource={c.sources.length > 1}
+                // A mixed case shows each payment's own provenance, even from one source.
+                showSource={c.sources.length > 1 || c.provenance === 'MIXED'}
               />
             ),
           },
@@ -264,8 +276,6 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
         ]}
       />
       </Box>
-
-      <PlannedInvestigation />
     </>
   )
 }

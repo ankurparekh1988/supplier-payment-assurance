@@ -25,16 +25,16 @@ test('the header shows roles, never names or identifiers', async ({ page }) => {
   await signInAs(page, 'analyst')
   const account = page.getByRole('navigation', { name: 'Account' })
   await expect(account).toContainText('Signed in')
-  await expect(account).toContainText('Assurance analyst')
+  await expect(account).toContainText('Payment assurance analyst')
   const header = (await page.locator('header').innerText()).toLowerCase()
   expect(header).not.toMatch(/@|[0-9a-f]{8}-[0-9a-f]{4}-/)
 })
 
 test('signing out returns to the signed-out view', async ({ page }) => {
   await signInAs(page, 'analyst')
-  // Sign-out sits in the account menu at the top right.
+  // Sign-out sits in the account popover at the top right.
   await page.getByRole('navigation', { name: 'Account' }).getByRole('button').click()
-  await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  await page.getByRole('dialog', { name: 'Account' }).getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toHaveCount(0)
 })

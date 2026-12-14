@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { MemberRow, RowsPage } from '../api/contracts'
-import { formatDate, formatMoney, formatMonth } from '../format'
+import { formatDate, formatMoney, formatMonth, provenanceText } from '../format'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
 import Box from '@mui/material/Box'
@@ -146,7 +146,7 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
                 <TableCell data-label="Role">{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</TableCell>
                 <TableCell data-label="Date">{formatDate(r.payment_date)}</TableCell>
                 <TableCell data-label="Published">{formatMonth(r.period)}</TableCell>
-                {showSource && <TableCell data-label="Source">{r.source_name}</TableCell>}
+                {showSource && <TableCell data-label="Source">{provenanceText(r.provenance, [{ code: r.source, name: r.source_name }])}</TableCell>}
                 <TableCell data-label="Record" align="right" className="num">
                   {r.record_number}
                 </TableCell>

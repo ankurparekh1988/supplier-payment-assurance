@@ -4,7 +4,7 @@ test('an analyst signs in through the real API and sees the cases page, CSP inta
   await reset(page)
   await signInAs(page, 'analyst')
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Account' })).toContainText('Assurance analyst')
+  await expect(page.getByRole('navigation', { name: 'Account' })).toContainText('Payment assurance analyst')
   const csp = (await page.request.get('/')).headers()['content-security-policy']
   expect(csp).toContain("frame-src 'none'")
   expect(cspViolations).toEqual([])
@@ -30,10 +30,9 @@ test('the signed-in account sits at the top right of the header', async ({ page 
   await reset(page)
   await signInAs(page, 'analyst')
   const account = page.getByRole('banner').getByRole('navigation', { name: 'Account' })
-  await expect(account).toContainText('Analyst')
-  await expect(account).toContainText('Assurance analyst')
+  await expect(account).toContainText('Payment assurance analyst')
   // The organisation is the server's name for the tenant.
-  await expect(account).toContainText('Demo finance team')
+  await expect(account).toContainText('Demo Organisation A')
   const box = await account.boundingBox()
   const width = page.viewportSize()?.width ?? 0
   expect(box && box.x + box.width).toBeGreaterThan(width * 0.75)

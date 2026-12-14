@@ -1,5 +1,6 @@
 // Display helpers. Money stays a string end to end: grouping is text manipulation only,
 // so no value is ever rounded through a JavaScript number.
+import type { Provenance, SourceRef } from './api/contracts'
 
 const MONEY = /^(-?)(\d+)\.(\d{2})$/
 
@@ -45,12 +46,13 @@ const LABELS = {
     BUDGET_HOLDER_QUERY: 'Query with budget holder',
   },
   role: {
-    ap_clerk: 'AP clerk',
-    ap_approver: 'AP approver',
-    assurance_analyst: 'Assurance analyst',
+    // Each role is named by the function it serves (AMD-06); auditors are internal or external.
+    ap_clerk: 'Finance: AP clerk',
+    ap_approver: 'Finance: AP approver',
+    assurance_analyst: 'Payment assurance analyst',
     compliance_reviewer: 'Compliance reviewer',
     auditor: 'Auditor',
-    admin: 'Administrator',
+    admin: 'IT administrator',
   },
   state: { CURRENT: 'Current', REBUILDING: 'Rebuilding', STALE: 'Stale', NONE: 'None' },
   coverage: { COMPLETE: 'complete', PARTIAL: 'partial', NO_TARGETS: 'no months to cover' },
@@ -61,4 +63,31 @@ export type LabelKind = keyof typeof LABELS
 /** A fixed human label; an unknown value is shown as it is, never hidden. */
 export function label(kind: LabelKind, value: string): string {
   return (LABELS[kind] as Record<string, string>)[value] ?? value
+}
+
+/** The signed-in organisation: the server's name for the tenant, or a neutral label. */
+export const organisationName = (name: string | null): string => (name?.trim() ? name.trim() : 'Your organisation')
+
+/** Where a case's or payment's records came from, as the server classified them. */
+export function provenanceText(provenance: Provenance, sources: readonly SourceRef[]): string {
+  const names = sources.map((s) => s.name).join(', ')
+  switch (provenance) {
+    case 'PUBLISHED':
+      return `${names} · Published expenditure`
+    case 'SYNTHETIC':
+      // The records copy a publisher's file layout; the publisher published none of them.
+      return `${names} expenditure format · Synthetic data`
+    case 'MIXED':
+      return 'Contains published and synthetic records'
+    default:
+      return 'Source provenance unavailable'
+  }
+}
+
+/** What a potential exposure is not, given where its evidence came from. */
+export function exposureNote(provenance: Provenance | null): string {
+  if (provenance === 'PUBLISHED') return 'Not confirmed loss.'
+  if (provenance === 'SYNTHETIC') return 'Synthetic records: not an actual council loss.'
+  if (provenance === 'MIXED') return 'Includes synthetic records: not an actual council loss.'
+  return 'Provenance unavailable: not a confirmed loss.'
 }
