@@ -6,6 +6,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   root: 'e2e-harness',
   plugins: [react()],
+  html: { cspNonce: 'SPA-CSP-NONCE' },
   envDir: false,
   build: { outDir: '../dist-e2e', emptyOutDir: true },
 })

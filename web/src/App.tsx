@@ -11,6 +11,7 @@ import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
 import { label } from './format'
 import { Loader } from './Loader'
+import { Themed } from './Themed'
 import { PageHeading } from './PageHeading'
 import { useRoute } from './routes'
 import { StatusPanel } from './status/StatusPanel'
@@ -116,6 +117,7 @@ export function App({ source, config }: Props) {
   }
 
   return (
+    <Themed>
     <Announcer>
     <div className="shell">
       {/* The hash is the route, so the skip link moves focus itself instead of linking to #main. */}
@@ -225,6 +227,7 @@ export function App({ source, config }: Props) {
       </footer>
     </div>
     </Announcer>
+    </Themed>
   )
 }
 

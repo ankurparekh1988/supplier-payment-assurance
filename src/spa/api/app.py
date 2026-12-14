@@ -1,5 +1,6 @@
 """FastAPI application factory with liveness and readiness endpoints."""
 
+import secrets
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -44,8 +45,27 @@ STATIC_HEADERS: Mapping[str, str] = {
 """Headers on every static UI response; API responses never get them."""
 
 
+NONCE_PLACEHOLDER = "SPA-CSP-NONCE"
+"""Where the build puts each page load's style nonce (Vite ``html.cspNonce``)."""
+
+_PAGES = frozenset({".", "", "index.html"})
+
+
+def page_policy(nonce: str) -> str:
+    """Return the UI policy that also lets this page load's nonced styles run.
+
+    Args:
+        nonce (str): The page load's nonce.
+
+    Returns:
+        str: ``STATIC_HEADERS``' policy with the nonce added to ``style-src`` only.
+    """
+    policy = STATIC_HEADERS["Content-Security-Policy"]
+    return policy.replace("style-src 'self'", f"style-src 'self' 'nonce-{nonce}'", 1)
+
+
 class _StaticWithHeaders(StaticFiles):
-    """The built UI, served with ``STATIC_HEADERS``."""
+    """The built UI, served with ``STATIC_HEADERS``; the page gets a fresh style nonce."""
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         """Serve one static file with the UI's security headers.
@@ -57,6 +77,16 @@ class _StaticWithHeaders(StaticFiles):
         Returns:
             Response: The file response, or StaticFiles' 404.
         """
+        if path in _PAGES and self.directory is not None:
+            # Material UI injects its styles at runtime. A nonce per load lets exactly
+            # those run; never cached or revalidated, so a nonce is never reused.
+            nonce = secrets.token_urlsafe(18)
+            html = (Path(self.directory) / "index.html").read_text(encoding="utf-8")
+            page = Response(html.replace(NONCE_PLACEHOLDER, nonce), media_type="text/html")
+            page.headers.update(STATIC_HEADERS)
+            page.headers["Content-Security-Policy"] = page_policy(nonce)
+            page.headers["Cache-Control"] = "no-store"
+            return page
         response = await super().get_response(path, scope)
         response.headers.update(STATIC_HEADERS)
         return response

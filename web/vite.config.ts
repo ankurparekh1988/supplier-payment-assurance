@@ -8,6 +8,8 @@ const api = 'http://127.0.0.1:8000'
 
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
+  // The server swaps this for a fresh nonce on every page load (style-src).
+  html: { cspNonce: 'SPA-CSP-NONCE' },
   // `--mode nocfg` builds with no .env files at all: the "sign-in isn't set up" UI.
   envDir: mode === 'nocfg' ? false : undefined,
   server: {
