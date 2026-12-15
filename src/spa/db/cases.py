@@ -43,6 +43,7 @@ from spa.app.cases import (
 from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
+from spa.db.rls import CURRENT_TENANT
 from spa.db.source_scope import require_active, use_tenant
 from spa.db.statistics import require_statistics
 from spa.domain import case_plan as cp
@@ -1046,14 +1047,21 @@ _PAGES = {
     ),
 }
 _LOCK_SHARED = text("SELECT pg_advisory_xact_lock_shared(:key)")
+# The decision path's by-id statements also name the context's tenant: row-level security
+# is the boundary, and an id is never trusted as one on its own.
 _LOCK_CASE = text(
-    "SELECT id, status, version, revision_no FROM spa.review_case WHERE id = :c FOR UPDATE"
+    "SELECT id, status, version, revision_no FROM spa.review_case "
+    f"WHERE id = :c AND tenant_id = {CURRENT_TENANT} FOR UPDATE"
 )
 _NOW = text("SELECT clock_timestamp()")
-_DECISION = text("SELECT decision, final FROM spa.review_decision WHERE id = :d")
+_DECISION = text(
+    "SELECT decision, final FROM spa.review_decision "
+    f"WHERE id = :d AND tenant_id = {CURRENT_TENANT}"
+)
 _FIND = text(
     "SELECT id, case_id, request_digest FROM spa.review_decision "
-    "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key"
+    "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key "
+    f"AND tenant_id = {CURRENT_TENANT}"
 )
 _CURRENT_BUILD = text(
     "SELECT e.build_id FROM spa.case_evidence_state() e WHERE e.build_id IS NOT NULL "
@@ -1071,7 +1079,8 @@ _INSERT_DECISION = text(
 )
 _TRANSITION = text(
     "UPDATE spa.review_case SET status = :s, version = version + 1, last_decision_id = :d, "
-    "updated_at = clock_timestamp() WHERE id = :c AND version = :v"
+    "updated_at = clock_timestamp() WHERE id = :c AND version = :v "
+    f"AND tenant_id = {CURRENT_TENANT}"
 )
 _HUMAN_AUDIT = text(
     "INSERT INTO spa.audit_event (tenant_id, actor_kind, actor_pseudonym, action, object_type, "

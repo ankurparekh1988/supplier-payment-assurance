@@ -317,6 +317,16 @@ async def test_a_foreign_unknown_or_malformed_tenant_is_not_found(env: Env, head
     assert_problem(await clerk.get("/api/v1/me", tenant=header), 404, "not_found")
 
 
+async def test_an_administrator_of_one_tenant_gets_nothing_in_another(env: Env) -> None:
+    # Administration is per tenant: tenant A's administrator naming B is not found, with
+    # no hint that B exists, for their own reads and for B's audit log alike.
+    admin = person(env, ADMIN)
+    await admin.sign_in()
+    assert (await admin.get("/api/v1/audit-events")).status_code == 200
+    for path in ("/api/v1/me", "/api/v1/audit-events"):
+        assert_problem(await admin.get(path, tenant=str(TENANT_B)), 404, "not_found")
+
+
 async def test_several_tenants_need_a_choice_and_each_has_its_own_session(env: Env) -> None:
     analyst = person(env, ANALYST)
     response = await env.client.post("/api/v1/step-up/challenge", headers=analyst.headers())

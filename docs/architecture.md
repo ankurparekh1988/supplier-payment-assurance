@@ -89,16 +89,37 @@ sequenceDiagram
   part is implemented: the dispatcher, worker, poison handling, replay and retention
   ([outbox lifecycle](data-model.md#outbox-lifecycle)); the invoice path above is not.
 
-## Tenancy and security (planned)
+## Tenancy and security
 
 - **One tenant is one paying organisation.** Its own people hold its memberships and make
   its decisions; the vendor hosts the platform and holds no business membership in any
   tenant. Tenants and their first members are provisioned by a controlled operator
   script, not a self-service portal. The same build can run for a single organisation
   with one tenant.
-- A tenant comes only from the signed-in user's server-side membership, never from a
-  header or a request body. PostgreSQL forced row-level security enforces the same
-  boundary again, with restrictive policies for compliance-only and auditor scopes.
+- **The tenant comes from the signed-in person's own live memberships.** An `X-Tenant`
+  header can only choose among them; any other value is not found, so a tenant's
+  existence isn't revealed ([choosing a tenant](security-model.md#choosing-a-tenant)).
+  Roles apply only in the tenant they were granted in: an administrator of one tenant
+  has nothing in another. Implemented.
+- **PostgreSQL forced row-level security is the boundary,** with restrictive policies for
+  compliance-only and auditor scopes. Every tenant table has it, a connection with no
+  tenant set sees nothing, and security-definer functions take the tenant from the
+  connection's context, never from an argument. Unique keys begin with the tenant, so
+  the same supplier or payment reference in two tenants never collides. Implemented.
+- **An id is never the boundary on its own.** By-id statements on the decision path also
+  name the context's tenant, so another tenant's id reaches nothing even for a role that
+  bypasses row-level security. Background jobs run under a service-mode context for one
+  tenant at a time. Implemented.
+- **The UI asks only for the signed-in organisation's data,** names that organisation from
+  the server's tenant record, and never filters another tenant's records on the client.
+  Signing out aborts pending requests, drops late answers and discards page state; API
+  responses are never cached. Implemented.
+- **Every feature is checked with at least two tenants:** each sees only its own data,
+  totals and search results; identical business identifiers stay separate; a change in
+  one leaves the other's identical record untouched; another tenant's id, header or
+  address is not found; signing out and in as another organisation's user shows none of
+  the first one's data; a role in one tenant grants nothing in another. Exports, reports
+  and AI retrieval, when built, carry the same checks.
 - Releasing an invoice requires every mandatory check to be current, passing and fresh
   at the moment of the final update; anything stale returns the invoice to
   checks-pending, and anything adverse holds it.

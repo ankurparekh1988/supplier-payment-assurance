@@ -89,6 +89,31 @@ test('the account popover shows the person, role and organisation, and signs out
   await expect(page.getByRole('button', { name: 'Sign in with Microsoft' })).toBeVisible()
 })
 
+test("after signing out, another organisation's user sees none of the first one's data", async ({ page }) => {
+  const cases = await reset(page, 'two-cases', true)
+  const a = cases.filter((c) => c.tenant === 'a').map((c) => c.id.slice(0, 8))
+  const [b] = cases.filter((c) => c.tenant === 'b')
+  const rows = page.getByRole('table', { name: /Cases/ }).locator('tbody tr')
+  await signInAs(page, 'analyst')
+  await expect(page.getByRole('main')).toContainText('Organisation: Demo Organisation A')
+  await expect(rows).toHaveCount(a.length)
+  await page.getByRole('navigation', { name: 'Account' }).getByRole('button').click()
+  await page.getByRole('dialog', { name: 'Account' }).getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in with Microsoft' })).toBeVisible()
+
+  // Tenant B's analyst, in the same tab: B's name (unset, so the neutral label) and case only.
+  await signInAs(page, 'analyst_b')
+  const main = page.getByRole('main')
+  await expect(main).toContainText('Organisation: Your organisation')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText(b.id.slice(0, 8))
+  await expect(page.locator('body')).not.toContainText('Demo Organisation A')
+  for (const id of a) await expect(main).not.toContainText(id)
+  // A's case by its address is not found for B, with no hint it exists.
+  await page.goto(`/#/cases/${cases.find((c) => c.tenant === 'a')?.id}`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Case not found' })).toBeVisible()
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 

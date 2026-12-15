@@ -289,6 +289,61 @@ async def test_another_tenants_case_is_not_found(api: ApiEnv) -> None:
     assert (await other.get("/api/v1/cases", TENANT_B)).json()["items"] == []
 
 
+async def test_identical_files_in_two_tenants_stay_separate(api: ApiEnv) -> None:
+    # Both tenants load the same file: same supplier, references, amounts and dates. Each
+    # sees only its own case, summary and search results, and a decision in one leaves the
+    # other's identical case untouched.
+    await covered_world(api.data, THREE)
+    await covered_world(api.data, THREE, TENANT_B)
+    for tenant in (TENANT_A, TENANT_B):
+        assert (await builder(api.data).run(tenant)).outcome.value == "SEALED"
+    rows = await api.sql("SELECT id, tenant_id, version, revision_no FROM spa.review_case")
+    mine = {r.tenant_id: r for r in rows}
+    assert set(mine) == {TENANT_A, TENANT_B}
+    people = {
+        TENANT_A: await signed_in(api, ANALYST),
+        TENANT_B: await signed_in(api, ANALYST_B, TENANT_B),
+    }
+    for tenant, who in people.items():
+        own = str(mine[tenant].id)
+        listed = (await who.get("/api/v1/cases", tenant)).json()
+        assert [i["id"] for i in listed["items"]] == [own] and listed["total"] == 1
+        summary = (await who.get("/api/v1/cases/summary", tenant)).json()
+        assert summary["counts"]["REVIEW_REQUIRED"] == 1, summary
+        found = (await who.get("/api/v1/cases?q=Acme", tenant)).json()["items"]
+        assert [i["id"] for i in found] == [own]
+        other = next(str(r.id) for t, r in mine.items() if t != tenant)
+        assert (await who.get(f"/api/v1/cases?q={other[:8]}", tenant)).json()["items"] == []
+    response = await decide(people[TENANT_A], mine[TENANT_A])
+    assert response.status_code == 200, response.text
+    [b] = await api.sql(
+        "SELECT status, version FROM spa.review_case WHERE tenant_id = :t", t=TENANT_B
+    )
+    assert (b.status, b.version) == ("REVIEW_REQUIRED", mine[TENANT_B].version)
+
+
+async def test_case_reads_and_writes_by_id_also_name_the_tenant(api: ApiEnv) -> None:
+    # Defence in depth beside row-level security: as a role that bypasses it, with tenant
+    # B's context, none of these by-id statements reaches tenant A's case or decision.
+    from spa.db import cases as store
+
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    key = uuid4()
+    assert (await decide(analyst, case, "BUDGET_HOLDER_QUERY", key=key)).status_code == 200
+    [d] = await api.sql("SELECT id, actor_directory, actor_oid FROM spa.review_decision")
+    [now] = await api.sql("SELECT version FROM spa.review_case WHERE id = :c", c=case.id)
+    async with connect(api.cluster, "admin", database=DATABASE) as c, c.begin():
+        await c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_B)})
+        assert (await c.execute(store._LOCK_CASE, {"c": case.id})).first() is None
+        assert (await c.execute(store._DECISION, {"d": d.id})).first() is None
+        found = {"tid": d.actor_directory, "oid": d.actor_oid, "key": key}
+        assert (await c.execute(store._FIND, found)).first() is None
+        moved = {"c": case.id, "s": "DISMISSED_BY_HUMAN", "d": d.id, "v": now.version}
+        assert (await c.execute(store._TRANSITION, moved)).rowcount == 0
+        await c.rollback()
+
+
 async def test_the_hosted_isolation_check_reads_one_case_of_a_tenant_as_the_migrator(
     api: ApiEnv,
 ) -> None:
