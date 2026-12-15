@@ -41,7 +41,8 @@ type Props = {
 
 /** Why this person can't decide this case now, or null when the form may show. */
 export function notDecidableReason(me: Me, detail: CaseDetail): string | null {
-  if (!me.roles.includes('assurance_analyst')) return 'Only assurance analysts record decisions.'
+  // The server's own permission table decides who may record a decision; no role names here.
+  if (!me.permissions.includes('case.decide')) return 'Your role can read this case but not record a decision.'
   if (detail.superseded_by !== null || detail.case.status === 'SUPERSEDED') return 'This case was superseded.'
   if (detail.case.status !== 'REVIEW_REQUIRED' && detail.case.status !== 'INCOMPLETE') return 'This case is decided.'
   if (!detail.case.evidence_current) return "This case's evidence isn't current."

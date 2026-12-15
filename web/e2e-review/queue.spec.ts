@@ -8,8 +8,13 @@ test('current evidence: banner, verbatim label and ranked cases with links', asy
   await reset(page)
   await signInAs(page, 'analyst')
   const banner = page.getByRole('region', { name: 'Case evidence' })
-  await expect(banner).toContainText('Current')
-  await expect(banner).toContainText('coverage complete')
+  // The cards say what they measure in plain words: whether the cases reflect every
+  // import, and how many of the expected months were loaded and checked.
+  await expect(banner.getByRole('heading', { name: 'Evidence status' })).toBeVisible()
+  await expect(banner).toContainText('Up to date')
+  await expect(banner).toContainText('Cases reflect all data loaded.')
+  await expect(banner.getByRole('heading', { name: 'Months checked' })).toBeVisible()
+  await expect(banner).toContainText('All expected months loaded.')
   await expect(banner).toContainText('£')
   await expect(banner).toContainText(LABEL)
   await expect(rows(page)).toHaveCount(2)
@@ -32,7 +37,7 @@ test('partial coverage says so, beside the verbatim label', async ({ page }) => 
   await reset(page, 'partial')
   await signInAs(page, 'analyst')
   const banner = page.getByRole('region', { name: 'Case evidence' })
-  await expect(banner).toContainText('coverage partial')
+  await expect(banner).toContainText("Some cases need a month that isn't loaded yet.")
   await expect(banner).toContainText(LABEL)
   await expect(banner).toContainText('1 incomplete')
 })
@@ -41,7 +46,8 @@ test('stale evidence shows no current aggregate', async ({ page }) => {
   await reset(page, 'stale')
   await signInAs(page, 'analyst')
   const banner = page.getByRole('region', { name: 'Case evidence' })
-  await expect(banner).toContainText('out of date')
+  await expect(banner).toContainText('Out of date')
+  await expect(banner).toContainText('Newer data has arrived; figures return after the next rebuild.')
   await expect(banner).not.toContainText('Potential exposure £')
 })
 
@@ -165,11 +171,16 @@ test('an administrator is refused case views', async ({ page }) => {
   await expect(page.getByRole('table')).toHaveCount(0)
 })
 
-test('the queue says it is the recovery review of payments already made', async ({ page }) => {
+test('the queue is the recovery review of the signed-in organisation, searched in full', async ({ page }) => {
   await reset(page)
   await signInAs(page, 'analyst')
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
-  await expect(page.getByText('Payments already made, found in published spending data.')).toBeVisible()
+  // True for published and synthetic evidence alike.
+  await expect(page.getByText('Review potential duplicate supplier payments within your organisation.')).toBeVisible()
+  // The organisation is the server's name for the signed-in tenant, not an evidence source.
+  await expect(page.getByRole('main').getByText('Organisation: Demo Organisation A')).toBeVisible()
+  // Search runs on the server across the organisation's cases, not just the loaded page.
+  await expect(page.getByRole('search')).toContainText("Searches all of your organisation's cases, not only this page.")
 })
 
 test('choosing more cases per page restarts from the first page', async ({ page }) => {

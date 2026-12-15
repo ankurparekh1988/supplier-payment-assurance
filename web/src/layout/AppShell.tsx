@@ -38,11 +38,13 @@ type Props = {
   current: 'queue' | 'section' | 'none'
   /** The signed-in person's permissions, from /me. */
   permissions: readonly string[]
+  /** The signed-in organisation, as the server names the tenant; never an evidence source. */
+  organisation: string
   account: ReactNode
   children: ReactNode
 }
 
-export function AppShell({ current, permissions, account, children }: Props) {
+export function AppShell({ current, permissions, organisation, account, children }: Props) {
   const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'), { noSsr: true })
   const [open, setOpen] = useState(false)
   const visible = GROUPS.filter((g) => g.needs.some((p) => permissions.includes(p)))
@@ -137,6 +139,10 @@ export function AppShell({ current, permissions, account, children }: Props) {
         {/* The workspace fills the width beside the navigation, so wide screens show more
             of each table instead of empty margins; the footnote lines up with it. */}
         <Container maxWidth={false} disableGutters sx={{ p: { xs: 2, sm: 3 } }}>
+          {/* Everything below is this one organisation's data; the line says whose. */}
+          <p className="caption" style={{ margin: '0 0 8px' }}>
+            Organisation: <strong style={{ color: token('text'), fontWeight: 600 }}>{organisation}</strong>
+          </p>
           {children}
         </Container>
         <Box component="footer" sx={{ px: { xs: 2, sm: 3 }, pb: 3 }}>

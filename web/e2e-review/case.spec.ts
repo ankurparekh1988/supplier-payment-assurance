@@ -56,7 +56,8 @@ test('an approver reads the case but gets no decision form', async ({ page }) =>
   const [first] = await reset(page)
   await signInAs(page, 'approver', 'fresh', `/#/cases/${first.id}`)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
-  await expect(page.getByText('Only assurance analysts record decisions.')).toBeVisible()
+  // The form follows the permissions the server reports, not a role name.
+  await expect(page.getByText('Your role can read this case but not record a decision.')).toBeVisible()
   await expect(page.getByRole('radio')).toHaveCount(0)
 })
 

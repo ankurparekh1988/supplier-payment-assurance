@@ -144,7 +144,7 @@ export function QueuePage({ client, focus, limit }: Props) {
 
   return (
     <>
-      <PageContainer title="Duplicate recovery review" subtitle="Payments already made, found in published spending data." trail={RECOVERY} focus={focus} />
+      <PageContainer title="Duplicate recovery review" subtitle="Review potential duplicate supplier payments within your organisation." trail={RECOVERY} focus={focus} />
       <EvidenceBanner summary={summary} />
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ my: 2, alignItems: { md: 'flex-end' } }}>
         <Box
@@ -173,6 +173,10 @@ export function QueuePage({ client, focus, limit }: Props) {
               Clear search
             </Button>
           )}
+          {/* The server searches every case the organisation holds, so say so. */}
+          <p className="caption" style={{ margin: 0, flexBasis: '100%' }}>
+            Searches all of your organisation's cases, not only this page.
+          </p>
         </Box>
         <Box
           component="form"
@@ -383,10 +387,21 @@ export function evidenceText(c: Pick<CaseSummary, 'evidence_current' | 'incomple
   return c.evidence_current ? 'Current' : 'Not current'
 }
 
+// Whether the cases reflect every import, in plain words: the value, then what it means.
+const STATE_VALUE: Record<string, string> = { CURRENT: 'Up to date', REBUILDING: 'Rebuilding', STALE: 'Out of date', NONE: 'None' }
 const STATE_TEXT: Record<string, string> = {
+  CURRENT: 'Cases reflect all data loaded.',
   REBUILDING: 'Evidence is being rebuilt; figures return when it finishes.',
-  STALE: 'Evidence is out of date: newer data arrived after the last build.',
+  STALE: 'Newer data has arrived; figures return after the next rebuild.',
   NONE: 'No case evidence yet.',
+}
+
+/** What the months-checked count means. Coverage is partial when a month is missing, or
+ *  when a case needs a neighbouring month that hasn't been loaded. */
+function monthsNote(coverage: string, gaps: number): string {
+  if (gaps > 0) return `${gaps} ${gaps === 1 ? 'month' : 'months'} missing: results may be incomplete.`
+  if (coverage === 'PARTIAL') return "Some cases need a month that isn't loaded yet."
+  return 'All expected months loaded.'
 }
 
 function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string } | null }) {
@@ -435,15 +450,15 @@ function SummaryCards({ s }: { s: TenantSummary }) {
           caption={
             current
               ? `${n('INCOMPLETE')} incomplete · ${n('CONFIRMED_BY_HUMAN')} confirmed · ${n('DISMISSED_BY_HUMAN')} dismissed`
-              : 'Shown when evidence is current'
+              : 'Shown when evidence is up to date'
           }
         />
         <Metric
-          title="Evidence coverage"
+          title="Months checked"
           value={s.coverage !== null ? `${s.covered_targets} of ${periods}` : '—'}
-          caption={s.coverage !== null ? `Months covered · coverage ${label('coverage', s.coverage)}` : 'Shown when evidence is current'}
+          caption={s.coverage !== null ? monthsNote(s.coverage, s.gap_targets) : 'Shown when evidence is up to date'}
         />
-        <Metric title="Evidence currency" value={label('state', s.state)} caption={STATE_TEXT[s.state] ?? 'From the latest evidence build'} />
+        <Metric title="Evidence status" value={STATE_VALUE[s.state] ?? label('state', s.state)} caption={STATE_TEXT[s.state] ?? 'From the latest evidence build'} />
       </Box>
       <p className="caption" style={{ margin: '12px 0 0' }}>
         {s.label}
