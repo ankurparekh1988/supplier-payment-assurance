@@ -46,6 +46,7 @@ from tests.integration.db.ingest_env import (
     ingest_env,  # noqa: F401
 )
 from tests.integration.db.people import (
+    ADMIN,
     ANALYST,
     ANALYST_B,
     APPROVER,
@@ -630,3 +631,51 @@ async def test_cases_name_their_suppliers_and_the_summary_lists_the_evidence_sou
     assert all(len(i["suppliers"]) == 1 for i in items)
     summary = (await analyst.get("/api/v1/cases/summary", TENANT_A)).json()
     assert summary["sources"] == [{"code": "leeds-spending", "name": "Leeds City Council"}]
+
+
+async def test_me_lists_the_permissions_of_the_callers_roles(api: ApiEnv) -> None:
+    # From the server's one permission table, so the UI keeps no role list of its own.
+    expected = {
+        ANALYST: ["case.decide", "case.read", "investigation.request", "invoice.read"],
+        CLERK: ["invoice.read", "invoice.register"],
+        ADMIN: ["audit.read", "membership.manage", "outbox.recover"],
+    }
+    for oid, permissions in expected.items():
+        who = await signed_in(api, oid)
+        assert (await who.get("/api/v1/me", TENANT_A)).json()["permissions"] == permissions
+
+
+async def test_cases_page_by_offset_with_the_matching_total(api: ApiEnv) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    pages = []
+    for offset in (0, 1, 2):
+        page = await analyst.get("/api/v1/cases", TENANT_A, params={"limit": 1, "offset": offset})
+        assert page.status_code == 200, page.text
+        pages.append(page.json())
+    assert [len(p["items"]) for p in pages] == [1, 1, 0]
+    assert [p["total"] for p in pages[:2]] == [2, 2]
+    assert pages[0]["items"][0]["id"] != pages[1]["items"][0]["id"]
+    # The order is the queue's: the offset pages read as one list.
+    whole = (await analyst.get("/api/v1/cases", TENANT_A)).json()
+    assert [p["items"][0]["id"] for p in pages[:2]] == [c["id"] for c in whole["items"]]
+    assert whole["total"] == 2
+    # A filter narrows the total too.
+    none = (await analyst.get("/api/v1/cases", TENANT_A, params={"severity": "HIGH"})).json()
+    assert (none["items"], none["total"]) == ([], 0)
+
+
+async def test_a_cursor_with_an_offset_is_a_client_error(api: ApiEnv) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    first = (await analyst.get("/api/v1/cases", TENANT_A, params={"limit": 1})).json()
+    both = {"limit": 1, "cursor": first["next_cursor"], "offset": 1}
+    assert_problem(
+        await analyst.get("/api/v1/cases", TENANT_A, params=both), 422, "invalid_request"
+    )
+    paged = (
+        await analyst.get(
+            "/api/v1/cases", TENANT_A, params={"limit": 1, "cursor": first["next_cursor"]}
+        )
+    ).json()
+    assert paged["total"] is None  # a cursor page counts nothing

@@ -232,6 +232,9 @@ class MeView(BaseModel):
     tenant_id: UUID
     tenant_name: str | None
     roles: list[str]
+    # What the roles allow, from the server's one permission table: the UI shows only what
+    # the person may use and keeps no role list of its own. The server still enforces.
+    permissions: list[str]
     engagement: EngagementView | None
     fresh_auth_at: datetime | None
 
@@ -311,6 +314,7 @@ def auth_router() -> APIRouter:
             tenant_id=principal.tenant_id,
             tenant_name=name,
             roles=sorted(role.value for role in principal.roles),
+            permissions=sorted(p.value for p in principal.permissions),
             engagement=EngagementView(
                 id=engagement.id,
                 period_start=engagement.period_start,

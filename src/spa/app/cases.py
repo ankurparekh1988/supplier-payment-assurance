@@ -403,6 +403,8 @@ class CaseBuilder:
 # currency, the checks, the decision, the transition and its audit, one commit.
 
 PAGE_MAX = 100
+OFFSET_MAX = 10_000
+"""The furthest an offset page may start: numbered pages are for browsing, not export."""
 DETAIL_PAGE_MAX = 200
 
 
@@ -515,11 +517,14 @@ class CasePage:
         items (tuple[CaseSummary, ...]): The cases.
         next_cursor (str | None): Opaque; None on the last page.
         generation (int | None): The build generation the page was read at.
+        total (int | None): Cases matching the filters, for offset pages; None with a
+            cursor, or for an empty page past the end.
     """
 
     items: tuple[CaseSummary, ...]
     next_cursor: str | None
     generation: int | None
+    total: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -662,9 +667,9 @@ class CaseTransaction(Protocol):
 
     async def list_cases(
         self, status: Sequence[str], family: str | None, severity: str | None, limit: int,
-        after: tuple[int, str, str] | None, search: CaseSearch | None = None,
-    ) -> tuple[list[CaseSummary], int | None]:  # fmt: skip
-        """A page of cases and the generation it was read at (one statement)."""
+        after: tuple[int, str, str] | None, search: CaseSearch | None = None, offset: int = 0,
+    ) -> tuple[list[CaseSummary], int | None, int | None]:  # fmt: skip
+        """A page of cases, its generation and the matching total (one statement)."""
 
     async def detail(self, case_id: UUID) -> CaseDetail | None:
         """One case with its bounded history (one statement)."""
@@ -824,6 +829,7 @@ class CaseService:
         cursor: str | None,
         q: str | None = None,
         source: str | None = None,
+        offset: int = 0,
     ) -> CasePage:
         """Return a page of cases, highest severity and exposure first.
 
@@ -837,12 +843,15 @@ class CaseService:
             cursor (str | None): The previous page's cursor.
             q (str | None): A case ID, or its start, or part of a member's supplier name.
             source (str | None): Only cases with a payment from this source.
+            offset (int): Cases to skip, for numbered pages; never with a cursor.
 
         Returns:
             CasePage: The page. A rebuild between pages may reorder later pages.
         """
         if not 1 <= limit <= PAGE_MAX:
             raise InvalidRequestError("limit must be 1 to 100")
+        if not 0 <= offset <= OFFSET_MAX or (offset and cursor is not None):
+            raise InvalidRequestError(f"offset must be 0 to {OFFSET_MAX}, and not with a cursor")
         search = case_search(q, source)
         after = None
         if cursor is not None:
@@ -855,8 +864,14 @@ class CaseService:
             if after[0] not in _SEVERITY_RANK.values() or after[1].startswith("-"):
                 raise InvalidRequestError("invalid cursor")
         async with self._reading(token, tenant) as cases_tx:
-            rows, generation = await cases_tx.list_cases(
-                tuple(status or DEFAULT_STATUSES), family, severity, limit + 1, after, search
+            rows, generation, total = await cases_tx.list_cases(
+                tuple(status or DEFAULT_STATUSES),
+                family,
+                severity,
+                limit + 1,
+                after,
+                search,
+                offset,
             )
         page = rows[:limit]
         last = page[-1] if len(rows) > limit else None
@@ -865,7 +880,8 @@ class CaseService:
             if last
             else None
         )
-        return CasePage(tuple(page), next_cursor, generation)
+        # A count past a cursor is only what remains, so it is withheld.
+        return CasePage(tuple(page), next_cursor, generation, total if cursor is None else None)
 
     async def detail(self, token: str, tenant: str | None, case_id: UUID) -> CaseDetail:
         """Return one case with its bounded history.

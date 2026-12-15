@@ -54,22 +54,33 @@ test('filters go to the API as they are', async ({ page }) => {
   await request
 })
 
-test('Next and Previous move a page at a time, and say where you are', async ({ page }) => {
+test('numbered pages: first, previous, a page number, next and last, with the range', async ({ page }) => {
   await reset(page)
   await signInAs(page, 'analyst', 'fresh', '/#/?limit=1')
   await expect(rows(page)).toHaveCount(1)
   const first = await rows(page).first().getByRole('link').textContent()
   const pager = page.getByRole('navigation', { name: 'Case pages' })
-  // The cursor can't count ahead, so the total shows once the last page is reached.
-  await expect(pager).toContainText('1–1 of more than 1')
-  await expect(pager.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  await expect(pager).toContainText('1–1 of 2')
+  for (const name of ['First page', 'Previous page']) await expect(pager.getByRole('button', { name })).toBeDisabled()
   await pager.getByRole('button', { name: 'Next page' }).click()
   await expect(pager).toContainText('2–2 of 2')
-  await expect(rows(page)).toHaveCount(1)
   await expect(rows(page).first().getByRole('link')).not.toHaveText(first ?? '')
-  await expect(pager.getByRole('button', { name: 'Next page' })).toBeDisabled()
-  await pager.getByRole('button', { name: 'Previous page' }).click()
+  for (const name of ['Next page', 'Last page']) await expect(pager.getByRole('button', { name })).toBeDisabled()
+  await pager.getByRole('button', { name: 'First page' }).click()
   await expect(rows(page).first().getByRole('link')).toHaveText(first ?? '')
+  await pager.getByRole('button', { name: 'Page 2' }).click()
+  await expect(pager).toContainText('2–2 of 2')
+  await pager.getByRole('button', { name: 'Previous page' }).click()
+  await expect(pager).toContainText('1–1 of 2')
+  await pager.getByRole('button', { name: 'Last page' }).click()
+  await expect(pager).toContainText('2–2 of 2')
+})
+
+test('no pager when every case fits on one page', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst')
+  await expect(rows(page)).toHaveCount(2)
+  await expect(page.getByRole('navigation', { name: 'Case pages' })).toHaveCount(0)
 })
 
 test('each case shows its supplier and data source', async ({ page }) => {
@@ -167,8 +178,8 @@ test('choosing more cases per page restarts from the first page', async ({ page 
   const pager = page.getByRole('navigation', { name: 'Case pages' })
   await pager.getByRole('button', { name: 'Next page' }).click()
   await expect(pager).toContainText('2–2 of 2')
-  await pager.getByLabel('Cases per page').selectOption('25')
+  await pager.getByLabel('Cases per page').selectOption('20')
   await expect(rows(page)).toHaveCount(2)
-  await expect(pager).toContainText('1–2 of 2')
-  await expect(pager.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  // Both cases now fit on the first page, so the pager goes.
+  await expect(pager).toHaveCount(0)
 })

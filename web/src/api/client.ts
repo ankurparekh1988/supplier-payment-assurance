@@ -30,6 +30,8 @@ export type CaseQuery = {
   q?: string
   source?: string
   cursor?: string
+  /** Cases to skip, for numbered pages; the server refuses it with a cursor. */
+  offset?: number
   limit?: number
 }
 export type RowKind = 'members' | 'flags' | 'decisions' | 'links'
@@ -102,6 +104,7 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
     if (q.source) params.set('source', q.source)
     if (q.limit !== undefined) params.set('limit', String(q.limit))
     if (q.cursor) params.set('cursor', q.cursor)
+    if (q.offset) params.set('offset', String(q.offset))
     const text = params.toString()
     return text ? `?${text}` : ''
   }

@@ -147,6 +147,7 @@ export function App({ source, config }: Props) {
         {signIn.kind === 'signed-in' && client !== null ? (
           <AppShell
             current={route.kind === 'queue' ? 'queue' : route.kind === 'case' ? 'section' : 'none'}
+            permissions={signIn.me.permissions}
             account={
               <AccountMenu
                 name={source?.displayName() ?? null}

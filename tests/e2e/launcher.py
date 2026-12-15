@@ -64,6 +64,7 @@ from tests.integration.db.people import (
     APPROVER,
     AUDITOR,
     CLERK,
+    REVIEWER,
     seed_member,
     seed_people,
 )
@@ -83,6 +84,7 @@ PEOPLE: dict[str, UUID] = {
     "auditor": AUDITOR,
     "admin": ADMIN,
     "clerk": CLERK,
+    "reviewer": REVIEWER,
     "analyst_b": ANALYST_B,
 }
 """The seeded people a test can sign in as, by name; each has one membership."""

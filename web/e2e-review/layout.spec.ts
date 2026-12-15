@@ -13,21 +13,17 @@ test('signed out, the page is a sign-in card with a Microsoft button and no navi
   await expect(page.getByRole('status')).toHaveText('Service ready')
 })
 
-test('the side navigation follows the payment lifecycle; only the recovery review is a link', async ({ page }) => {
+test("the side navigation shows the analyst's areas only; only the recovery review is a link", async ({ page }) => {
   await reset(page)
   await signInAs(page, 'analyst')
   const nav = page.getByRole('navigation', { name: 'Sections' })
-  // Groups in lifecycle order: before payment, after payment, compliance, audit evidence.
-  await expect(nav.locator('.nav-group-title')).toHaveText([
-    'Finance',
-    'Payment assurance',
-    'Compliance',
-    'Independent audit',
-  ])
+  // The analyst reads invoices and reviews cases: Finance and Payment assurance, in
+  // lifecycle order; compliance screening and audit evidence aren't theirs.
+  await expect(nav.locator('.nav-group-title')).toHaveText(['Finance', 'Payment assurance'])
   await expect(nav.getByRole('link', { name: /Recovery review/ })).toHaveAttribute('aria-current', 'page')
-  // The planned areas are labelled and go nowhere.
+  // The planned area is labelled and goes nowhere.
   await expect(nav.getByRole('link')).toHaveCount(1)
-  for (const name of ['Invoice controls', 'Supplier screening', 'Audit evidence']) {
+  for (const name of ['Invoice controls']) {
     const item = nav.getByRole('listitem').filter({ hasText: name })
     await expect(item).toContainText('Planned')
     await expect(item.locator('a, button')).toHaveCount(0)
@@ -40,6 +36,23 @@ test('the side navigation follows the payment lifecycle; only the recovery revie
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
   // Service status moved into the navigation's foot, still reported in text.
   await expect(page.getByRole('status')).toHaveText('Service ready')
+})
+
+test('each role sees the areas its permissions allow, and an administrator no business area', async ({ page }) => {
+  const nav = page.getByRole('navigation', { name: 'Sections' })
+  const areas = {
+    reviewer: ['Payment assurance', 'Compliance'],
+    auditor: ['Finance', 'Payment assurance', 'Independent audit'],
+    clerk: ['Finance'],
+    admin: [],
+  }
+  for (const [person, groups] of Object.entries(areas)) {
+    await reset(page)
+    await signInAs(page, person)
+    await expect(page.getByRole('banner')).toBeVisible()
+    await expect(nav.locator('.nav-group-title'), person).toHaveText(groups)
+  }
+  await expect(nav).toContainText('No business areas for your role.')
 })
 
 test('the product name leads; the vendor mark sits beneath it', async ({ page }) => {

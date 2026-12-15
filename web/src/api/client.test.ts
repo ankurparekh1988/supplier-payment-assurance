@@ -86,10 +86,14 @@ test('case filters and limit go to the query string', async () => {
   const urls: string[] = []
   const client = createClient(new Session(), source, async (url) => {
     urls.push(String(url))
-    return Response.json({ items: [], next_cursor: null, generation: null })
+    return Response.json({ items: [], next_cursor: null, generation: null, total: 0 })
   })
   await client.cases({ status: ['REVIEW_REQUIRED', 'INCOMPLETE'], severity: 'HIGH', limit: 1, cursor: 'abc' })
   expect(urls[0]).toBe('/api/v1/cases?status=REVIEW_REQUIRED&status=INCOMPLETE&severity=HIGH&limit=1&cursor=abc')
   await client.cases({ q: 'acme & sons', source: 'leeds-spending' })
   expect(urls[1]).toBe('/api/v1/cases?q=acme+%26+sons&source=leeds-spending')
+  // A numbered page's offset; the first page sends none.
+  await client.cases({ limit: 20, offset: 40 })
+  await client.cases({ limit: 20, offset: 0 })
+  expect(urls.slice(2)).toEqual(['/api/v1/cases?limit=20&offset=40', '/api/v1/cases?limit=20'])
 })

@@ -162,7 +162,7 @@
         "type": "object"
       },
       "CasePageView": {
-        "description": "A page of cases. A rebuild between pages may reorder later pages.",
+        "description": "A page of cases. A rebuild between pages may reorder later pages.\n\nPage by ``next_cursor``, or by ``offset`` for numbered pages, where ``total`` counts the\ncases matching the filters (null with a cursor, or for an empty page past the end).",
         "properties": {
           "generation": {
             "anyOf": [
@@ -192,12 +192,24 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
           }
         },
         "required": [
           "items",
           "next_cursor",
-          "generation"
+          "generation",
+          "total"
         ],
         "title": "CasePageView",
         "type": "object"
@@ -564,6 +576,13 @@
             ],
             "title": "Fresh Auth At"
           },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
           "roles": {
             "items": {
               "type": "string"
@@ -592,6 +611,7 @@
           "tenant_id",
           "tenant_name",
           "roles",
+          "permissions",
           "engagement",
           "fresh_auth_at"
         ],
@@ -1058,7 +1078,7 @@
     },
     "/api/v1/cases": {
       "get": {
-        "description": "Return a page of cases, highest severity and exposure first.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    family (str | None): A family filter.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n    q (str | None): A case ID or its start, or part of a member's supplier name.\n    source (str | None): Only cases with a payment from this data source.\n\nReturns:\n    CasePageView: The page.",
+        "description": "Return a page of cases, highest severity and exposure first.\n\nArgs:\n    service (CaseService): The case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    family (str | None): A family filter.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n    offset (int): Cases to skip, for numbered pages; not with a cursor.\n    q (str | None): A case ID or its start, or part of a member's supplier name.\n    source (str | None): Only cases with a payment from this data source.\n\nReturns:\n    CasePageView: The page.",
         "operationId": "list_cases_api_v1_cases_get",
         "parameters": [
           {
@@ -1155,6 +1175,18 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
             }
           },
           {

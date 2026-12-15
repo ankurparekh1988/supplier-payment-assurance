@@ -11,6 +11,7 @@ import { PageContainer, RECOVERY } from '../PageContainer'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
+import Pagination from '@mui/material/Pagination'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Table from '@mui/material/Table'
@@ -18,7 +19,6 @@ import TableBody from '@mui/material/TableBody'
 import TableCell from '@mui/material/TableCell'
 import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
-import TablePagination from '@mui/material/TablePagination'
 import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
@@ -28,19 +28,20 @@ type Props = { client: ApiClient; focus: boolean; limit: number | undefined }
 type Filters = { status: string; family: string; severity: string; source: string; q: string }
 const OPEN = ''
 const NONE: Filters = { status: OPEN, family: '', severity: '', source: '', q: '' }
-// The API's default page size, used when the route doesn't set one.
-const PAGE_SIZE = 50
-const SIZES = [25, 50, 100]
+// Cases per page when the route doesn't set one, and the choices offered.
+const PAGE_SIZE = 20
+const SIZES = [20, 50, 100]
 
 type Load =
   | { kind: 'loading' }
   | {
       kind: 'ready'
       items: CaseSummary[]
-      next: string | null
       generation: number | null
-      /** The cursor each page was read with; the first page has none. */
-      cursors: (string | undefined)[]
+      /** Cases matching the filters, as the server counted them with this page. */
+      total: number
+      /** Zero-based. */
+      page: number
       busy: boolean
     }
   | { kind: 'error'; code: string }
@@ -64,14 +65,14 @@ export function QueuePage({ client, focus, limit }: Props) {
   const seq = useRef(0)
 
   const query = useCallback(
-    (cursor?: string): CaseQuery => ({
+    (page: number): CaseQuery => ({
       status: filters.status === OPEN ? undefined : [filters.status],
       family: filters.family || undefined,
       severity: filters.severity || undefined,
       source: filters.source || undefined,
       q: filters.q || undefined,
       limit: size,
-      cursor,
+      offset: page * size,
     }),
     [filters, size],
   )
@@ -80,12 +81,9 @@ export function QueuePage({ client, focus, limit }: Props) {
     const mine = ++seq.current
     setLoad({ kind: 'loading' })
     try {
-      const page = await client.cases(query())
+      const page = await client.cases(query(0))
       if (mine === seq.current)
-        setLoad({
-          kind: 'ready', items: page.items, next: page.next_cursor, generation: page.generation,
-          cursors: [undefined], busy: false,
-        })
+        setLoad({ kind: 'ready', items: page.items, generation: page.generation, total: page.total ?? page.items.length, page: 0, busy: false })
     } catch (error) {
       const code = error instanceof ApiError ? error.code : 'unexpected'
       if (mine === seq.current && code !== 'stale') setLoad({ kind: 'error', code })
@@ -107,26 +105,22 @@ export function QueuePage({ client, focus, limit }: Props) {
     }
   }, [client])
 
-  // Move to a neighbouring page: forward with the API's next cursor, back with the cursor
-  // the earlier page was read with. Pages of different builds can't be mixed.
-  const go = async (step: 1 | -1): Promise<void> => {
-    if (load.kind !== 'ready' || load.busy) return
-    const index = load.cursors.length - 1 + step
-    if (index < 0 || (step === 1 && load.next === null)) return
-    const cursor = step === 1 ? (load.next ?? undefined) : load.cursors[index]
+  // Open a numbered page. Pages of different builds can't be mixed: a rebuild since the
+  // first page (or a page that no longer exists) restarts the queue.
+  const goTo = async (target: number): Promise<void> => {
+    if (load.kind !== 'ready' || load.busy || target === load.page) return
     const mine = seq.current
     setLoad({ ...load, busy: true })
     try {
-      const page = await client.cases(query(cursor))
+      const page = await client.cases(query(target))
       if (mine !== seq.current) return
-      if (page.generation !== load.generation) {
+      if (page.generation !== load.generation || page.total === null) {
         setNotice('The evidence was rebuilt; showing the queue from the start.')
         await first()
         return
       }
-      const cursors = step === 1 ? [...load.cursors, cursor] : load.cursors.slice(0, index + 1)
-      setLoad({ ...load, items: page.items, next: page.next_cursor, cursors, busy: false })
-      announce(`Page ${index + 1} of cases`)
+      setLoad({ ...load, items: page.items, total: page.total, page: target, busy: false })
+      announce(`Page ${target + 1} of cases`)
     } catch (error) {
       const code = error instanceof ApiError ? error.code : 'unexpected'
       if (mine === seq.current && code !== 'stale') setLoad({ kind: 'error', code })
@@ -147,8 +141,6 @@ export function QueuePage({ client, focus, limit }: Props) {
   const sources = summary !== null && !('error' in summary) ? summary.sources : []
   const searching = filters.q !== ''
 
-  const page = load.kind === 'ready' ? load.cursors.length - 1 : 0
-  const shown = load.kind === 'ready' ? page * size + load.items.length : 0
 
   return (
     <>
@@ -186,7 +178,8 @@ export function QueuePage({ client, focus, limit }: Props) {
           component="form"
           aria-label="Filter cases"
           onSubmit={(e: React.FormEvent) => e.preventDefault()}
-          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 1fr))' }, gap: 1.5, flex: 1 }}
+          // Filters keep a control's width (up to 15rem each) instead of spreading across a wide screen.
+          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 15rem))' }, gap: 1.5, flex: 1 }}
         >
           <Choice id="filter-status" label="Status" value={filters.status} onChange={change('status')}>
             <option value={OPEN}>Open</option>
@@ -282,33 +275,83 @@ export function QueuePage({ client, focus, limit }: Props) {
               </TableBody>
             </Table>
           </TableContainer>
-          <nav aria-label="Case pages">
-            <TablePagination
-              component="div"
-              page={page}
-              rowsPerPage={size}
-              rowsPerPageOptions={[...new Set([...SIZES, size])].sort((a, b) => a - b)}
-              // The cursor can't count ahead; the total is exact once the last page is reached.
-              count={load.next === null ? shown : -1}
-              onPageChange={(_, next) => void go(next > page ? 1 : -1)}
-              onRowsPerPageChange={(e) => {
+          {load.total > size && (
+            <Pager
+              page={load.page}
+              size={size}
+              total={load.total}
+              shown={load.items.length}
+              busy={load.busy}
+              onPage={(target) => void goTo(target)}
+              onSize={(next) => {
                 setNotice(null)
-                setSize(Number(e.target.value))
+                setSize(next)
               }}
-              getItemAriaLabel={(type) => (type === 'next' ? 'Next page' : type === 'previous' ? 'Previous page' : `${type} page`)}
-              slotProps={{
-                select: { native: true, inputProps: { 'aria-label': 'Cases per page' } },
-                actions: {
-                  previousButton: { disabled: load.busy || page === 0 },
-                  nextButton: { disabled: load.busy || load.next === null },
-                },
-              }}
-              labelRowsPerPage="Per page"
             />
-          </nav>
+          )}
         </Paper>
       )}
     </>
+  )
+}
+
+/** Numbered pages, centred: First, Previous, the numbers, Next, Last; the range on the
+ * left and cases per page on the right. Shown only when the cases fill more than a page. */
+function Pager(props: {
+  page: number
+  size: number
+  total: number
+  shown: number
+  busy: boolean
+  onPage: (page: number) => void
+  onSize: (size: number) => void
+}) {
+  const { page, size, total, shown, busy, onPage, onSize } = props
+  const from = page * size + 1
+  return (
+    <Box
+      component="nav"
+      aria-label="Case pages"
+      sx={{
+        display: 'grid', alignItems: 'center', gap: 2, px: 2, py: 1.5, borderTop: 1, borderColor: 'divider',
+        gridTemplateColumns: { xs: '1fr', md: '1fr auto 1fr' }, justifyItems: { xs: 'center', md: 'stretch' },
+      }}
+    >
+      <span className="caption">
+        {from}–{from + shown - 1} of {total}
+      </span>
+      <Pagination
+        page={page + 1}
+        count={Math.ceil(total / size)}
+        onChange={(_, next) => onPage(next - 1)}
+        disabled={busy}
+        shape="rounded"
+        variant="outlined"
+        color="primary"
+        showFirstButton
+        showLastButton
+        siblingCount={1}
+        getItemAriaLabel={(type, n) =>
+          type === 'page' ? `Page ${n}` : `${type[0].toUpperCase()}${type.slice(1)} page`
+        }
+      />
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, justifySelf: { md: 'end' } }}>
+        <span className="caption">Items per page</span>
+        <TextField
+          select
+          size="small"
+          value={size}
+          onChange={(e) => onSize(Number(e.target.value))}
+          slotProps={{ select: { native: true }, htmlInput: { 'aria-label': 'Cases per page' } }}
+        >
+          {[...new Set([...SIZES, size])].sort((a, b) => a - b).map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </TextField>
+      </Box>
+    </Box>
   )
 }
 

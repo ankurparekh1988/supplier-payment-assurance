@@ -25,11 +25,13 @@ export type Me = {
   tenant_id: string
   tenant_name: string | null
   roles: string[]
+  /** What the roles allow, from the server's permission table; navigation follows it. */
+  permissions: string[]
   engagement: Obj | null
   fresh_auth_at: string | null
 }
 export const isMe = shape<Me>({
-  tenant_id: str, tenant_name: nullable(str), roles: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
+  tenant_id: str, tenant_name: nullable(str), roles: list(str), permissions: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
 })
 
 /** Where records came from, from each payment's own import (never guessed by the UI). */
@@ -83,8 +85,11 @@ export const isCaseSummary = shape<CaseSummary>({
   revision_no: num, sources: list(isSourceRef), suppliers: list(str), provenance: isProvenance,
 })
 
-export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null }
-export const isCasePage = shape<CasePage>({ items: list(isCaseSummary), next_cursor: nullable(str), generation: nullable(num) })
+/** ``total`` counts the cases matching the filters on an offset page; null with a cursor. */
+export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null; total: number | null }
+export const isCasePage = shape<CasePage>({
+  items: list(isCaseSummary), next_cursor: nullable(str), generation: nullable(num), total: nullable(num),
+})
 
 export type DecisionView = {
   id: string

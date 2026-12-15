@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.cases import (
     DETAIL_PAGE_MAX,
+    OFFSET_MAX,
     PAGE_MAX,
     SEARCH_MAX,
     CaseDetail,
@@ -71,11 +72,16 @@ class CaseSummaryView(BaseModel):
 
 
 class CasePageView(BaseModel):
-    """A page of cases. A rebuild between pages may reorder later pages."""
+    """A page of cases. A rebuild between pages may reorder later pages.
+
+    Page by ``next_cursor``, or by ``offset`` for numbered pages, where ``total`` counts the
+    cases matching the filters (null with a cursor, or for an empty page past the end).
+    """
 
     items: list[CaseSummaryView]
     next_cursor: str | None
     generation: int | None
+    total: int | None
 
 
 class DecisionView(BaseModel):
@@ -251,6 +257,7 @@ def cases_router() -> APIRouter:
         severity: Literal["HIGH", "MEDIUM", "LOW"] | None = None,
         limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 50,
         cursor: Annotated[str | None, Query(max_length=512)] = None,
+        offset: Annotated[int, Query(ge=0, le=OFFSET_MAX)] = 0,
         q: Annotated[str | None, Query(max_length=SEARCH_MAX)] = None,
         source: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9-]{0,31}$")] = None,
     ) -> CasePageView:
@@ -265,6 +272,7 @@ def cases_router() -> APIRouter:
             severity (str | None): A severity filter.
             limit (int): 1 to 100.
             cursor (str | None): The previous page's cursor.
+            offset (int): Cases to skip, for numbered pages; not with a cursor.
             q (str | None): A case ID or its start, or part of a member's supplier name.
             source (str | None): Only cases with a payment from this data source.
 
@@ -272,11 +280,11 @@ def cases_router() -> APIRouter:
             CasePageView: The page.
         """
         page = await service.list_cases(
-            token, tenant, status, family, severity, limit, cursor, q, source
+            token, tenant, status, family, severity, limit, cursor, q, source, offset
         )
         return CasePageView(
             items=[_summary(s) for s in page.items], next_cursor=page.next_cursor,
-            generation=page.generation,
+            generation=page.generation, total=page.total,
         )  # fmt: skip
 
     @router.get("/{case_id}")

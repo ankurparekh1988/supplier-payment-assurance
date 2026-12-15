@@ -953,7 +953,9 @@ _HEAD_JOIN = (
 )
 _EVIDENCE = "WITH e AS (SELECT generation, build_id, state FROM spa.case_evidence_state()) "
 _LIST = text(
-    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, (SELECT generation FROM e) AS generation {_HEAD_JOIN} "
+    # The window count runs before LIMIT and OFFSET: every case matching the filters.
+    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, (SELECT generation FROM e) AS generation, "
+    f"count(*) OVER () AS total {_HEAD_JOIN} "
     "WHERE c.status = ANY(CAST(:statuses AS text[])) "
     "AND (CAST(:family AS text) IS NULL OR c.family = CAST(:family AS text)) "
     "AND (CAST(:severity AS text) IS NULL OR v.severity = CAST(:severity AS text)) "
@@ -964,7 +966,7 @@ _LIST = text(
     " AND x.source = CAST(:source AS text))) "
     f"AND (CAST(:rank AS integer) IS NULL OR ({_RANK}, -v.exposure, c.id) > "
     "(CAST(:rank AS integer), -CAST(:exposure AS numeric), CAST(:after AS uuid))) "
-    f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit"
+    f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit OFFSET :offset"
 )
 _SUMMARY = text(
     _EVIDENCE + "SELECT e.state, s.aggregate, s.incomplete_components, "
@@ -1151,8 +1153,9 @@ class PostgresCaseTransaction:
         limit: int,
         after: tuple[int, str, str] | None,
         search: CaseSearch | None = None,
-    ) -> tuple[list[CaseSummary], int | None]:
-        """Return a page of cases and the generation it was read at, in one statement.
+        offset: int = 0,
+    ) -> tuple[list[CaseSummary], int | None, int | None]:
+        """Return a page of cases, the generation and the matching total, in one statement.
 
         Args:
             status (Sequence[str]): Statuses.
@@ -1161,9 +1164,12 @@ class PostgresCaseTransaction:
             limit (int): Rows to read.
             after (tuple[int, str, str] | None): The keyset position.
             search (CaseSearch | None): Checked search text and source filter.
+            offset (int): Matching cases to skip (offset paging; 0 with a cursor).
 
         Returns:
-            tuple[list[CaseSummary], int | None]: The rows and the generation.
+            tuple[list[CaseSummary], int | None, int | None]: The rows, the generation, and
+            how many cases match (past the cursor, with one); None when the page is empty
+            past the start, where the window count has no row to ride on.
         """
         rank, exposure, last = after if after else (None, None, None)
         rows = (
@@ -1177,6 +1183,7 @@ class PostgresCaseTransaction:
                     "exposure": exposure,
                     "after": last,
                     "limit": limit,
+                    "offset": offset,
                     "supplier": search.supplier if search else None,
                     "id_start": search.id_start if search else None,
                     "source": search.source if search else None,
@@ -1184,7 +1191,8 @@ class PostgresCaseTransaction:
             )
         ).all()
         generation = rows[0].generation if rows else None
-        return [_summary(r) for r in rows], generation
+        total = int(rows[0].total) if rows else (0 if offset == 0 else None)
+        return [_summary(r) for r in rows], generation, total
 
     async def detail(self, case_id: UUID) -> CaseDetail | None:
         """Return one case with its bounded history, in one statement.

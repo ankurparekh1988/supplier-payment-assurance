@@ -19,34 +19,34 @@ const summary = {
 }
 
 test('a case page as the API returns it', () =>
-  expect(isCasePage({ items: [summary], next_cursor: null, generation: 3 })).toBe(true))
+  expect(isCasePage({ items: [summary], next_cursor: null, generation: 3, total: 1 })).toBe(true))
 
 test('a missing version is rejected', () => {
   const { version: _, ...broken } = summary
-  expect(isCasePage({ items: [broken], next_cursor: null, generation: 3 })).toBe(false)
+  expect(isCasePage({ items: [broken], next_cursor: null, generation: 3, total: 1 })).toBe(false)
 })
 
 test('a case without its sources or suppliers is rejected', () => {
   const { sources: _s, ...noSources } = summary
   const { suppliers: _p, ...noSuppliers } = summary
-  expect(isCasePage({ items: [noSources], next_cursor: null, generation: 1 })).toBe(false)
-  expect(isCasePage({ items: [noSuppliers], next_cursor: null, generation: 1 })).toBe(false)
-  expect(isCasePage({ items: [{ ...summary, sources: ['leeds-spending'] }], next_cursor: null, generation: 1 })).toBe(false)
+  expect(isCasePage({ items: [noSources], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+  expect(isCasePage({ items: [noSuppliers], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+  expect(isCasePage({ items: [{ ...summary, sources: ['leeds-spending'] }], next_cursor: null, generation: 1, total: 1 })).toBe(false)
 })
 
 test('provenance is one of four classes, and required', () => {
   for (const provenance of ['PUBLISHED', 'SYNTHETIC', 'MIXED', 'UNKNOWN'])
-    expect(isCasePage({ items: [{ ...summary, provenance }], next_cursor: null, generation: 1 })).toBe(true)
-  expect(isCasePage({ items: [{ ...summary, provenance: 'REAL' }], next_cursor: null, generation: 1 })).toBe(false)
+    expect(isCasePage({ items: [{ ...summary, provenance }], next_cursor: null, generation: 1, total: 1 })).toBe(true)
+  expect(isCasePage({ items: [{ ...summary, provenance: 'REAL' }], next_cursor: null, generation: 1, total: 1 })).toBe(false)
   const { provenance: _, ...unclassified } = summary
-  expect(isCasePage({ items: [unclassified], next_cursor: null, generation: 1 })).toBe(false)
+  expect(isCasePage({ items: [unclassified], next_cursor: null, generation: 1, total: 1 })).toBe(false)
 })
 
 test('a numeric amount is rejected: money is a string', () =>
-  expect(isCasePage({ items: [{ ...summary, amount: 1250 }], next_cursor: null, generation: 1 })).toBe(false))
+  expect(isCasePage({ items: [{ ...summary, amount: 1250 }], next_cursor: null, generation: 1, total: 1 })).toBe(false))
 
 test('an unknown status string is still accepted as a string', () =>
-  expect(isCasePage({ items: [{ ...summary, status: 'BRAND_NEW' }], next_cursor: null, generation: null })).toBe(true))
+  expect(isCasePage({ items: [{ ...summary, status: 'BRAND_NEW' }], next_cursor: null, generation: null, total: null })).toBe(true))
 
 test('detail', () =>
   expect(
@@ -66,10 +66,12 @@ test('detail', () =>
   ).toBe(true))
 
 test('me and summary', () => {
-  const me = { tenant_id: summary.id, tenant_name: null, roles: ['assurance_analyst'], engagement: null, fresh_auth_at: null }
+  const me = { tenant_id: summary.id, tenant_name: null, roles: ['assurance_analyst'], permissions: ['case.read'], engagement: null, fresh_auth_at: null }
   expect(isMe(me)).toBe(true)
   expect(isMe({ ...me, tenant_name: 'Brackenford Assurance (demo)' })).toBe(true)
   expect(isMe({ ...me, roles: 'assurance_analyst' })).toBe(false)
+  const { permissions: _p, ...unpermitted } = me
+  expect(isMe(unpermitted)).toBe(false)
   const { tenant_name: _, ...unnamed } = me
   expect(isMe(unnamed)).toBe(false)
   expect(
