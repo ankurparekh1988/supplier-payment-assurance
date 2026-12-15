@@ -32,7 +32,7 @@ test('the signed-in account sits at the top right of the header', async ({ page 
   const account = page.getByRole('banner').getByRole('navigation', { name: 'Account' })
   await expect(account).toContainText('Payment assurance analyst')
   // The organisation is the server's name for the tenant.
-  await expect(account).toContainText('Demo Organisation A')
+  await expect(account).toContainText('Leeds (Representative Demo)')
   const box = await account.boundingBox()
   const width = page.viewportSize()?.width ?? 0
   expect(box && box.x + box.width).toBeGreaterThan(width * 0.75)

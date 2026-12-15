@@ -38,8 +38,9 @@ export const theme = createTheme({
     overline: { fontSize: '12px', lineHeight: '16px', fontWeight: 600, letterSpacing: '0.04em' },
   },
   components: {
-    MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: CONTROL } } },
-    MuiOutlinedInput: { styleOverrides: { root: { borderRadius: CONTROL } } },
+    MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: CONTROL }, sizeMedium: { minHeight: 40 } } },
+    // Small fields and medium buttons share one 40px control height across screens.
+    MuiOutlinedInput: { styleOverrides: { root: { borderRadius: CONTROL }, sizeSmall: { minHeight: 40 } } },
     MuiChip: { styleOverrides: { root: { borderRadius: CONTROL } } },
     // Page buttons are controls: 6px, not the 8px card radius they'd take from the shape.
     MuiPaginationItem: { styleOverrides: { rounded: { borderRadius: CONTROL } } },

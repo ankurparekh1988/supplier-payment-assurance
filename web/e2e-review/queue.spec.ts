@@ -178,10 +178,29 @@ test('the queue is the recovery review of the signed-in organisation, searched i
   // True for published and synthetic evidence alike.
   await expect(page.getByText('Review potential duplicate supplier payments within your organisation.')).toBeVisible()
   // The organisation is the server's name for the signed-in tenant, not an evidence source.
-  await expect(page.getByRole('main').getByText('Organisation: Demo Organisation A')).toBeVisible()
+  await expect(page.getByRole('main').getByText('Organisation: Leeds (Representative Demo)')).toBeVisible()
   // Search runs on the server across the organisation's cases, not just the loaded page.
-  await expect(page.getByRole('search')).toContainText("Searches all of your organisation's cases, not only this page.")
+  await expect(page.getByRole('toolbar', { name: 'Find cases' })).toContainText("Searches all of your organisation's cases, not only this page.")
 })
+
+for (const width of [1920, 1536, 1280]) {
+  test(`at ${width}px the search and filter controls share one height and one line`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 960 })
+    await reset(page)
+    await signInAs(page, 'analyst')
+    const toolbar = page.getByRole('toolbar', { name: 'Find cases' })
+    const controls = toolbar.locator('.MuiOutlinedInput-root, button')
+    await expect(controls).toHaveCount(5) // search box, Search, Status, Family, Severity
+    const boxes = await controls.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: r.top, height: r.height })))
+    for (const b of boxes) {
+      expect(Math.abs(b.height - boxes[0].height)).toBeLessThanOrEqual(1)
+      expect(Math.abs(b.top - boxes[0].top)).toBeLessThanOrEqual(1)
+    }
+    // The search note sits below the controls, not between them.
+    const note = await page.getByText("Searches all of your organisation's cases, not only this page.").boundingBox()
+    expect(note && note.y).toBeGreaterThanOrEqual(boxes[0].top + boxes[0].height)
+  })
+}
 
 test('choosing more cases per page restarts from the first page', async ({ page }) => {
   await reset(page)

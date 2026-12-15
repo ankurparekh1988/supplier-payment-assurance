@@ -83,7 +83,7 @@ test('the account popover shows the person, role and organisation, and signs out
   await signInAs(page, 'analyst')
   await page.getByRole('navigation', { name: 'Account' }).getByRole('button').click()
   const popover = page.getByRole('dialog', { name: 'Account' })
-  await expect(popover).toContainText('Payment assurance analyst · Demo Organisation A')
+  await expect(popover).toContainText('Payment assurance analyst · Leeds (Representative Demo)')
   await expect(popover).toContainText('Analyst')
   await popover.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('button', { name: 'Sign in with Microsoft' })).toBeVisible()
@@ -95,19 +95,20 @@ test("after signing out, another organisation's user sees none of the first one'
   const [b] = cases.filter((c) => c.tenant === 'b')
   const rows = page.getByRole('table', { name: /Cases/ }).locator('tbody tr')
   await signInAs(page, 'analyst')
-  await expect(page.getByRole('main')).toContainText('Organisation: Demo Organisation A')
+  await expect(page.getByRole('main')).toContainText('Organisation: Leeds (Representative Demo)')
   await expect(rows).toHaveCount(a.length)
   await page.getByRole('navigation', { name: 'Account' }).getByRole('button').click()
   await page.getByRole('dialog', { name: 'Account' }).getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('button', { name: 'Sign in with Microsoft' })).toBeVisible()
 
-  // Tenant B's analyst, in the same tab: B's name (unset, so the neutral label) and case only.
+  // Tenant B's analyst, in the same tab: B's own name, in the header and workspace, and B's case only.
   await signInAs(page, 'analyst_b')
   const main = page.getByRole('main')
-  await expect(main).toContainText('Organisation: Your organisation')
+  await expect(main).toContainText('Organisation: Camden (Representative Demo)')
+  await expect(page.getByRole('banner')).toContainText('Camden (Representative Demo)')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText(b.id.slice(0, 8))
-  await expect(page.locator('body')).not.toContainText('Demo Organisation A')
+  await expect(page.locator('body')).not.toContainText('Leeds (Representative Demo)')
   for (const id of a) await expect(main).not.toContainText(id)
   // A's case by its address is not found for B, with no hint it exists.
   await page.goto(`/#/cases/${cases.find((c) => c.tenant === 'a')?.id}`)

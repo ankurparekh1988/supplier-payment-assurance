@@ -153,16 +153,23 @@ class _Probe:
         return None
 
 
-DEMO_TENANT_NAME = "Demo Organisation A"
+# The representative demo tenants' names (owner mapping, 2026-12-15). Each is set on the
+# tenant itself, as an operator would; the UI reads it from /me, never from a source.
+# Kent (Representative Demo) arrives with its own tenant when Kent's data does.
+DEMO_TENANT_NAMES = {
+    TENANT_A: "Leeds (Representative Demo)",
+    TENANT_B: "Camden (Representative Demo)",
+}
 
 
 async def name_tenant(cluster: Cluster) -> None:
-    """Give tenant A an organisation name, as an operator would; tenant B stays unnamed."""
+    """Give each demo tenant its organisation name, as an operator would."""
     async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
-        await admin.execute(
-            text("UPDATE spa.tenant SET display_name = :n WHERE id = :t"),
-            {"n": DEMO_TENANT_NAME, "t": TENANT_A},
-        )
+        for tenant, name in DEMO_TENANT_NAMES.items():
+            await admin.execute(
+                text("UPDATE spa.tenant SET display_name = :n WHERE id = :t"),
+                {"n": name, "t": tenant},
+            )
 
 
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:

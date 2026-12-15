@@ -6,6 +6,7 @@ import { ApiError, type ApiClient, type CaseQuery } from '../api/client'
 import type { CaseSummary, TenantSummary } from '../api/contracts'
 import { useAnnounce } from '../announce'
 import { exposureNote, formatMoney, label, provenanceText, shortId } from '../format'
+import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
 import { Loader } from '../Loader'
 import { PageContainer, RECOVERY } from '../PageContainer'
 import { caseHref } from '../routes'
@@ -13,7 +14,6 @@ import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Pagination from '@mui/material/Pagination'
 import Paper from '@mui/material/Paper'
-import Stack from '@mui/material/Stack'
 import Table from '@mui/material/Table'
 import TableBody from '@mui/material/TableBody'
 import TableCell from '@mui/material/TableCell'
@@ -146,7 +146,8 @@ export function QueuePage({ client, focus, limit }: Props) {
     <>
       <PageContainer title="Duplicate recovery review" subtitle="Review potential duplicate supplier payments within your organisation." trail={RECOVERY} focus={focus} />
       <EvidenceBanner summary={summary} />
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ my: 2, alignItems: { md: 'flex-end' } }}>
+      {/* The server searches every case the organisation holds, so the note says so. */}
+      <FilterToolbar label="Find cases" note="Searches all of your organisation's cases, not only this page.">
         <Box
           component="form"
           role="search"
@@ -154,16 +155,17 @@ export function QueuePage({ client, focus, limit }: Props) {
             e.preventDefault()
             search(draft)
           }}
-          sx={{ display: 'flex', gap: 1, flex: { md: '1 1 22rem' }, maxWidth: { md: '34rem' }, flexWrap: 'wrap', alignItems: 'flex-start' }}
+          sx={GROUP}
         >
           <TextField
             type="search"
             size="small"
+            label="Search"
             placeholder="Case ID or supplier name"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            slotProps={{ htmlInput: { 'aria-label': 'Search cases', maxLength: 100 } }}
-            sx={{ flex: '1 1 14rem' }}
+            slotProps={{ htmlInput: { 'aria-label': 'Search cases', maxLength: 100 }, inputLabel: { shrink: true } }}
+            sx={{ width: { xs: '100%', sm: '22rem' } }}
           />
           <Button type="submit" variant="contained">
             Search
@@ -173,17 +175,12 @@ export function QueuePage({ client, focus, limit }: Props) {
               Clear search
             </Button>
           )}
-          {/* The server searches every case the organisation holds, so say so. */}
-          <p className="caption" style={{ margin: 0, flexBasis: '100%' }}>
-            Searches all of your organisation's cases, not only this page.
-          </p>
         </Box>
         <Box
           component="form"
           aria-label="Filter cases"
           onSubmit={(e: React.FormEvent) => e.preventDefault()}
-          // Filters keep a control's width (up to 15rem each) instead of spreading across a wide screen.
-          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 15rem))' }, gap: 1.5, flex: 1 }}
+          sx={GROUP}
         >
           <Choice id="filter-status" label="Status" value={filters.status} onChange={change('status')}>
             <option value={OPEN}>Open</option>
@@ -218,7 +215,7 @@ export function QueuePage({ client, focus, limit }: Props) {
             </Choice>
           )}
         </Box>
-      </Stack>
+      </FilterToolbar>
       {notice && <p className="notice-line">{notice}</p>}
       {load.kind === 'loading' && <Loader label="Loading cases" />}
       {load.kind === 'error' && (
@@ -370,7 +367,16 @@ function Choice({
   children: React.ReactNode
 }) {
   return (
-    <TextField id={id} select size="small" label={text} value={value} onChange={onChange} slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}>
+    <TextField
+      id={id}
+      select
+      size="small"
+      label={text}
+      value={value}
+      onChange={onChange}
+      slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
+      sx={{ width: { xs: 'calc(50% - 6px)', sm: '11rem' } }}
+    >
       {children}
     </TextField>
   )
