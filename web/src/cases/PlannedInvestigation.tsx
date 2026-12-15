@@ -11,7 +11,7 @@ export function PlannedInvestigation() {
       <Typography id="planned-heading" component="h2" variant="h2" sx={{ mt: 0, mb: 1 }}>
         AI investigation — planned, not available yet
       </Typography>
-      <Chip size="small" label="Planned" sx={{ bgcolor: token('info-bg'), color: token('info'), fontWeight: 600, fontSize: '12px', mb: 1.5 }} />
+      <Chip size="small" label="Planned" sx={{ bgcolor: token('info-bg'), color: token('info'), fontWeight: 400, fontSize: '12px', mb: 1.5 }} />
       <Typography color="text.secondary">
         A later release adds a model-drafted investigation with citations to the evidence above and a
         labelled confidence. Nothing here is generated today and no model is called.

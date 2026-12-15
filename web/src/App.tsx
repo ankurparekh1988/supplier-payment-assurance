@@ -125,7 +125,7 @@ export function App({ source, config }: Props) {
   }
 
   const microsoft = (text: string, onClick: () => void) => (
-    <Button variant="outlined" color="inherit" size="large" fullWidth startIcon={<MicrosoftLogo />} onClick={onClick} sx={{ py: 1.25, borderColor: 'divider' }}>
+    <Button variant="outlined" color="inherit" size="large" fullWidth startIcon={<MicrosoftLogo />} onClick={onClick} sx={{ py: 1.5, borderColor: 'divider' }}>
       {text}
     </Button>
   )

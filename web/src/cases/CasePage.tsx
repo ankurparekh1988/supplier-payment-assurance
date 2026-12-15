@@ -54,7 +54,7 @@ export function notDecidableReason(me: Me, detail: CaseDetail): string | null {
 function statusChip(status: string): Record<string, string | number> {
   const tone =
     status === 'REVIEW_REQUIRED' || status === 'INCOMPLETE' ? 'warning' : status === 'CONFIRMED_BY_HUMAN' || status === 'DISMISSED_BY_HUMAN' ? 'success' : 'info'
-  return { bgcolor: token(`${tone}-bg`), color: token(tone), fontWeight: 600, fontSize: '12px' }
+  return { bgcolor: token(`${tone}-bg`), color: token(tone), fontWeight: 400, fontSize: '12px' }
 }
 
 export function CasePage({ client, id, me, focus, decision }: Props) {

@@ -85,7 +85,7 @@ export function AppShell({ current, permissions, organisation, account, children
                   <NavText name={name} note={note} selected={current !== 'none'} />
                 </ListItemButton>
               ) : (
-                <Box sx={{ px: 2, py: 0.75, borderLeft: '3px solid transparent' }}>
+                <Box sx={{ px: 2, py: 1, borderLeft: '3px solid transparent' }}>
                   <NavText name={name} note={note} />
                 </Box>
               )}
