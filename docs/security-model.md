@@ -150,7 +150,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 
 The built UI is served by the API container with its own headers; API responses never get
 them. The content security policy allows only same-origin scripts, styles and requests,
-plus requests to Microsoft sign-in; no frames, so sign-in uses pop-ups. Each page gets a
+plus requests to Microsoft sign-in, and no frames: sign-in and the session start are full-page redirects, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
 fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
 `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
 file. Auditors get no case views yet: the API refuses them until auditor access is built.

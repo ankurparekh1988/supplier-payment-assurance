@@ -22,6 +22,25 @@ const PENDING = 'spa.redirect'
 const RETURN_TO = 'spa.return-to'
 type Pending = 'sign-in' | 'session'
 
+/**
+ * The account a fresh sign-in may continue as: only the person already signed in.
+ *
+ * Args:
+ *   current: The signed-in account, if any.
+ *   chosen: The account the pop-up signed in.
+ *
+ * Returns:
+ *   AccountInfo: The chosen account, when it is the current one (or nobody is signed in).
+ *
+ * Raises:
+ *   SignInRequired: Another account was chosen; nothing continues as them.
+ */
+export function stepUpAccount(current: AccountInfo | null, chosen: AccountInfo): AccountInfo {
+  // Choosing "use another account" in the pop-up must not swap the identity behind the page.
+  if (current !== null && chosen.homeAccountId !== current.homeAccountId) throw new SignInRequired('another account')
+  return chosen
+}
+
 export class MsalTokenSource implements TokenSource {
   readonly #msal: IPublicClientApplication
   readonly #scopes: string[]
@@ -155,7 +174,7 @@ export class MsalTokenSource implements TokenSource {
         nonce,
         ...(this.#recent(account) ? {} : { prompt: 'login', extraQueryParameters: { max_age: '0' } }),
       })
-      this.#msal.setActiveAccount(result.account)
+      this.#msal.setActiveAccount(stepUpAccount(account, result.account))
       return { accessToken: result.accessToken, idToken: result.idToken }
     } catch {
       throw new SignInRequired('sign-in cancelled')
