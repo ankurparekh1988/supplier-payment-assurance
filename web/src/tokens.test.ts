@@ -17,6 +17,11 @@ test('styles.css declares exactly the 24 light tokens, with the theme values', (
   expect(Object.keys(TOKENS.light)).toHaveLength(24)
 })
 
+test('the light shell is the white header of §16.2 (2026-12-15), the dark shell unchanged', () => {
+  expect([TOKENS.light.shell, TOKENS.light['shell-text'], TOKENS.light['shell-muted']]).toEqual(['#FFFFFF', '#1B2A41', '#47566B'])
+  expect([TOKENS.dark.shell, TOKENS.dark['shell-text'], TOKENS.dark['shell-muted']]).toEqual(['#1B2A41', '#FFFFFF', '#B6C2D3'])
+})
+
 test('and the 24 dark tokens', () => {
   const start = css.indexOf('@media (prefers-color-scheme: dark)')
   const dark = css.slice(start, css.indexOf('}\n}', start))

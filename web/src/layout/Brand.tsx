@@ -10,7 +10,7 @@ export function BrandMark({ size = 32 }: { size?: number }) {
       aria-hidden="true"
       sx={{
         width: size, height: size, borderRadius: '6px', flexShrink: 0, display: 'grid', placeItems: 'center',
-        bgcolor: token('brand-teal'), color: token('shell-text'), fontWeight: 600, fontSize: size * 0.5,
+        bgcolor: token('primary'), color: token('on-primary'), fontWeight: 600, fontSize: size * 0.5,
       }}
     >
       S

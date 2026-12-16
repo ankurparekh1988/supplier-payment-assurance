@@ -6,7 +6,7 @@ export const TOKENS = {
     'brand-navy': '#1B2A41', 'brand-teal': '#1F6F6B', 'brand-gold': '#8A6A1F',
     page: '#F7F8FA', surface: '#FFFFFF', 'surface-subtle': '#EEF1F5',
     text: '#1B2A41', 'text-muted': '#47566B', border: '#D5DCE5',
-    shell: '#1B2A41', 'shell-text': '#FFFFFF', 'shell-muted': '#B6C2D3',
+    shell: '#FFFFFF', 'shell-text': '#1B2A41', 'shell-muted': '#47566B',
     primary: '#1F6F6B', 'primary-hover': '#195A57', 'on-primary': '#FFFFFF',
     success: '#1F6F6B', 'success-bg': '#E6F2EF', warning: '#8A6A1F', 'warning-bg': '#FBF3DC',
     danger: '#9B2C2C', 'danger-bg': '#FBEAEA', info: '#315F88', 'info-bg': '#E8F0F8',
