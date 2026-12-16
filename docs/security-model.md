@@ -152,6 +152,9 @@ The built UI is served by the API container with its own headers; API responses 
 them. The content security policy allows only same-origin scripts, styles and requests,
 plus requests to Microsoft sign-in, and no frames: sign-in and the session start are full-page redirects, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
 fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
+A read refused because the session ended returns the person to "Your session has ended"
+to sign in again. That happens after 15 idle minutes, or in a tab whose tokens predate a
+newer sign-in in another tab.
 `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
 file. Auditors get no case views yet: the API refuses them until auditor access is built.
 

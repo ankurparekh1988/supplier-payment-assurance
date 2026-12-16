@@ -33,11 +33,11 @@ test('formatDate is en-GB and ignores the time zone', () => {
 })
 
 test('a moment shows in UK time, with GMT or BST named', () => {
-  expect(formatMoment('2026-12-16T14:05:09+00:00')).toBe('16/12/2026 14:05 GMT')
+  expect(formatMoment('2026-12-16T14:05:09+00:00')).toBe('16/12/2026 14:05:09 GMT')
   // Summer time: 13:05 UTC is 14:05 in London.
-  expect(formatMoment('2026-07-01T13:05:00Z')).toBe('01/07/2026 14:05 BST')
+  expect(formatMoment('2026-07-01T13:05:00Z')).toBe('01/07/2026 14:05:00 BST')
   // Late evening UTC can be the next day in London.
-  expect(formatMoment('2026-06-30T23:30:00Z')).toBe('01/07/2026 00:30 BST')
+  expect(formatMoment('2026-06-30T23:30:00Z')).toBe('01/07/2026 00:30:00 BST')
 })
 
 test('shortId keeps the first 8 characters', () =>

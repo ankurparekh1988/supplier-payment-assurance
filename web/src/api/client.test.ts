@@ -97,3 +97,14 @@ test('case filters and limit go to the query string', async () => {
   await client.cases({ limit: 20, offset: 0 })
   expect(urls.slice(2)).toEqual(['/api/v1/cases?limit=20&offset=40', '/api/v1/cases?limit=20'])
 })
+
+test('a read refused for an ended session says so; the sign-in check and decisions handle it themselves', async () => {
+  let ended = 0
+  const client = createClient(new Session(), source, async () => problem(401, 'reauth_required'), () => (ended += 1))
+  await expect(client.cases({})).rejects.toMatchObject({ code: 'reauth_required' })
+  await expect(client.rows('c', 'members')).rejects.toMatchObject({ code: 'reauth_required' })
+  expect(ended).toBe(2)
+  await expect(client.me()).rejects.toBeInstanceOf(ApiError)
+  await expect(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k')).rejects.toBeInstanceOf(ApiError)
+  expect(ended).toBe(2)
+})

@@ -142,7 +142,9 @@ local run on synthetic records, which the screen labels as such.
   and amount filters, flags, decisions, linked cases) beside the decision.
 - **Decision:** one of four reason codes on the version shown, after a fresh Microsoft
   sign-in when the last one is over 15 minutes old. A change by someone else, an answer
-  that never arrived and a retry are each handled without recording twice.
+  that never arrived and a retry are each handled without recording twice. Outcomes
+  appear in a pop-up at the top right. A repeated budget-holder query shows when the
+  latest was and how many there have been.
 - **Planned:** the AI investigation tab says what is coming and calls nothing. Invoice
   controls, supplier screening and audit evidence appear in the navigation as planned,
   each only to the roles whose permissions cover it.

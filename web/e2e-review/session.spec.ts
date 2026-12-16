@@ -83,3 +83,17 @@ test('leaving a case mid-submit shows no outcome on the next page', async ({ pag
   // Leaving cancels the page's request, so the server records it at most once.
   expect(await decisionCount(page, first.id)).toBeLessThanOrEqual(1)
 })
+
+test('a session that ends while the queue is open asks for sign-in, not a load error', async ({ page }) => {
+  await reset(page)
+  await signInAs(page, 'analyst')
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  // Fifteen idle minutes on the server.
+  expect((await page.request.post('/__e2e/session', { data: { person: 'analyst', state: 'expired' } })).ok()).toBe(true)
+  await page.getByRole('searchbox', { name: 'Search cases' }).fill('Acme')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your session has ended' })).toBeVisible()
+  await expect(page.getByText("The case list couldn't be loaded.")).toHaveCount(0)
+  await page.getByRole('button', { name: 'Sign in again' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+})

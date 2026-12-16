@@ -51,12 +51,17 @@ export type ApiClient = {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
-/** Build the client over one session and token source. */
-export function createClient(session: Session, source: TokenSource, fetchImpl: Fetch = fetch): ApiClient {
+/**
+ * Build the client over one session and token source.
+ *
+ * onSessionEnded runs when a read of cases is refused because the server session ended.
+ * The sign-in check (me, challenge, complete) and decisions handle that answer themselves.
+ */
+export function createClient(session: Session, source: TokenSource, fetchImpl: Fetch = fetch, onSessionEnded?: () => void): ApiClient {
   async function call<T>(
     path: string,
     guard: ((x: unknown) => x is T) | null,
-    init: { method?: string; body?: unknown; headers?: Record<string, string>; token?: string } = {},
+    init: { method?: string; body?: unknown; headers?: Record<string, string>; token?: string; read?: true } = {},
   ): Promise<T> {
     const epoch = session.epoch
     const signal = session.signal
@@ -88,7 +93,9 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
     }
     if (stale()) throw new ApiError('stale', 0)
     if (!response.ok) {
-      throw new ApiError(isProblem(body) ? body.code : 'unexpected', response.status)
+      const code = isProblem(body) ? body.code : 'unexpected'
+      if (init.read && (code === 'reauth_required' || code === 'unauthenticated')) onSessionEnded?.()
+      throw new ApiError(code, response.status)
     }
     if (guard === null) return undefined as T
     if (!guard(body)) throw new ApiError('unexpected', response.status)
@@ -112,13 +119,14 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
 
   return {
     me: () => call('/api/v1/me', isMe),
-    summary: () => call('/api/v1/cases/summary', isTenantSummary),
-    cases: (q) => call(`/api/v1/cases${query(q)}`, isCasePage),
-    detail: (caseId) => call(`/api/v1/cases/${id(caseId)}`, isCaseDetail),
+    summary: () => call('/api/v1/cases/summary', isTenantSummary, { read: true }),
+    cases: (q) => call(`/api/v1/cases${query(q)}`, isCasePage, { read: true }),
+    detail: (caseId) => call(`/api/v1/cases/${id(caseId)}`, isCaseDetail, { read: true }),
     rows: (caseId, kind, cursor) =>
       call(
         `/api/v1/cases/${id(caseId)}/${kind}${cursor ? `?cursor=${id(cursor)}` : ''}`,
         (x: unknown): x is RowsPage<RowOf[typeof kind]> => isRowsPage(x, ROW_GUARDS[kind] as never),
+        { read: true },
       ),
     decide: (caseId, body, key) =>
       call(`/api/v1/cases/${id(caseId)}/decisions`, isDecisionResponse, {

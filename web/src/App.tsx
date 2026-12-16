@@ -44,8 +44,19 @@ export function App({ source, config }: Props) {
   const sessionRef = useRef<Session | null>(null)
   sessionRef.current ??= new Session()
   const session = sessionRef.current
-  const client = useMemo(() => (source ? createClient(session, source) : null), [session, source])
   const [signIn, setSignIn] = useState<SignIn>({ kind: 'checking' })
+  // A read refused for an ended session (15 idle minutes, or a newer sign-in elsewhere) asks
+  // for sign-in again instead of leaving a page that can't load.
+  const client = useMemo(
+    () =>
+      source
+        ? createClient(session, source, fetch, () => {
+            session.bump('reauth')
+            setSignIn((s) => (s.kind === 'signed-in' ? { kind: 'needs-session' } : s))
+          })
+        : null,
+    [session, source],
+  )
   const busy = useRef(false)
   // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
   // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
@@ -167,7 +178,7 @@ export function App({ source, config }: Props) {
                 id={route.id}
                 me={signIn.me}
                 focus={changes > 0}
-                decision={({ detail, settle }) =>
+                decision={({ detail, settle, notify }) =>
                   source !== null && (
                     <DecisionPanel
                       key={`${detail.case.version}-${detail.case.revision_no}`}
@@ -176,14 +187,15 @@ export function App({ source, config }: Props) {
                       account={signIn.account}
                       me={signIn.me}
                       detail={detail}
+                      onNotice={notify}
                       onOutcome={(o) =>
                         o.kind === 'recorded'
-                          ? settle(o.text, 'done')
+                          ? settle(o.text, 'success')
                           : settle(
                               o.kind === 'moved'
                                 ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
                                 : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
-                              'attention',
+                              'warning',
                             )
                       }
                     />

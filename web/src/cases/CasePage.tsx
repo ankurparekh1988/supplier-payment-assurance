@@ -3,7 +3,7 @@
 // analyst reads the evidence and decides without scrolling past either.
 import { Loader } from '../Loader'
 import { MembersPanel } from './MembersPanel'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, FlagRow, LinkRow, Me } from '../api/contracts'
 import { exposureNote, formatMoment, formatMoney, label, provenanceText, shortId } from '../format'
@@ -29,12 +29,13 @@ import Typography from '@mui/material/Typography'
 
 export type CaseView = {
   detail: CaseDetail
-  /**
-   * Reload the case after an outcome. A recorded decision is confirmed in a pop-up that
-   * closes itself; anything the person must act on stays above the decision area.
-   */
-  settle: (message: string, tone: 'done' | 'attention') => void
+  /** Tell the outcome in a pop-up and reload the case. A success closes itself; a warning stays until closed. */
+  settle: (message: string, tone: 'success' | 'warning') => void
+  /** Tell an outcome that leaves the case as it was; it stays until closed. */
+  notify: (message: string, tone: 'warning' | 'error') => void
 }
+
+type Toast = { message: string; tone: 'success' | 'warning' | 'error' }
 
 type Props = {
   client: ApiClient
@@ -68,9 +69,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     kind: 'loading',
   })
 
-  const [notice, setNotice] = useState<string | null>(null)
-  const [done, setDone] = useState<string | null>(null)
-  const noticeRef = useRef<HTMLParagraphElement>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -86,17 +85,11 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     void reload()
   }, [reload])
 
-  useEffect(() => {
-    if (notice !== null) noticeRef.current?.focus()
-  }, [notice])
-
-  const settle = (message: string, tone: 'done' | 'attention'): void => {
-    if (tone === 'done') {
-      setNotice(null)
-      setDone(message)
-    } else setNotice(message)
+  const settle = (message: string, tone: 'success' | 'warning'): void => {
+    setToast({ message, tone })
     void reload()
   }
+  const notify = (message: string, tone: 'warning' | 'error'): void => setToast({ message, tone })
 
   if (state.kind === 'loading')
     return (
@@ -308,22 +301,20 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           <Typography id="decision-heading" component="h2" variant="h2" sx={{ mt: 0, mb: 1 }}>
             Decision
           </Typography>
-          {notice !== null && (
-            <p ref={noticeRef} tabIndex={-1} className="notice-line">
-              {notice}
-            </p>
-          )}
-          {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
+          {reason !== null ? <p>{reason}</p> : decision({ detail, settle, notify })}
         </Paper>
       </Box>
+      {/* Below the header, top right. Only a success closes itself; a problem waits to be read. */}
       <Snackbar
-        open={done !== null}
-        autoHideDuration={6000}
-        onClose={(_, why) => why !== 'clickaway' && setDone(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        key={toast?.message}
+        open={toast !== null}
+        autoHideDuration={toast?.tone === 'success' ? 6000 : null}
+        onClose={(_, why) => why !== 'clickaway' && setToast(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        sx={{ top: { sm: 80 }, maxWidth: 480 }}
       >
-        <Alert severity="success" variant="filled" onClose={() => setDone(null)}>
-          {done}
+        <Alert severity={toast?.tone ?? 'success'} variant="filled" onClose={() => setToast(null)}>
+          {toast?.message}
         </Alert>
       </Snackbar>
     </>

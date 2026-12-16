@@ -22,7 +22,14 @@ test('a decision on an older version is refused as changed, and the case reloads
   await choose(page, 'Not a duplicate')
   await decideElsewhere(page, first.id, 'Query with budget holder')
   await page.getByRole('button', { name: 'Record decision' }).click()
-  await expect(page.getByText('Someone changed this case while you were viewing it.', { exact: false })).toBeVisible()
+  // A pop-up that stays until closed, not a line inside the panel.
+  const toast = page.getByRole('alert').filter({ hasText: 'Someone changed this case while you were viewing it.' })
+  await expect(toast).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Decision' })).not.toContainText('Someone changed this case')
+  await page.waitForTimeout(7000)
+  await expect(toast).toBeVisible()
+  await toast.getByRole('button', { name: 'Close' }).click()
+  await expect(toast).toBeHidden()
   await expect(page.getByRole('tab', { name: 'Decisions (1)' })).toBeVisible()
   expect(await decisionCount(page, first.id)).toBe(1)
   // The reloaded case is still open, on its new version, and can be decided again.

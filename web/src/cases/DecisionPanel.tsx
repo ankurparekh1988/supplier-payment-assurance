@@ -42,11 +42,16 @@ type Props = {
   detail: CaseDetail
   /** Called once the decision is recorded or the case changed underneath; the page reloads. */
   onOutcome: (outcome: Outcome) => void
+  /** Tell an outcome that leaves the case as it was: a refusal or a cancelled sign-in. */
+  onNotice: (message: string, tone: 'warning' | 'error') => void
 }
+
+// Refusals that onOutcome already tells as a changed case.
+const CHANGED = new Set(['conflict_version', 'not_decidable'])
 
 const isFresh = (me: Me): boolean => me.fresh_auth_at !== null && Date.now() - Date.parse(me.fresh_auth_at) < FRESH_MS
 
-export function DecisionPanel({ client, source, account, me, detail, onOutcome }: Props) {
+export function DecisionPanel({ client, source, account, me, detail, onOutcome, onNotice }: Props) {
   const [state, dispatch] = useReducer(reduce, { kind: 'idle' })
   const [choice, setChoice] = useState<DecisionCode | null>(null)
   const [fresh, setFresh] = useState(() => isFresh(me))
@@ -63,6 +68,15 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
 
   // The operation belongs to this account and tenant only.
   useEffect(() => dispatch({ type: 'session', account, tenant: me.tenant_id }), [account, me.tenant_id])
+
+  // Each refusal or cancelled sign-in is told once, as it happens: a new callback from a
+  // page render must not tell it again.
+  const notice = useRef(onNotice)
+  notice.current = onNotice
+  useEffect(() => {
+    if (state.kind === 'refused' && !CHANGED.has(state.code)) notice.current(REFUSED[state.code] ?? "The decision couldn't be recorded.", 'error')
+    if (state.kind === 'needs-step-up' && state.cancelled) notice.current("Fresh sign-in was cancelled; the decision wasn't recorded.", 'warning')
+  }, [state])
 
   const needsSignIn = !fresh || state.kind === 'needs-step-up' || sessionEnded
 
@@ -174,8 +188,11 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
     void send(state.op)
   }
 
-  // The history is newest first; the server allows repeat queries, so say when the last was.
-  const lastQuery = detail.decisions.find((d) => d.decision === 'BUDGET_HOLDER_QUERY')
+  // The history is newest first; the server allows repeat queries, so say when the last was
+  // and how many there are (counted only when the whole history is loaded).
+  const queries = detail.decisions.filter((d) => d.decision === 'BUDGET_HOLDER_QUERY')
+  const lastQuery = queries.at(0)
+  const counted = detail.decisions.length === detail.decisions_total
   const locked = !canChooseAnother(state)
   const submitting = state.kind === 'submitting'
   const needsClick = state.kind === 'needs-step-up' || (!fresh && state.kind !== 'unknown')
@@ -185,6 +202,7 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
       {lastQuery !== undefined && (
         <p className="caption" style={{ margin: '0 0 8px' }}>
           Last queried with the budget holder: {formatMoment(lastQuery.decided_at)}
+          {counted && ` (${queries.length} ${queries.length === 1 ? 'query' : 'queries'} so far)`}
         </p>
       )}
       <fieldset disabled={locked && state.kind !== 'needs-step-up'}>
@@ -208,13 +226,11 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
         ))}
       </fieldset>
       <p id="decision-message" role="alert" className="decision-message">
-        {state.kind === 'needs-step-up' && state.cancelled && "Fresh sign-in was cancelled; the decision wasn't recorded."}
-        {state.kind === 'needs-step-up' && !state.cancelled && 'A fresh sign-in is needed to record this decision.'}
+        {state.kind === 'needs-step-up' && 'A fresh sign-in is needed to record this decision.'}
         {state.kind === 'unknown' &&
           (sessionEnded
             ? 'Your session ended before we could confirm the decision. Sign in again, then retry the same decision.'
             : "We couldn't confirm the decision was saved. Try again: the same request is safe to repeat.")}
-        {state.kind === 'refused' && (REFUSED[state.code] ?? "The decision couldn't be recorded.")}
       </p>
       {state.kind === 'unknown' ? (
         <Button variant="contained" onClick={retry} disabled={sessionEnded && nonce === null}>
