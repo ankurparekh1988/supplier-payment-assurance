@@ -114,19 +114,3 @@ test("after signing out, another organisation's user sees none of the first one'
   await page.goto(`/#/cases/${cases.find((c) => c.tenant === 'a')?.id}`)
   await expect(page.getByRole('heading', { level: 1, name: 'Case not found' })).toBeVisible()
 })
-
-test.describe('on a phone', () => {
-  test.use({ viewport: { width: 390, height: 844 } })
-
-  test('the navigation opens from the menu button and closes on choosing the recovery review', async ({ page }) => {
-    const [first] = await reset(page)
-    await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
-    await expect(page.getByRole('navigation', { name: 'Sections' })).toBeHidden()
-    await page.getByRole('button', { name: 'Open navigation' }).click()
-    const nav = page.getByRole('navigation', { name: 'Sections' })
-    await nav.getByRole('link', { name: /Recovery review/ }).click()
-    await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
-    await expect(nav).toBeHidden()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  })
-})

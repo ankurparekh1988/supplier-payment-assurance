@@ -183,9 +183,15 @@ test('the queue is the recovery review of the signed-in organisation, searched i
   await expect(page.getByRole('toolbar', { name: 'Find cases' })).toContainText("Searches all of your organisation's cases, not only this page.")
 })
 
-for (const width of [1920, 1536, 1280]) {
-  test(`at ${width}px the search and filter controls share one height and one line`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 960 })
+for (const { width, height } of [
+  { width: 1280, height: 720 },
+  { width: 1366, height: 768 },
+  { width: 1536, height: 960 },
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440 },
+]) {
+  test(`at ${width}×${height} the queue fits the width and its controls share one line`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
     await reset(page)
     await signInAs(page, 'analyst')
     const toolbar = page.getByRole('toolbar', { name: 'Find cases' })
@@ -196,6 +202,9 @@ for (const width of [1920, 1536, 1280]) {
       expect(Math.abs(b.height - boxes[0].height)).toBeLessThanOrEqual(1)
       expect(Math.abs(b.top - boxes[0].top)).toBeLessThanOrEqual(1)
     }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    // The navigation stays in view beside the work at every width.
+    await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
     // The search note sits below the controls, not between them.
     const note = await page.getByText("Searches all of your organisation's cases, not only this page.").boundingBox()
     expect(note && note.y).toBeGreaterThanOrEqual(boxes[0].top + boxes[0].height)

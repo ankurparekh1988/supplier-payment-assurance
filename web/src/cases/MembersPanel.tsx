@@ -93,7 +93,7 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
         component="form"
         aria-label="Filter payments"
         onSubmit={(e: React.FormEvent) => e.preventDefault()}
-        sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(8rem, 12rem)) auto' }, gap: 1.5, my: 2, alignItems: 'center' }}
+        sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(8rem, 12rem)) auto', gap: 1.5, my: 2, alignItems: 'center' }}
       >
         <Field id="paid-from" label="Paid from" type="date" value={range.from} onChange={field('from')} />
         <Field id="paid-to" label="Paid to" type="date" value={range.to} onChange={field('to')} />
@@ -114,7 +114,7 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
       {shown.length === 0 ? (
         <p>No payments match these filters.</p>
       ) : (
-        <Table size="small" className="data cards">
+        <Table size="small" className="data">
           <caption className="visually-hidden">Payments in this case, the original first</caption>
           <TableHead>
             <TableRow>
@@ -140,21 +140,21 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
           <TableBody>
             {shown.map((r) => (
               <TableRow key={r.payment_id} className={r.role === 'ORIGINAL' ? 'original' : undefined}>
-                <TableCell component="th" scope="row" data-label="Payment">
+                <TableCell component="th" scope="row">
                   <Id value={r.payment_id} />
                 </TableCell>
-                <TableCell data-label="Role">{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</TableCell>
-                <TableCell data-label="Date">{formatDate(r.payment_date)}</TableCell>
-                <TableCell data-label="Published">{formatMonth(r.period)}</TableCell>
-                {showSource && <TableCell data-label="Source">{provenanceText(r.provenance, [{ code: r.source, name: r.source_name }])}</TableCell>}
-                <TableCell data-label="Record" align="right" className="num">
+                <TableCell>{r.role === 'ORIGINAL' ? 'Original' : 'Copy'}</TableCell>
+                <TableCell>{formatDate(r.payment_date)}</TableCell>
+                <TableCell>{formatMonth(r.period)}</TableCell>
+                {showSource && <TableCell>{provenanceText(r.provenance, [{ code: r.source, name: r.source_name }])}</TableCell>}
+                <TableCell align="right" className="num">
                   {r.record_number}
                 </TableCell>
-                {showSupplier && <TableCell data-label="Supplier">{r.supplier_name ?? 'Not named in the data'}</TableCell>}
-                <TableCell data-label="Amount" align="right" className="num">
+                {showSupplier && <TableCell>{r.supplier_name ?? 'Not named in the data'}</TableCell>}
+                <TableCell align="right" className="num">
                   {formatMoney(r.gross)}
                 </TableCell>
-                <TableCell data-label="Reversal">{r.reversal_status.toLowerCase().replaceAll('_', ' ')}</TableCell>
+                <TableCell>{r.reversal_status.toLowerCase().replaceAll('_', ' ')}</TableCell>
               </TableRow>
             ))}
           </TableBody>

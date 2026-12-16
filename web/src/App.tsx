@@ -236,7 +236,7 @@ function AccountMenu({ name, organisation, roles, onSignOut }: { name: string | 
           <Box component="span" sx={{ fontWeight: 600, fontSize: '14px', lineHeight: '20px' }}>
             {organisation}
           </Box>
-          <Box component="span" sx={{ color: 'text.secondary', fontSize: '12px', lineHeight: '16px', display: { xs: 'none', sm: 'block' } }}>
+          <Box component="span" sx={{ color: 'text.secondary', fontSize: '12px', lineHeight: '16px'}}>
             {roles}
           </Box>
         </Box>

@@ -23,13 +23,11 @@ export function Tabs({ tabs, label }: { tabs: Tab[]; label: string }) {
         aria-label={label}
         // As before: an arrow key opens the tab it moves to.
         selectionFollowsFocus
-        variant="scrollable"
-        scrollButtons="auto"
-        allowScrollButtonsMobile
         sx={{ borderBottom: 1, borderColor: 'divider' }}
       >
         {tabs.map((t) => (
-          <MuiTab key={t.id} id={`tab-${t.id}`} aria-controls={`panel-${t.id}`} label={t.label} />
+          // Tight padding and no minimum width, so every tab fits a 1280px laptop without a scrolling tab row.
+          <MuiTab key={t.id} id={`tab-${t.id}`} aria-controls={`panel-${t.id}`} label={t.label} sx={{ minWidth: 0, px: 1.5 }} />
         ))}
       </MuiTabs>
       {tabs.map((t, i) => (

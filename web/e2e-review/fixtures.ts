@@ -1,6 +1,6 @@
 // Shared e2e helpers: rebuild a world, sign a person in through the launcher, and watch
 // for CSP violations. Every mutating test starts from its own reset.
-import { expect, type Page, test as base } from '@playwright/test'
+import { expect, type Locator, type Page, test as base } from '@playwright/test'
 
 export type SeededCase = { id: string; tenant: 'a' | 'b'; version: number; revision_no: number }
 export type World = 'two-cases' | 'stale' | 'partial' | 'none'
@@ -9,6 +9,14 @@ export async function reset(page: Page, world: World = 'two-cases', otherTenant 
   const response = await page.request.post('/__e2e/reset', { data: { world, other_tenant: otherTenant } })
   expect(response.ok()).toBe(true)
   return ((await response.json()) as { cases: SeededCase[] }).cases
+}
+
+/** The body cells under one column header of a table, found by the header's position. */
+export async function column(table: Locator, header: string): Promise<Locator> {
+  const headers = await table.locator('thead th').allTextContents()
+  const index = headers.findIndex((h) => h.trim().startsWith(header))
+  expect(index, `column ${header}`).toBeGreaterThanOrEqual(0)
+  return table.locator(`tbody tr > :nth-child(${index + 1})`)
 }
 
 /** Start a real server session for a person, then open the app as them. */

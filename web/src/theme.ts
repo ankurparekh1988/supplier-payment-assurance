@@ -45,7 +45,7 @@ export const theme = createTheme({
     // Page buttons are controls: 6px, not the 8px card radius they'd take from the shape.
     MuiPaginationItem: { styleOverrides: { rounded: { borderRadius: CONTROL } } },
     MuiPaper: { styleOverrides: { outlined: { borderColor: 'var(--border)' } } },
-    MuiToolbar: { styleOverrides: { root: { minHeight: 64, '@media (min-width: 600px)': { minHeight: 64 } } } },
+    MuiToolbar: { styleOverrides: { root: { minHeight: 64 } } },
     MuiTableCell: {
       styleOverrides: {
         root: { fontSize: '14px', lineHeight: '20px', borderColor: 'var(--border)', height: 44 },

@@ -1,10 +1,9 @@
-// The signed-in layout (SPA-11 design §16): a light 64px header, a 248px side navigation
-// (permanent on wide screens, a drawer on narrow ones) and the page, 24px from its edges.
+// The signed-in layout (SPA-11 design §16): a light 64px header, a permanent 248px side
+// navigation and the page, 24px from its edges. Laptops and monitors only (§18.13).
 import AppBar from '@mui/material/AppBar'
 import Box from '@mui/material/Box'
 import Container from '@mui/material/Container'
 import Drawer from '@mui/material/Drawer'
-import IconButton from '@mui/material/IconButton'
 import List from '@mui/material/List'
 import ListItem from '@mui/material/ListItem'
 import ListItemButton from '@mui/material/ListItemButton'
@@ -12,13 +11,10 @@ import ListItemText from '@mui/material/ListItemText'
 import ListSubheader from '@mui/material/ListSubheader'
 import Toolbar from '@mui/material/Toolbar'
 import Typography from '@mui/material/Typography'
-import useMediaQuery from '@mui/material/useMediaQuery'
-import type { Theme } from '@mui/material/styles'
-import { type ReactNode, useState } from 'react'
+import type { ReactNode } from 'react'
 import { StatusPanel } from '../status/StatusPanel'
 import { token } from '../tokens'
 import { BrandMark, BrandName } from './Brand'
-import { MenuIcon } from './icons'
 
 const WIDTH = 248
 
@@ -45,13 +41,11 @@ type Props = {
 }
 
 export function AppShell({ current, permissions, organisation, account, children }: Props) {
-  const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up('md'), { noSsr: true })
-  const [open, setOpen] = useState(false)
   const visible = GROUPS.filter((g) => g.needs.some((p) => permissions.includes(p)))
 
   const navigation = (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      {wide && <Toolbar />}
+      <Toolbar />
       <Box component="nav" aria-label="Sections" sx={{ flexGrow: 1, overflowY: 'auto', py: 1 }}>
         {visible.length === 0 && <p className="caption" style={{ padding: '16px 24px', margin: 0 }}>No business areas for your role.</p>}
         {visible.map(({ title, name, note, live }) => (
@@ -75,7 +69,6 @@ export function AppShell({ current, permissions, organisation, account, children
                   href="#/"
                   selected={current !== 'none'}
                   aria-current={current === 'queue' ? 'page' : current === 'section' ? 'true' : undefined}
-                  onClick={() => setOpen(false)}
                   sx={{
                     borderRadius: '6px',
                     borderLeft: '3px solid transparent',
@@ -107,12 +100,7 @@ export function AppShell({ current, permissions, organisation, account, children
         elevation={0}
         sx={{ bgcolor: token('surface'), borderBottom: 1, borderColor: 'divider', zIndex: (theme) => theme.zIndex.drawer + 1 }}
       >
-        <Toolbar sx={{ gap: 1.5, px: { xs: 2, sm: 3 } }}>
-          {!wide && (
-            <IconButton edge="start" aria-label="Open navigation" aria-expanded={open} onClick={() => setOpen(true)}>
-              <MenuIcon />
-            </IconButton>
-          )}
+        <Toolbar sx={{ gap: 1.5, px: 3 }}>
           <BrandMark />
           <Box sx={{ flexGrow: 1, minWidth: 0 }}>
             <BrandName />
@@ -122,11 +110,9 @@ export function AppShell({ current, permissions, organisation, account, children
       </AppBar>
 
       <Drawer
-        variant={wide ? 'permanent' : 'temporary'}
-        open={wide || open}
-        onClose={() => setOpen(false)}
+        variant="permanent"
         sx={{
-          width: { md: WIDTH },
+          width: WIDTH,
           flexShrink: 0,
           '& .MuiDrawer-paper': { width: WIDTH, boxSizing: 'border-box', bgcolor: token('surface'), borderColor: 'divider' },
         }}
@@ -138,14 +124,14 @@ export function AppShell({ current, permissions, organisation, account, children
         <Toolbar />
         {/* The workspace fills the width beside the navigation, so wide screens show more
             of each table instead of empty margins; the footnote lines up with it. */}
-        <Container maxWidth={false} disableGutters sx={{ p: { xs: 2, sm: 3 } }}>
+        <Container maxWidth={false} disableGutters sx={{ p: 3 }}>
           {/* Everything below is this one organisation's data; the line says whose. */}
           <p className="caption" style={{ margin: '0 0 8px' }}>
             Organisation: <strong style={{ color: token('text'), fontWeight: 600 }}>{organisation}</strong>
           </p>
           {children}
         </Container>
-        <Box component="footer" sx={{ px: { xs: 2, sm: 3 }, pb: 3 }}>
+        <Box component="footer" sx={{ px: 3, pb: 3 }}>
           <Footnote />
         </Box>
       </Box>

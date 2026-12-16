@@ -232,7 +232,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                     <p>No decisions yet.</p>
                   ) : (
                     <>
-                      <Table size="small" className="data cards">
+                      <Table size="small" className="data">
                         <caption className="visually-hidden">Decision history, newest first</caption>
                         <TableHead>
                           <TableRow>
@@ -246,11 +246,11 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                         <TableBody>
                           {detail.decisions.map((d) => (
                             <TableRow key={d.id}>
-                              <TableCell component="th" scope="row" data-label="Decided">{formatDate(d.decided_at)}</TableCell>
-                              <TableCell data-label="Decision">{label('decision', d.decision)}</TableCell>
-                              <TableCell data-label="Final">{d.final ? 'Yes' : 'No'}</TableCell>
-                              <TableCell data-label="Role">{label('role', d.actor_role)}</TableCell>
-                              <TableCell data-label="On version" align="right" className="num">{d.case_version}</TableCell>
+                              <TableCell component="th" scope="row">{formatDate(d.decided_at)}</TableCell>
+                              <TableCell>{label('decision', d.decision)}</TableCell>
+                              <TableCell>{d.final ? 'Yes' : 'No'}</TableCell>
+                              <TableCell>{label('role', d.actor_role)}</TableCell>
+                              <TableCell align="right" className="num">{d.case_version}</TableCell>
                             </TableRow>
                           ))}
                         </TableBody>

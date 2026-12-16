@@ -33,7 +33,7 @@ export function SignInCard({ title, children, action }: CardProps) {
       component="section"
       variant="outlined"
       aria-labelledby="sign-in-heading"
-      sx={{ p: { xs: 3, sm: 4 }, width: '100%', maxWidth: 420, textAlign: 'center' }}
+      sx={{ p: 4, width: '100%', maxWidth: 420, textAlign: 'center' }}
     >
       <Box sx={{ display: 'flex', justifyContent: 'center', mb: 1.5 }}>
         <BrandMark size={48} />

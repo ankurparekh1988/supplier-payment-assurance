@@ -64,7 +64,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
   if (rows.length === 0) return <p>{empty}</p>
   return (
     <>
-      <Table size="small" className="data cards">
+      <Table size="small" className="data">
         <caption className="visually-hidden">{caption}</caption>
         <TableHead>
           <TableRow>
@@ -83,7 +83,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
                   key={c.header}
                   component={c.rowHeader ? 'th' : undefined}
                   scope={c.rowHeader ? 'row' : undefined}
-                  data-label={c.header}
+                 
                   align={c.numeric ? 'right' : undefined}
                   className={c.numeric ? 'num' : undefined}
                 >

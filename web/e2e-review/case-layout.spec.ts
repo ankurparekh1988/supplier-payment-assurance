@@ -1,10 +1,20 @@
 import { expect, reset, signInAs, test } from './fixtures.ts'
 
-// The case page: a full-width summary, then the evidence (about 70%) beside the decision
-// (about 30%), aligned at the top; on a phone the decision follows the evidence.
+// The case page on laptops and monitors: a full-width summary, then the evidence (about
+// 70%) beside the decision (about 30%), aligned at the top, from 1280px up to 2560px.
 
-for (const { width, height } of [{ width: 1920, height: 1080 }, { width: 1536, height: 960 }]) {
-  test(`at ${width}×${height} the summary, the payments and the decision share one screen`, async ({ page }) => {
+const SCREENS = [
+  { width: 1280, height: 720 },
+  { width: 1366, height: 768 },
+  { width: 1536, height: 960 },
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440 },
+]
+// The desktop sizes of the owner's screenshots, where the whole demo case fits one screen.
+const ONE_SCREEN = new Set([1536, 1920, 2560])
+
+for (const { width, height } of SCREENS) {
+  test(`at ${width}×${height} the evidence and the decision sit side by side`, async ({ page }) => {
     await page.setViewportSize({ width, height })
     const [first] = await reset(page)
     await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
@@ -24,6 +34,18 @@ for (const { width, height } of [{ width: 1920, height: 1080 }, { width: 1536, h
     const share = d.width / (e.width + d.width)
     expect(share).toBeGreaterThan(0.24)
     expect(share).toBeLessThan(0.36)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    // Every evidence tab, the planned AI tab last, shows in full without scrolling the tab row.
+    const tabs = evidence.getByRole('tab')
+    await expect(tabs).toHaveCount(5)
+    const last = (await tabs.last().boundingBox())!
+    expect(last.x + last.width).toBeLessThanOrEqual(e.x + e.width)
+    // The payment filters stay inside the evidence panel.
+    for (const name of ['Paid from', 'Paid to', 'Minimum amount', 'Maximum amount']) {
+      const box = (await evidence.getByLabel(name).boundingBox())!
+      expect(box.x + box.width, name).toBeLessThanOrEqual(e.x + e.width)
+    }
+    if (!ONE_SCREEN.has(width)) return
     // The last payment and the record button are on screen without scrolling.
     const lastRow = await rows.last().boundingBox()
     const record = await decision.getByRole('button', { name: 'Record decision' }).boundingBox()
@@ -31,19 +53,6 @@ for (const { width, height } of [{ width: 1920, height: 1080 }, { width: 1536, h
     expect(record && record.y + record.height).toBeLessThanOrEqual(height)
   })
 }
-
-test.describe('on a phone', () => {
-  test.use({ viewport: { width: 390, height: 844 } })
-
-  test('the decision follows the evidence, with no sideways scrolling', async ({ page }) => {
-    const [first] = await reset(page)
-    await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
-    const e = await page.getByRole('region', { name: 'Case evidence' }).boundingBox()
-    const d = await page.getByRole('region', { name: 'Decision' }).boundingBox()
-    expect(e && d && d.y).toBeGreaterThanOrEqual((e?.y ?? 0) + (e?.height ?? 0))
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  })
-})
 
 test('the summary carries every case fact once', async ({ page }) => {
   const [first] = await reset(page)

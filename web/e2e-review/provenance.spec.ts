@@ -1,4 +1,4 @@
-import { expect, reset, signInAs, test } from './fixtures.ts'
+import { column, expect, reset, signInAs, test } from './fixtures.ts'
 
 // The demo's records are synthetic: every place that names the source says so, and no
 // figure is presented as a council's actual loss.
@@ -9,7 +9,7 @@ test('the queue labels synthetic records and their exposure', async ({ page }) =
   const evidence = page.getByRole('region', { name: 'Case evidence' })
   await expect(evidence).toContainText('Synthetic records: not an actual council loss.')
   await expect(evidence).toContainText('Evidence: Leeds City Council expenditure format · Synthetic data')
-  const sources = page.getByRole('table', { name: /Cases/ }).locator('td[data-label="Data source"]')
+  const sources = await column(page.getByRole('table', { name: /Cases/ }), 'Data source')
   await expect(sources).toHaveText(['Leeds City Council expenditure format · Synthetic data', 'Leeds City Council expenditure format · Synthetic data'])
 })
 

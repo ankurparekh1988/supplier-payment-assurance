@@ -1,4 +1,4 @@
-import { expect, reset, signInAs, test } from './fixtures.ts'
+import { column, expect, reset, signInAs, test } from './fixtures.ts'
 
 const NOT_A_CASE = '0f0f0f0f-0000-4000-8000-000000000000'
 
@@ -85,14 +85,15 @@ test('a same-supplier case names its supplier and source once; payments run orig
   await expect(members.getByRole('columnheader', { name: 'Supplier' })).toHaveCount(0)
   await expect(members.getByRole('columnheader', { name: 'Source' })).toHaveCount(0)
   await expect(members.locator('tbody tr').first()).toBeVisible()
-  const roles = await members.locator('tbody tr td[data-label="Role"]').allTextContents()
+  const table = members.getByRole('table')
+  const roles = await (await column(table, 'Role')).allTextContents()
   expect(roles[0]).toBe('Original')
-  const dates = await members.locator('tbody tr td[data-label="Date"]').allTextContents()
+  const dates = await (await column(table, 'Date')).allTextContents()
   const iso = dates.map((d) => d.split('/').reverse().join('-'))
   expect(iso.slice(1)).toEqual([...iso.slice(1)].sort())
   // The publication month, named, not a second copy of the date.
   await expect(members.getByRole('columnheader', { name: 'Published' })).toBeVisible()
-  await expect(members.locator('tbody tr td[data-label="Published"]').first()).toHaveText(/^[A-Z][a-z]{2} \d{4}$/)
+  await expect((await column(table, 'Published')).first()).toHaveText(/^[A-Z][a-z]{2} \d{4}$/)
 })
 
 test('payments sort by date or amount and filter by date and amount range', async ({ page }) => {
@@ -108,7 +109,7 @@ test('payments sort by date or amount and filter by date and amount range', asyn
   await expect(members.getByRole('columnheader', { name: /Date/ })).toHaveAttribute('aria-sort', 'ascending')
   await members.getByRole('button', { name: /Date/ }).click()
   await expect(members.getByRole('columnheader', { name: /Date/ })).toHaveAttribute('aria-sort', 'descending')
-  await expect(rowsIn.first().locator('td[data-label="Date"]')).toHaveText('08/09/2026')
+  await expect((await column(members.getByRole('table'), 'Date')).first()).toHaveText('08/09/2026')
 
   await members.getByRole('button', { name: /Amount/ }).click()
   await expect(members.getByRole('columnheader', { name: /Amount/ })).toHaveAttribute('aria-sort', 'ascending')

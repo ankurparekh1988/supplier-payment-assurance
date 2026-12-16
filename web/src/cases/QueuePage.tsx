@@ -165,7 +165,7 @@ export function QueuePage({ client, focus, limit }: Props) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             slotProps={{ htmlInput: { 'aria-label': 'Search cases', maxLength: 100 }, inputLabel: { shrink: true } }}
-            sx={{ width: { xs: '100%', sm: '22rem' } }}
+            sx={{ width: '22rem' }}
           />
           <Button type="submit" variant="contained">
             Search
@@ -234,7 +234,7 @@ export function QueuePage({ client, focus, limit }: Props) {
       {load.kind === 'ready' && load.items.length > 0 && (
         <Paper variant="outlined">
           <TableContainer>
-            <Table size="small" className="data cards" aria-busy={load.busy}>
+            <Table size="small" className="data" aria-busy={load.busy}>
               <caption className="visually-hidden">Cases, highest severity and potential exposure first</caption>
               <TableHead>
                 <TableRow>
@@ -252,25 +252,25 @@ export function QueuePage({ client, focus, limit }: Props) {
               <TableBody>
                 {load.items.map((c) => (
                   <TableRow key={c.id} hover>
-                    <TableCell component="th" scope="row" data-label="Case ID">
+                    <TableCell component="th" scope="row">
                       <a href={caseHref(c.id)} aria-label={`Case ${c.id}`} className="mono">
                         {shortId(c.id)}
                       </a>
                     </TableCell>
-                    <TableCell data-label="Supplier">{suppliersText(c.suppliers)}</TableCell>
-                    <TableCell data-label="Data source">{provenanceText(c.provenance, c.sources)}</TableCell>
-                    <TableCell data-label="Severity">{label('severity', c.severity)}</TableCell>
-                    <TableCell data-label="Amount" align="right" className="num">
+                    <TableCell>{suppliersText(c.suppliers)}</TableCell>
+                    <TableCell>{provenanceText(c.provenance, c.sources)}</TableCell>
+                    <TableCell>{label('severity', c.severity)}</TableCell>
+                    <TableCell align="right" className="num">
                       {formatMoney(c.amount)}
                     </TableCell>
-                    <TableCell data-label="Payments" align="right" className="num">
+                    <TableCell align="right" className="num">
                       {c.members}
                     </TableCell>
-                    <TableCell data-label="Potential exposure" align="right" className="num">
+                    <TableCell align="right" className="num">
                       {formatMoney(c.potential_exposure)}
                     </TableCell>
-                    <TableCell data-label="Evidence">{evidenceText(c)}</TableCell>
-                    <TableCell data-label="Status">{label('status', c.status)}</TableCell>
+                    <TableCell>{evidenceText(c)}</TableCell>
+                    <TableCell>{label('status', c.status)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -315,7 +315,7 @@ function Pager(props: {
       aria-label="Case pages"
       sx={{
         display: 'grid', alignItems: 'center', gap: 2, px: 2, py: 1.5, borderTop: 1, borderColor: 'divider',
-        gridTemplateColumns: { xs: '1fr', md: '1fr auto 1fr' }, justifyItems: { xs: 'center', md: 'stretch' },
+        gridTemplateColumns: '1fr auto 1fr',
       }}
     >
       <span className="caption">
@@ -375,7 +375,7 @@ function Choice({
       value={value}
       onChange={onChange}
       slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
-      sx={{ width: { xs: 'calc(50% - 6px)', sm: '11rem' } }}
+      sx={{ width: '11rem' }}
     >
       {children}
     </TextField>
@@ -444,7 +444,7 @@ function SummaryCards({ s }: { s: TenantSummary }) {
   const current = s.state === 'CURRENT'
   return (
     <>
-      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(4, 1fr)' } }}>
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(4, 1fr)' }}>
         <Metric
           title="Potential exposure"
           value={s.potential_exposure !== null ? formatMoney(s.potential_exposure) : '—'}
