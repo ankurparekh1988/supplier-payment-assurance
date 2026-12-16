@@ -45,6 +45,17 @@ test('a budget-holder query keeps the case open and moves its version', async ({
   const facts = page.getByRole('region', { name: 'Case facts' })
   await expect(facts).toContainText('To review')
   await expect(facts).toContainText(`${first.version + 1} (revision`)
+  // The panel says when the budget holder was last asked, so a repeat is a deliberate choice.
+  await expect(page.getByRole('region', { name: 'Decision' })).toContainText(
+    /Last queried with the budget holder: \d{2}\/\d{2}\/\d{4} \d{2}:\d{2} (GMT|BST)/,
+  )
+})
+
+test('a case never queried shows no last-query line', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await expect(page.getByRole('radio', { name: /^Not a duplicate/ })).toBeVisible()
+  await expect(page.getByText('Last queried with the budget holder')).toHaveCount(0)
 })
 
 test('an older sign-in asks for a fresh one first, in the same click', async ({ page }) => {

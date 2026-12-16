@@ -6,7 +6,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, Me } from '../api/contracts'
 import { SignInRequired, type TokenSource } from '../auth/session'
-import { label } from '../format'
+import { formatMoment, label } from '../format'
 import Button from '@mui/material/Button'
 import Radio from '@mui/material/Radio'
 import { canChooseAnother, DECISION_CODES, type DecisionCode, type PendingOperation, reduce } from './decision'
@@ -174,12 +174,19 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
     void send(state.op)
   }
 
+  // The history is newest first; the server allows repeat queries, so say when the last was.
+  const lastQuery = detail.decisions.find((d) => d.decision === 'BUDGET_HOLDER_QUERY')
   const locked = !canChooseAnother(state)
   const submitting = state.kind === 'submitting'
   const needsClick = state.kind === 'needs-step-up' || (!fresh && state.kind !== 'unknown')
 
   return (
     <form onSubmit={onSubmit} aria-describedby="decision-message">
+      {lastQuery !== undefined && (
+        <p className="caption" style={{ margin: '0 0 8px' }}>
+          Last queried with the budget holder: {formatMoment(lastQuery.decided_at)}
+        </p>
+      )}
       <fieldset disabled={locked && state.kind !== 'needs-step-up'}>
         <legend>Choose a reason code</legend>
         {DECISION_CODES.map((code) => (

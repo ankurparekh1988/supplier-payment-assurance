@@ -159,3 +159,19 @@ test("the payment filters offer only the case's own dates and amounts, and expla
   // A value outside the bounds is not applied, so every payment still shows.
   await expect(members.locator('tbody tr')).toHaveCount(3)
 })
+
+for (const [min, max] of [['-5', '1250'], ['-5', '2000'], ['-1250', '100']]) {
+  test(`a negative minimum (${min}) is explained and not applied, with a maximum of ${max}`, async ({ page }) => {
+    await reset(page)
+    await signInAs(page, 'analyst')
+    await page.getByRole('row', { name: /Acme Widgets Ltd/ }).getByRole('link').click()
+    const members = page.getByRole('tabpanel', { name: /Member payments/ })
+    const rowsIn = members.locator('tbody tr')
+    await expect(rowsIn).toHaveCount(3)
+    await members.getByLabel('Minimum amount').pressSequentially(min)
+    await members.getByLabel('Maximum amount').pressSequentially(max)
+    await expect(members.getByText('£0.00 or more.')).toBeVisible()
+    // Only valid values filter: £100 leaves none, a valid or explained maximum leaves all three.
+    await expect(rowsIn).toHaveCount(max === '100' ? 0 : 3)
+  })
+}
