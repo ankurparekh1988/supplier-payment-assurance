@@ -100,3 +100,33 @@ test('a session that ends while the queue is open asks for sign-in, not a load e
   await page.getByRole('button', { name: 'Sign in again' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
 })
+
+test('after 15 idle minutes the page is replaced by sign-in, and returns to the same page', async ({ page }) => {
+  const [first] = await reset(page)
+  await page.clock.install()
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await expect(page.getByRole('region', { name: 'Case facts' })).toBeVisible()
+  // Reading without any request for most of the limit leaves the page in place.
+  await page.clock.fastForward('14:00')
+  await expect(page.getByRole('region', { name: 'Case facts' })).toBeVisible()
+  // Past the limit the data goes, with no click needed.
+  await page.clock.fastForward('01:30')
+  await expect(page.getByRole('heading', { name: 'Your session has ended' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Case facts' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Sign in again' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
+})
+
+test('a request resets the idle limit', async ({ page }) => {
+  await reset(page)
+  await page.clock.install()
+  await signInAs(page, 'analyst')
+  await expect(page.getByRole('table', { name: /Cases/ }).locator('tbody tr')).toHaveCount(2)
+  await page.clock.fastForward('10:00')
+  const answered = page.waitForResponse((r) => r.url().includes('/api/v1/cases?') && r.ok())
+  await page.getByLabel('Severity').selectOption('HIGH')
+  await answered
+  await page.clock.fastForward('10:00')
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your session has ended' })).toHaveCount(0)
+})

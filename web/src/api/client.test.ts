@@ -108,3 +108,17 @@ test('a read refused for an ended session says so; the sign-in check and decisio
   await expect(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k')).rejects.toBeInstanceOf(ApiError)
   expect(ended).toBe(2)
 })
+
+test('only an answered request counts as activity, as the server counts it', async () => {
+  const session = new Session()
+  let status = 200
+  const client = createClient(session, source, async () => (status === 200 ? Response.json({ nonce: 'n', expires_in: 300 }) : problem(status, 'reauth_required')))
+  expect(session.lastActive).toBe(0)
+  await client.challenge()
+  const first = session.lastActive
+  expect(first).toBeGreaterThan(0)
+  // A refused request never extends the server session, so it isn't activity here either.
+  status = 401
+  await failure(client.challenge())
+  expect(session.lastActive).toBe(first)
+})

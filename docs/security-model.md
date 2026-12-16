@@ -154,7 +154,9 @@ plus requests to Microsoft sign-in, and no frames: sign-in and the session start
 fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
 A read refused because the session ended returns the person to "Your session has ended"
 to sign in again. That happens after 15 idle minutes, or in a tab whose tokens predate a
-newer sign-in in another tab.
+newer sign-in in another tab. The tab doesn't wait for a click: 15 minutes after the
+server last answered it, the page and its data are replaced by that screen. After signing
+in, the person returns to the same page.
 `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
 file. Auditors get no case views yet: the API refuses them until auditor access is built.
 

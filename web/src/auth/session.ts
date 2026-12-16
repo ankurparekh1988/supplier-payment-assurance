@@ -48,6 +48,8 @@ export class Session {
   account: string | null = null
   /** Why the epoch last moved: only a sign-out or account change ends the sign-in check. */
   reason: EpochReason | null = null
+  /** When the server last answered a request (ms since epoch): the server's own idle clock. */
+  lastActive = 0
   #controller = new AbortController()
 
   get signal(): AbortSignal {

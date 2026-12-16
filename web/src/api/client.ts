@@ -92,6 +92,8 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
       }
     }
     if (stale()) throw new ApiError('stale', 0)
+    // An answered request extended the server session; a refused one never does.
+    if (response.ok) session.lastActive = Date.now()
     if (!response.ok) {
       const code = isProblem(body) ? body.code : 'unexpected'
       if (init.read && (code === 'reauth_required' || code === 'unauthenticated')) onSessionEnded?.()

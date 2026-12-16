@@ -39,6 +39,11 @@ const REFUSALS: Record<string, string> = {
 
 type Props = { source: TokenSource | null; config: ConfigState['kind'] }
 
+// The server ends a session after 15 minutes without a request; past that, the page stops
+// showing data it can no longer refresh and asks for sign-in, without waiting for a click.
+const IDLE_MS = 15 * 60_000
+const IDLE_CHECK_MS = 15_000
+
 export function App({ source, config }: Props) {
   // One session per mounted app; mutated only by sign-in events, never during render.
   const sessionRef = useRef<Session | null>(null)
@@ -113,6 +118,16 @@ export function App({ source, config }: Props) {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (signIn.kind !== 'signed-in') return
+    const timer = setInterval(() => {
+      if (Date.now() - session.lastActive < IDLE_MS) return
+      session.bump('reauth')
+      setSignIn({ kind: 'needs-session' })
+    }, IDLE_CHECK_MS)
+    return () => clearInterval(timer)
+  }, [signIn.kind, session])
 
   const startSignIn = (): void => {
     if (source === null || busy.current) return
