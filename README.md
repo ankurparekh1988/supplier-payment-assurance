@@ -126,6 +126,27 @@ flowchart LR
 
 Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
+## The review screen
+
+The payment-assurance analyst's workspace, for company laptops and monitors. It names the
+signed-in organisation, and every figure comes from the API. These screenshots are from a
+local run on synthetic records, which the screen labels as such.
+
+![Recovery queue for a representative demo organisation: potential exposure, cases to review, months checked and evidence status, a search and filters on one line, and the case list](docs/media/review-queue.png)
+
+![A case: a full-width summary, the member payments with their filters beside the decision form, and tabs for flags, decision history, linked cases and the planned AI investigation](docs/media/review-case.png)
+
+- **Queue:** search by case ID or supplier across all the organisation's cases, filter by
+  status, family and severity, and page through them.
+- **Case:** every fact once in the summary, then the evidence (member payments with date
+  and amount filters, flags, decisions, linked cases) beside the decision.
+- **Decision:** one of four reason codes on the version shown, after a fresh Microsoft
+  sign-in when the last one is over 15 minutes old. A change by someone else, an answer
+  that never arrived and a retry are each handled without recording twice.
+- **Planned:** the AI investigation tab says what is coming and calls nothing. Invoice
+  controls, supplier screening and audit evidence appear in the navigation as planned,
+  each only to the roles whose permissions cover it.
+
 ## Implementation status
 
 | Capability | Status |
@@ -137,7 +158,7 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
-| Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented** |
+| Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen runs locally and isn't deployed yet |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
@@ -287,8 +308,12 @@ Every pull request runs the same gates
 - **Supply chain and secrets:** dependency audits for Python and the web app, a secret
   scan of the full history (with a self-test that plants and detects a credential), and
   an image gate that fails on any fixable HIGH or CRITICAL finding.
+- **Review screen:** browser tests drive the built UI against the real API and a fresh
+  PostgreSQL 16 as each role: search and paging, every evidence tab, decisions with
+  step-up, conflicts, unconfirmed answers and retries, sign-out and tenant isolation.
 - **Smoke:** the built image migrates a fresh database, connects as the unprivileged app
-  role, and survives a database outage and recovery in browser checks.
+  role, carries no test code or test routes, and survives a database outage and
+  recovery in browser checks.
 
 The charts on this page are drawn from the evidence by
 [`scripts/readme_charts.py`](scripts/readme_charts.py), which refuses a figure unless
@@ -355,6 +380,8 @@ every number it shows appears in its quoted evidence.
   new month arrives and before they are, a decision is refused rather than made on stale
   evidence. A decision isn't carried to a republished month's cases; the new case is
   decided again. Auditors can't read cases yet.
+- **Laptops and monitors only.** The review screen is an internal tool laid out for
+  screens 1280 to 2560 px wide; there is no phone or tablet layout.
 - **Duplicate candidates are leads, not findings.** There are no labelled duplicates to
   measure precision or recall against. Same-supplier pairs under £500 are counted, not
   flagged. Leeds references identify single lines, so the reference rules don't run on
@@ -386,6 +413,10 @@ and a loopback host before connecting, refuses URL query parameters (they can re
 the connection), and refuses a cluster that holds anything else. Queue tests need
 `SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
 Optional local hooks: `uv run --locked pre-commit install`.
+
+The review screen's browser tests use the same disposable cluster, through a test-only
+launcher that signs people in with a local key:
+`cd web && npm ci && npm run build:e2e && npm run build:nocfg && npm run test:review`.
 
 Background jobs run from a checkout against the same stack, each as its own login
 (set the optional worker and dispatcher passwords in `.env`, then

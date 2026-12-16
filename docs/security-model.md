@@ -146,11 +146,24 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 
 **Engagement record classes** are limited to `payment`, `supplier`, `flag`, `case`, `invoice`, `decision` and `evidence`. The limit is enforced by a database `CHECK` and mirrored by a Python enum. A new class arrives with the feature that needs it.
 
+## The browser
+
+The built UI is served by the API container with its own headers; API responses never get
+them. The content security policy allows only same-origin scripts, styles and requests,
+plus requests to Microsoft sign-in; no frames, so sign-in uses pop-ups. Each page gets a
+fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
+`Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
+file. Auditors get no case views yet: the API refuses them until auditor access is built.
+
 ## API
 
 | Route | Needs | Returns |
 | --- | --- | --- |
-| `GET /api/v1/me` | session | Tenant, roles, engagement, last fresh sign-in; no identifiers |
+| `GET /api/v1/me` | session | Tenant and its display name, roles, their permissions, engagement, last fresh sign-in; no personal names or person identifiers |
+| `GET /api/v1/cases/summary` | session, `case.read` | The tenant's evidence state, months checked, case counts and potential exposure |
+| `GET /api/v1/cases` | session, `case.read` | A page of cases; status, family, severity and data-source filters; `q` matches a case ID or its start, or part of a supplier name, across all of them; pages by `cursor`, or by `offset` with a `total` |
+| `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
+| `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
