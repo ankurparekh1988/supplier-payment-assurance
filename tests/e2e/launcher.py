@@ -18,7 +18,7 @@ import argparse
 import os
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -31,6 +31,7 @@ import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -172,6 +173,36 @@ async def name_tenant(cluster: Cluster) -> None:
             )
 
 
+# PostgreSQL's "deadlock detected".
+_DEADLOCK = "40P01"
+
+
+async def retry_deadlock[T](step: Callable[[], Awaitable[T]], attempts: int = 3) -> T:
+    """Run a step again when the database broke a deadlock by cancelling it.
+
+    The reset's TRUNCATE takes exclusive locks; a page closed by the previous test may
+    still be finishing a read, and the database cancels one of the two. The read ends in
+    milliseconds, so a fresh attempt succeeds.
+
+    Args:
+        step (Callable[[], Awaitable[T]]): One whole transaction, safe to repeat.
+        attempts (int): How many times to try in all.
+
+    Returns:
+        T: What the step returned.
+
+    Raises:
+        DBAPIError: Any other database error, or a deadlock on every attempt.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return await step()
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) != _DEADLOCK or attempt == attempts:
+                raise
+    raise AssertionError("unreachable")
+
+
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
     """Clear every case and ingestion row, then build the named world.
 
@@ -185,7 +216,7 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
     Returns:
         list[dict[str, object]]: The cases built, with tenant ``a`` or ``b``.
     """
-    await env.clear()
+    await retry_deadlock(env.clear)
     if world in ("two-cases", "stale"):
         await covered_world(env, TWO_CASES)
     elif world == "partial":
