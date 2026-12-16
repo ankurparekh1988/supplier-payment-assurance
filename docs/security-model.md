@@ -163,7 +163,7 @@ file. Auditors get no case views yet: the API refuses them until auditor access 
 | Route | Needs | Returns |
 | --- | --- | --- |
 | `GET /api/v1/me` | session | Tenant and its display name, roles, their permissions, engagement, last fresh sign-in; no personal names or person identifiers |
-| `GET /api/v1/cases/summary` | session, `case.read` | The tenant's evidence state, months checked, case counts and potential exposure |
+| `GET /api/v1/cases/summary` | session, `case.read` | The tenant's evidence state, months checked, case counts, and potential exposure in total and by each case's current status |
 | `GET /api/v1/cases` | session, `case.read` | A page of cases; status, family, severity and data-source filters; `q` matches a case ID or its start, or part of a supplier name, across all of them; pages by `cursor`, or by `offset` with a `total` |
 | `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
 | `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |

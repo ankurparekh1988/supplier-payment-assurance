@@ -980,6 +980,12 @@ _SUMMARY = text(
     " count(*) AS n FROM spa.case_build_case p JOIN spa.review_case c "
     " ON c.tenant_id = p.tenant_id AND c.id = p.case_id WHERE p.build_id = e.build_id "
     " GROUP BY c.status) x) AS counts, "
+    # The same cases' potential exposure, by live status, at each case's current revision.
+    "(SELECT coalesce(json_object_agg(x.status, x.total), '{}') FROM (SELECT c.status, "
+    " sum(v.exposure)::text AS total FROM spa.case_build_case p JOIN spa.review_case c "
+    " ON c.tenant_id = p.tenant_id AND c.id = p.case_id JOIN spa.case_revision v "
+    " ON v.tenant_id = c.tenant_id AND v.case_id = c.id AND v.revision_no = c.revision_no "
+    " WHERE p.build_id = e.build_id GROUP BY c.status) x) AS exposures, "
     "last.aggregate AS last_aggregate, last.gap_targets AS last_gaps, "
     "last.incomplete_components AS last_incomplete, last.targets AS last_targets, "
     "last.sealed_at AS last_sealed_at, spa.evidence_provenance() AS provenance "
@@ -1150,8 +1156,19 @@ class PostgresCaseTransaction:
         )
         covered = int(r.targets) - int(r.gaps)
         sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
+        # Split only a figure that is shown: never a partial total presented as complete.
+        split = {str(k): str(v) for k, v in _json(r.exposures).items()} if shown else {}
         return TenantSummary(
-            r.state, coverage, shown, counts, covered, int(r.gaps), None, sources, r.provenance
+            r.state,
+            coverage,
+            shown,
+            counts,
+            covered,
+            int(r.gaps),
+            None,
+            sources,
+            r.provenance,
+            split,
         )
 
     async def list_cases(

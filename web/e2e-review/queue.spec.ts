@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, reset, signInAs, test } from './fixtures.ts'
+import { column, expect, reset, signInAs, test } from './fixtures.ts'
 
 const LABEL = 'Potential exposure in current detection evidence, including decided cases. Not confirmed loss.'
 const rows = (page: Page) => page.getByRole('table', { name: /Cases/ }).locator('tbody tr')
@@ -225,4 +225,26 @@ test('choosing more cases per page restarts from the first page', async ({ page 
   await expect(rows(page)).toHaveCount(2)
   // Both cases now fit on the first page, so the pager goes.
   await expect(pager).toHaveCount(0)
+})
+
+test('a decision moves its exposure out of the open figure and names it beside it', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst')
+  const card = page.getByRole('region', { name: 'Case evidence' }).locator('.MuiPaper-root').filter({ hasText: 'Potential exposure' })
+  const money = (text: string): number => Number(text.replace(/[£,]/g, ''))
+  const total = (await card.locator('.metric-value').textContent()) ?? ''
+  const table = page.getByRole('table', { name: /Cases/ })
+  await expect(rows(page)).toHaveCount(2)
+  const ids = await (await column(table, 'Case ID')).allTextContents()
+  const exposure = (await (await column(table, 'Potential exposure')).allTextContents())[ids.indexOf(first.id.slice(0, 8))]
+  await page.goto(`/#/cases/${first.id}`)
+  await page.getByRole('radio', { name: /^Not a duplicate/ }).check()
+  await page.getByRole('button', { name: 'Record decision' }).click()
+  await expect(page.getByText('Decision recorded: Not a duplicate')).toBeVisible()
+  await page.goto('/#/')
+  const left = (money(total) - money(exposure)).toLocaleString('en-GB', { style: 'currency', currency: 'GBP' })
+  await expect(card.locator('.metric-value')).toHaveText(left)
+  await expect(card).toContainText(`${exposure} dismissed`)
+  // The sealed figure stays, named as the total of every case found.
+  await expect(page.getByRole('region', { name: 'Case evidence' })).toContainText(`Total ${total}: ${LABEL}`)
 })

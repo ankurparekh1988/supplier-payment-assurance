@@ -8,6 +8,7 @@ import { useAnnounce } from '../announce'
 import { exposureNote, formatMoney, label, provenanceText, shortId } from '../format'
 import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
 import { Loader } from '../Loader'
+import { exposureSplit } from './exposure'
 import { PageContainer, RECOVERY } from '../PageContainer'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
@@ -444,6 +445,9 @@ function Metric({ title, value, caption }: { title: string; value: string; capti
 
 function SummaryCards({ s }: { s: TenantSummary }) {
   const periods = s.covered_targets + s.gap_targets
+  // The card shows what is still open; decisions move their cases' exposure beside it.
+  const split = exposureSplit(s.exposure_by_status)
+  const decided = split.decided.map(([status, amount]) => `${formatMoney(amount)} ${label('status', status).toLowerCase()}`).join(' · ')
   const n = (k: string): number => s.counts[k] ?? 0
   const current = s.state === 'CURRENT'
   return (
@@ -451,8 +455,8 @@ function SummaryCards({ s }: { s: TenantSummary }) {
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(4, 1fr)' }}>
         <Metric
           title="Potential exposure"
-          value={s.potential_exposure !== null ? formatMoney(s.potential_exposure) : '—'}
-          caption={exposureNote(s.provenance)}
+          value={s.potential_exposure !== null ? formatMoney(split.open) : '—'}
+          caption={s.potential_exposure !== null && decided !== '' ? `Open cases. ${decided}. ${exposureNote(s.provenance)}` : exposureNote(s.provenance)}
         />
         <Metric
           title="Cases to review"
@@ -471,7 +475,7 @@ function SummaryCards({ s }: { s: TenantSummary }) {
         <Metric title="Evidence status" value={STATE_VALUE[s.state] ?? label('state', s.state)} caption={STATE_TEXT[s.state] ?? 'From the latest evidence build'} />
       </Box>
       <p className="caption" style={{ margin: '12px 0 0' }}>
-        {s.label}
+        {s.potential_exposure !== null ? `Total ${formatMoney(s.potential_exposure)}: ${s.label}` : s.label}
       </p>
       {s.provenance !== null && (
         <p className="provenance" style={{ margin: '4px 0 0' }}>

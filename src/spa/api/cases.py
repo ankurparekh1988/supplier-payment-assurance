@@ -110,7 +110,11 @@ class CaseDetailView(BaseModel):
 
 
 class TenantSummaryView(BaseModel):
-    """The tenant's case evidence. ``potential_exposure`` is null unless current."""
+    """The tenant's case evidence. ``potential_exposure`` is null unless current.
+
+    ``exposure_by_status`` splits that figure by each case's live status, so decided cases
+    can be told apart; it is empty whenever ``potential_exposure`` is null.
+    """
 
     state: Literal["CURRENT", "REBUILDING", "STALE", "NONE"]
     coverage: Literal["COMPLETE", "PARTIAL", "NO_TARGETS"] | None
@@ -122,6 +126,7 @@ class TenantSummaryView(BaseModel):
     historical: dict[str, str] | None
     sources: list[SourceView]
     provenance: Provenance | None
+    exposure_by_status: dict[str, Annotated[str, Field(pattern=EXPOSURE)]]
 
 
 class RowsView(BaseModel):
@@ -244,7 +249,7 @@ def cases_router() -> APIRouter:
             counts=s.counts, covered_targets=s.covered_targets, gap_targets=s.gap_targets,
             historical=s.historical,
             sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
-            provenance=s.provenance,
+            provenance=s.provenance, exposure_by_status=s.exposure_by_status,
         )  # fmt: skip
 
     @router.get("", responses=_CONFLICT)

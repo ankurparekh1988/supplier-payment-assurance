@@ -591,6 +591,8 @@ class TenantSummary:
         sources (tuple[SourceRef, ...]): The data sources in the current build.
         provenance (str | None): The latest build's months, combined as for a case; None
             before any build.
+        exposure_by_status (dict[str, str]): The aggregate's cases' potential exposure by
+            live status; empty unless the aggregate is shown.
     """
 
     state: str
@@ -602,6 +604,7 @@ class TenantSummary:
     historical: dict[str, str] | None
     sources: tuple[SourceRef, ...] = ()
     provenance: str | None = None
+    exposure_by_status: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

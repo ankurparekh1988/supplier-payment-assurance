@@ -55,11 +55,13 @@ export type TenantSummary = {
   sources: SourceRef[]
   /** The latest build's months combined; null before any build. */
   provenance: Provenance | null
+  /** potential_exposure split by each case's live status; empty when that figure is null. */
+  exposure_by_status: Record<string, string>
 }
 export const isTenantSummary = shape<TenantSummary>({
   state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
   counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
-  sources: list(isSourceRef), provenance: nullable(isProvenance),
+  sources: list(isSourceRef), provenance: nullable(isProvenance), exposure_by_status: record(str),
 })
 
 export type CaseSummary = {

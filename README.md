@@ -137,7 +137,8 @@ local run on synthetic records, which the screen labels as such.
 ![A case: a full-width summary, the member payments with their filters beside the decision form, and tabs for flags, decision history, linked cases and the planned AI investigation](docs/media/review-case.png)
 
 - **Queue:** search by case ID or supplier across all the organisation's cases, filter by
-  status, family and severity, and page through them.
+  status, family and severity, and page through them. The potential exposure card shows
+  what is still open, with the decided cases' share named beside it.
 - **Case:** every fact once in the summary, then the evidence (member payments with date
   and amount filters, flags, decisions, linked cases) beside the decision.
 - **Decision:** one of four reason codes on the version shown, after a fresh Microsoft

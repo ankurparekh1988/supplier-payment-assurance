@@ -79,6 +79,7 @@ test('me and summary', () => {
       state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
       counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
       sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
+      exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
     }),
   ).toBe(true)
 })

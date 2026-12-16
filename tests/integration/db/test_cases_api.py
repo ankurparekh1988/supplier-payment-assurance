@@ -486,12 +486,28 @@ async def _summary(api: ApiEnv) -> dict[str, Any]:
     return dict(response.json())
 
 
+async def test_the_summary_splits_exposure_by_live_status(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    before = await _summary(api)
+    assert (before["potential_exposure"], before["exposure_by_status"]) == (
+        "2500.00", {"REVIEW_REQUIRED": "2500.00"},
+    )  # fmt: skip
+    analyst = await signed_in(api, ANALYST)
+    assert (await decide(analyst, case, "NOT_DUPLICATE")).status_code == 200
+    after = await _summary(api)
+    # The sealed figure keeps every case found; the split follows each decision.
+    assert (after["potential_exposure"], after["exposure_by_status"]) == (
+        "2500.00", {"DISMISSED_BY_HUMAN": "2500.00"},
+    )  # fmt: skip
+
+
 async def test_the_summary_never_shows_missing_months_as_zero(api: ApiEnv) -> None:
     assert (await _summary(api))["state"] == "NONE"  # no build yet
     # An empty tenant: a sealed build with no months at all.
     assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
     empty = await _summary(api)
     assert (empty["coverage"], empty["potential_exposure"]) == ("NO_TARGETS", None)
+    assert empty["exposure_by_status"] == {}
     # One month, no pairs: complete over the months that exist (§15.4), so a real zero.
     await published(api.data, [line(1, "Quiet Supplier Ltd", "75.00", "10/09/2026")])
     assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
@@ -510,6 +526,7 @@ async def test_the_summary_never_shows_missing_months_as_zero(api: ApiEnv) -> No
     assert (partial["state"], partial["coverage"], partial["potential_exposure"]) == (
         "CURRENT", "PARTIAL", None,
     )  # fmt: skip
+    assert partial["exposure_by_status"] == {}  # no split of a figure that isn't shown
     # Stale: the historical block says what the last seal covered, never a bare zero.
     assert (await api.data.normalizer().run(TENANT_A, pending.manifest_id)).ok
     stale = await _summary(api)

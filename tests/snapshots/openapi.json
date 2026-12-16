@@ -794,7 +794,7 @@
         "type": "object"
       },
       "TenantSummaryView": {
-        "description": "The tenant's case evidence. ``potential_exposure`` is null unless current.",
+        "description": "The tenant's case evidence. ``potential_exposure`` is null unless current.\n\n``exposure_by_status`` splits that figure by each case's live status, so decided cases\ncan be told apart; it is empty whenever ``potential_exposure`` is null.",
         "properties": {
           "counts": {
             "additionalProperties": {
@@ -822,6 +822,14 @@
           "covered_targets": {
             "title": "Covered Targets",
             "type": "integer"
+          },
+          "exposure_by_status": {
+            "additionalProperties": {
+              "pattern": "^-?[0-9]{1,17}\\.[0-9]{2}$",
+              "type": "string"
+            },
+            "title": "Exposure By Status",
+            "type": "object"
           },
           "gap_targets": {
             "title": "Gap Targets",
@@ -902,7 +910,8 @@
           "gap_targets",
           "historical",
           "sources",
-          "provenance"
+          "provenance",
+          "exposure_by_status"
         ],
         "title": "TenantSummaryView",
         "type": "object"
