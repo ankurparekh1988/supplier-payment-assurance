@@ -90,6 +90,9 @@ echo "migrations ok; api connects as: $identity"
 [ "$(code /openapi.json)" = 200 ] || fail "/openapi.json"
 curl --silent --fail "$BASE/" | grep -q "<title>Supplier Payment Assurance</title>" || fail "UI not served"
 [ "$(code /api/does-not-exist)" = 404 ] || fail "unknown path must stay 404"
+# The image carries no test code, and the test launcher's routes don't exist in it.
+docker run --rm --entrypoint sh spa-api:local -c '! test -e tests' || fail "image contains tests"
+[ "$(code /__e2e/token)" = 404 ] || fail "/__e2e/token must be 404 in the product image"
 # Sign-in isn't configured in this stack, so protected routes fail closed.
 [ "$(code /api/v1/me)" = 503 ] || fail "/api/v1/me must be 503 without sign-in configured"
 if curl --silent "$BASE/api/does-not-exist" | grep -qi "<!doctype html>"; then
