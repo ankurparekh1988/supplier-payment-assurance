@@ -88,6 +88,9 @@ test('a session that ends while the queue is open asks for sign-in, not a load e
   await reset(page)
   await signInAs(page, 'analyst')
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  // The page's own reads finish first, so the search is what meets the ended session.
+  await expect(page.getByRole('table', { name: /Cases/ }).locator('tbody tr')).toHaveCount(2)
+  await expect(page.getByRole('region', { name: 'Case evidence' })).toContainText('Up to date')
   // Fifteen idle minutes on the server.
   expect((await page.request.post('/__e2e/session', { data: { person: 'analyst', state: 'expired' } })).ok()).toBe(true)
   await page.getByRole('searchbox', { name: 'Search cases' }).fill('Acme')
