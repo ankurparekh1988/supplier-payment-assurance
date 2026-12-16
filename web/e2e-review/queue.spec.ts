@@ -30,6 +30,10 @@ test('no evidence yet: no aggregate, an empty queue', async ({ page }) => {
   const banner = page.getByRole('region', { name: 'Case evidence' })
   await expect(banner).toContainText('No case evidence yet')
   await expect(banner).not.toContainText('£')
+  // The default view states the fact without naming a status; a narrowed view blames the filters.
+  await expect(page.getByText('No cases are open for review.')).toBeVisible()
+  await expect(page.getByText('No cases match these filters.')).toHaveCount(0)
+  await page.getByLabel('Severity').selectOption('HIGH')
   await expect(page.getByText('No cases match these filters.')).toBeVisible()
 })
 

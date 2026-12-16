@@ -140,6 +140,8 @@ export function QueuePage({ client, focus, limit }: Props) {
 
   const sources = summary !== null && !('error' in summary) ? summary.sources : []
   const searching = filters.q !== ''
+  // Any filter away from the default (open cases, everything else unset).
+  const narrowed = (Object.keys(NONE) as (keyof Filters)[]).some((k) => filters[k] !== NONE[k])
 
 
   return (
@@ -229,7 +231,9 @@ export function QueuePage({ client, focus, limit }: Props) {
         </p>
       )}
       {load.kind === 'ready' && load.items.length === 0 && (
-        <Typography sx={{ my: 3 }}>{searching ? 'No cases match this search.' : 'No cases match these filters.'}</Typography>
+        <Typography sx={{ my: 3 }}>
+          {searching ? 'No cases match this search.' : narrowed ? 'No cases match these filters.' : 'No cases are open for review.'}
+        </Typography>
       )}
       {load.kind === 'ready' && load.items.length > 0 && (
         <Paper variant="outlined">
