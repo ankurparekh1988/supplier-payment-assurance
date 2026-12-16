@@ -19,6 +19,21 @@ test('a freshly signed-in analyst dismisses a case once', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Case facts' })).toContainText('Dismissed')
   await expect(page.getByText('This case is decided.')).toBeVisible()
   expect(await decisionCount(page, first.id)).toBe(1)
+  // The history gives the moment in UK time, with the zone named.
+  await page.getByRole('tab', { name: 'Decisions (1)' }).click()
+  await expect(page.getByRole('tabpanel', { name: /Decisions/ }).locator('tbody th').first()).toHaveText(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2} (GMT|BST)$/)
+})
+
+test('the confirmation is a pop-up that closes on its own', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await choose(page, 'Query with budget holder')
+  await page.getByRole('button', { name: 'Record decision' }).click()
+  const toast = page.getByRole('alert').filter({ hasText: 'Decision recorded: Query with budget holder' })
+  await expect(toast).toBeVisible()
+  await expect(toast).toBeHidden({ timeout: 10_000 })
+  // Nothing stays behind above the decision area.
+  await expect(page.getByText('Decision recorded')).toHaveCount(0)
 })
 
 test('a budget-holder query keeps the case open and moves its version', async ({ page }) => {

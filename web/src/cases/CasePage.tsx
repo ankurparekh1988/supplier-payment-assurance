@@ -6,7 +6,7 @@ import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, FlagRow, LinkRow, Me } from '../api/contracts'
-import { exposureNote, formatDate, formatMoney, label, provenanceText, shortId } from '../format'
+import { exposureNote, formatMoment, formatMoney, label, provenanceText, shortId } from '../format'
 import { token } from '../tokens'
 import { CASES, PageContainer } from '../PageContainer'
 import { caseHref } from '../routes'
@@ -15,7 +15,9 @@ import { PlannedInvestigation } from './PlannedInvestigation'
 import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 import Box from '@mui/material/Box'
+import Alert from '@mui/material/Alert'
 import Chip from '@mui/material/Chip'
+import Snackbar from '@mui/material/Snackbar'
 import Button from '@mui/material/Button'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
@@ -27,8 +29,11 @@ import Typography from '@mui/material/Typography'
 
 export type CaseView = {
   detail: CaseDetail
-  /** Reload the case after an outcome, showing a message above the decision area. */
-  settle: (message: string) => void
+  /**
+   * Reload the case after an outcome. A recorded decision is confirmed in a pop-up that
+   * closes itself; anything the person must act on stays above the decision area.
+   */
+  settle: (message: string, tone: 'done' | 'attention') => void
 }
 
 type Props = {
@@ -64,6 +69,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   })
 
   const [notice, setNotice] = useState<string | null>(null)
+  const [done, setDone] = useState<string | null>(null)
   const noticeRef = useRef<HTMLParagraphElement>(null)
 
   const reload = useCallback(async () => {
@@ -84,8 +90,11 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     if (notice !== null) noticeRef.current?.focus()
   }, [notice])
 
-  const settle = (message: string): void => {
-    setNotice(message)
+  const settle = (message: string, tone: 'done' | 'attention'): void => {
+    if (tone === 'done') {
+      setNotice(null)
+      setDone(message)
+    } else setNotice(message)
     void reload()
   }
 
@@ -246,7 +255,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                         <TableBody>
                           {detail.decisions.map((d) => (
                             <TableRow key={d.id}>
-                              <TableCell component="th" scope="row">{formatDate(d.decided_at)}</TableCell>
+                              <TableCell component="th" scope="row">{formatMoment(d.decided_at)}</TableCell>
                               <TableCell>{label('decision', d.decision)}</TableCell>
                               <TableCell>{d.final ? 'Yes' : 'No'}</TableCell>
                               <TableCell>{label('role', d.actor_role)}</TableCell>
@@ -307,6 +316,16 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
         </Paper>
       </Box>
+      <Snackbar
+        open={done !== null}
+        autoHideDuration={6000}
+        onClose={(_, why) => why !== 'clickaway' && setDone(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert severity="success" variant="filled" onClose={() => setDone(null)}>
+          {done}
+        </Alert>
+      </Snackbar>
     </>
   )
 }

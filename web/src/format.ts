@@ -18,6 +18,21 @@ export function formatDate(iso: string): string {
   return `${day}/${month}/${year}`
 }
 
+// Every organisation here is a UK body, so a recorded moment reads the same for everyone:
+// London time, with GMT or BST named so it is never ambiguous.
+const UK_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
+})
+
+/** A stored moment (ISO 8601, any offset) as UK date and time, e.g. "16/12/2026 14:05 GMT". */
+export function formatMoment(iso: string): string {
+  const part = Object.fromEntries(UK_TIME.formatToParts(new Date(iso)).map((p) => [p.type, p.value]))
+  // en-GB names British Summer Time "BST" and winter "GMT"; some engines say "UTC" in winter.
+  const zone = part.timeZoneName === 'UTC' || part.timeZoneName === 'GMT+0' ? 'GMT' : part.timeZoneName
+  return `${part.day}/${part.month}/${part.year} ${part.hour}:${part.minute} ${zone}`
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 /** Format an ISO date as its month ("Sep 2026"): fixed English names, no time-zone shift. */

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { exposureNote, formatDate, formatMoney, formatMonth, label, organisationName, provenanceText, shortId } from './format'
+import { exposureNote, formatDate, formatMoment, formatMoney, formatMonth, label, organisationName, provenanceText, shortId } from './format'
 
 describe('formatMoney', () => {
   test('groups thousands and keeps pence', () => expect(formatMoney('1250.00')).toBe('£1,250.00'))
@@ -30,6 +30,14 @@ describe('organisationName', () => {
 test('formatDate is en-GB and ignores the time zone', () => {
   expect(formatDate('2026-09-03')).toBe('03/09/2026')
   expect(formatDate('2026-09-03T23:30:00+00:00')).toBe('03/09/2026')
+})
+
+test('a moment shows in UK time, with GMT or BST named', () => {
+  expect(formatMoment('2026-12-16T14:05:09+00:00')).toBe('16/12/2026 14:05 GMT')
+  // Summer time: 13:05 UTC is 14:05 in London.
+  expect(formatMoment('2026-07-01T13:05:00Z')).toBe('01/07/2026 14:05 BST')
+  // Late evening UTC can be the next day in London.
+  expect(formatMoment('2026-06-30T23:30:00Z')).toBe('01/07/2026 00:30 BST')
 })
 
 test('shortId keeps the first 8 characters', () =>

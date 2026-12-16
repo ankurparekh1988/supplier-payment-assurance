@@ -29,7 +29,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 # pin would break the build. The Trivy gate verifies the result. Remove each when Dependabot moves
 # the base to a digest that already includes its fix.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends --only-upgrade libzstd1 libssl3t64 openssl openssl-provider-legacy libc6 libc-bin \
+    && apt-get install --yes --no-install-recommends --only-upgrade libzstd1 libssl3t64 openssl openssl-provider-legacy libc6 libc-bin login.defs passwd \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { MemberRow, RowsPage } from '../api/contracts'
 import { formatDate, formatMoney, formatMonth, provenanceText } from '../format'
+import { todayIso } from '../today'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
 import Box from '@mui/material/Box'
@@ -67,7 +68,14 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
     }
   }, [fetchAll])
 
-  const shown = useMemo(() => (rows === null ? [] : arrange(rows, sort, range)), [rows, sort, range])
+  const limits = useMemo(() => bounds(rows ?? [], todayIso()), [rows])
+  const issues = useMemo(() => problems(range, limits), [range, limits])
+  // A value with a problem is explained under its field and left out of the filter.
+  const applied = useMemo(
+    () => ({ ...range, ...Object.fromEntries(Object.keys(issues).map((k) => [k, ''])) }) as Range,
+    [range, issues],
+  )
+  const shown = useMemo(() => (rows === null ? [] : arrange(rows, sort, applied)), [rows, sort, applied])
 
   if (error)
     return (
@@ -93,12 +101,12 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
         component="form"
         aria-label="Filter payments"
         onSubmit={(e: React.FormEvent) => e.preventDefault()}
-        sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(8rem, 12rem)) auto', gap: 1.5, my: 2, alignItems: 'center' }}
+        sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(8rem, 12rem)) auto', gap: 1.5, my: 2, alignItems: 'start' }}
       >
-        <Field id="paid-from" label="Paid from" type="date" value={range.from} onChange={field('from')} />
-        <Field id="paid-to" label="Paid to" type="date" value={range.to} onChange={field('to')} />
-        <Field id="min-amount" label="Minimum amount" type="number" value={range.min} onChange={field('min')} />
-        <Field id="max-amount" label="Maximum amount" type="number" value={range.max} onChange={field('max')} />
+        <Field id="paid-from" label="Paid from" type="date" value={range.from} onChange={field('from')} min={limits.from} max={range.to || limits.to} problem={issues.from} />
+        <Field id="paid-to" label="Paid to" type="date" value={range.to} onChange={field('to')} min={range.from || limits.from} max={limits.to} problem={issues.to} />
+        <Field id="min-amount" label="Minimum amount" type="number" value={range.min} onChange={field('min')} min="0" max={limits.maxAmount} problem={issues.min} />
+        <Field id="max-amount" label="Maximum amount" type="number" value={range.max} onChange={field('max')} min={range.min || '0'} max={limits.maxAmount} problem={issues.max} />
         {filtered && (
           <Button variant="text" onClick={() => setRange(ANY)} sx={{ justifySelf: 'start' }}>
             Clear filters
@@ -168,15 +176,20 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
 const dir = (direction: 'ascending' | 'descending' | undefined): 'asc' | 'desc' | false =>
   direction === 'ascending' ? 'asc' : direction === 'descending' ? 'desc' : false
 
-/** A small labelled filter field; dates and amounts use the browser's own input. */
+/** A small labelled filter field; dates and amounts use the browser's own input, bounded. */
 function Field({
-  id, label, type, value, onChange,
+  id, label, type, value, onChange, min, max, problem,
 }: {
   id: string
   label: string
   type: 'date' | 'number'
   value: string
   onChange: (event: React.ChangeEvent<HTMLInputElement>) => void
+  /** The lowest and highest values the browser's picker offers. */
+  min: string
+  max: string
+  /** Why the value isn't applied, shown under the field. */
+  problem?: string
 }) {
   return (
     <TextField
@@ -186,12 +199,46 @@ function Field({
       type={type}
       value={value}
       onChange={onChange}
+      error={problem !== undefined}
+      helperText={problem}
       slotProps={{
         inputLabel: { shrink: true },
-        htmlInput: type === 'number' ? { inputMode: 'decimal', min: '0', step: '0.01' } : {},
+        htmlInput: type === 'number' ? { inputMode: 'decimal', min, max, step: '0.01' } : { min, max },
       }}
     />
   )
+}
+
+export type Bounds = { from: string; to: string; maxAmount: string }
+
+/** The filter limits: the case's own first and last payment dates (never after today) and its largest payment. */
+export function bounds(rows: MemberRow[], today: string): Bounds {
+  const dates = rows.map((r) => r.payment_date.slice(0, 10)).sort()
+  const largest = rows.reduce((top, r) => (Number(r.gross) > Number(top) ? r.gross : top), '0.00')
+  const last = dates.at(-1) ?? today
+  return { from: dates[0] ?? today, to: last > today ? today : last, maxAmount: largest }
+}
+
+const TWO_PLACES = /^\d+(\.\d{1,2})?$/
+
+/** What is wrong with each filter value, if anything; a field with a problem isn't applied. */
+export function problems(range: Range, b: Bounds): Partial<Record<keyof Range, string>> {
+  const out: Partial<Record<keyof Range, string>> = {}
+  const span = `Between ${formatDate(b.from)} and ${formatDate(b.to)}.`
+  for (const key of ['from', 'to'] as const) {
+    if (range[key] !== '' && (range[key] < b.from || range[key] > b.to)) out[key] = span
+  }
+  if (out.to === undefined && range.from !== '' && range.to !== '' && range.to < range.from) out.to = 'On or after Paid from.'
+  for (const key of ['min', 'max'] as const) {
+    const value = range[key].trim()
+    if (value === '') continue
+    if (value.startsWith('-')) out[key] = '£0.00 or more.'
+    else if (!TWO_PLACES.test(value)) out[key] = 'At most 2 decimal places.'
+    else if (Number(value) > Number(b.maxAmount)) out[key] = `At most ${formatMoney(b.maxAmount)}, the largest payment.`
+  }
+  if (out.min === undefined && out.max === undefined && range.min !== '' && range.max !== '' && Number(range.max) < Number(range.min))
+    out.max = 'At least the minimum amount.'
+  return out
 }
 
 /** Filter by the inclusive date and amount range, then sort; no sort keeps the server's order. */

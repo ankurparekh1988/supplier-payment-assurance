@@ -117,7 +117,8 @@ test('payments sort by date or amount and filter by date and amount range', asyn
   await members.getByLabel('Paid from').fill('2026-09-04')
   await expect(rowsIn).toHaveCount(2)
   await expect(members).toContainText('Showing 2 of 3 payments')
-  await members.getByLabel('Minimum amount').fill('2000')
+  // Within the case's bounds but below every payment.
+  await members.getByLabel('Maximum amount').fill('100')
   await expect(rowsIn).toHaveCount(0)
   await expect(members).toContainText('No payments match these filters.')
   await members.getByRole('button', { name: 'Clear filters' }).click()
@@ -137,4 +138,20 @@ test('each decision is a compact, full-width option that names its effect', asyn
   expect(cardBox && panelBox && cardBox.width / panelBox.width).toBeGreaterThan(0.8)
   // A compact option: one radio row with its effect, not a tall card.
   expect(cardBox && cardBox.height).toBeLessThanOrEqual(64)
+})
+
+test("the payment filters offer only the case's own dates and amounts, and explain a value outside them", async ({ page }) => {
+  await reset(page)
+  // The three-payment case: £1,250.00 on 2, 5 and 8 September 2026.
+  await signInAs(page, 'analyst')
+  await page.getByRole('row', { name: /Acme Widgets Ltd/ }).getByRole('link').click()
+  const members = page.getByRole('tabpanel', { name: /Member payments/ })
+  await expect(members.locator('tbody tr')).toHaveCount(3)
+  await expect(members.getByLabel('Paid from')).toHaveAttribute('min', '2026-09-02')
+  await expect(members.getByLabel('Paid to')).toHaveAttribute('max', '2026-09-08')
+  await expect(members.getByLabel('Maximum amount')).toHaveAttribute('max', '1250.00')
+  await members.getByLabel('Maximum amount').fill('5000')
+  await expect(members.getByText('At most £1,250.00, the largest payment.')).toBeVisible()
+  // A value outside the bounds is not applied, so every payment still shows.
+  await expect(members.locator('tbody tr')).toHaveCount(3)
 })

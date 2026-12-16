@@ -177,13 +177,14 @@ export function App({ source, config }: Props) {
                       me={signIn.me}
                       detail={detail}
                       onOutcome={(o) =>
-                        settle(
-                          o.kind === 'recorded'
-                            ? o.text
-                            : o.kind === 'moved'
-                              ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
-                              : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
-                        )
+                        o.kind === 'recorded'
+                          ? settle(o.text, 'done')
+                          : settle(
+                              o.kind === 'moved'
+                                ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
+                                : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
+                              'attention',
+                            )
                       }
                     />
                   )
