@@ -157,21 +157,29 @@ a:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* Case facts: names beside values on wide screens, stacked on narrow ones. */
+/* Case summary: each fact a name over its value, in as many columns as the width allows;
+   long values (supplier, case ID, data source) take two. */
 .facts dl {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 8px 24px;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 12px 24px;
   margin: 0;
 }
 
+.facts dl > .wide {
+  grid-column: span 2;
+}
+
 .facts dt {
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .facts dd {
-  margin: 0;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
 }
 
 .tab-panel {
@@ -191,7 +199,7 @@ table.data tr.original td {
   background: var(--warning-bg);
 }
 
-/* Each reason code is a full-width card: easy to find, easy to hit on a touch screen. */
+/* Each reason code is a compact full-width radio row, its effect beneath the name. */
 .decision fieldset {
   border: none;
   padding: 0;
@@ -200,22 +208,21 @@ table.data tr.original td {
 
 .decision legend {
   font-weight: 600;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
 .choice {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   align-items: flex-start;
-  padding: 12px 16px;
-  margin-bottom: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   cursor: pointer;
 }
 
 .choice:hover {
-  border-color: var(--primary);
+  background: var(--surface-subtle);
 }
 
 .choice:has(input:checked) {
@@ -226,10 +233,6 @@ table.data tr.original td {
 .choice-text {
   display: flex;
   flex-direction: column;
-}
-
-.choice-name {
-  font-weight: 600;
 }
 
 .effect {
@@ -288,11 +291,6 @@ table.data tr.original td {
   }
 
   .facts dl {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-
-  .facts dd {
-    margin-bottom: 8px;
+    grid-template-columns: 1fr 1fr;
   }
 }

@@ -1,5 +1,6 @@
-// One case beside its evidence: facts, member payments, flags, decision history and linked
-// cases, the decision area, and the planned AI investigation area.
+// One case: a full-width summary, then the evidence tabs (member payments, flags, decision
+// history, linked cases and the planned AI investigation) beside the decision, so the
+// analyst reads the evidence and decides without scrolling past either.
 import { Loader } from '../Loader'
 import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
@@ -115,38 +116,64 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   const reason = notDecidableReason(me, detail)
   return (
     <>
-      <PageContainer
-        title={`Case ${shortId(c.id)}`}
-        subtitle={`${label('family', c.family)} · ${label('severity', c.severity)} severity`}
-        trail={CASES}
-        focus={focus}
-      />
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, mb: 2 }}>
-        <Chip size="small" label={label('status', c.status)} sx={statusChip(c.status)} />
-        <span className="provenance">{provenanceText(c.provenance, c.sources)}</span>
-      </Box>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '3fr 2fr' }, gap: 2, alignItems: 'start' }}>
-        <Paper component="section" variant="outlined" aria-label="Case facts" className="facts" sx={{ p: 2 }}>
-          <dl>
+      <PageContainer title={`Case ${shortId(c.id)}`} trail={CASES} focus={focus} />
+      {/* Every fact once, across the full width; long values take two columns. */}
+      <Paper component="section" variant="outlined" aria-label="Case facts" className="facts summary" sx={{ p: 2 }}>
+        <dl>
+          <div className="wide">
             <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
             <dd>{suppliersText(c.suppliers)}</dd>
-            <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
-            <dd>{provenanceText(c.provenance, c.sources)}</dd>
+          </div>
+          <div className="wide">
+            <dt>Case ID</dt>
+            <dd className="mono">{c.id}</dd>
+          </div>
+          <div>
+            <dt>Family</dt>
+            <dd>{label('family', c.family)}</dd>
+          </div>
+          <div>
+            <dt>Severity</dt>
+            <dd>{label('severity', c.severity)}</dd>
+          </div>
+          <div>
             <dt>Status</dt>
-            <dd>{label('status', c.status)}</dd>
+            <dd>
+              <Chip size="small" label={label('status', c.status)} sx={statusChip(c.status)} />
+            </dd>
+          </div>
+          <div>
             <dt>Amount</dt>
-            <dd>{formatMoney(c.amount)}</dd>
+            <dd className="num">{formatMoney(c.amount)}</dd>
+          </div>
+          <div>
             <dt>Potential exposure</dt>
             <dd>
-              {formatMoney(c.potential_exposure)} <span className="caption">{exposureNote(c.provenance)}</span>
+              <span className="num">{formatMoney(c.potential_exposure)}</span>
+              <span className="caption" style={{ display: 'block' }}>
+                {exposureNote(c.provenance)}
+              </span>
             </dd>
+          </div>
+          <div>
+            <dt>Payments</dt>
+            <dd className="num">{c.members}</dd>
+          </div>
+          <div>
             <dt>Evidence</dt>
             <dd>{evidenceText(c)}</dd>
+          </div>
+          <div className="wide">
+            <dt>{c.sources.length > 1 ? 'Data sources' : 'Data source'}</dt>
+            <dd className="provenance">{provenanceText(c.provenance, c.sources)}</dd>
+          </div>
+          <div>
             <dt>Version</dt>
             <dd>
               {c.version} (revision {c.revision_no})
             </dd>
-          </dl>
+          </div>
+        </dl>
           {detail.superseded_by !== null && (
             <p>
               Superseded by <a href={caseHref(detail.superseded_by)}>case {shortId(detail.superseded_by)}</a>
@@ -157,6 +184,115 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
               Continues <a href={caseHref(detail.origin_case_id)}>case {shortId(detail.origin_case_id)}</a>
             </p>
           )}
+      </Paper>
+
+      {/* Evidence about 70%, the decision about 30%, tops aligned; stacked below lg, evidence first. */}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 7fr) minmax(18rem, 3fr)' }, gap: 2, alignItems: 'start', mt: 2 }}>
+        <Paper component="section" variant="outlined" aria-label="Case evidence" sx={{ px: 2, pb: 1, minWidth: 0 }}>
+          <Tabs
+            label="Case evidence"
+            tabs={[
+              {
+                id: 'members',
+                label: `Member payments (${c.members})`,
+                panel: () => (
+                  <MembersPanel
+                    load={(cursor) => client.rows(c.id, 'members', cursor)}
+                    showSupplier={c.family !== 'SAME_SUPPLIER' || c.suppliers.length > 1}
+                    // A mixed case shows each payment's own provenance, even from one source.
+                    showSource={c.sources.length > 1 || c.provenance === 'MIXED'}
+                  />
+                ),
+              },
+              {
+                id: 'flags',
+                label: 'Flags',
+                panel: () => (
+                  <EvidenceTable<FlagRow>
+                    caption="Duplicate flags that formed this case"
+                    load={(cursor) => client.rows(c.id, 'flags', cursor)}
+                    rowKey={(r) => r.pair_key}
+                    empty="No flags."
+                    columns={[
+                      { header: 'Rule', render: (r) => r.rule, rowHeader: true },
+                      { header: 'Disposition', render: (r) => r.disposition.toLowerCase().replaceAll('_', ' ') },
+                      { header: 'Earlier payment', render: (r) => <Id value={r.earlier_payment_id} /> },
+                      { header: 'Later payment', render: (r) => <Id value={r.later_payment_id} /> },
+                      { header: 'Reversal', render: (r) => r.reversal_status.toLowerCase().replaceAll('_', ' ') },
+                      { header: 'Severity', render: (r) => label('severity', r.severity) },
+                    ]}
+                  />
+                ),
+              },
+              {
+                id: 'decisions',
+                label: `Decisions (${detail.decisions_total})`,
+                panel: () =>
+                  detail.decisions.length === 0 ? (
+                    <p>No decisions yet.</p>
+                  ) : (
+                    <>
+                      <Table size="small" className="data cards">
+                        <caption className="visually-hidden">Decision history, newest first</caption>
+                        <TableHead>
+                          <TableRow>
+                            <TableCell scope="col">Decided</TableCell>
+                            <TableCell scope="col">Decision</TableCell>
+                            <TableCell scope="col">Final</TableCell>
+                            <TableCell scope="col">Role</TableCell>
+                            <TableCell scope="col" align="right">On version</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {detail.decisions.map((d) => (
+                            <TableRow key={d.id}>
+                              <TableCell component="th" scope="row" data-label="Decided">{formatDate(d.decided_at)}</TableCell>
+                              <TableCell data-label="Decision">{label('decision', d.decision)}</TableCell>
+                              <TableCell data-label="Final">{d.final ? 'Yes' : 'No'}</TableCell>
+                              <TableCell data-label="Role">{label('role', d.actor_role)}</TableCell>
+                              <TableCell data-label="On version" align="right" className="num">{d.case_version}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {detail.decisions_total > detail.decisions.length && (
+                        <p>
+                          Showing the latest {detail.decisions.length} of {detail.decisions_total} decisions.
+                        </p>
+                      )}
+                    </>
+                  ),
+              },
+              {
+                id: 'links',
+                label: `Linked cases (${detail.links_total})`,
+                panel: () => (
+                  <EvidenceTable<LinkRow>
+                    caption="Cases linked to this one"
+                    load={(cursor) => client.rows(c.id, 'links', cursor)}
+                    rowKey={(r) => r.related_case_id}
+                    empty="No linked cases."
+                    columns={[
+                      {
+                        header: 'Case ID',
+                        render: (r) => (
+                          <a href={caseHref(r.related_case_id)} aria-label={`Case ${r.related_case_id}`}>
+                            {shortId(r.related_case_id)}
+                          </a>
+                        ),
+                        rowHeader: true,
+                      },
+                    ]}
+                  />
+                ),
+              },
+              {
+                id: 'ai',
+                label: 'AI investigation (planned)',
+                panel: () => <PlannedInvestigation />,
+              },
+            ]}
+          />
         </Paper>
 
         <Paper component="section" variant="outlined" className="decision" aria-labelledby="decision-heading" sx={{ p: 2 }}>
@@ -170,112 +306,6 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
           )}
           {reason !== null ? <p>{reason}</p> : decision({ detail, settle })}
         </Paper>
-        {/* The planned AI area sits under the one real action, never above it. */}
-        <Box sx={{ gridColumn: { md: 2 } }}>
-          <PlannedInvestigation />
-        </Box>
-      </Box>
-
-      <Box sx={{ mt: 3 }}>
-      <Tabs
-        label="Case evidence"
-        tabs={[
-          {
-            id: 'members',
-            label: `Member payments (${c.members})`,
-            panel: () => (
-              <MembersPanel
-                load={(cursor) => client.rows(c.id, 'members', cursor)}
-                showSupplier={c.family !== 'SAME_SUPPLIER' || c.suppliers.length > 1}
-                // A mixed case shows each payment's own provenance, even from one source.
-                showSource={c.sources.length > 1 || c.provenance === 'MIXED'}
-              />
-            ),
-          },
-          {
-            id: 'flags',
-            label: 'Flags',
-            panel: () => (
-              <EvidenceTable<FlagRow>
-                caption="Duplicate flags that formed this case"
-                load={(cursor) => client.rows(c.id, 'flags', cursor)}
-                rowKey={(r) => r.pair_key}
-                empty="No flags."
-                columns={[
-                  { header: 'Rule', render: (r) => r.rule, rowHeader: true },
-                  { header: 'Disposition', render: (r) => r.disposition.toLowerCase().replaceAll('_', ' ') },
-                  { header: 'Earlier payment', render: (r) => <Id value={r.earlier_payment_id} /> },
-                  { header: 'Later payment', render: (r) => <Id value={r.later_payment_id} /> },
-                  { header: 'Reversal', render: (r) => r.reversal_status.toLowerCase().replaceAll('_', ' ') },
-                  { header: 'Severity', render: (r) => label('severity', r.severity) },
-                ]}
-              />
-            ),
-          },
-          {
-            id: 'decisions',
-            label: `Decisions (${detail.decisions_total})`,
-            panel: () =>
-              detail.decisions.length === 0 ? (
-                <p>No decisions yet.</p>
-              ) : (
-                <>
-                  <Table size="small" className="data cards">
-                    <caption className="visually-hidden">Decision history, newest first</caption>
-                    <TableHead>
-                      <TableRow>
-                        <TableCell scope="col">Decided</TableCell>
-                        <TableCell scope="col">Decision</TableCell>
-                        <TableCell scope="col">Final</TableCell>
-                        <TableCell scope="col">Role</TableCell>
-                        <TableCell scope="col" align="right">On version</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {detail.decisions.map((d) => (
-                        <TableRow key={d.id}>
-                          <TableCell component="th" scope="row" data-label="Decided">{formatDate(d.decided_at)}</TableCell>
-                          <TableCell data-label="Decision">{label('decision', d.decision)}</TableCell>
-                          <TableCell data-label="Final">{d.final ? 'Yes' : 'No'}</TableCell>
-                          <TableCell data-label="Role">{label('role', d.actor_role)}</TableCell>
-                          <TableCell data-label="On version" align="right" className="num">{d.case_version}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                  {detail.decisions_total > detail.decisions.length && (
-                    <p>
-                      Showing the latest {detail.decisions.length} of {detail.decisions_total} decisions.
-                    </p>
-                  )}
-                </>
-              ),
-          },
-          {
-            id: 'links',
-            label: `Linked cases (${detail.links_total})`,
-            panel: () => (
-              <EvidenceTable<LinkRow>
-                caption="Cases linked to this one"
-                load={(cursor) => client.rows(c.id, 'links', cursor)}
-                rowKey={(r) => r.related_case_id}
-                empty="No linked cases."
-                columns={[
-                  {
-                    header: 'Case ID',
-                    render: (r) => (
-                      <a href={caseHref(r.related_case_id)} aria-label={`Case ${r.related_case_id}`}>
-                        {shortId(r.related_case_id)}
-                      </a>
-                    ),
-                    rowHeader: true,
-                  },
-                ]}
-              />
-            ),
-          },
-        ]}
-      />
       </Box>
     </>
   )

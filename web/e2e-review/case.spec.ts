@@ -33,7 +33,7 @@ test('arrow keys move between the evidence tabs', async ({ page }) => {
   await expect(page.getByRole('tab', { name: /Flags/ })).toBeFocused()
   await expect(page.getByRole('tab', { name: /Flags/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('End')
-  await expect(page.getByRole('tab', { name: /Linked cases/ })).toBeFocused()
+  await expect(page.getByRole('tab', { name: 'AI investigation (planned)' })).toBeFocused()
   await page.keyboard.press('Home')
   await expect(membersTab).toBeFocused()
 })
@@ -123,7 +123,7 @@ test('payments sort by date or amount and filter by date and amount range', asyn
   await expect(rowsIn).toHaveCount(3)
 })
 
-test('each decision is a clear, full-width choice that names its effect', async ({ page }) => {
+test('each decision is a compact, full-width option that names its effect', async ({ page }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
   const decision = page.getByRole('region', { name: 'Decision' })
@@ -134,4 +134,6 @@ test('each decision is a clear, full-width choice that names its effect', async 
   await expect(card).toContainText('keeps the case open')
   const [cardBox, panelBox] = [await card.boundingBox(), await decision.boundingBox()]
   expect(cardBox && panelBox && cardBox.width / panelBox.width).toBeGreaterThan(0.8)
+  // A compact option: one radio row with its effect, not a tall card.
+  expect(cardBox && cardBox.height).toBeLessThanOrEqual(64)
 })
