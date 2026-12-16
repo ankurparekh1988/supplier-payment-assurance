@@ -11,9 +11,11 @@ import Button from '@mui/material/Button'
 import Radio from '@mui/material/Radio'
 import { canChooseAnother, DECISION_CODES, type DecisionCode, type PendingOperation, reduce } from './decision'
 
+// Both dismissals close the case; what they record differs: a false alarm, or a real
+// duplicate already repaid (which still counts as one in the control's figures).
 const EFFECT: Record<DecisionCode, string> = {
-  NOT_DUPLICATE: 'dismisses the case',
-  CREDIT_CLEARED: 'dismisses the case',
+  NOT_DUPLICATE: 'separate payments; dismisses the case',
+  CREDIT_CLEARED: 'was a duplicate, already refunded; dismisses the case',
   DUPLICATE_RECOVERY_REQUESTED: 'confirms the case',
   BUDGET_HOLDER_QUERY: 'keeps the case open',
 }

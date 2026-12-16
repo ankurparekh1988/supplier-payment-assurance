@@ -138,6 +138,10 @@ test('each decision is a compact, full-width option that names its effect', asyn
   expect(cardBox && panelBox && cardBox.width / panelBox.width).toBeGreaterThan(0.8)
   // A compact option: one radio row with its effect, not a tall card.
   expect(cardBox && cardBox.height).toBeLessThanOrEqual(64)
+  // The two dismissals say what each one finds, not only that both dismiss.
+  const option = (name: string) => decision.locator('label.choice').filter({ hasText: name })
+  await expect(option('Not a duplicate')).toContainText('separate payments; dismisses the case')
+  await expect(option('Credit cleared')).toContainText('was a duplicate, already refunded; dismisses the case')
 })
 
 test("the payment filters offer only the case's own dates and amounts, and explain a value outside them", async ({ page }) => {
