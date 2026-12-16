@@ -29,7 +29,8 @@ const REFUSED: Record<string, string> = {
   idempotency_conflict: "The decision couldn't be recorded (internal error). Reload the case and try again.",
 }
 
-export type Outcome = { kind: 'recorded'; text: string } | { kind: 'changed' }
+// `moved`: an unconfirmed decision whose readback found the case changed (design §15.3).
+export type Outcome = { kind: 'recorded'; text: string } | { kind: 'changed' } | { kind: 'moved' }
 
 type Props = {
   client: ApiClient
@@ -102,7 +103,12 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome }
       if (code === 'network' || code === 'unexpected' || status >= 500) {
         // An authoritative readback: a moved version resolves it; an unchanged one doesn't.
         client.detail(op.caseId).then(
-          (d) => live.current && dispatch({ type: 'readback', version: d.case.version, revision_no: d.case.revision_no }),
+          (d) => {
+            if (!live.current) return
+            dispatch({ type: 'readback', version: d.case.version, revision_no: d.case.revision_no })
+            // Moved: show the current case and its history, without claiming success.
+            if (d.case.version !== op.body.expected_version || d.case.revision_no !== op.body.revision_no) onOutcome({ kind: 'moved' })
+          },
           () => {},
         )
       }

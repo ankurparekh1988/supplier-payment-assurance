@@ -46,6 +46,8 @@ export type EpochReason = 'sign-out' | 'reauth' | 'account' | 'route'
 export class Session {
   epoch = 0
   account: string | null = null
+  /** Why the epoch last moved: only a sign-out or account change ends the sign-in check. */
+  reason: EpochReason | null = null
   #controller = new AbortController()
 
   get signal(): AbortSignal {
@@ -56,5 +58,6 @@ export class Session {
     this.#controller.abort(reason)
     this.#controller = new AbortController()
     this.epoch += 1
+    this.reason = reason
   }
 }

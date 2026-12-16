@@ -76,7 +76,8 @@ export function App({ source, config }: Props) {
       } catch (error) {
         if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
         const code = error instanceof ApiError ? error.code : 'unexpected'
-        if (code === 'stale') return
+        // A page change during the check abandons it; the person is still signing in, so check again.
+        if (code === 'stale') return session.reason === 'route' ? load() : undefined
         if (code === 'reauth_required' || code === 'unauthenticated') {
           // Back from the session redirect: finish it.
           const proof = source.takeSessionProof()
@@ -179,7 +180,9 @@ export function App({ source, config }: Props) {
                         settle(
                           o.kind === 'recorded'
                             ? o.text
-                            : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
+                            : o.kind === 'moved'
+                              ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
+                              : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
                         )
                       }
                     />
