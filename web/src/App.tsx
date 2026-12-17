@@ -102,10 +102,9 @@ export function App({ source, config }: Props) {
       } catch (error) {
         if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
         const code = error instanceof ApiError ? error.code : 'unexpected'
-        // The client has already replaced the page with sign-in.
+        // The client has already replaced the page with sign-in (a changed account, or the
+        // pinned tenant refused): never fall back to another organisation.
         if (code === 'scope_changed') return
-        // The pinned tenant no longer answers for this person: never fall back to another.
-        if (code === 'not_found' && session.tenant !== null) return setSignIn({ kind: 'needs-session', note: SCOPE_CHANGED })
         // A page change during the check abandons it; the person is still signing in, so check again.
         if (code === 'stale') return session.reason === 'route' ? load() : undefined
         if (code === 'reauth_required' || code === 'unauthenticated') {

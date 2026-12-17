@@ -35,6 +35,28 @@ test("a membership moved to another organisation closes the page; it never shows
   await expect(rows).toHaveCount(1)
 })
 
+test("a moved membership closes the page at the next keep-alive, with no search or decision", async ({ page }) => {
+  await reset(page, 'two-cases', true)
+  await page.clock.install()
+  await signInAs(page, 'mover')
+  const rows = page.getByRole('table', { name: /Cases/ }).locator('tbody tr')
+  await expect(rows).toHaveCount(2)
+  await page.waitForLoadState('networkidle')
+  expect((await page.request.post('/__e2e/move')).ok()).toBe(true)
+  expect((await page.request.post('/__e2e/session', { data: { person: 'mover' } })).ok()).toBe(true)
+  const refused = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/me' && r.status() === 404)
+  // Only reading: the movement is passed on to the server as a keep-alive.
+  await page.clock.fastForward('02:00')
+  await page.mouse.move(200, 300)
+  await page.mouse.move(400, 320)
+  await page.clock.fastForward('00:30')
+  await refused
+  await expect(page.getByText(CHANGED)).toBeVisible()
+  await expect(page.getByRole('table', { name: /Cases/ })).toHaveCount(0)
+  // Nothing of the other organisation opens by itself.
+  await expect(page.getByText('Camden (Representative Demo)')).toHaveCount(0)
+})
+
 test('a decision is never sent after the membership moved, even for the same case and version', async ({ page }) => {
   const [first] = await reset(page, 'two-cases', true)
   await signInAs(page, 'mover', 'fresh', `/#/cases/${first.id}`)
@@ -126,4 +148,22 @@ test('a history longer than the case view shows every decision, newest first, an
   // Newest first: the versions the decisions were made on run down from the latest.
   const versions = (await history.locator('td.num').allTextContents()).map(Number)
   expect(versions).toEqual([...versions].sort((a, b) => b - a))
+})
+
+test('a decision recorded with the whole history open refreshes the history, not a stale complete list', async ({ page }) => {
+  const [first] = await reset(page)
+  expect((await page.request.post('/__e2e/queries', { data: { case: first.id, count: 25 } })).ok()).toBe(true)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await page.getByRole('tab', { name: 'Decisions (25)' }).click()
+  await page.getByRole('button', { name: 'Show all 25 decisions' }).click()
+  const history = page.getByRole('table', { name: 'Decision history, newest first' }).locator('tbody tr')
+  await expect(history).toHaveCount(25)
+  await choose(page, 'Query with budget holder')
+  await page.getByRole('button', { name: 'Record decision' }).click()
+  await expect(page.getByRole('tab', { name: 'Decisions (26)' })).toBeVisible()
+  // The latest decisions again, the new one first, and the way to all 26.
+  await expect(page.getByText('Showing the latest 20 of 26 decisions.')).toBeVisible()
+  await expect(history).toHaveCount(20)
+  await page.getByRole('button', { name: 'Show all 26 decisions' }).click()
+  await expect(history).toHaveCount(26)
 })

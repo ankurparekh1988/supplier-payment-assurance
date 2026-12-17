@@ -140,23 +140,18 @@ export function createClient(
     if (response.ok && init.touches !== false) session.lastActive = Date.now()
     if (!response.ok) {
       const code = isProblem(body) ? body.code : 'unexpected'
+      // /me under the pinned tenant refused outright: the membership is gone, whichever
+      // request asked (the sign-in check, a keep-alive, or a check after a not-found).
+      if (path === ME && tenant !== null && (code === 'not_found' || code === 'forbidden')) throw scopeLost()
       if (init.read && (code === 'reauth_required' || code === 'unauthenticated')) onSessionEnded?.('ended')
       // A pinned tenant the person no longer belongs to answers not-found, like a missing
       // case; asking /me under the same tenant tells them apart.
-      if (code === 'not_found' && tenant !== null && path !== ME) void checkTenant(epoch)
+      if (code === 'not_found' && tenant !== null) void call(ME, null).catch(() => undefined)
       throw new ApiError(code, response.status)
     }
     if (guard === null) return undefined as T
     if (!guard(body)) throw new ApiError('unexpected', response.status)
     return body
-  }
-
-  const checkTenant = async (epoch: number): Promise<void> => {
-    try {
-      await call(ME, null)
-    } catch (error) {
-      if (session.epoch === epoch && error instanceof ApiError && (error.code === 'not_found' || error.code === 'forbidden')) scopeLost()
-    }
   }
 
   const query = (q: CaseQuery): string => {

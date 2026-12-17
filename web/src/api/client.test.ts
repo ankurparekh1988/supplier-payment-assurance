@@ -213,6 +213,22 @@ test('a decision made under another account, tenant or epoch is never sent', asy
   expect(sent).toBe(0)
 })
 
+test("a keep-alive the pinned tenant refuses outright ends the scope: the membership is gone", async () => {
+  for (const [status, code] of [[404, 'not_found'], [403, 'forbidden']] as const) {
+    const ended: string[] = []
+    const client = createClient(pinned(), source, async () => problem(status, code), (why) => ended.push(why))
+    expect((await failure(client.keepAlive())).code).toBe('scope_changed')
+    expect(ended).toEqual(['scope'])
+  }
+})
+
+test("before a tenant is pinned, a refused /me is left to the sign-in check", async () => {
+  const ended: string[] = []
+  const client = createClient(new Session(), source, async () => problem(403, 'forbidden'), (why) => ended.push(why))
+  expect((await failure(client.me())).code).toBe('forbidden')
+  expect(ended).toEqual([])
+})
+
 test('a not-found that the pinned tenant itself no longer answers ends the scope', async () => {
   const ended: string[] = []
   let member = true

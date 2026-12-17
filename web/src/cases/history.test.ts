@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { DecisionRow, RowsPage } from '../api/contracts'
-import { loadHistory } from './history'
+import { loadHistory, newestFirst } from './history'
 
 // Decisions as the rows endpoint pages them: by ID, not by time.
 const row = (id: string, minute: number): DecisionRow => ({
@@ -9,6 +9,7 @@ const row = (id: string, minute: number): DecisionRow => ({
 })
 const rows = Array.from({ length: 45 }, (_, i) => row(`id-${String((i * 7) % 45).padStart(2, '0')}`, i))
 const byId = [...rows].sort((a, b) => a.id.localeCompare(b.id))
+const newestVersions = Array.from({ length: 45 }, (_, i) => 44 - i)
 
 function pages(size: number) {
   const calls: (string | undefined)[] = []
@@ -25,14 +26,20 @@ test('the whole history loads through every page, newest first', async () => {
   const { load, calls } = pages(20)
   const history = await loadHistory(load, 1000)
   expect(calls).toEqual([undefined, '20', '40'])
-  expect(history.complete).toBe(true)
-  expect(history.rows).toHaveLength(45)
-  expect(history.rows.map((r) => r.case_version)).toEqual(Array.from({ length: 45 }, (_, i) => 44 - i))
+  expect(history.next).toBeNull()
+  expect(history.rows.map((r) => r.case_version)).toEqual(newestVersions)
 })
 
-test('a history longer than the bound says it is partial', async () => {
-  const { load } = pages(20)
-  const history = await loadHistory(load, 30)
-  expect(history.complete).toBe(false)
-  expect(history.rows.length).toBeGreaterThanOrEqual(30)
+test('a batch stops at its bound and keeps the cursor, so loading can continue to the end', async () => {
+  const { load, calls } = pages(20)
+  const first = await loadHistory(load, 30)
+  expect(first.rows).toHaveLength(40)
+  expect(first.next).toBe('40')
+  // The next batch starts where the first stopped; nothing is skipped or repeated.
+  const rest = await loadHistory(load, 30, first.next ?? undefined)
+  expect(calls).toEqual([undefined, '20', '40'])
+  expect(rest.next).toBeNull()
+  const all = newestFirst([...first.rows, ...rest.rows])
+  expect(new Set(all.map((r) => r.id)).size).toBe(45)
+  expect(all.map((r) => r.case_version)).toEqual(newestVersions)
 })

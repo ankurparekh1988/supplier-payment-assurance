@@ -6,7 +6,7 @@ import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, DecisionRow, FlagRow, LinkRow, Me, RowsPage } from '../api/contracts'
-import { loadHistory } from './history'
+import { loadHistory, newestFirst } from './history'
 import { exposureNote, formatMoment, formatMoney, label, provenanceText, shortId } from '../format'
 import { token } from '../tokens'
 import { CASES, PageContainer } from '../PageContainer'
@@ -58,20 +58,21 @@ export function notDecidableReason(me: Me, detail: CaseDetail): string | null {
   return null
 }
 
-// The most decisions one case's history loads; a longer one says it is partial.
-const HISTORY_MAX = 2_000
+// Decisions loaded per click; a longer history continues from the rows cursor.
+const HISTORY_BATCH = 2_000
 
 /** The decision history: the latest decisions from the case view, and all of them on request. */
 function DecisionHistory({ detail, load }: { detail: CaseDetail; load: (cursor?: string) => Promise<RowsPage<DecisionRow>> }) {
-  const [all, setAll] = useState<{ rows: DecisionRow[]; complete: boolean } | null>(null)
+  const [all, setAll] = useState<{ rows: DecisionRow[]; next: string | null } | null>(null)
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle')
   const rows = all?.rows ?? detail.decisions
   const total = detail.decisions_total
+  // The first click starts at the beginning; later ones continue from the cursor.
   const showAll = (): void => {
     setState('loading')
-    loadHistory(load, HISTORY_MAX).then(
-      (history) => {
-        setAll(history)
+    loadHistory(load, HISTORY_BATCH, all?.next ?? undefined).then(
+      (batch) => {
+        setAll((old) => ({ rows: newestFirst([...(old?.rows ?? []), ...batch.rows]), next: batch.next }))
         setState('idle')
       },
       (error: unknown) => {
@@ -114,7 +115,15 @@ function DecisionHistory({ detail, load }: { detail: CaseDetail; load: (cursor?:
           {state === 'error' && <span className="problem"> The older decisions couldn't be loaded. Try again.</span>}
         </p>
       )}
-      {all !== null && !all.complete && <p>Showing {rows.length} of {total} decisions; the rest couldn't be loaded here.</p>}
+      {all !== null && all.next !== null && (
+        <p>
+          Showing {rows.length} of {total} decisions.{' '}
+          <Button variant="outlined" size="small" disabled={state === 'loading'} onClick={showAll}>
+            Show more decisions
+          </Button>
+          {state === 'error' && <span className="problem"> The older decisions couldn't be loaded. Try again.</span>}
+        </p>
+      )}
     </>
   )
 }
@@ -291,7 +300,15 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
               {
                 id: 'decisions',
                 label: `Decisions (${detail.decisions_total})`,
-                panel: () => <DecisionHistory detail={detail} load={(cursor) => client.rows(c.id, 'decisions', cursor)} />,
+                // Keyed by version and history size: after a new decision it starts again from
+                // the latest, never showing an earlier expansion as complete.
+                panel: () => (
+                  <DecisionHistory
+                    key={`${c.version}-${c.revision_no}-${detail.decisions_total}`}
+                    detail={detail}
+                    load={(cursor) => client.rows(c.id, 'decisions', cursor)}
+                  />
+                ),
               },
               {
                 id: 'links',
