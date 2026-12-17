@@ -61,6 +61,9 @@ test('a decision is never sent after the membership moved, even for the same cas
   const [first] = await reset(page, 'two-cases', true)
   await signInAs(page, 'mover', 'fresh', `/#/cases/${first.id}`)
   await expect(page.getByRole('region', { name: 'Case facts' })).toBeVisible()
+  // The page's own reads finish first: one answered after the move would rightly close the page before the decision.
+  await expect(page.getByRole('table', { name: /payments/i }).locator('tbody tr').first()).toBeVisible()
+  await page.waitForLoadState('networkidle')
   expect((await page.request.post('/__e2e/move')).ok()).toBe(true)
   expect((await page.request.post('/__e2e/session', { data: { person: 'mover' } })).ok()).toBe(true)
   await choose(page, 'Not a duplicate')
