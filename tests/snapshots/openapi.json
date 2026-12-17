@@ -576,6 +576,11 @@
             ],
             "title": "Fresh Auth At"
           },
+          "idle_minutes": {
+            "description": "Minutes without a request before the session ends.",
+            "title": "Idle Minutes",
+            "type": "integer"
+          },
           "permissions": {
             "items": {
               "type": "string"
@@ -613,7 +618,8 @@
           "roles",
           "permissions",
           "engagement",
-          "fresh_auth_at"
+          "fresh_auth_at",
+          "idle_minutes"
         ],
         "title": "MeView",
         "type": "object"

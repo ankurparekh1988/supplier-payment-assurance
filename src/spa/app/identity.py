@@ -238,8 +238,10 @@ class AuthTransaction(Protocol):
     async def lock_memberships(self) -> list[MembershipRow]:
         """Lock and return the caller's live memberships in the selected tenant."""
 
-    async def touch_session(self, key: SessionKey, token_auth_time: datetime) -> LiveSession | None:
-        """Extend a live session, unless idle too long or the token is from an older sign-in.
+    async def touch_session(
+        self, key: SessionKey, token_auth_time: datetime, idle: timedelta
+    ) -> LiveSession | None:
+        """Extend a live session, unless idle longer than ``idle`` or the token is older.
 
         Never changes the session's freshness.
         """
@@ -355,6 +357,10 @@ def _hash(nonce: str) -> bytes:
     return hashlib.sha256(nonce.encode()).digest()
 
 
+# The default idle limit; deployments set their own (SPA_SESSION_IDLE_MINUTES).
+IDLE_LIMIT = timedelta(minutes=15)
+
+
 class IdentityService:
     """The authentication and authorization use cases behind every API route."""
 
@@ -364,6 +370,8 @@ class IdentityService:
         store: AuthStore,
         pseudonyms: Pseudonyms,
         limiter: StepUpLimiter | None = None,
+        *,
+        idle: timedelta = IDLE_LIMIT,
     ) -> None:
         """Wire the ports.
 
@@ -372,7 +380,9 @@ class IdentityService:
             store (AuthStore): The runtime database.
             pseudonyms (Pseudonyms): Pseudonyms for audit and logs.
             limiter (StepUpLimiter | None): Step-up rate limits; the defaults if None.
+            idle (timedelta): A session ends after this long without a request.
         """
+        self.idle = idle
         self._verifier = verifier
         self._store = store
         self._pseudonyms = pseudonyms
@@ -407,7 +417,7 @@ class IdentityService:
             if sensitive:
                 await self._recheck_locked(tx, mine)
             key = SessionKey(principal.tenant_id, _human(principal))
-            session = await tx.touch_session(key, claims.replay_auth_time)
+            session = await tx.touch_session(key, claims.replay_auth_time, self.idle)
             if session is None:
                 raise ReauthRequiredError("no live session")
             principal = replace(principal, step_up_at=session.fresh_auth_at)

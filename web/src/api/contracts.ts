@@ -29,9 +29,12 @@ export type Me = {
   permissions: string[]
   engagement: Obj | null
   fresh_auth_at: string | null
+  /** Minutes without a request before the server ends the session. */
+  idle_minutes: number
 }
 export const isMe = shape<Me>({
   tenant_id: str, tenant_name: nullable(str), roles: list(str), permissions: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
+  idle_minutes: (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0,
 })
 
 /** Where records came from, from each payment's own import (never guessed by the UI). */

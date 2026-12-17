@@ -79,7 +79,7 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 
 **Session key.** A session belongs to one sign-in session (`sid`) of one person in one tenant. It lives in `spa.user_session`, and every time comes from the database clock.
 
-**Idle timeout.** A request extends the session only if it was used in the last 15 minutes. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
+**Idle timeout.** A request extends the session only if it was used within the idle limit: 15 minutes unless `SPA_SESSION_IDLE_MINUTES` sets 1 to 60. `/me` reports the limit so the web page follows the same value. There is no absolute session lifetime: an active person stays signed in. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
 
 **Creating or renewing a session.** Only a completed **step-up** creates or renews a session; an ordinary request never does.
 1. `POST /api/v1/step-up/challenge` needs a valid access token and a live membership, but no session, because that is how the first session starts.
@@ -153,9 +153,11 @@ them. The content security policy allows only same-origin scripts, styles and re
 plus requests to Microsoft sign-in, and no frames: sign-in and the session start are full-page redirects, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
 fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
 A read refused because the session ended returns the person to "Your session has ended"
-to sign in again. That happens after 15 idle minutes, or in a tab whose tokens predate a
-newer sign-in in another tab. The tab doesn't wait for a click: 15 minutes after the
-server last answered it, the page and its data are replaced by that screen. After signing
+to sign in again. That happens after the idle limit, or in a tab whose tokens predate a
+newer sign-in in another tab. Moving the mouse, typing, scrolling or touching counts as
+activity: the page passes it on to the server as a keep-alive (`GET /me`), at most once a
+minute. The tab doesn't wait for a click: once the idle limit passes with no answered
+request and no input, the page and its data are replaced by that screen. After signing
 in, the person returns to the same page.
 `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
 file. Auditors get no case views yet: the API refuses them until auditor access is built.
@@ -268,6 +270,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience). Must differ from the API's |
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
+| `SPA_SESSION_IDLE_MINUTES` | Optional. Minutes of inactivity before a session ends, 1 to 60; 15 by default |
 
 Recovery needs a window-state source: `local-open` locally, `database` in Azure (every
 transaction is then admitted against the window state; see the

@@ -52,6 +52,19 @@ def test_malformed_url_with_the_right_scheme_fails_without_echoing_it(
     assert "notaport" not in str(excinfo.value)
 
 
+def test_the_session_idle_limit_defaults_to_15_minutes_and_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SPA_DATABASE_URL", VALID)
+    assert Settings().session_idle_minutes == 15
+    monkeypatch.setenv("SPA_SESSION_IDLE_MINUTES", "5")
+    assert Settings().session_idle_minutes == 5
+    for bad in ("0", "61"):
+        monkeypatch.setenv("SPA_SESSION_IDLE_MINUTES", bad)
+        with pytest.raises(ValidationError):
+            Settings()
+
+
 def test_readiness_budget_is_capped_at_two_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SPA_DATABASE_URL", VALID)
     monkeypatch.setenv("SPA_READINESS_TIMEOUT_SECONDS", "2.5")

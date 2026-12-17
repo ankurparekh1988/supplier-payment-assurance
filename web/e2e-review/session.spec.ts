@@ -101,7 +101,7 @@ test('a session that ends while the queue is open asks for sign-in, not a load e
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
 })
 
-test('after 15 idle minutes the page is replaced by sign-in, and returns to the same page', async ({ page }) => {
+test('after 15 still minutes the page is replaced by sign-in, and returns to the same page', async ({ page }) => {
   const [first] = await reset(page)
   await page.clock.install()
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
@@ -115,6 +115,27 @@ test('after 15 idle minutes the page is replaced by sign-in, and returns to the 
   await expect(page.getByRole('region', { name: 'Case facts' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in again' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
+})
+
+test('moving in the page keeps the session: the page tells the server, and only stillness signs out', async ({ page }) => {
+  await reset(page)
+  await page.clock.install()
+  await signInAs(page, 'analyst')
+  await expect(page.getByRole('table', { name: /Cases/ }).locator('tbody tr')).toHaveCount(2)
+  await page.clock.fastForward('10:00')
+  const kept = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/me' && r.ok())
+  // Reading and moving the mouse, without anything that loads data.
+  await page.mouse.move(200, 300)
+  await page.mouse.move(400, 320)
+  await page.clock.fastForward('01:00')
+  await kept
+  // Twenty-one minutes after sign-in, still in place.
+  await page.clock.fastForward('10:00')
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your session has ended' })).toHaveCount(0)
+  // Fifteen still minutes after the last movement, the page goes.
+  await page.clock.fastForward('06:00')
+  await expect(page.getByRole('heading', { name: 'Your session has ended' })).toBeVisible()
 })
 
 test('a request resets the idle limit', async ({ page }) => {

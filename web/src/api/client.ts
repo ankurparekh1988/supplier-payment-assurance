@@ -40,6 +40,8 @@ const ROW_GUARDS = { members: isMemberRow, flags: isFlagRow, decisions: isDecisi
 
 export type ApiClient = {
   me(): Promise<Me>
+  /** Extends the server session while the person is active; refused if it already ended. */
+  keepAlive(): Promise<void>
   summary(): Promise<TenantSummary>
   cases(q: CaseQuery): Promise<CasePage>
   detail(id: string): Promise<CaseDetail>
@@ -54,7 +56,8 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 /**
  * Build the client over one session and token source.
  *
- * onSessionEnded runs when a read of cases is refused because the server session ended.
+ * onSessionEnded runs when a read of cases, or a keep-alive, is refused because the server
+ * session ended.
  * The sign-in check (me, challenge, complete) and decisions handle that answer themselves.
  */
 export function createClient(session: Session, source: TokenSource, fetchImpl: Fetch = fetch, onSessionEnded?: () => void): ApiClient {
@@ -121,6 +124,7 @@ export function createClient(session: Session, source: TokenSource, fetchImpl: F
 
   return {
     me: () => call('/api/v1/me', isMe),
+    keepAlive: () => call('/api/v1/me', null, { read: true }),
     summary: () => call('/api/v1/cases/summary', isTenantSummary, { read: true }),
     cases: (q) => call(`/api/v1/cases${query(q)}`, isCasePage, { read: true }),
     detail: (caseId) => call(`/api/v1/cases/${id(caseId)}`, isCaseDetail, { read: true }),

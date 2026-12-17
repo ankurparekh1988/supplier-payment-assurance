@@ -66,8 +66,11 @@ test('detail', () =>
   ).toBe(true))
 
 test('me and summary', () => {
-  const me = { tenant_id: summary.id, tenant_name: null, roles: ['assurance_analyst'], permissions: ['case.read'], engagement: null, fresh_auth_at: null }
+  const me = { tenant_id: summary.id, tenant_name: null, roles: ['assurance_analyst'], permissions: ['case.read'], engagement: null, fresh_auth_at: null, idle_minutes: 15 }
   expect(isMe(me)).toBe(true)
+  const { idle_minutes: _i, ...noLimit } = me
+  expect(isMe(noLimit)).toBe(false)
+  expect(isMe({ ...me, idle_minutes: 0 })).toBe(false)
   expect(isMe({ ...me, tenant_name: 'Brackenford Assurance (demo)' })).toBe(true)
   expect(isMe({ ...me, roles: 'assurance_analyst' })).toBe(false)
   const { permissions: _p, ...unpermitted } = me

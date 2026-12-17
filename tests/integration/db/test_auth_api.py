@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -198,7 +199,7 @@ class _Probe:
         return None
 
 
-def _app(cluster: Cluster, provider: Issuer) -> FastAPI:
+def _app(cluster: Cluster, provider: Issuer, idle: timedelta | None = None) -> FastAPI:
     @asynccontextmanager
     async def probe() -> AsyncIterator[_Probe]:
         yield _Probe()
@@ -213,6 +214,7 @@ def _app(cluster: Cluster, provider: Issuer) -> FastAPI:
                 Pseudonyms(KEY),
                 # These tests step up many times in seconds; limits are tested on their own.
                 StepUpLimiter(burst=1_000, global_burst=1_000),
+                **({} if idle is None else {"idle": idle}),
             )
         finally:
             await engine.dispose()
@@ -289,6 +291,7 @@ async def test_the_step_up_flow_starts_a_session_and_reveals_no_identifiers(env:
     body = response.json()
     assert body["tenant_id"] == str(TENANT_A) and body["roles"] == ["ap_clerk"]
     assert body["engagement"] is None and body["fresh_auth_at"]
+    assert body["idle_minutes"] == 15
     assert str(clerk.oid) not in response.text and clerk.sid not in response.text
     events = await env.sql(
         "SELECT action, actor_pseudonym FROM spa.audit_event WHERE tenant_id = :t "
@@ -440,6 +443,34 @@ async def test_an_idle_session_expires_and_the_same_proof_cannot_revive_it(env: 
         "session.renewed",
         "step_up.completed",
     ]
+
+
+async def test_the_idle_limit_is_the_services_setting_and_me_reports_it(
+    cluster: Cluster, auth_db: str
+) -> None:
+    provider = Issuer()
+    provider.add_key(DIRECTORY)
+    app = _app(cluster, provider, idle=timedelta(minutes=5))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            env = Env(client, provider, cluster)
+            clerk = await new_clerk(env)
+            await clerk.sign_in()
+            me = await clerk.get("/api/v1/me")
+            assert me.status_code == 200 and me.json()["idle_minutes"] == 5
+            await env.sql(
+                "UPDATE spa.user_session SET last_seen_at = clock_timestamp() - "
+                "interval '4 minutes' WHERE sid = :s",
+                s=clerk.sid,
+            )
+            assert (await clerk.get("/api/v1/me")).status_code == 200  # touched again
+            await env.sql(
+                "UPDATE spa.user_session SET last_seen_at = clock_timestamp() - "
+                "interval '6 minutes' WHERE sid = :s",
+                s=clerk.sid,
+            )
+            assert_problem(await clerk.get("/api/v1/me"), 401, "reauth_required")
 
 
 async def test_a_real_shaped_token_with_backdated_iat_uses_the_session(env: Env) -> None:

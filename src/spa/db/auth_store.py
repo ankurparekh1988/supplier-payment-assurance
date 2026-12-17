@@ -9,7 +9,7 @@ every time comes from the database clock.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -30,12 +30,12 @@ from spa.db.cases import PostgresCaseTransaction
 from spa.db.outbox import PostgresRecoveryTransaction
 from spa.db.window_state import admit
 
-# Idle limit 15 minutes; the token must come from the session's latest sign-in or a
+# Idle limit from the service; the token must come from the session's latest sign-in or a
 # later one (provider auth_time markers, compared exactly); challenges live 5 minutes.
 _TOUCH = text(
     "UPDATE spa.user_session SET last_seen_at = clock_timestamp() "
     "WHERE tenant_id = :tenant_id AND directory_tid = :tid AND subject_oid = :oid AND sid = :sid "
-    "AND last_seen_at > clock_timestamp() - interval '15 minutes' "
+    "AND last_seen_at > clock_timestamp() - CAST(:idle AS interval) "
     "AND fresh_auth_at <= CAST(:token_auth_time AS timestamptz) "
     "RETURNING fresh_auth_at, clock_timestamp()"
 )
@@ -199,7 +199,9 @@ class PostgresAuthTransaction:
         )
         return name
 
-    async def touch_session(self, key: SessionKey, token_auth_time: datetime) -> LiveSession | None:
+    async def touch_session(
+        self, key: SessionKey, token_auth_time: datetime, idle: timedelta
+    ) -> LiveSession | None:
         """Extend a live session in one statement, or report that there is none.
 
         A token from a sign-in older than the session's latest fresh sign-in can't use
@@ -208,11 +210,12 @@ class PostgresAuthTransaction:
         Args:
             key (SessionKey): The session.
             token_auth_time (datetime): The access token's ``auth_time``.
+            idle (timedelta): How long the session may go without a request.
 
         Returns:
             LiveSession | None: The session's freshness and the database clock.
         """
-        params = {**_key(key), "token_auth_time": token_auth_time}
+        params = {**_key(key), "token_auth_time": token_auth_time, "idle": idle}
         row = (await self._connection.execute(_TOUCH, params)).one_or_none()
         return LiveSession(row[0], row[1]) if row else None
 

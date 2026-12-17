@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, createClient } from './api/client'
 import type { Me } from './api/contracts'
+import { checkEvery, idleStep } from './auth/idle'
 import { Session, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
 import { Announcer } from './announce'
@@ -39,10 +40,8 @@ const REFUSALS: Record<string, string> = {
 
 type Props = { source: TokenSource | null; config: ConfigState['kind'] }
 
-// The server ends a session after 15 minutes without a request; past that, the page stops
-// showing data it can no longer refresh and asks for sign-in, without waiting for a click.
-const IDLE_MS = 15 * 60_000
-const IDLE_CHECK_MS = 15_000
+// Input that counts as the person being there; a passive listener only stamps the time.
+const INPUT = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'touchstart'] as const
 
 export function App({ source, config }: Props) {
   // One session per mounted app; mutated only by sign-in events, never during render.
@@ -119,15 +118,34 @@ export function App({ source, config }: Props) {
     void load()
   }, [load])
 
+  // Past the server's idle limit with no input either, the page stops showing data it can no
+  // longer refresh and asks for sign-in, without waiting for a click. Input in the meantime is
+  // passed on as a keep-alive, so an active person is never signed out.
+  const idleLimit = signIn.kind === 'signed-in' ? signIn.me.idle_minutes * 60_000 : null
   useEffect(() => {
-    if (signIn.kind !== 'signed-in') return
+    if (idleLimit === null || client === null) return
+    const stamp = (): void => {
+      session.lastInput = Date.now()
+    }
+    const options = { capture: true, passive: true }
+    for (const name of INPUT) window.addEventListener(name, stamp, options)
+    let pending = false
     const timer = setInterval(() => {
-      if (Date.now() - session.lastActive < IDLE_MS) return
-      session.bump('reauth')
-      setSignIn({ kind: 'needs-session' })
-    }, IDLE_CHECK_MS)
-    return () => clearInterval(timer)
-  }, [signIn.kind, session])
+      const step = idleStep({ now: Date.now(), lastAnswer: session.lastActive, lastInput: session.lastInput, limit: idleLimit })
+      if (step === 'sign-out') {
+        session.bump('reauth')
+        setSignIn({ kind: 'needs-session' })
+      } else if (step === 'keep-alive' && !pending) {
+        pending = true
+        // A refusal is routed by the client; any other failure is retried at the next check.
+        client.keepAlive().catch(() => undefined).finally(() => (pending = false))
+      }
+    }, checkEvery(idleLimit))
+    return () => {
+      clearInterval(timer)
+      for (const name of INPUT) window.removeEventListener(name, stamp, options)
+    }
+  }, [idleLimit, client, session])
 
   const startSignIn = (): void => {
     if (source === null || busy.current) return

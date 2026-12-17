@@ -237,6 +237,7 @@ class MeView(BaseModel):
     permissions: list[str]
     engagement: EngagementView | None
     fresh_auth_at: datetime | None
+    idle_minutes: int = Field(description="Minutes without a request before the session ends.")
 
 
 class ChallengeView(BaseModel):
@@ -324,6 +325,7 @@ def auth_router() -> APIRouter:
             if engagement
             else None,
             fresh_auth_at=principal.step_up_at,
+            idle_minutes=int(service.idle.total_seconds() // 60),
         )
 
     @router.post("/step-up/challenge", tags=["identity"], responses=_RATE_LIMITED)

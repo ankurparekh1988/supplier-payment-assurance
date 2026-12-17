@@ -109,6 +109,23 @@ test('a read refused for an ended session says so; the sign-in check and decisio
   expect(ended).toBe(2)
 })
 
+test('keepAlive asks the server for the session, counts as activity, and a refusal ends the session', async () => {
+  const session = new Session()
+  const seen: string[] = []
+  let status = 200
+  let ended = 0
+  const client = createClient(session, source, async (path) => {
+    seen.push(path)
+    return status === 200 ? Response.json({}) : problem(status, 'reauth_required')
+  }, () => (ended += 1))
+  await client.keepAlive()
+  expect(seen).toEqual(['/api/v1/me'])
+  expect(session.lastActive).toBeGreaterThan(0)
+  status = 401
+  await failure(client.keepAlive())
+  expect(ended).toBe(1)
+})
+
 test('only an answered request counts as activity, as the server counts it', async () => {
   const session = new Session()
   let status = 200

@@ -50,6 +50,8 @@ export class Session {
   reason: EpochReason | null = null
   /** When the server last answered a request (ms since epoch): the server's own idle clock. */
   lastActive = 0
+  /** When the person last moved, typed, scrolled or touched in the page. */
+  lastInput = 0
   #controller = new AbortController()
 
   get signal(): AbortSignal {

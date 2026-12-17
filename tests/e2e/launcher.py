@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -44,7 +44,7 @@ from spa.adapters.entra import (
 )
 from spa.api.app import create_app
 from spa.app.cases import CaseService
-from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
@@ -239,7 +239,11 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
 
 
 def build_app(
-    cluster: Cluster, dist: Path, provider: Issuer | None = None, entra: EntraConfig | None = None
+    cluster: Cluster,
+    dist: Path,
+    provider: Issuer | None = None,
+    entra: EntraConfig | None = None,
+    idle: timedelta = IDLE_LIMIT,
 ) -> FastAPI:
     """Compose the real app with the test-only ``/__e2e`` routes in front of it.
 
@@ -249,6 +253,7 @@ def build_app(
         provider (Issuer | None): The token issuer; a fresh one when None.
         entra (EntraConfig | None): Real Microsoft sign-in instead (the owner's check):
             real keys, the two-case world built at start, and no ``/__e2e`` routes.
+        idle (timedelta): The session idle limit.
 
     Returns:
         FastAPI: The outer app: ``/__e2e`` first, then the real app mounted at ``/``.
@@ -270,13 +275,16 @@ def build_app(
         try:
             if entra is not None:
                 checked = EntraVerifier(entra, https_fetch(client))
-                yield IdentityService(checked, PostgresAuthStore(engine), Pseudonyms(_KEY))
+                yield IdentityService(
+                    checked, PostgresAuthStore(engine), Pseudonyms(_KEY), idle=idle
+                )
             else:
                 yield IdentityService(
                     verifier(issuer_, DIRECTORY),
                     PostgresAuthStore(engine),
                     Pseudonyms(_KEY),
                     StepUpLimiter(burst=1_000, global_burst=1_000),
+                    idle=idle,
                 )
         finally:
             await client.aclose()
@@ -372,6 +380,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--entra", action="store_true", help="real Microsoft sign-in")
+    # The product's own setting, so a demo can shorten the wait without a code change.
+    parser.add_argument(
+        "--idle-minutes",
+        type=int,
+        choices=range(1, 61),
+        metavar="1-60",
+        default=int(os.environ.get("SPA_SESSION_IDLE_MINUTES", "15")),
+    )
     args = parser.parse_args()
     if not (args.dist / "index.html").is_file():
         raise SystemExit(f"no UI build at {args.dist}: run npm run build:e2e first")
@@ -386,7 +402,7 @@ def main() -> None:
         run(seed_member(cluster, UUID(os.environ["SPA_E2E_MEMBER_OID"]), tid, "assurance_analyst"))
     host = "localhost" if entra is not None else "127.0.0.1"
     print(f"e2e launcher on http://{host}:{args.port}", flush=True)
-    app = build_app(cluster, args.dist, entra=entra)
+    app = build_app(cluster, args.dist, entra=entra, idle=timedelta(minutes=args.idle_minutes))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 
