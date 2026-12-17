@@ -45,8 +45,9 @@ adverse decision on its own.
 
 ## Who uses what, and when
 
-Everyone below works for the paying organisation; an auditor's access is limited to an
-engagement and decides nothing.
+Everyone below works for the paying organisation, except external auditors: they are
+guests from an audit firm, not employees. Any auditor's access is limited to one engagement
+and decides nothing.
 
 | Stage | Who | Role | What they do | Status |
 | --- | --- | --- | --- | --- |
@@ -54,7 +55,7 @@ engagement and decides nothing.
 | Before payment | Finance: AP approver | `ap_approver` | Releases or rejects a held invoice, never one they registered | Planned |
 | After payment | Payment assurance (recovery or counter-fraud) | `assurance_analyst` | Reviews duplicate cases and records each decision | **Built**: review screen and API |
 | Across the lifecycle | Compliance | `compliance_reviewer` | Reviews supplier sanctions screening | Planned |
-| Read-only | Internal or external auditor | `auditor` | Reads and exports the evidence in its engagement; access ends automatically | Planned |
+| Read-only | Internal auditor, or external auditor (a guest) | `auditor` | Reads and exports the evidence in its engagement; when that access ends is not yet decided | Planned |
 | Administration | The organisation's IT administrator | `admin` | Reads the audit log and recovers the organisation's own background work | **Built** (API); member management planned |
 
 ## Solution architecture
@@ -129,8 +130,9 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 ## The review screen
 
 The payment-assurance analyst's workspace, for company laptops and monitors. It names the
-signed-in organisation, and every figure comes from the API. These screenshots are from a
-local run on synthetic records, which the screen labels as such.
+signed-in organisation, and every figure comes from the API. It runs locally against the
+API; the hosted environment serves the API only, so the screen isn't deployed yet. These
+screenshots are from a local run on synthetic records, which the screen labels as such.
 
 ![Recovery queue for a representative demo organisation: potential exposure, cases to review, months checked and evidence status, a search and filters on one line, and the case list](docs/media/review-queue.png)
 
@@ -327,9 +329,10 @@ every number it shows appears in its quoted evidence.
 - **Demo records are synthetic, and say so.** The hosted environment and the local demo
   run on generated months in Leeds's published file layout. Each payment's provenance
   comes from its own import record, so the review screen labels these "Synthetic data"
-  and states that their exposure is not an actual council loss. Months imported from a
-  council's published file read as published expenditure, and anything unverified reads
-  as unknown, never as published.
+  and states that their exposure is not an actual council loss: they are no council's
+  real ledger. Months imported from a council's published file under a recognised open
+  licence read as published expenditure; anything else, including an unrecognised licence,
+  reads as unknown, never as published.
 - **Historical data only.** There's no live payment system and no live data volume, so
   the size limits (100,000 records per file, 11 months per detection, 10,000 flags per
   run and the rest) are declared design assumptions, each with a safe refusal beyond it,
