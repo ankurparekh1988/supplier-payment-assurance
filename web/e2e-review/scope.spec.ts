@@ -71,6 +71,9 @@ test("a still page waiting for a step-up isn't kept alive by its challenge refre
   // Past the fresh window, so the form keeps a step-up challenge ready in the background.
   await signInAs(page, 'analyst', 'stale', `/#/cases/${first.id}`)
   await expect(page.getByRole('button', { name: 'Sign in again and record' })).toBeVisible()
+  // The page's own reads finish first: an answer landing after the jump is real activity.
+  await expect(page.getByRole('table', { name: /payments/i }).locator('tbody tr').first()).toBeVisible()
+  await page.waitForLoadState('networkidle')
   const refreshed = page.waitForResponse((r) => r.url().endsWith('/api/v1/step-up/challenge') && r.ok())
   await page.clock.fastForward('14:00')
   await refreshed
