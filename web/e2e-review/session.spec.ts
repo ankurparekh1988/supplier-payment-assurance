@@ -101,7 +101,7 @@ test('a session that ends while the queue is open asks for sign-in, not a load e
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
 })
 
-test('after 15 still minutes the page is replaced by sign-in, and returns to the same page', async ({ page }) => {
+test('after 15 still minutes the page is replaced by sign-in, and signing in again opens the case list', async ({ page }) => {
   const [first] = await reset(page)
   await page.clock.install()
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
@@ -114,7 +114,17 @@ test('after 15 still minutes the page is replaced by sign-in, and returns to the
   await expect(page.getByRole('heading', { name: 'Your session has ended' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Case facts' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in again' }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
+  // The person chooses where to go from the case list.
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/')
+})
+
+test('opening a case link without a session signs in to the case list', async ({ page }) => {
+  const [first] = await reset(page)
+  await page.goto(`/#/cases/${first.id}`)
+  await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/')
 })
 
 test('moving in the page keeps the session: the page tells the server, and only stillness signs out', async ({ page }) => {

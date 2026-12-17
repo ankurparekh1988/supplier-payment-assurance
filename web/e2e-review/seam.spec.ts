@@ -19,11 +19,12 @@ test('a first sign-in is one click: the server session starts without asking aga
   await expect(page.getByRole('button', { name: 'Sign in again' })).toHaveCount(0)
 })
 
-test('an expired session asks for one sign-in, then shows the page it was on', async ({ page }) => {
+test('an expired session asks for one sign-in, then opens the case list', async ({ page }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'expired', `/#/cases/${first.id}`)
   await page.getByRole('button', { name: 'Sign in again' }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Case ${first.id.slice(0, 8)}`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in again' })).toHaveCount(0)
 })
 
 test('the signed-in account sits at the top right of the header', async ({ page }) => {

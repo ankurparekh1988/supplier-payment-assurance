@@ -24,7 +24,7 @@ import { AppShell } from './layout/AppShell'
 import { MicrosoftLogo } from './layout/icons'
 import { SignInCard, SignInLayout } from './layout/SignInLayout'
 import { PageContainer } from './PageContainer'
-import { useRoute } from './routes'
+import { parseRoute, useRoute } from './routes'
 
 type SignIn =
   | { kind: 'checking' }
@@ -72,8 +72,6 @@ export function App({ source, config }: Props) {
     [session, source],
   )
   const busy = useRef(false)
-  // The tenant the page last showed, to notice when a new sign-in lands in another.
-  const pinnedBefore = useRef<string | null>(null)
   // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
   // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
   const { route, changes } = useRoute(() => session.bump('route'))
@@ -98,11 +96,8 @@ export function App({ source, config }: Props) {
       if (account === null) return setSignIn({ kind: 'signed-out' })
       try {
         const me = await client.me()
-        // Another organisation than the page last showed: start from its case list.
-        if (session.tenant === null && pinnedBefore.current !== null && pinnedBefore.current !== me.tenant_id) window.location.hash = '#/'
         session.account = account
         session.tenant = me.tenant_id
-        pinnedBefore.current = me.tenant_id
         setSignIn({ kind: 'signed-in', me, account })
       } catch (error) {
         if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
@@ -137,6 +132,13 @@ export function App({ source, config }: Props) {
   useEffect(() => {
     void load()
   }, [load])
+
+  // Whenever the sign-in screen shows, the next sign-in opens the case list and the person
+  // chooses where to go from there. Replaced, so Back doesn't return to the old page.
+  const atSignIn = signIn.kind === 'signed-out' || signIn.kind === 'needs-session'
+  useEffect(() => {
+    if (atSignIn && parseRoute(window.location.hash).kind !== 'queue') window.location.replace('#/')
+  }, [atSignIn])
 
   // A page restored from the browser's back-forward cache shows nothing protected until the
   // server confirms the session again: leaving clears it, and returning rechecks it.
@@ -310,7 +312,7 @@ export function App({ source, config }: Props) {
             )}
             {config === 'ready' && signIn.kind === 'needs-session' && (
               <SignInCard title="Your session has ended" action={microsoft('Sign in again', continueSignIn)}>
-                {signIn.note ?? 'Sign in again to continue where you left off.'}
+                {signIn.note ?? 'Sign in again to return to your case list.'}
               </SignInCard>
             )}
             {config === 'ready' && signIn.kind === 'refused' && <SignInCard title="Access not available">{signIn.text}</SignInCard>}

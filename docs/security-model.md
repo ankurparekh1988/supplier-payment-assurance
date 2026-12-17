@@ -161,14 +161,13 @@ request and no input, the page and its data are replaced by that screen. Only re
 that touch the session count as answers: a step-up challenge, which the server issues
 without one, doesn't keep a still page open. A page restored from the browser's
 back-forward cache shows nothing until `/me` confirms the session again. After signing
-in, the person returns to the same page.
+in, the person starts at the case list and chooses where to go.
 Once `/me` answers, the page pins its account and tenant: every later request, including
 step-up and decision retries, sends that tenant as `X-Tenant`, and is sent only while the
 same account is signed in. A pending decision carries the epoch, account and tenant it
 was made in and is never sent or completed outside them. If the account changes, or the
 pinned tenant no longer answers (the membership moved), the page and its data close with
-"Your account or organisation changed"; only a deliberate sign-in opens the new one, at
-its case list. The server never silently serves another tenant to an open page.
+"Your account or organisation changed"; only a deliberate sign-in opens the new one. The server never silently serves another tenant to an open page.
 `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
 file. Auditors get no case views yet: the API refuses them until auditor access is built.
 
