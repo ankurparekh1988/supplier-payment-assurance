@@ -9,6 +9,7 @@ from the tenant, the supplier, the source key or the month's current version.
 
 from dataclasses import replace
 from datetime import date
+from importlib import import_module
 from typing import Any
 from uuid import UUID
 
@@ -37,12 +38,28 @@ require_database()
 pytestmark = pytest.mark.integration
 
 OCTOBER = date(2026, 10, 1)
+# The migration's module name starts with its number, so it is imported by name.
+PUBLISHED_LICENCES = import_module(
+    "spa.db.migrations.versions.0012_case_provenance"
+).PUBLISHED_LICENCES
 # A licence nobody verified: not synthetic, and no https page stating it.
 UNVERIFIED = replace(
     LEEDS,
     licence=Licence(
         licence="unverified",
         evidence_url="local:unverified",
+        attribution="Unverified test records.",
+        publisher_statement="None.",
+    ),
+)
+
+
+# A licence nobody recognises, stated at an https page: the page alone proves nothing.
+UNRECOGNISED = replace(
+    LEEDS,
+    licence=Licence(
+        licence="unverified",
+        evidence_url="https://example.org/licence",
         attribution="Unverified test records.",
         publisher_statement="None.",
     ),
@@ -114,6 +131,22 @@ async def test_unverified_provenance_is_unknown_never_published(api: ApiEnv) -> 
     item, detail, members, summary = await _read(api, case.id)
     assert (item, detail, summary) == ("UNKNOWN", "UNKNOWN", "UNKNOWN")
     assert members == ["UNKNOWN"] * 3
+
+
+async def test_an_unrecognised_licence_at_an_https_page_is_unknown_never_published(
+    api: ApiEnv,
+) -> None:
+    [case] = await _built(api, spec_of=lambda p: UNRECOGNISED if p == SEPTEMBER else LEEDS)
+    item, detail, members, summary = await _read(api, case.id)
+    assert (item, detail, summary) == ("UNKNOWN", "UNKNOWN", "UNKNOWN")
+    assert members == ["UNKNOWN"] * 3
+
+
+def test_every_published_source_licence_is_one_the_classifier_recognises() -> None:
+    # A new council adapter with another open licence must be added to the migration's
+    # list on purpose; until then its records read as UNKNOWN, never PUBLISHED.
+    assert LEEDS.licence.licence in PUBLISHED_LICENCES
+    assert SYNTHETIC.licence.licence not in PUBLISHED_LICENCES
 
 
 async def test_a_matched_credit_is_classified_with_the_case(api: ApiEnv) -> None:

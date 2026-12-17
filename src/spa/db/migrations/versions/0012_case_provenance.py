@@ -32,12 +32,18 @@ READS = {
 }
 NEW_POLICY = ("case_payment", "payment")
 
-# A payment's class from its manifest: the synthetic licence, or a licence stated at an
-# https evidence page; anything else (or no manifest row) is unknown.
+PUBLISHED_LICENCES = ("OGL-UK-3.0",)
+"""Open licences the sources' adapters record for published council data."""
+
+_KNOWN = ", ".join(f"'{licence}'" for licence in PUBLISHED_LICENCES)
+# A payment's class from its manifest: the synthetic licence, or a recognised open licence
+# stated at an https evidence page; anything else (or no manifest row) is unknown. An https
+# page alone proves nothing about the licence.
 _CLASS = (
     "CASE WHEN m.id IS NULL THEN 'UNKNOWN' "
     "WHEN m.licence = 'synthetic' THEN 'SYNTHETIC' "
-    "WHEN m.licence_evidence_url LIKE 'https://%' THEN 'PUBLISHED' "
+    f"WHEN m.licence IN ({_KNOWN}) AND m.licence_evidence_url LIKE 'https://%' "
+    "THEN 'PUBLISHED' "
     "ELSE 'UNKNOWN' END"
 )
 # Many payments' classes as one: all one class, published and synthetic only (MIXED), or
