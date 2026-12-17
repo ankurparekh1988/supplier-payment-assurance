@@ -45,7 +45,10 @@ export type EpochReason = 'sign-out' | 'reauth' | 'account' | 'route'
  */
 export class Session {
   epoch = 0
+  /** The signed-in account the page was opened for; set once /me answers. */
   account: string | null = null
+  /** The tenant /me answered for. Every later request names it, so it can't silently change. */
+  tenant: string | null = null
   /** Why the epoch last moved: only a sign-out or account change ends the sign-in check. */
   reason: EpochReason | null = null
   /** When the server last answered a request (ms since epoch): the server's own idle clock. */

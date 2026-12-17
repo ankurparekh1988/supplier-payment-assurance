@@ -1,6 +1,7 @@
 // The app: a sign-in card until signed in, then the dashboard shell and the routed pages. The server
 // enforces every rule; this only shows truthfully what it answered.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ApiError, createClient } from './api/client'
 import type { Me } from './api/contracts'
 import { checkEvery, idleStep } from './auth/idle'
@@ -40,6 +41,8 @@ const REFUSALS: Record<string, string> = {
 
 type Props = { source: TokenSource | null; config: ConfigState['kind'] }
 
+const SCOPE_CHANGED = 'Your account or organisation changed, so this page was closed. Sign in again to continue.'
+
 // Input that counts as the person being there; a passive listener only stamps the time.
 const INPUT = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'touchstart'] as const
 
@@ -49,12 +52,19 @@ export function App({ source, config }: Props) {
   sessionRef.current ??= new Session()
   const session = sessionRef.current
   const [signIn, setSignIn] = useState<SignIn>({ kind: 'checking' })
-  // A read refused for an ended session (15 idle minutes, or a newer sign-in elsewhere) asks
-  // for sign-in again instead of leaving a page that can't load.
+  // A read refused for an ended session (the idle limit, or a newer sign-in elsewhere) asks
+  // for sign-in again instead of leaving a page that can't load. A changed account, or a
+  // tenant that no longer answers, drops the page's data and pinned scope: only a deliberate
+  // sign-in may open another.
   const client = useMemo(
     () =>
       source
-        ? createClient(session, source, fetch, () => {
+        ? createClient(session, source, fetch, (why) => {
+            if (why === 'scope') {
+              session.bump('account')
+              setSignIn({ kind: 'needs-session', note: SCOPE_CHANGED })
+              return
+            }
             session.bump('reauth')
             setSignIn((s) => (s.kind === 'signed-in' ? { kind: 'needs-session' } : s))
           })
@@ -62,6 +72,8 @@ export function App({ source, config }: Props) {
     [session, source],
   )
   const busy = useRef(false)
+  // The tenant the page last showed, to notice when a new sign-in lands in another.
+  const pinnedBefore = useRef<string | null>(null)
   // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
   // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
   const { route, changes } = useRoute(() => session.bump('route'))
@@ -86,11 +98,19 @@ export function App({ source, config }: Props) {
       if (account === null) return setSignIn({ kind: 'signed-out' })
       try {
         const me = await client.me()
+        // Another organisation than the page last showed: start from its case list.
+        if (session.tenant === null && pinnedBefore.current !== null && pinnedBefore.current !== me.tenant_id) window.location.hash = '#/'
         session.account = account
+        session.tenant = me.tenant_id
+        pinnedBefore.current = me.tenant_id
         setSignIn({ kind: 'signed-in', me, account })
       } catch (error) {
         if (error instanceof SignInRequired) return setSignIn({ kind: 'signed-out' })
         const code = error instanceof ApiError ? error.code : 'unexpected'
+        // The client has already replaced the page with sign-in.
+        if (code === 'scope_changed') return
+        // The pinned tenant no longer answers for this person: never fall back to another.
+        if (code === 'not_found' && session.tenant !== null) return setSignIn({ kind: 'needs-session', note: SCOPE_CHANGED })
         // A page change during the check abandons it; the person is still signing in, so check again.
         if (code === 'stale') return session.reason === 'route' ? load() : undefined
         if (code === 'reauth_required' || code === 'unauthenticated') {
@@ -118,6 +138,28 @@ export function App({ source, config }: Props) {
     void load()
   }, [load])
 
+  // A page restored from the browser's back-forward cache shows nothing protected until the
+  // server confirms the session again: leaving clears it, and returning rechecks it.
+  useEffect(() => {
+    const leave = (event: PageTransitionEvent): void => {
+      if (!event.persisted) return
+      session.bump('reauth')
+      flushSync(() => setSignIn((s) => (s.kind === 'signed-in' ? { kind: 'checking' } : s)))
+    }
+    const restore = (event: PageTransitionEvent): void => {
+      if (!event.persisted) return
+      session.bump('reauth')
+      setSignIn({ kind: 'checking' })
+      void load()
+    }
+    window.addEventListener('pagehide', leave)
+    window.addEventListener('pageshow', restore)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      window.removeEventListener('pageshow', restore)
+    }
+  }, [load, session])
+
   // Past the server's idle limit with no input either, the page stops showing data it can no
   // longer refresh and asks for sign-in, without waiting for a click. Input in the meantime is
   // passed on as a keep-alive, so an active person is never signed out.
@@ -130,7 +172,7 @@ export function App({ source, config }: Props) {
     const options = { capture: true, passive: true }
     for (const name of INPUT) window.addEventListener(name, stamp, options)
     let pending = false
-    const timer = setInterval(() => {
+    const check = (): void => {
       const step = idleStep({ now: Date.now(), lastAnswer: session.lastActive, lastInput: session.lastInput, limit: idleLimit })
       if (step === 'sign-out') {
         session.bump('reauth')
@@ -140,9 +182,16 @@ export function App({ source, config }: Props) {
         // A refusal is routed by the client; any other failure is retried at the next check.
         client.keepAlive().catch(() => undefined).finally(() => (pending = false))
       }
-    }, checkEvery(idleLimit))
+    }
+    const timer = setInterval(check, checkEvery(idleLimit))
+    // A tab shown again after sleep or in the background checks at once, not at the next tick.
+    const shown = (): void => {
+      if (document.visibilityState === 'visible') check()
+    }
+    document.addEventListener('visibilitychange', shown)
     return () => {
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', shown)
       for (const name of INPUT) window.removeEventListener(name, stamp, options)
     }
   }, [idleLimit, client, session])
@@ -159,12 +208,16 @@ export function App({ source, config }: Props) {
   const continueSignIn = (): void => {
     if (busy.current) return
     busy.current = true
+    // A deliberate sign-in: the server resolves the account and tenant afresh.
+    session.account = null
+    session.tenant = null
     void load(true).finally(() => (busy.current = false))
   }
 
   const signOut = (): void => {
     session.bump('sign-out')
     session.account = null
+    session.tenant = null
     setSignIn({ kind: 'signed-out' })
     void source?.signOut()
   }

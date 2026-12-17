@@ -78,6 +78,9 @@ from tests.integration.db.support import (
 )
 from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
 
+MOVER = UUID("22000000-0000-4000-8000-000000000009")
+"""An analyst whose one live membership a test can move from tenant A to tenant B."""
+
 PEOPLE: dict[str, UUID] = {
     "analyst": ANALYST,
     "analyst2": ANALYST_2,
@@ -87,8 +90,9 @@ PEOPLE: dict[str, UUID] = {
     "clerk": CLERK,
     "reviewer": REVIEWER,
     "analyst_b": ANALYST_B,
+    "mover": MOVER,
 }
-"""The seeded people a test can sign in as, by name; each has one membership."""
+"""The seeded people a test can sign in as, by name; each has one live membership."""
 
 World = Literal["two-cases", "stale", "partial", "none"]
 
@@ -105,6 +109,13 @@ class SessionRequest(BaseModel):
 
     person: str
     state: Literal["fresh", "stale", "expired"] = "fresh"
+
+
+class QueriesRequest(BaseModel):
+    """Record ``count`` budget-holder queries on one case, as a second analyst."""
+
+    case: UUID
+    count: int = 25
 
 
 class StepUpRequest(BaseModel):
@@ -203,6 +214,41 @@ async def retry_deadlock[T](step: Callable[[], Awaitable[T]], attempts: int = 3)
     raise AssertionError("unreachable")
 
 
+async def seed_mover(cluster: Cluster) -> None:
+    """Give the mover a live membership in tenant A and a revoked one in tenant B, once."""
+    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
+        found = await admin.execute(
+            text("SELECT 1 FROM spa.membership WHERE subject_oid = :s"), {"s": MOVER}
+        )
+        if found.first():
+            return
+        for tenant, revoked in ((TENANT_A, False), (TENANT_B, True)):
+            await admin.execute(
+                text(
+                    "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
+                    "VALUES (:t, :s, 'MEMBER') ON CONFLICT DO NOTHING"
+                ),
+                {"t": tenant, "s": MOVER},
+            )
+            await admin.execute(
+                text(
+                    "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, "
+                    "kind, role, revoked_at) VALUES (gen_random_uuid(), :t, :s, :d, 'MEMBER', "
+                    "'assurance_analyst', CASE WHEN :r THEN now() END)"
+                ),
+                {"t": tenant, "s": MOVER, "d": DIRECTORY, "r": revoked},
+            )
+
+
+async def place_mover(env: Env, tenant: UUID) -> None:
+    """Make the mover's membership in ``tenant`` the only live one."""
+    await env.sql(
+        "UPDATE spa.membership SET revoked_at = CASE WHEN tenant_id = :t THEN NULL "
+        "ELSE greatest(granted_at, clock_timestamp()) END WHERE subject_oid = :s",
+        t=tenant, s=MOVER,
+    )  # fmt: skip
+
+
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
     """Clear every case and ingestion row, then build the named world.
 
@@ -217,6 +263,7 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
         list[dict[str, object]]: The cases built, with tenant ``a`` or ``b``.
     """
     await retry_deadlock(env.clear)
+    await place_mover(env, TENANT_A)
     if world in ("two-cases", "stale"):
         await covered_world(env, TWO_CASES)
     elif world == "partial":
@@ -338,6 +385,31 @@ def build_app(
         access, id_token = signer.sign_in(body.person, body.nonce)
         return {"access_token": access, "id_token": id_token}
 
+    @router.post("/move")
+    async def move() -> dict[str, str]:
+        # The mover's only live membership becomes tenant B's; reset moves it back.
+        await place_mover(state["env"], TENANT_B)
+        return {"tenant": "b"}
+
+    @router.post("/queries")
+    async def queries(body: QueriesRequest) -> dict[str, int]:
+        # Real decisions through the API: a long history for one case.
+        access = (await session(SessionRequest(person="analyst2")))["access_token"]
+        for n in range(body.count):
+            read = await call("GET", f"/api/v1/cases/{body.case}", access)
+            case = read.json()["case"]
+            decision = {"decision": "BUDGET_HOLDER_QUERY", "expected_version": case["version"],
+                        "revision_no": case["revision_no"]}  # fmt: skip
+            transport = httpx.ASGITransport(app=inner)
+            async with httpx.AsyncClient(transport=transport, base_url="http://e2e") as client:
+                done = await client.post(
+                    f"/api/v1/cases/{body.case}/decisions", json=decision,
+                    headers={"Authorization": f"Bearer {access}", "Idempotency-Key": str(uuid4())},
+                )  # fmt: skip
+            if done.status_code != 200:
+                raise HTTPException(409, f"decision {n} {done.status_code}")
+        return {"count": body.count}
+
     @router.post("/session")
     async def session(body: SessionRequest) -> dict[str, str]:
         # The real step-up, in process: challenge, an interactive sign-in, complete.
@@ -395,6 +467,7 @@ def main() -> None:
     cluster = Cluster(database=DATABASE, passwords=new_passwords())
     prepare_ingest_db(cluster)
     run(seed_people(cluster))
+    run(seed_mover(cluster))
     run(name_tenant(cluster))
     entra = _entra_config() if args.entra else None
     if entra is not None:

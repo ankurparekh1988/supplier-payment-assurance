@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { canChooseAnother, type DecisionState, type PendingOperation, reduce } from './decision'
 
 const op: PendingOperation = {
+  epoch: 1,
   account: 'a1',
   tenant: 't1',
   caseId: 'c1',

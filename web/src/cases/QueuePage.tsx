@@ -14,6 +14,7 @@ import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Pagination from '@mui/material/Pagination'
+import { reachablePages } from './paging'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
 import TableBody from '@mui/material/TableBody'
@@ -314,6 +315,7 @@ function Pager(props: {
 }) {
   const { page, size, total, shown, busy, onPage, onSize } = props
   const from = page * size + 1
+  const { count, capped } = reachablePages(total, size)
   return (
     <Box
       component="nav"
@@ -328,7 +330,7 @@ function Pager(props: {
       </span>
       <Pagination
         page={page + 1}
-        count={Math.ceil(total / size)}
+        count={count}
         onChange={(_, next) => onPage(next - 1)}
         disabled={busy}
         shape="rounded"
@@ -357,6 +359,11 @@ function Pager(props: {
           ))}
         </TextField>
       </Box>
+      {capped && (
+        <Box component="p" className="caption" sx={{ gridColumn: '1 / -1', m: 0, textAlign: 'center' }}>
+          Pages up to {count} are listed. Search or filter to reach the rest of the {total} cases.
+        </Box>
+      )}
     </Box>
   )
 }

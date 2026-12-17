@@ -5,7 +5,8 @@ import { Loader } from '../Loader'
 import { MembersPanel } from './MembersPanel'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
-import type { CaseDetail, FlagRow, LinkRow, Me } from '../api/contracts'
+import type { CaseDetail, DecisionRow, FlagRow, LinkRow, Me, RowsPage } from '../api/contracts'
+import { loadHistory } from './history'
 import { exposureNote, formatMoment, formatMoney, label, provenanceText, shortId } from '../format'
 import { token } from '../tokens'
 import { CASES, PageContainer } from '../PageContainer'
@@ -55,6 +56,67 @@ export function notDecidableReason(me: Me, detail: CaseDetail): string | null {
   if (!detail.case.evidence_current) return "This case's evidence isn't current."
   if (detail.case.status === 'INCOMPLETE') return "This case's evidence is incomplete, so it can't be decided yet."
   return null
+}
+
+// The most decisions one case's history loads; a longer one says it is partial.
+const HISTORY_MAX = 2_000
+
+/** The decision history: the latest decisions from the case view, and all of them on request. */
+function DecisionHistory({ detail, load }: { detail: CaseDetail; load: (cursor?: string) => Promise<RowsPage<DecisionRow>> }) {
+  const [all, setAll] = useState<{ rows: DecisionRow[]; complete: boolean } | null>(null)
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle')
+  const rows = all?.rows ?? detail.decisions
+  const total = detail.decisions_total
+  const showAll = (): void => {
+    setState('loading')
+    loadHistory(load, HISTORY_MAX).then(
+      (history) => {
+        setAll(history)
+        setState('idle')
+      },
+      (error: unknown) => {
+        if (!(error instanceof ApiError && error.code === 'stale')) setState('error')
+      },
+    )
+  }
+  if (rows.length === 0) return <p>No decisions yet.</p>
+  return (
+    <>
+      <Table size="small" className="data">
+        <caption className="visually-hidden">Decision history, newest first</caption>
+        <TableHead>
+          <TableRow>
+            <TableCell scope="col">Decided</TableCell>
+            <TableCell scope="col">Decision</TableCell>
+            <TableCell scope="col">Final</TableCell>
+            <TableCell scope="col">Role</TableCell>
+            <TableCell scope="col" align="right">On version</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((d) => (
+            <TableRow key={d.id}>
+              <TableCell component="th" scope="row">{formatMoment(d.decided_at)}</TableCell>
+              <TableCell>{label('decision', d.decision)}</TableCell>
+              <TableCell>{d.final ? 'Yes' : 'No'}</TableCell>
+              <TableCell>{label('role', d.actor_role)}</TableCell>
+              <TableCell align="right" className="num">{d.case_version}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {all === null && total > rows.length && (
+        <p>
+          Showing the latest {rows.length} of {total} decisions.{' '}
+          <Button variant="outlined" size="small" disabled={state === 'loading'} onClick={showAll}>
+            Show all {total} decisions
+          </Button>
+          {state === 'error' && <span className="problem"> The older decisions couldn't be loaded. Try again.</span>}
+        </p>
+      )}
+      {all !== null && !all.complete && <p>Showing {rows.length} of {total} decisions; the rest couldn't be loaded here.</p>}
+    </>
+  )
 }
 
 /** A case status as a chip: to review and incomplete warn, decided is done, the rest neutral. */
@@ -229,41 +291,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
               {
                 id: 'decisions',
                 label: `Decisions (${detail.decisions_total})`,
-                panel: () =>
-                  detail.decisions.length === 0 ? (
-                    <p>No decisions yet.</p>
-                  ) : (
-                    <>
-                      <Table size="small" className="data">
-                        <caption className="visually-hidden">Decision history, newest first</caption>
-                        <TableHead>
-                          <TableRow>
-                            <TableCell scope="col">Decided</TableCell>
-                            <TableCell scope="col">Decision</TableCell>
-                            <TableCell scope="col">Final</TableCell>
-                            <TableCell scope="col">Role</TableCell>
-                            <TableCell scope="col" align="right">On version</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {detail.decisions.map((d) => (
-                            <TableRow key={d.id}>
-                              <TableCell component="th" scope="row">{formatMoment(d.decided_at)}</TableCell>
-                              <TableCell>{label('decision', d.decision)}</TableCell>
-                              <TableCell>{d.final ? 'Yes' : 'No'}</TableCell>
-                              <TableCell>{label('role', d.actor_role)}</TableCell>
-                              <TableCell align="right" className="num">{d.case_version}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                      {detail.decisions_total > detail.decisions.length && (
-                        <p>
-                          Showing the latest {detail.decisions.length} of {detail.decisions_total} decisions.
-                        </p>
-                      )}
-                    </>
-                  ),
+                panel: () => <DecisionHistory detail={detail} load={(cursor) => client.rows(c.id, 'decisions', cursor)} />,
               },
               {
                 id: 'links',

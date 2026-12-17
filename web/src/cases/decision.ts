@@ -10,6 +10,8 @@ export const DECISION_CODES: readonly DecisionCode[] = [
 ]
 
 export type PendingOperation = {
+  /** The session epoch, account and tenant it was made in; it is never sent outside them. */
+  epoch: number
   account: string
   tenant: string
   caseId: string

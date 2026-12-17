@@ -3,7 +3,7 @@
 // outcome keeps the same body and key until a same-key retry or a moved readback says what
 // happened; a fresh sign-in opens from the click itself, before any await.
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { ApiError, type ApiClient } from '../api/client'
+import { ApiError, type ApiClient, type Scope } from '../api/client'
 import type { CaseDetail, Me } from '../api/contracts'
 import { SignInRequired, type TokenSource } from '../auth/session'
 import { formatMoment, label } from '../format'
@@ -48,6 +48,8 @@ type Props = {
 
 // Refusals that onOutcome already tells as a changed case.
 const CHANGED = new Set(['conflict_version', 'not_decidable'])
+
+const scopeOf = (op: PendingOperation): Scope => ({ epoch: op.epoch, account: op.account, tenant: op.tenant })
 
 const isFresh = (me: Me): boolean => me.fresh_auth_at !== null && Date.now() - Date.parse(me.fresh_auth_at) < FRESH_MS
 
@@ -100,7 +102,7 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
 
   const send = async (op: PendingOperation): Promise<void> => {
     try {
-      const result = await client.decide(op.caseId, op.body, op.key)
+      const result = await client.decide(op.caseId, op.body, op.key, scopeOf(op))
       if (!live.current) return
       dispatch({ type: 'recorded', replayed: result.replayed })
       onOutcome({
@@ -112,7 +114,8 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
     } catch (error) {
       const code = error instanceof ApiError ? error.code : 'unexpected'
       const status = error instanceof ApiError ? error.status : 0
-      if (code === 'stale' || !live.current) return
+      // Another account, tenant or epoch: the page is being replaced; nothing was sent.
+      if (code === 'stale' || code === 'scope_changed' || !live.current) return
       if (code === 'reauth_required') setSessionEnded(true)
       dispatch({ type: 'error', code, status })
       if (code === 'conflict_version' || code === 'not_decidable') onOutcome({ kind: 'changed' })
@@ -132,6 +135,7 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
   }
 
   const opFor = (decision: DecisionCode): PendingOperation => ({
+    epoch: client.scope().epoch,
     account,
     tenant: me.tenant_id,
     caseId: detail.case.id,
@@ -145,7 +149,8 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
     const popup = source.stepUp(nonce.value)
     setNonce(null)
     popup
-      .then(({ accessToken, idToken }) => client.complete(idToken, accessToken))
+      // Completed only for the account, tenant and epoch the operation was made in.
+      .then(({ accessToken, idToken }) => client.complete(idToken, accessToken, scopeOf(op)))
       .then(() => {
         if (!live.current) return
         setFresh(true)
@@ -156,7 +161,7 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
         }
       })
       .catch((error: unknown) => {
-        if (!live.current) return
+        if (!live.current || (error instanceof ApiError && error.code === 'scope_changed')) return
         if (error instanceof SignInRequired) dispatch({ type: 'cancelled' })
         // A cancelled or failed sign-in keeps the same operation; ready a new challenge.
         setFresh(false)
@@ -189,10 +194,11 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
   }
 
   // The history is newest first; the server allows repeat queries, so say when the last was
-  // and how many there are (counted only when the whole history is loaded).
+  // and how many there are: all of them, or how many among the latest decisions loaded.
   const queries = detail.decisions.filter((d) => d.decision === 'BUDGET_HOLDER_QUERY')
   const lastQuery = queries.at(0)
   const counted = detail.decisions.length === detail.decisions_total
+  const queryCount = `${queries.length} ${queries.length === 1 ? 'query' : 'queries'}`
   const locked = !canChooseAnother(state)
   const submitting = state.kind === 'submitting'
   const needsClick = state.kind === 'needs-step-up' || (!fresh && state.kind !== 'unknown')
@@ -202,7 +208,7 @@ export function DecisionPanel({ client, source, account, me, detail, onOutcome, 
       {lastQuery !== undefined && (
         <p className="caption" style={{ margin: '0 0 8px' }}>
           Last queried with the budget holder: {formatMoment(lastQuery.decided_at)}
-          {counted && ` (${queries.length} ${queries.length === 1 ? 'query' : 'queries'} so far)`}
+          {counted ? ` (${queryCount} so far)` : ` (${queryCount} in the latest ${detail.decisions.length} of ${detail.decisions_total} decisions)`}
         </p>
       )}
       <fieldset disabled={locked && state.kind !== 'needs-step-up'}>

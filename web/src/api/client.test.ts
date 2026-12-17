@@ -71,7 +71,7 @@ test('requests carry the bearer token, no-store and the decision key', async () 
     seen.push({ url: String(url), init: init ?? {} })
     return problem(401, 'step_up_required')
   })
-  await failure(client.decide('c1', { decision: 'NOT_DUPLICATE', expected_version: 2, revision_no: 1 }, 'k1'))
+  await failure(client.decide('c1', { decision: 'NOT_DUPLICATE', expected_version: 2, revision_no: 1 }, 'k1', client.scope()))
   const [{ url, init }] = seen
   const headers = new Headers(init.headers)
   expect(url).toBe('/api/v1/cases/c1/decisions')
@@ -105,7 +105,7 @@ test('a read refused for an ended session says so; the sign-in check and decisio
   await expect(client.rows('c', 'members')).rejects.toMatchObject({ code: 'reauth_required' })
   expect(ended).toBe(2)
   await expect(client.me()).rejects.toBeInstanceOf(ApiError)
-  await expect(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k')).rejects.toBeInstanceOf(ApiError)
+  await expect(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k', client.scope())).rejects.toBeInstanceOf(ApiError)
   expect(ended).toBe(2)
 })
 
@@ -129,13 +129,104 @@ test('keepAlive asks the server for the session, counts as activity, and a refus
 test('only an answered request counts as activity, as the server counts it', async () => {
   const session = new Session()
   let status = 200
-  const client = createClient(session, source, async () => (status === 200 ? Response.json({ nonce: 'n', expires_in: 300 }) : problem(status, 'reauth_required')))
+  const client = createClient(session, source, async () => (status === 200 ? Response.json({}) : problem(status, 'unexpected')))
   expect(session.lastActive).toBe(0)
-  await client.challenge()
+  await client.keepAlive()
   const first = session.lastActive
   expect(first).toBeGreaterThan(0)
   // A refused request never extends the server session, so it isn't activity here either.
-  status = 401
-  await failure(client.challenge())
+  status = 500
+  await failure(client.keepAlive())
   expect(session.lastActive).toBe(first)
+})
+
+test("a step-up challenge doesn't count as activity: the server issues it without touching the session", async () => {
+  const session = new Session()
+  const client = createClient(session, source, async () => Response.json({ nonce: 'n', expires_in: 300 }))
+  await client.challenge()
+  await client.challenge()
+  expect(session.lastActive).toBe(0)
+})
+
+/** A session pinned to one account and tenant, as after sign-in. */
+function pinned(): Session {
+  const session = new Session()
+  session.account = 'acct'
+  session.tenant = 'tenant-a'
+  return session
+}
+
+test('every protected request names the pinned tenant, including step-up and decisions', async () => {
+  const tenants: (string | null)[] = []
+  const client = createClient(pinned(), source, async (_, init) => {
+    tenants.push(new Headers(init?.headers).get('X-Tenant'))
+    return problem(500, 'unexpected')
+  })
+  const scope = client.scope()
+  await failure(client.me())
+  await failure(client.cases({}))
+  await failure(client.detail('c'))
+  await failure(client.rows('c', 'decisions'))
+  await failure(client.challenge())
+  await failure(client.complete('id', 'access', scope))
+  await failure(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k', scope))
+  expect(tenants).toEqual(Array(7).fill('tenant-a'))
+})
+
+test('before sign-in pins a tenant, requests name none and the server resolves the membership', async () => {
+  const tenants: (string | null)[] = []
+  const client = createClient(new Session(), source, async (_, init) => {
+    tenants.push(new Headers(init?.headers).get('X-Tenant'))
+    return Response.json({ nonce: 'n', expires_in: 300 })
+  })
+  await client.challenge()
+  expect(tenants).toEqual([null])
+})
+
+test('a request is never sent for another account: the scope ends instead', async () => {
+  let sent = 0
+  const ended: string[] = []
+  const other: TokenSource = { ...source, account: async () => 'someone-else' }
+  const client = createClient(pinned(), other, async () => {
+    sent += 1
+    return Response.json({})
+  }, (why) => ended.push(why))
+  expect((await failure(client.detail('c'))).code).toBe('scope_changed')
+  expect((await failure(client.decide('c', { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }, 'k', client.scope()))).code).toBe('scope_changed')
+  expect(sent).toBe(0)
+  expect(ended).toEqual(['scope', 'scope'])
+})
+
+test('a decision made under another account, tenant or epoch is never sent', async () => {
+  let sent = 0
+  const session = pinned()
+  const client = createClient(session, source, async () => {
+    sent += 1
+    return Response.json({})
+  })
+  const body = { decision: 'NOT_DUPLICATE', expected_version: 1, revision_no: 1 }
+  const scope = client.scope()
+  for (const changed of [{ ...scope, tenant: 'tenant-b' }, { ...scope, account: 'other' }, { ...scope, epoch: scope.epoch + 1 }]) {
+    expect((await failure(client.decide('c', body, 'k', changed))).code).toBe('scope_changed')
+    expect((await failure(client.complete('id', 'access', changed))).code).toBe('scope_changed')
+  }
+  expect(sent).toBe(0)
+})
+
+test('a not-found that the pinned tenant itself no longer answers ends the scope', async () => {
+  const ended: string[] = []
+  let member = true
+  const client = createClient(pinned(), source, async (path) => {
+    if (path === '/api/v1/me') return member ? Response.json({}) : problem(404, 'not_found')
+    return problem(404, 'not_found')
+  }, (why) => ended.push(why))
+  // A case that isn't there, in a tenant that still is: only the case is missing.
+  await failure(client.detail('c'))
+  await new Promise((r) => setTimeout(r, 0))
+  expect(ended).toEqual([])
+  // The membership moved: the old tenant is refused, never swapped for another.
+  member = false
+  await failure(client.detail('c'))
+  await new Promise((r) => setTimeout(r, 0))
+  expect(ended).toEqual(['scope'])
 })
