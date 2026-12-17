@@ -1,0 +1,23 @@
+import { expect, test } from 'vitest'
+import { parseRoute } from './routes'
+
+const ID = '1a2b3c4d-0000-4000-8000-000000000000'
+
+test('the queue', () => {
+  expect(parseRoute('')).toEqual({ kind: 'queue', limit: undefined })
+  expect(parseRoute('#/')).toEqual({ kind: 'queue', limit: undefined })
+  expect(parseRoute('#/?limit=1')).toEqual({ kind: 'queue', limit: 1 })
+})
+
+test('an out-of-range limit falls back to the default', () => {
+  expect(parseRoute('#/?limit=0')).toEqual({ kind: 'queue', limit: undefined })
+  expect(parseRoute('#/?limit=101')).toEqual({ kind: 'queue', limit: undefined })
+  expect(parseRoute('#/?limit=x')).toEqual({ kind: 'queue', limit: undefined })
+})
+
+test('a case by its UUID', () => expect(parseRoute(`#/cases/${ID}`)).toEqual({ kind: 'case', id: ID }))
+
+test('anything else is not found', () => {
+  expect(parseRoute('#/cases/not-a-uuid')).toEqual({ kind: 'not-found' })
+  expect(parseRoute('#/nope')).toEqual({ kind: 'not-found' })
+})

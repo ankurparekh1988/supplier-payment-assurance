@@ -22,6 +22,7 @@ from spa.app.ingest import (
     Ingestor,
     NotModified,
     Observation,
+    SourceSpec,
     StageRequest,
     parse,
 )
@@ -70,14 +71,19 @@ async def _autovacuum_off(cluster: Cluster) -> None:
             await admin.execute(text(f"ALTER TABLE spa.{table} SET (autovacuum_enabled = off)"))
 
 
-@pytest.fixture(scope="module")
-def ingest_db(cluster: Cluster) -> Iterator[str]:
+def prepare_ingest_db(cluster: Cluster) -> None:
+    """Recreate, provision, migrate and seed the ingestion test database."""
     run(recreate_database(DATABASE))
     run(provision_database(cluster, DATABASE))
     result = migrate(cluster, "upgrade", "head", database=DATABASE)
     assert result.returncode == 0, result.stderr
     run(_seed(cluster))
     run(_autovacuum_off(cluster))
+
+
+@pytest.fixture(scope="module")
+def ingest_db(cluster: Cluster) -> Iterator[str]:
+    prepare_ingest_db(cluster)
     yield DATABASE
 
 
@@ -122,7 +128,7 @@ class ScriptedSource:
 
     results: list[Download | NotModified | IngestFailedError]
     offered: list[Observation | None] = field(default_factory=list)
-    spec = SPEC
+    spec: SourceSpec = SPEC
 
     async def fetch(self, period: date, conditional: Observation | None) -> Download | NotModified:
         self.offered.append(conditional)
@@ -143,9 +149,13 @@ class Env:
     def staging(self) -> PostgresStagingStore:
         return PostgresStagingStore(self.worker)
 
-    def ingestor(self, *results: Download | NotModified | IngestFailedError) -> Ingestor:
+    def ingestor(
+        self, *results: Download | NotModified | IngestFailedError, spec: SourceSpec = SPEC
+    ) -> Ingestor:
         return Ingestor(
-            ScriptedSource(list(results)), self.store(), Gate(LocalOpenWindow(), RunMode.NORMAL)
+            ScriptedSource(list(results), spec=spec),
+            self.store(),
+            Gate(LocalOpenWindow(), RunMode.NORMAL),
         )
 
     def normalizer(self, markers: frozenset[str] = frozenset({"REDACTED"})) -> Normalizer:
@@ -287,8 +297,9 @@ CLEARED = (
 """Every ingestion table a test may fill, cleared together before each test."""
 
 
-@pytest.fixture(name="env")
-async def ingest_env(cluster: Cluster, ingest_db: str) -> AsyncIterator[Env]:
+@asynccontextmanager
+async def open_env(cluster: Cluster) -> AsyncIterator[Env]:
+    """Open a cleared environment on the ingestion database; dispose its engine after."""
     worker = create_async_engine(cluster.url("spa_worker", DATABASE), poolclass=NullPool)
     created = Env(cluster, worker)
     await created.clear()
@@ -296,3 +307,9 @@ async def ingest_env(cluster: Cluster, ingest_db: str) -> AsyncIterator[Env]:
         yield created
     finally:
         await worker.dispose()
+
+
+@pytest.fixture(name="env")
+async def ingest_env(cluster: Cluster, ingest_db: str) -> AsyncIterator[Env]:
+    async with open_env(cluster) as created:
+        yield created

@@ -217,7 +217,11 @@ TABLES: dict[str, Table] = {
     "spa.alembic_version": Table("system"),
     "spa.tenant": Table(
         "shared",
-        column_grants=frozenset(_columns("id, status", (*_RUNTIME, "spa_dispatcher"), "SELECT")),
+        column_grants=frozenset(
+            _columns("id, status", (*_RUNTIME, "spa_dispatcher"), "SELECT")
+            # The organisation's display name, for /me (migration 0011).
+            | _columns("display_name", ("spa_app",), "SELECT")
+        ),
     ),
     "spa.engagement": Table(
         "tenant",
@@ -919,8 +923,32 @@ FUNCTIONS.update(
             search_path="pg_catalog",
             execute=("spa_app", "spa_worker"),
         ),
+        # Evidence provenance (migration 0012): the same reader, for the API only.
+        **{
+            name: Function(
+                owner="spa_case_currency",
+                security_definer=True,
+                search_path="pg_catalog",
+                execute=("spa_app",),
+            )
+            for name in ("spa.case_provenance(uuid,integer)", "spa.evidence_provenance()")
+        },
     }
 )
+
+# The provenance functions' extra reads (owner approval 2026-12-14, R149 exception).
+PROVENANCE_READS = {
+    "spa.source_manifest": "licence, licence_evidence_url",
+    "spa.case_payment": "tenant_id, case_id, revision_no, payment_id, credit_payment_id",
+    "spa.payment": "tenant_id, id, manifest_id",
+}
+for _name, _cols in PROVENANCE_READS.items():
+    TABLES[_name] = replace(
+        TABLES[_name],
+        policies=TABLES[_name].policies | {CURRENCY_POLICY},
+        column_grants=TABLES[_name].column_grants
+        | _columns(_cols, ("spa_case_currency",), "SELECT"),
+    )
 
 # The hosted window's state: read by the runtime roles, changed only through
 # spa.window_transition (its NOLOGIN owner, for the migrator).

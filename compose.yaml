@@ -71,6 +71,7 @@ services:
       SPA_ENTRA_SPA_CLIENT_ID: ${SPA_ENTRA_SPA_CLIENT_ID:-}
       SPA_ENTRA_ALLOWED_TENANTS: ${SPA_ENTRA_ALLOWED_TENANTS:-}
       SPA_PSEUDONYM_KEY: ${SPA_PSEUDONYM_KEY:-}
+      SPA_SESSION_IDLE_MINUTES: ${SPA_SESSION_IDLE_MINUTES:-15}
       # Recovery (replay, fail) needs an explicit window-state source; local only.
       SPA_WINDOW_STATE: local-open
     ports:

@@ -6,6 +6,7 @@ Run with ``uvicorn --factory spa.main:build_app``.
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import timedelta
 
 import httpx
 from fastapi import FastAPI
@@ -63,6 +64,7 @@ def identity_provider(
     database_url = settings.database_url.get_secret_value()
     auth = settings.auth()
     admission = Admission.NORMAL if settings.window_state == "database" else None
+    idle = timedelta(minutes=settings.session_idle_minutes)
 
     @asynccontextmanager
     async def provide() -> AsyncIterator[IdentityService]:
@@ -73,7 +75,7 @@ def identity_provider(
             client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
             try:
                 verifier = EntraVerifier(config, https_fetch(client))
-                yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms)
+                yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms, idle=idle)
             finally:
                 await client.aclose()
                 if slot is not None:

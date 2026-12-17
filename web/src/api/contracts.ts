@@ -1,0 +1,186 @@
+// The API views this UI reads, typed by hand from the OpenAPI views and checked at runtime:
+// a response that doesn't match is shown as an error, never half-rendered.
+import columns from './columns.json'
+
+type Guard<T> = (x: unknown) => x is T
+type Obj = Record<string, unknown>
+
+const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x)
+const str = (x: unknown): x is string => typeof x === 'string'
+const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const bool = (x: unknown): x is boolean => typeof x === 'boolean'
+const nullable = <T>(g: Guard<T>) => (x: unknown): x is T | null => x === null || g(x)
+const list = <T>(g: Guard<T>) => (x: unknown): x is T[] => Array.isArray(x) && x.every(g)
+const record = <T>(g: Guard<T>) => (x: unknown): x is Record<string, T> =>
+  isObj(x) && Object.values(x).every(g)
+
+function shape<T>(fields: Record<string, Guard<unknown>>): Guard<T> {
+  return (x: unknown): x is T => isObj(x) && Object.entries(fields).every(([k, g]) => g(x[k]))
+}
+
+export const MEMBER_COLUMNS: readonly string[] = columns.members
+export const FLAG_COLUMNS: readonly string[] = columns.flags
+
+export type Me = {
+  tenant_id: string
+  tenant_name: string | null
+  roles: string[]
+  /** What the roles allow, from the server's permission table; navigation follows it. */
+  permissions: string[]
+  engagement: Obj | null
+  fresh_auth_at: string | null
+  /** Minutes without a request before the server ends the session. */
+  idle_minutes: number
+}
+export const isMe = shape<Me>({
+  tenant_id: str, tenant_name: nullable(str), roles: list(str), permissions: list(str), engagement: nullable(isObj), fresh_auth_at: nullable(str),
+  idle_minutes: (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0,
+})
+
+/** Where records came from, from each payment's own import (never guessed by the UI). */
+export type Provenance = 'PUBLISHED' | 'SYNTHETIC' | 'MIXED' | 'UNKNOWN'
+const PROVENANCES: readonly string[] = ['PUBLISHED', 'SYNTHETIC', 'MIXED', 'UNKNOWN']
+const isProvenance = (x: unknown): x is Provenance => typeof x === 'string' && PROVENANCES.includes(x)
+
+/** A data source as the server names it; the UI holds no council names of its own. */
+export type SourceRef = { code: string; name: string }
+const isSourceRef = shape<SourceRef>({ code: str, name: str })
+
+export type TenantSummary = {
+  state: string
+  coverage: string | null
+  potential_exposure: string | null
+  label: string
+  counts: Record<string, number>
+  covered_targets: number
+  gap_targets: number
+  historical: Record<string, string> | null
+  sources: SourceRef[]
+  /** The latest build's months combined; null before any build. */
+  provenance: Provenance | null
+  /** potential_exposure split by each case's live status; empty when that figure is null. */
+  exposure_by_status: Record<string, string>
+}
+export const isTenantSummary = shape<TenantSummary>({
+  state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
+  counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
+  sources: list(isSourceRef), provenance: nullable(isProvenance), exposure_by_status: record(str),
+})
+
+export type CaseSummary = {
+  id: string
+  family: string
+  status: string
+  severity: string
+  amount: string
+  members: number
+  potential_exposure: string
+  evidence_current: boolean
+  incomplete_reasons: string[]
+  version: number
+  revision_no: number
+  sources: SourceRef[]
+  suppliers: string[]
+  /** Its payments and credits: all published, all synthetic, both (MIXED), or unverified. */
+  provenance: Provenance
+}
+export const isCaseSummary = shape<CaseSummary>({
+  id: str, family: str, status: str, severity: str, amount: str, members: num,
+  potential_exposure: str, evidence_current: bool, incomplete_reasons: list(str), version: num,
+  revision_no: num, sources: list(isSourceRef), suppliers: list(str), provenance: isProvenance,
+})
+
+/** ``total`` counts the cases matching the filters on an offset page; null with a cursor. */
+export type CasePage = { items: CaseSummary[]; next_cursor: string | null; generation: number | null; total: number | null }
+export const isCasePage = shape<CasePage>({
+  items: list(isCaseSummary), next_cursor: nullable(str), generation: nullable(num), total: nullable(num),
+})
+
+export type DecisionView = {
+  id: string
+  decision: string
+  final: boolean
+  case_version: number
+  revision_no: number
+  actor_role: string
+  decided_at: string
+}
+export const isDecisionView = shape<DecisionView>({
+  id: str, decision: str, final: bool, case_version: num, revision_no: num, actor_role: str, decided_at: str,
+})
+
+export type CaseDetail = {
+  case: CaseSummary
+  anchor_payment_id: string
+  superseded_by: string | null
+  origin_case_id: string | null
+  decisions: DecisionView[]
+  decisions_total: number
+  links: string[]
+  links_total: number
+}
+export const isCaseDetail = shape<CaseDetail>({
+  case: isCaseSummary, anchor_payment_id: str, superseded_by: nullable(str), origin_case_id: nullable(str),
+  decisions: list(isDecisionView), decisions_total: num, links: list(str), links_total: num,
+})
+
+export type DecisionResponse = { decision_id: string; decision: string; final: boolean; replayed: boolean; case: CaseSummary }
+export const isDecisionResponse = shape<DecisionResponse>({
+  decision_id: str, decision: str, final: bool, replayed: bool, case: isCaseSummary,
+})
+
+export type Challenge = { nonce: string; expires_in: number }
+export const isChallenge = shape<Challenge>({ nonce: str, expires_in: num })
+
+export type MemberRow = {
+  payment_id: string
+  role: string
+  gross: string
+  reversal_status: string
+  reversal_source: string
+  credit_payment_id: string | null
+  payment_date: string
+  period: string
+  record_number: number
+  /** Null when the published record names no supplier (blank or redacted). */
+  supplier_name: string | null
+  source: string
+  /** This payment's own record: PUBLISHED, SYNTHETIC or UNKNOWN. */
+  provenance: Provenance
+  source_name: string
+}
+export const isMemberRow = shape<MemberRow>({
+  payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
+  credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num,
+  supplier_name: nullable(str), source: str, provenance: isProvenance, source_name: str,
+})
+
+export type FlagRow = {
+  pair_key: string
+  rule: string
+  disposition: string
+  earlier_payment_id: string
+  later_payment_id: string
+  reversal_status: string
+  credit_payment_id: string | null
+  severity: string
+}
+export const isFlagRow = shape<FlagRow>({
+  pair_key: str, rule: str, disposition: str, earlier_payment_id: str, later_payment_id: str,
+  reversal_status: str, credit_payment_id: nullable(str), severity: str,
+})
+
+// The service drops the internal keyset column before sending rows.
+export type DecisionRow = DecisionView
+export const isDecisionRow = isDecisionView
+
+export type LinkRow = { related_case_id: string }
+export const isLinkRow = shape<LinkRow>({ related_case_id: str })
+
+export type RowsPage<T> = { items: T[]; next_cursor: string | null }
+export function isRowsPage<T>(x: unknown, row: Guard<T>): x is RowsPage<T> {
+  return isObj(x) && list(row)(x.items) && nullable(str)(x.next_cursor)
+}
+
+export type Problem = { status: number; code: string }
+export const isProblem = shape<Problem>({ status: num, code: str })

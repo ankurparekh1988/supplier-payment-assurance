@@ -16,8 +16,10 @@ test(`status reports ${expected} in text, not colour alone`, async ({ page }) =>
 test('check again is keyboard reachable and re-checks', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('status')).toHaveText(label)
-  await page.keyboard.press('Tab')
+  // The skip link and any sign-in button come first; the check is reachable after them.
   const button = page.getByRole('button', { name: 'Check again' })
+  for (let i = 0; i < 5 && !(await button.evaluate((el) => el === document.activeElement)); i++)
+    await page.keyboard.press('Tab')
   await expect(button).toBeFocused()
   // The re-check must actually call /ready again, not just leave the old text in place.
   const recheck = page.waitForRequest((request) => new URL(request.url()).pathname === '/ready')

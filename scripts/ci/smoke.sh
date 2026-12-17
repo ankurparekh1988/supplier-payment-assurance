@@ -52,11 +52,12 @@ docker compose run --rm --no-deps provision >/dev/null || fail "provision rerun 
 docker compose run --rm --no-deps migrate >/dev/null || fail "migrate rerun failed"
 
 # The API holds only its own identity and connects as the unprivileged spa_app. The
-# sign-in settings are present but empty here, so sign-in is off.
+# sign-in settings are present but empty here, so sign-in is off. The idle limit isn't secret.
 api_env="$(docker compose exec -T api env | cut -d= -f1 | grep '^SPA_' | sort | xargs)"
 expected_env="SPA_DATABASE_PASSWORD SPA_DATABASE_URL SPA_ENTRA_ALLOWED_TENANTS"
 expected_env="$expected_env SPA_ENTRA_API_CLIENT_ID SPA_ENTRA_SPA_CLIENT_ID SPA_PSEUDONYM_KEY"
-[ "$api_env" = "$expected_env SPA_WEB_DIST_DIR SPA_WINDOW_STATE" ] \
+expected_env="$expected_env SPA_SESSION_IDLE_MINUTES SPA_WEB_DIST_DIR SPA_WINDOW_STATE"
+[ "$api_env" = "$expected_env" ] \
   || fail "api environment holds unexpected settings: $api_env"
 identity="$(docker compose exec -T api python - <<'PY'
 import asyncio
@@ -90,6 +91,9 @@ echo "migrations ok; api connects as: $identity"
 [ "$(code /openapi.json)" = 200 ] || fail "/openapi.json"
 curl --silent --fail "$BASE/" | grep -q "<title>Supplier Payment Assurance</title>" || fail "UI not served"
 [ "$(code /api/does-not-exist)" = 404 ] || fail "unknown path must stay 404"
+# The image carries no test code, and the test launcher's routes don't exist in it.
+docker run --rm --entrypoint sh spa-api:local -c '! test -e tests' || fail "image contains tests"
+[ "$(code /__e2e/token)" = 404 ] || fail "/__e2e/token must be 404 in the product image"
 # Sign-in isn't configured in this stack, so protected routes fail closed.
 [ "$(code /api/v1/me)" = 503 ] || fail "/api/v1/me must be 503 without sign-in configured"
 if curl --silent "$BASE/api/does-not-exist" | grep -qi "<!doctype html>"; then

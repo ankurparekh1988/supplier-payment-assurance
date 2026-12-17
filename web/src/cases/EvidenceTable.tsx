@@ -1,0 +1,113 @@
+// One accessible, paged table for any evidence rows (members, flags, decisions, links).
+// The first page loads when the table first mounts, which is when its tab first opens.
+import { Loader } from '../Loader'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError } from '../api/client'
+import type { RowsPage } from '../api/contracts'
+import Button from '@mui/material/Button'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+
+export type Column<Row> = { header: string; render: (row: Row) => ReactNode; numeric?: boolean; rowHeader?: boolean }
+
+type Props<Row> = {
+  caption: string
+  columns: Column<Row>[]
+  load: (cursor?: string) => Promise<RowsPage<Row>>
+  empty: string
+  rowKey: (row: Row) => string
+}
+
+export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Props<Row>) {
+  const [rows, setRows] = useState<Row[] | null>(null)
+  const [next, setNext] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const live = useRef(true)
+
+  const fetchPage = useCallback(
+    async (cursor?: string) => {
+      setError(null)
+      try {
+        const page = await load(cursor)
+        if (!live.current) return
+        setRows((old) => (cursor === undefined ? page.items : [...(old ?? []), ...page.items]))
+        setNext(page.next_cursor)
+      } catch (e) {
+        const code = e instanceof ApiError ? e.code : 'unexpected'
+        if (live.current && code !== 'stale') setError("These rows couldn't be loaded.")
+      }
+    },
+    [load],
+  )
+
+  useEffect(() => {
+    live.current = true
+    void fetchPage()
+    return () => {
+      live.current = false
+    }
+  }, [fetchPage])
+
+  if (error !== null)
+    return (
+      <p className="problem">
+        {error}{' '}
+        <Button variant="outlined" size="small" onClick={() => void fetchPage()}>
+          Try again
+        </Button>
+      </p>
+    )
+  if (rows === null) return <Loader label={`Loading ${caption.toLowerCase()}`} />
+  if (rows.length === 0) return <p>{empty}</p>
+  return (
+    <>
+      <Table size="small" className="data">
+        <caption className="visually-hidden">{caption}</caption>
+        <TableHead>
+          <TableRow>
+            {columns.map((c) => (
+              <TableCell key={c.header} scope="col" align={c.numeric ? 'right' : undefined}>
+                {c.header}
+              </TableCell>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={rowKey(row)}>
+              {columns.map((c) => (
+                <TableCell
+                  key={c.header}
+                  component={c.rowHeader ? 'th' : undefined}
+                  scope={c.rowHeader ? 'row' : undefined}
+                 
+                  align={c.numeric ? 'right' : undefined}
+                  className={c.numeric ? 'num' : undefined}
+                >
+                  {c.render(row)}
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {next !== null && (
+        <Button variant="outlined" sx={{ mt: 1 }} onClick={() => void fetchPage(next)}>
+          Show more
+        </Button>
+      )}
+    </>
+  )
+}
+
+/** A short ID with its full value as the accessible name. */
+export function Id({ value }: { value: string }) {
+  return (
+    <span aria-label={value} title={value}>
+      {value.slice(0, 8)}
+    </span>
+  )
+}

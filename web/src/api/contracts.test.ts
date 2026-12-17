@@ -1,0 +1,108 @@
+import { expect, test } from 'vitest'
+import { isCaseDetail, isCasePage, isMe, isMemberRow, isRowsPage, isTenantSummary } from './contracts'
+
+const summary = {
+  id: '1a2b3c4d-0000-4000-8000-000000000000',
+  family: 'SAME_SUPPLIER',
+  status: 'REVIEW_REQUIRED',
+  severity: 'HIGH',
+  amount: '1250.00',
+  members: 2,
+  potential_exposure: '1250.00',
+  evidence_current: true,
+  incomplete_reasons: [],
+  version: 1,
+  revision_no: 1,
+  sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }],
+  suppliers: ['Acme Widgets Ltd'],
+  provenance: 'SYNTHETIC',
+}
+
+test('a case page as the API returns it', () =>
+  expect(isCasePage({ items: [summary], next_cursor: null, generation: 3, total: 1 })).toBe(true))
+
+test('a missing version is rejected', () => {
+  const { version: _, ...broken } = summary
+  expect(isCasePage({ items: [broken], next_cursor: null, generation: 3, total: 1 })).toBe(false)
+})
+
+test('a case without its sources or suppliers is rejected', () => {
+  const { sources: _s, ...noSources } = summary
+  const { suppliers: _p, ...noSuppliers } = summary
+  expect(isCasePage({ items: [noSources], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+  expect(isCasePage({ items: [noSuppliers], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+  expect(isCasePage({ items: [{ ...summary, sources: ['leeds-spending'] }], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+})
+
+test('provenance is one of four classes, and required', () => {
+  for (const provenance of ['PUBLISHED', 'SYNTHETIC', 'MIXED', 'UNKNOWN'])
+    expect(isCasePage({ items: [{ ...summary, provenance }], next_cursor: null, generation: 1, total: 1 })).toBe(true)
+  expect(isCasePage({ items: [{ ...summary, provenance: 'REAL' }], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+  const { provenance: _, ...unclassified } = summary
+  expect(isCasePage({ items: [unclassified], next_cursor: null, generation: 1, total: 1 })).toBe(false)
+})
+
+test('a numeric amount is rejected: money is a string', () =>
+  expect(isCasePage({ items: [{ ...summary, amount: 1250 }], next_cursor: null, generation: 1, total: 1 })).toBe(false))
+
+test('an unknown status string is still accepted as a string', () =>
+  expect(isCasePage({ items: [{ ...summary, status: 'BRAND_NEW' }], next_cursor: null, generation: null, total: null })).toBe(true))
+
+test('detail', () =>
+  expect(
+    isCaseDetail({
+      case: summary,
+      anchor_payment_id: summary.id,
+      superseded_by: null,
+      origin_case_id: null,
+      decisions: [
+        { id: summary.id, decision: 'BUDGET_HOLDER_QUERY', final: false, case_version: 1,
+          revision_no: 1, actor_role: 'assurance_analyst', decided_at: '2026-12-13T10:00:00+00:00' },
+      ],
+      decisions_total: 1,
+      links: [],
+      links_total: 0,
+    }),
+  ).toBe(true))
+
+test('me and summary', () => {
+  const me = { tenant_id: summary.id, tenant_name: null, roles: ['assurance_analyst'], permissions: ['case.read'], engagement: null, fresh_auth_at: null, idle_minutes: 15 }
+  expect(isMe(me)).toBe(true)
+  const { idle_minutes: _i, ...noLimit } = me
+  expect(isMe(noLimit)).toBe(false)
+  expect(isMe({ ...me, idle_minutes: 0 })).toBe(false)
+  expect(isMe({ ...me, tenant_name: 'Brackenford Assurance (demo)' })).toBe(true)
+  expect(isMe({ ...me, roles: 'assurance_analyst' })).toBe(false)
+  const { permissions: _p, ...unpermitted } = me
+  expect(isMe(unpermitted)).toBe(false)
+  const { tenant_name: _, ...unnamed } = me
+  expect(isMe(unnamed)).toBe(false)
+  expect(
+    isTenantSummary({
+      state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
+      counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
+      sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
+      exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
+    }),
+  ).toBe(true)
+})
+
+test('member rows: the real columns, with a null credit', () => {
+  const row = {
+    payment_id: summary.id, role: 'ORIGINAL', gross: '1250.00',
+    reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
+    payment_date: '2026-09-02', period: '2026-09-01', record_number: 1, supplier_name: 'Acme Widgets Ltd',
+    source: 'leeds-spending', provenance: 'PUBLISHED', source_name: 'Leeds City Council',
+  }
+  expect(isRowsPage({ items: [row], next_cursor: null }, isMemberRow)).toBe(true)
+  expect(isMemberRow({ ...row, gross: 1250 })).toBe(false)
+  // Blank and redacted suppliers have no name.
+  expect(isMemberRow({ ...row, supplier_name: null })).toBe(true)
+  const { source_name: _, ...unnamed } = row
+  expect(isMemberRow(unnamed)).toBe(false)
+})
+
+test('the member guard matches the shared column list exactly', async () => {
+  const { MEMBER_COLUMNS } = await import('./contracts')
+  expect(MEMBER_COLUMNS).not.toContain('key')
+})

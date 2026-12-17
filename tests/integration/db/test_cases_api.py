@@ -27,7 +27,16 @@ from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
-from tests.integration.db.case_env import GATE, builder, cases, covered_world, line, published
+from tests.integration.db.case_env import (
+    GATE,
+    THREE,
+    TWO_CASES,
+    builder,
+    cases,
+    covered_world,
+    line,
+    published,
+)
 from tests.integration.db.ingest_env import (
     DATABASE,
     TENANT_A,
@@ -36,35 +45,22 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
+from tests.integration.db.people import (
+    ADMIN,
+    ANALYST,
+    ANALYST_B,
+    APPROVER,
+    AUDITOR,
+    CLERK,
+    REVIEWER,
+    seed_people,
+)
 from tests.integration.db.support import Cluster, connect, require_database
 from tests.integration.db.test_auth_api import Person, assert_problem
 from tests.tokens import DIRECTORY, OTHER_DIRECTORY, Issuer, verifier
 
 require_database()
 pytestmark = pytest.mark.integration
-
-ANALYST = UUID("22000000-0000-4000-8000-000000000001")
-APPROVER = UUID("22000000-0000-4000-8000-000000000002")
-REVIEWER = UUID("22000000-0000-4000-8000-000000000003")
-CLERK = UUID("22000000-0000-4000-8000-000000000004")
-AUDITOR = UUID("22000000-0000-4000-8000-000000000005")
-ANALYST_B = UUID("22000000-0000-4000-8000-000000000006")
-ENGAGEMENT = UUID("32000000-0000-4000-8000-000000000001")
-PEOPLE = [
-    (TENANT_A, ANALYST, "MEMBER", "assurance_analyst", None),
-    (TENANT_A, APPROVER, "MEMBER", "ap_approver", None),
-    (TENANT_A, REVIEWER, "MEMBER", "compliance_reviewer", None),
-    (TENANT_A, CLERK, "MEMBER", "ap_clerk", None),
-    (TENANT_A, AUDITOR, "AUDITOR", "auditor", ENGAGEMENT),
-    (TENANT_B, ANALYST_B, "MEMBER", "assurance_analyst", None),
-]
-THREE = [
-    line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
-    line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
-    line(3, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
-]
-TWO_CASES = [*THREE, line(5, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
-             line(6, "Beta Gadgets Ltd", "900.00", "06/09/2026")]  # fmt: skip
 
 
 @dataclass
@@ -84,40 +80,6 @@ class ApiEnv:
         return int(row.n)
 
 
-async def _seed_people(cluster: Cluster) -> None:
-    async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
-        found = (
-            await admin.execute(
-                text("SELECT 1 FROM spa.membership_subject WHERE subject_oid = :s"), {"s": ANALYST}
-            )
-        ).first()
-        if found:
-            return
-        await admin.execute(
-            text(
-                "INSERT INTO spa.engagement (id, tenant_id, period_start, period_end, "
-                "record_classes) VALUES (:e, :t, '2026-01-01', '2026-12-31', "
-                "ARRAY['payment', 'case'])"
-            ),
-            {"e": ENGAGEMENT, "t": TENANT_A},
-        )
-        for tenant, subject, kind, role, engagement in PEOPLE:
-            await admin.execute(
-                text(
-                    "INSERT INTO spa.membership_subject (tenant_id, subject_oid, kind) "
-                    "VALUES (:t, :s, :k) ON CONFLICT DO NOTHING"
-                ),
-                {"t": tenant, "s": subject, "k": kind},
-            )
-            await admin.execute(
-                text(
-                    "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, "
-                    "kind, role, engagement_id) VALUES (gen_random_uuid(), :t, :s, :d, :k, :r, :e)"
-                ),
-                {"t": tenant, "s": subject, "d": DIRECTORY, "k": kind, "r": role, "e": engagement},
-            )
-
-
 class _Probe:
     async def check(self) -> None:
         return None
@@ -125,7 +87,7 @@ class _Probe:
 
 @pytest.fixture
 async def api(env: Env) -> AsyncIterator[ApiEnv]:
-    await _seed_people(env.cluster)
+    await seed_people(env.cluster)
     provider = Issuer()
     provider.add_key(DIRECTORY)
     provider.add_key(OTHER_DIRECTORY)
@@ -327,6 +289,61 @@ async def test_another_tenants_case_is_not_found(api: ApiEnv) -> None:
     assert (await other.get("/api/v1/cases", TENANT_B)).json()["items"] == []
 
 
+async def test_identical_files_in_two_tenants_stay_separate(api: ApiEnv) -> None:
+    # Both tenants load the same file: same supplier, references, amounts and dates. Each
+    # sees only its own case, summary and search results, and a decision in one leaves the
+    # other's identical case untouched.
+    await covered_world(api.data, THREE)
+    await covered_world(api.data, THREE, TENANT_B)
+    for tenant in (TENANT_A, TENANT_B):
+        assert (await builder(api.data).run(tenant)).outcome.value == "SEALED"
+    rows = await api.sql("SELECT id, tenant_id, version, revision_no FROM spa.review_case")
+    mine = {r.tenant_id: r for r in rows}
+    assert set(mine) == {TENANT_A, TENANT_B}
+    people = {
+        TENANT_A: await signed_in(api, ANALYST),
+        TENANT_B: await signed_in(api, ANALYST_B, TENANT_B),
+    }
+    for tenant, who in people.items():
+        own = str(mine[tenant].id)
+        listed = (await who.get("/api/v1/cases", tenant)).json()
+        assert [i["id"] for i in listed["items"]] == [own] and listed["total"] == 1
+        summary = (await who.get("/api/v1/cases/summary", tenant)).json()
+        assert summary["counts"]["REVIEW_REQUIRED"] == 1, summary
+        found = (await who.get("/api/v1/cases?q=Acme", tenant)).json()["items"]
+        assert [i["id"] for i in found] == [own]
+        other = next(str(r.id) for t, r in mine.items() if t != tenant)
+        assert (await who.get(f"/api/v1/cases?q={other[:8]}", tenant)).json()["items"] == []
+    response = await decide(people[TENANT_A], mine[TENANT_A])
+    assert response.status_code == 200, response.text
+    [b] = await api.sql(
+        "SELECT status, version FROM spa.review_case WHERE tenant_id = :t", t=TENANT_B
+    )
+    assert (b.status, b.version) == ("REVIEW_REQUIRED", mine[TENANT_B].version)
+
+
+async def test_case_reads_and_writes_by_id_also_name_the_tenant(api: ApiEnv) -> None:
+    # Defence in depth beside row-level security: as a role that bypasses it, with tenant
+    # B's context, none of these by-id statements reaches tenant A's case or decision.
+    from spa.db import cases as store
+
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    key = uuid4()
+    assert (await decide(analyst, case, "BUDGET_HOLDER_QUERY", key=key)).status_code == 200
+    [d] = await api.sql("SELECT id, actor_directory, actor_oid FROM spa.review_decision")
+    [now] = await api.sql("SELECT version FROM spa.review_case WHERE id = :c", c=case.id)
+    async with connect(api.cluster, "admin", database=DATABASE) as c, c.begin():
+        await c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_B)})
+        assert (await c.execute(store._LOCK_CASE, {"c": case.id})).first() is None
+        assert (await c.execute(store._DECISION, {"d": d.id})).first() is None
+        found = {"tid": d.actor_directory, "oid": d.actor_oid, "key": key}
+        assert (await c.execute(store._FIND, found)).first() is None
+        moved = {"c": case.id, "s": "DISMISSED_BY_HUMAN", "d": d.id, "v": now.version}
+        assert (await c.execute(store._TRANSITION, moved)).rowcount == 0
+        await c.rollback()
+
+
 async def test_the_hosted_isolation_check_reads_one_case_of_a_tenant_as_the_migrator(
     api: ApiEnv,
 ) -> None:
@@ -379,6 +396,7 @@ def _cursor(*values: str) -> str:
         ("", _cursor("3", "1.00", str(uuid4()))),  # not a severity rank
         ("", _cursor("99999999999", "1.00", str(uuid4()))),
         ("/{case}/members", _cursor("not-a-uuid\u0000")),
+        ("/{case}/members", _cursor(str(uuid4()))),  # the old ID-only member key
         ("/{case}/flags", _cursor("zz" * 32)),
     ],
     ids=[
@@ -390,6 +408,7 @@ def _cursor(*values: str) -> str:
         "rank",
         "rank_overflow",
         "member",
+        "member_id_only",
         "flag",
     ],
 )
@@ -467,12 +486,28 @@ async def _summary(api: ApiEnv) -> dict[str, Any]:
     return dict(response.json())
 
 
+async def test_the_summary_splits_exposure_by_live_status(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    before = await _summary(api)
+    assert (before["potential_exposure"], before["exposure_by_status"]) == (
+        "2500.00", {"REVIEW_REQUIRED": "2500.00"},
+    )  # fmt: skip
+    analyst = await signed_in(api, ANALYST)
+    assert (await decide(analyst, case, "NOT_DUPLICATE")).status_code == 200
+    after = await _summary(api)
+    # The sealed figure keeps every case found; the split follows each decision.
+    assert (after["potential_exposure"], after["exposure_by_status"]) == (
+        "2500.00", {"DISMISSED_BY_HUMAN": "2500.00"},
+    )  # fmt: skip
+
+
 async def test_the_summary_never_shows_missing_months_as_zero(api: ApiEnv) -> None:
     assert (await _summary(api))["state"] == "NONE"  # no build yet
     # An empty tenant: a sealed build with no months at all.
     assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
     empty = await _summary(api)
     assert (empty["coverage"], empty["potential_exposure"]) == ("NO_TARGETS", None)
+    assert empty["exposure_by_status"] == {}
     # One month, no pairs: complete over the months that exist (§15.4), so a real zero.
     await published(api.data, [line(1, "Quiet Supplier Ltd", "75.00", "10/09/2026")])
     assert (await builder(api.data).run(TENANT_A)).outcome.value == "SEALED"
@@ -491,6 +526,7 @@ async def test_the_summary_never_shows_missing_months_as_zero(api: ApiEnv) -> No
     assert (partial["state"], partial["coverage"], partial["potential_exposure"]) == (
         "CURRENT", "PARTIAL", None,
     )  # fmt: skip
+    assert partial["exposure_by_status"] == {}  # no split of a figure that isn't shown
     # Stale: the historical block says what the last seal covered, never a bare zero.
     assert (await api.data.normalizer().run(TENANT_A, pending.manifest_id)).ok
     stale = await _summary(api)
@@ -566,3 +602,152 @@ async def test_a_replay_needs_the_permission_still(api: ApiEnv) -> None:
         await api.sql(
             "UPDATE spa.membership SET revoked_at = NULL WHERE subject_oid = :s", s=ANALYST
         )
+
+
+# Review UI reads (SPA-11): member order, data source names, search and the organisation name.
+
+
+async def test_members_list_the_original_first_then_copies_by_date_across_pages(
+    api: ApiEnv,
+) -> None:
+    # Detection is by record, not by date: record 2 is paid last, so ID order or record
+    # order would both be wrong here.
+    lines = [
+        line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+        line(2, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
+        line(3, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+    ]
+    [case] = await _covered(api, lines)
+    analyst = await signed_in(api, ANALYST)
+    seen: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+        page = await analyst.get(f"/api/v1/cases/{case.id}/members", TENANT_A, params=params)
+        assert page.status_code == 200, page.text
+        seen += page.json()["items"]
+        cursor = page.json()["next_cursor"]
+        if cursor is None:
+            break
+    assert [(m["role"], m["payment_date"]) for m in seen] == [
+        ("ORIGINAL", "2026-09-02"), ("COPY", "2026-09-05"), ("COPY", "2026-09-08"),
+    ]  # fmt: skip
+    assert {(m["source"], m["source_name"]) for m in seen} == {
+        ("leeds-spending", "Leeds City Council")
+    }
+
+
+async def test_cases_carry_their_data_sources_by_name(api: ApiEnv) -> None:
+    [case] = await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    [item] = (await analyst.get("/api/v1/cases", TENANT_A)).json()["items"]
+    assert item["sources"] == [{"code": "leeds-spending", "name": "Leeds City Council"}]
+    detail = (await analyst.get(f"/api/v1/cases/{case.id}", TENANT_A)).json()
+    assert detail["case"]["sources"] == item["sources"]
+
+
+async def test_cases_are_searched_by_supplier_name_or_case_id_and_filtered_by_source(
+    api: ApiEnv,
+) -> None:
+    acme, beta = sorted(await _covered(api, TWO_CASES), key=lambda c: c.exposure, reverse=True)
+    analyst = await signed_in(api, ANALYST)
+
+    async def found(**params: Any) -> list[str]:
+        response = await analyst.get("/api/v1/cases", TENANT_A, params=params)
+        assert response.status_code == 200, response.text
+        return [i["id"] for i in response.json()["items"]]
+
+    assert await found(q="gadgets") == [str(beta.id)]
+    assert await found(q="  ACME widgets ") == [str(acme.id)]
+    assert await found(q=str(beta.id)[:8]) == [str(beta.id)]
+    assert await found(q=str(acme.id)) == [str(acme.id)]
+    # LIKE wildcards are literal text, never patterns.
+    assert await found(q="%") == []
+    assert await found(q="_") == []
+    assert sorted(await found(source="leeds-spending")) == sorted([str(acme.id), str(beta.id)])
+    assert await found(source="kent-spending") == []
+    assert await found(q="acme", source="leeds-spending") == [str(acme.id)]
+
+
+@pytest.mark.parametrize(
+    "params", [{"q": ""}, {"q": "   "}, {"q": "x" * 101}, {"source": "Leeds"}, {"source": ""}]
+)
+async def test_a_bad_search_or_source_is_a_client_error(
+    api: ApiEnv, params: dict[str, str]
+) -> None:
+    await _covered(api)
+    analyst = await signed_in(api, ANALYST)
+    response = await analyst.get("/api/v1/cases", TENANT_A, params=params)
+    assert response.status_code == 422, response.text
+
+
+async def test_me_names_the_organisation_when_it_has_a_name(api: ApiEnv) -> None:
+    analyst = await signed_in(api, ANALYST)
+    assert (await analyst.get("/api/v1/me", TENANT_A)).json()["tenant_name"] is None
+    await api.sql(
+        "UPDATE spa.tenant SET display_name = 'Brackenford Assurance (demo)' WHERE id = :t",
+        t=TENANT_A,
+    )
+    assert (await analyst.get("/api/v1/me", TENANT_A)).json()["tenant_name"] == (
+        "Brackenford Assurance (demo)"
+    )
+
+
+async def test_cases_name_their_suppliers_and_the_summary_lists_the_evidence_sources(
+    api: ApiEnv,
+) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    items = (await analyst.get("/api/v1/cases", TENANT_A)).json()["items"]
+    assert sorted(i["suppliers"][0] for i in items) == ["Acme Widgets Ltd", "Beta Gadgets Ltd"]
+    assert all(len(i["suppliers"]) == 1 for i in items)
+    summary = (await analyst.get("/api/v1/cases/summary", TENANT_A)).json()
+    assert summary["sources"] == [{"code": "leeds-spending", "name": "Leeds City Council"}]
+
+
+async def test_me_lists_the_permissions_of_the_callers_roles(api: ApiEnv) -> None:
+    # From the server's one permission table, so the UI keeps no role list of its own.
+    expected = {
+        ANALYST: ["case.decide", "case.read", "investigation.request", "invoice.read"],
+        CLERK: ["invoice.read", "invoice.register"],
+        ADMIN: ["audit.read", "membership.manage", "outbox.recover"],
+    }
+    for oid, permissions in expected.items():
+        who = await signed_in(api, oid)
+        assert (await who.get("/api/v1/me", TENANT_A)).json()["permissions"] == permissions
+
+
+async def test_cases_page_by_offset_with_the_matching_total(api: ApiEnv) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    pages = []
+    for offset in (0, 1, 2):
+        page = await analyst.get("/api/v1/cases", TENANT_A, params={"limit": 1, "offset": offset})
+        assert page.status_code == 200, page.text
+        pages.append(page.json())
+    assert [len(p["items"]) for p in pages] == [1, 1, 0]
+    assert [p["total"] for p in pages[:2]] == [2, 2]
+    assert pages[0]["items"][0]["id"] != pages[1]["items"][0]["id"]
+    # The order is the queue's: the offset pages read as one list.
+    whole = (await analyst.get("/api/v1/cases", TENANT_A)).json()
+    assert [p["items"][0]["id"] for p in pages[:2]] == [c["id"] for c in whole["items"]]
+    assert whole["total"] == 2
+    # A filter narrows the total too.
+    none = (await analyst.get("/api/v1/cases", TENANT_A, params={"severity": "HIGH"})).json()
+    assert (none["items"], none["total"]) == ([], 0)
+
+
+async def test_a_cursor_with_an_offset_is_a_client_error(api: ApiEnv) -> None:
+    await _covered(api, TWO_CASES)
+    analyst = await signed_in(api, ANALYST)
+    first = (await analyst.get("/api/v1/cases", TENANT_A, params={"limit": 1})).json()
+    both = {"limit": 1, "cursor": first["next_cursor"], "offset": 1}
+    assert_problem(
+        await analyst.get("/api/v1/cases", TENANT_A, params=both), 422, "invalid_request"
+    )
+    paged = (
+        await analyst.get(
+            "/api/v1/cases", TENANT_A, params={"limit": 1, "cursor": first["next_cursor"]}
+        )
+    ).json()
+    assert paged["total"] is None  # a cursor page counts nothing

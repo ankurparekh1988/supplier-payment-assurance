@@ -19,7 +19,9 @@ from pydantic import BaseModel, Field
 from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.cases import (
     DETAIL_PAGE_MAX,
+    OFFSET_MAX,
     PAGE_MAX,
+    SEARCH_MAX,
     CaseDetail,
     CaseService,
     CaseSummary,
@@ -39,8 +41,19 @@ Status = Literal["REVIEW_REQUIRED", "INCOMPLETE", "SUPERSEDED", "CONFIRMED_BY_HU
                  "DISMISSED_BY_HUMAN"]  # fmt: skip
 
 
+Provenance = Literal["PUBLISHED", "SYNTHETIC", "MIXED", "UNKNOWN"]
+"""Where the records came from: a publisher, synthetic generation, both, or unverified."""
+
+
+class SourceView(BaseModel):
+    """A data source a case's payments came from."""
+
+    code: str
+    name: str
+
+
 class CaseSummaryView(BaseModel):
-    """A case: its state, its amount and its potential exposure."""
+    """A case: its state, its amount, its potential exposure and its data sources."""
 
     id: UUID
     family: Literal["SAME_SUPPLIER", "NEAR_ALIAS"]
@@ -53,14 +66,22 @@ class CaseSummaryView(BaseModel):
     incomplete_reasons: list[str]
     version: int
     revision_no: int
+    sources: list[SourceView]
+    suppliers: list[str]
+    provenance: Provenance
 
 
 class CasePageView(BaseModel):
-    """A page of cases. A rebuild between pages may reorder later pages."""
+    """A page of cases. A rebuild between pages may reorder later pages.
+
+    Page by ``next_cursor``, or by ``offset`` for numbered pages, where ``total`` counts the
+    cases matching the filters (null with a cursor, or for an empty page past the end).
+    """
 
     items: list[CaseSummaryView]
     next_cursor: str | None
     generation: int | None
+    total: int | None
 
 
 class DecisionView(BaseModel):
@@ -89,7 +110,11 @@ class CaseDetailView(BaseModel):
 
 
 class TenantSummaryView(BaseModel):
-    """The tenant's case evidence. ``potential_exposure`` is null unless current."""
+    """The tenant's case evidence. ``potential_exposure`` is null unless current.
+
+    ``exposure_by_status`` splits that figure by each case's live status, so decided cases
+    can be told apart; it is empty whenever ``potential_exposure`` is null.
+    """
 
     state: Literal["CURRENT", "REBUILDING", "STALE", "NONE"]
     coverage: Literal["COMPLETE", "PARTIAL", "NO_TARGETS"] | None
@@ -99,6 +124,9 @@ class TenantSummaryView(BaseModel):
     covered_targets: int
     gap_targets: int
     historical: dict[str, str] | None
+    sources: list[SourceView]
+    provenance: Provenance | None
+    exposure_by_status: dict[str, Annotated[str, Field(pattern=EXPOSURE)]]
 
 
 class RowsView(BaseModel):
@@ -166,6 +194,8 @@ def _summary(s: CaseSummary) -> CaseSummaryView:
         amount=s.amount, members=s.members, potential_exposure=s.exposure,
         evidence_current=s.evidence_current, incomplete_reasons=list(s.reasons),
         version=s.version, revision_no=s.revision_no,
+        sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
+        suppliers=list(s.suppliers), provenance=s.provenance,
     )  # fmt: skip
 
 
@@ -218,6 +248,8 @@ def cases_router() -> APIRouter:
             state=s.state, coverage=s.coverage, potential_exposure=s.aggregate,
             counts=s.counts, covered_targets=s.covered_targets, gap_targets=s.gap_targets,
             historical=s.historical,
+            sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
+            provenance=s.provenance, exposure_by_status=s.exposure_by_status,
         )  # fmt: skip
 
     @router.get("", responses=_CONFLICT)
@@ -230,6 +262,9 @@ def cases_router() -> APIRouter:
         severity: Literal["HIGH", "MEDIUM", "LOW"] | None = None,
         limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 50,
         cursor: Annotated[str | None, Query(max_length=512)] = None,
+        offset: Annotated[int, Query(ge=0, le=OFFSET_MAX)] = 0,
+        q: Annotated[str | None, Query(max_length=SEARCH_MAX)] = None,
+        source: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9-]{0,31}$")] = None,
     ) -> CasePageView:
         """Return a page of cases, highest severity and exposure first.
 
@@ -242,14 +277,19 @@ def cases_router() -> APIRouter:
             severity (str | None): A severity filter.
             limit (int): 1 to 100.
             cursor (str | None): The previous page's cursor.
+            offset (int): Cases to skip, for numbered pages; not with a cursor.
+            q (str | None): A case ID or its start, or part of a member's supplier name.
+            source (str | None): Only cases with a payment from this data source.
 
         Returns:
             CasePageView: The page.
         """
-        page = await service.list_cases(token, tenant, status, family, severity, limit, cursor)
+        page = await service.list_cases(
+            token, tenant, status, family, severity, limit, cursor, q, source, offset
+        )
         return CasePageView(
             items=[_summary(s) for s in page.items], next_cursor=page.next_cursor,
-            generation=page.generation,
+            generation=page.generation, total=page.total,
         )  # fmt: skip
 
     @router.get("/{case_id}")

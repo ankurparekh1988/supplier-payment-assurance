@@ -620,3 +620,36 @@ def test_another_tenants_case_is_read_as_the_migrator() -> None:
     run = _step(spec["steps"], "name", "One case of the second tenant")["run"]
     assert "scripts/window/db.sh migrator" in run
     assert "python -m scripts.hosted.foreign_case" in run
+
+
+_CI = _load(WORKFLOWS / "ci.yml")["jobs"]
+
+
+def test_the_review_ui_job_gates_publish_and_the_required_check() -> None:
+    # The review screens' real-API browser suite must pass before an image is published.
+    assert "review-ui" in _CI
+    for job in ("publish", "ci-gate"):
+        assert "review-ui" in _CI[job]["needs"]
+    gate = _CI["ci-gate"]["steps"][0]["run"]
+    assert f"length == {len(_CI['ci-gate']['needs'])}" in gate
+
+
+def test_the_review_ui_job_runs_the_browser_suite_on_a_disposable_cluster() -> None:
+    job = _CI["review-ui"]
+    runs = "\n".join(step.get("run", "") for step in job["steps"])
+    for command in ("npm run build:e2e", "npm run build:nocfg", "playwright.review.config.ts"):
+        assert command in runs
+    assert "pytest" not in runs
+    tests = _step(job["steps"], "name", "Review UI browser tests (real API, disposable cluster)")
+    assert tests["env"]["SPA_TEST_CLUSTER_DISPOSABLE"] == "1"
+
+
+def test_the_product_bundle_carries_no_test_harness() -> None:
+    runs = [step.get("run", "") for step in _CI["web"]["steps"]]
+    assert "! grep -rq -e '__e2e' -e 'e2e-harness' dist" in runs
+
+
+def test_the_smoke_test_proves_the_image_has_no_test_code_or_routes() -> None:
+    smoke = (REPO / "scripts" / "ci" / "smoke.sh").read_text(encoding="utf-8")
+    assert "docker run --rm --entrypoint sh spa-api:local -c '! test -e tests'" in smoke
+    assert '[ "$(code /__e2e/token)" = 404 ]' in smoke

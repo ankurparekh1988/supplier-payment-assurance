@@ -550,6 +550,17 @@ unclassified.
   its publication deadline passes, then the next generation completes it (tested).
 - **Migration:** `0007` to `0008` and back gives the identical catalog, also over
   populated duplicate tables. A downgrade is refused if any case exists.
+- **Provenance** (migration `0012`). Two fixed functions, `spa.case_provenance()` and
+  `spa.evidence_provenance()`, owned by the currency reader, classify each payment from
+  its pinned import record as `PUBLISHED` (a recognised open licence, today `OGL-UK-3.0`,
+  stated at an https evidence page), `SYNTHETIC` or `UNKNOWN` (anything else, including an
+  unrecognised licence at an https page; never published), and a case as `MIXED` when
+  its payments differ. It is descriptive only: no rule, amount, severity, permission or
+  decision reads it.
+- **Organisation name** (migration `0011`). `tenant.display_name` is optional, trimmed
+  and bounded; the API returns it from `/me` so the UI can name the signed-in
+  organisation. The tenant is always the one chosen from the person's live membership;
+  the name is never read from a data source and never decides access.
 
 ## Window state and checkpoints
 

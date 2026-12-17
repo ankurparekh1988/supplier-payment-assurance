@@ -30,23 +30,27 @@ from spa.app.cases import (
     BuildInProgressError,
     BuildStart,
     CaseDetail,
+    CaseSearch,
     CaseSummary,
     HeadBuild,
     LockedCase,
     PlanStaleError,
     SourceChangedError,
+    SourceRef,
     StoredDecision,
     TenantSummary,
 )
 from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.app.ingest import CommitUnknownError, TenantInactiveError
 from spa.db.outbox import bounded
+from spa.db.rls import CURRENT_TENANT
 from spa.db.source_scope import require_active, use_tenant
 from spa.db.statistics import require_statistics
 from spa.domain import case_plan as cp
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, Projection, Supersession, TargetIdentity
 from spa.domain.cases import Family, FlagIn, PaymentIn, RevisionContent, RunIn
+from spa.domain.sources import source_name
 from spa.domain.states import CaseState
 
 CHUNK: Final = 1_000
@@ -924,9 +928,25 @@ _CURRENT = (
     "AND p.build_id = (SELECT build_id FROM e) AND p.case_id = c.id "
     "AND p.revision_no = c.revision_no)"
 )
+# The head revision's member payments, through the evidence view (tenant-scoped by RLS).
+_HEAD_PAYMENTS = (
+    "FROM spa.case_evidence_payment x WHERE x.tenant_id = c.tenant_id AND x.case_id = c.id "
+    "AND x.revision_no = c.revision_no"
+)
+# Many payments' provenance classes as one (migration 0012's rule; a unit test keeps them
+# equal): unknown wins, then all one class, else published and synthetic together.
+PROVENANCE_COMBINE = (
+    "CASE WHEN count(*) = 0 OR bool_or(provenance = 'UNKNOWN') THEN 'UNKNOWN' "
+    "WHEN bool_and(provenance = 'SYNTHETIC') THEN 'SYNTHETIC' "
+    "WHEN bool_and(provenance = 'PUBLISHED') THEN 'PUBLISHED' ELSE 'MIXED' END"
+)
 _CASE_COLUMNS = (
     "c.id, c.family, c.status, v.severity, v.amount, v.n, v.exposure, v.reasons, c.version, "
-    f"c.revision_no, {_CURRENT} AS current"
+    f"c.revision_no, {_CURRENT} AS current, "
+    f"ARRAY(SELECT DISTINCT x.source {_HEAD_PAYMENTS} ORDER BY 1) AS sources, "
+    f"ARRAY(SELECT DISTINCT x.supplier_name {_HEAD_PAYMENTS} "
+    " AND x.supplier_name IS NOT NULL ORDER BY 1 LIMIT 3) AS suppliers, "
+    f"(SELECT {PROVENANCE_COMBINE} FROM spa.case_provenance(c.id, c.revision_no)) AS provenance"
 )
 _HEAD_JOIN = (
     "FROM spa.review_case c JOIN spa.case_revision v ON v.tenant_id = c.tenant_id "
@@ -934,26 +954,41 @@ _HEAD_JOIN = (
 )
 _EVIDENCE = "WITH e AS (SELECT generation, build_id, state FROM spa.case_evidence_state()) "
 _LIST = text(
-    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, (SELECT generation FROM e) AS generation {_HEAD_JOIN} "
+    # The window count runs before LIMIT and OFFSET: every case matching the filters.
+    _EVIDENCE + f"SELECT {_CASE_COLUMNS}, (SELECT generation FROM e) AS generation, "
+    f"count(*) OVER () AS total {_HEAD_JOIN} "
     "WHERE c.status = ANY(CAST(:statuses AS text[])) "
     "AND (CAST(:family AS text) IS NULL OR c.family = CAST(:family AS text)) "
     "AND (CAST(:severity AS text) IS NULL OR v.severity = CAST(:severity AS text)) "
+    "AND (CAST(:supplier AS text) IS NULL OR c.id::text LIKE CAST(:id_start AS text) "
+    f" OR EXISTS (SELECT 1 {_HEAD_PAYMENTS} AND x.supplier_name ILIKE CAST(:supplier AS text) "
+    "  ESCAPE '\\')) "
+    f"AND (CAST(:source AS text) IS NULL OR EXISTS (SELECT 1 {_HEAD_PAYMENTS} "
+    " AND x.source = CAST(:source AS text))) "
     f"AND (CAST(:rank AS integer) IS NULL OR ({_RANK}, -v.exposure, c.id) > "
     "(CAST(:rank AS integer), -CAST(:exposure AS numeric), CAST(:after AS uuid))) "
-    f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit"
+    f"ORDER BY {_RANK}, v.exposure DESC, c.id LIMIT :limit OFFSET :offset"
 )
 _SUMMARY = text(
     _EVIDENCE + "SELECT e.state, s.aggregate, s.incomplete_components, "
     "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id) AS targets, "
     "(SELECT count(*) FROM spa.case_build_target t WHERE t.build_id = e.build_id "
     " AND t.run_id IS NULL) AS gaps, "
+    "ARRAY(SELECT DISTINCT t.source FROM spa.case_build_target t "
+    " WHERE t.build_id = e.build_id ORDER BY 1) AS sources, "
     "(SELECT coalesce(json_object_agg(x.status, x.n), '{}') FROM (SELECT c.status, "
     " count(*) AS n FROM spa.case_build_case p JOIN spa.review_case c "
     " ON c.tenant_id = p.tenant_id AND c.id = p.case_id WHERE p.build_id = e.build_id "
     " GROUP BY c.status) x) AS counts, "
+    # The same cases' potential exposure, by live status, at each case's current revision.
+    "(SELECT coalesce(json_object_agg(x.status, x.total), '{}') FROM (SELECT c.status, "
+    " sum(v.exposure)::text AS total FROM spa.case_build_case p JOIN spa.review_case c "
+    " ON c.tenant_id = p.tenant_id AND c.id = p.case_id JOIN spa.case_revision v "
+    " ON v.tenant_id = c.tenant_id AND v.case_id = c.id AND v.revision_no = c.revision_no "
+    " WHERE p.build_id = e.build_id GROUP BY c.status) x) AS exposures, "
     "last.aggregate AS last_aggregate, last.gap_targets AS last_gaps, "
     "last.incomplete_components AS last_incomplete, last.targets AS last_targets, "
-    "last.sealed_at AS last_sealed_at "
+    "last.sealed_at AS last_sealed_at, spa.evidence_provenance() AS provenance "
     "FROM e LEFT JOIN spa.case_build_seal s ON s.build_id = e.build_id "
     "LEFT JOIN LATERAL (SELECT s2.aggregate, s2.gap_targets, s2.incomplete_components, "
     " s2.sealed_at, b.targets "
@@ -975,17 +1010,26 @@ _DETAIL = text(
     " AND case_id = c.id) AS links_total "
     f"{_HEAD_JOIN} WHERE c.id = :c"
 )
+# The original first, then copies by payment date, source and record (fixed-width, so the
+# text sorts as the tuple would); the payment ID makes it unique. The service checks it.
+_MEMBER_KEY = (
+    "(CASE p.role WHEN 'ORIGINAL' THEN '0' ELSE '1' END) || "
+    "to_char(x.payment_date, 'YYYYMMDD') || rpad(x.source, 32) || "
+    "lpad(x.record_number::text, 6, '0') || p.payment_id::text"
+)
 _EXISTS = text("SELECT revision_no FROM spa.review_case WHERE id = :c")
 _PAGES = {
     "members": text(
-        "SELECT p.payment_id::text AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
+        f"SELECT {_MEMBER_KEY} AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
         "p.reversal_source, p.credit_payment_id, x.payment_date, x.period, x.record_number, "
-        "x.supplier_name FROM spa.case_payment p JOIN spa.case_evidence_payment x "
+        "x.supplier_name, x.source, coalesce(pv.provenance, 'UNKNOWN') AS provenance "
+        "FROM spa.case_payment p JOIN spa.case_evidence_payment x "
         "ON x.tenant_id = p.tenant_id AND x.case_id = p.case_id "
         "AND x.revision_no = p.revision_no AND x.payment_id = p.payment_id "
+        "LEFT JOIN spa.case_provenance(:c, :r) pv ON pv.payment_id = p.payment_id "
         "WHERE p.case_id = :c AND p.revision_no = :r "
-        'AND (CAST(:after AS text) IS NULL OR p.payment_id::text COLLATE "C" > :after) '
-        'ORDER BY p.payment_id::text COLLATE "C" LIMIT :limit'
+        f'AND (CAST(:after AS text) IS NULL OR ({_MEMBER_KEY}) COLLATE "C" > :after) '
+        f'ORDER BY ({_MEMBER_KEY}) COLLATE "C" LIMIT :limit'
     ),
     "flags": text(
         "SELECT f.pair_key AS key, f.pair_key, f.rule, f.disposition, f.earlier_payment_id, "
@@ -1009,14 +1053,21 @@ _PAGES = {
     ),
 }
 _LOCK_SHARED = text("SELECT pg_advisory_xact_lock_shared(:key)")
+# The decision path's by-id statements also name the context's tenant: row-level security
+# is the boundary, and an id is never trusted as one on its own.
 _LOCK_CASE = text(
-    "SELECT id, status, version, revision_no FROM spa.review_case WHERE id = :c FOR UPDATE"
+    "SELECT id, status, version, revision_no FROM spa.review_case "
+    f"WHERE id = :c AND tenant_id = {CURRENT_TENANT} FOR UPDATE"
 )
 _NOW = text("SELECT clock_timestamp()")
-_DECISION = text("SELECT decision, final FROM spa.review_decision WHERE id = :d")
+_DECISION = text(
+    "SELECT decision, final FROM spa.review_decision "
+    f"WHERE id = :d AND tenant_id = {CURRENT_TENANT}"
+)
 _FIND = text(
     "SELECT id, case_id, request_digest FROM spa.review_decision "
-    "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key"
+    "WHERE actor_directory = :tid AND actor_oid = :oid AND idempotency_key = :key "
+    f"AND tenant_id = {CURRENT_TENANT}"
 )
 _CURRENT_BUILD = text(
     "SELECT e.build_id FROM spa.case_evidence_state() e WHERE e.build_id IS NOT NULL "
@@ -1034,7 +1085,8 @@ _INSERT_DECISION = text(
 )
 _TRANSITION = text(
     "UPDATE spa.review_case SET status = :s, version = version + 1, last_decision_id = :d, "
-    "updated_at = clock_timestamp() WHERE id = :c AND version = :v"
+    "updated_at = clock_timestamp() WHERE id = :c AND version = :v "
+    f"AND tenant_id = {CURRENT_TENANT}"
 )
 _HUMAN_AUDIT = text(
     "INSERT INTO spa.audit_event (tenant_id, actor_kind, actor_pseudonym, action, object_type, "
@@ -1044,9 +1096,11 @@ _HUMAN_AUDIT = text(
 
 
 def _summary(r: Any) -> CaseSummary:
+    sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
     return CaseSummary(
         r.id, r.family, r.status, r.severity, f"{r.amount:f}", r.n, f"{r.exposure:f}",
-        bool(r.current), tuple(r.reasons), r.version, r.revision_no,
+        bool(r.current), tuple(r.reasons), r.version, r.revision_no, sources,
+        tuple(r.suppliers), r.provenance,
     )  # fmt: skip
 
 
@@ -1096,12 +1150,26 @@ class PostgresCaseTransaction:
                               "sealed_at": r.last_sealed_at.isoformat()}  # fmt: skip
                 if shown is not None:
                     historical["aggregate"] = shown
-            return TenantSummary(r.state, None, None, {}, 0, 0, historical)
+            return TenantSummary(r.state, None, None, {}, 0, 0, historical, (), r.provenance)
         coverage, shown = _coverage(
             int(r.targets), int(r.gaps), int(r.incomplete_components), r.aggregate
         )
         covered = int(r.targets) - int(r.gaps)
-        return TenantSummary(r.state, coverage, shown, counts, covered, int(r.gaps), None)
+        sources = tuple(SourceRef(code, source_name(code)) for code in r.sources)
+        # Split only a figure that is shown: never a partial total presented as complete.
+        split = {str(k): str(v) for k, v in _json(r.exposures).items()} if shown else {}
+        return TenantSummary(
+            r.state,
+            coverage,
+            shown,
+            counts,
+            covered,
+            int(r.gaps),
+            None,
+            sources,
+            r.provenance,
+            split,
+        )
 
     async def list_cases(
         self,
@@ -1110,8 +1178,10 @@ class PostgresCaseTransaction:
         severity: str | None,
         limit: int,
         after: tuple[int, str, str] | None,
-    ) -> tuple[list[CaseSummary], int | None]:
-        """Return a page of cases and the generation it was read at, in one statement.
+        search: CaseSearch | None = None,
+        offset: int = 0,
+    ) -> tuple[list[CaseSummary], int | None, int | None]:
+        """Return a page of cases, the generation and the matching total, in one statement.
 
         Args:
             status (Sequence[str]): Statuses.
@@ -1119,9 +1189,13 @@ class PostgresCaseTransaction:
             severity (str | None): A severity filter.
             limit (int): Rows to read.
             after (tuple[int, str, str] | None): The keyset position.
+            search (CaseSearch | None): Checked search text and source filter.
+            offset (int): Matching cases to skip (offset paging; 0 with a cursor).
 
         Returns:
-            tuple[list[CaseSummary], int | None]: The rows and the generation.
+            tuple[list[CaseSummary], int | None, int | None]: The rows, the generation, and
+            how many cases match (past the cursor, with one); None when the page is empty
+            past the start, where the window count has no row to ride on.
         """
         rank, exposure, last = after if after else (None, None, None)
         rows = (
@@ -1135,11 +1209,16 @@ class PostgresCaseTransaction:
                     "exposure": exposure,
                     "after": last,
                     "limit": limit,
+                    "offset": offset,
+                    "supplier": search.supplier if search else None,
+                    "id_start": search.id_start if search else None,
+                    "source": search.source if search else None,
                 },
             )
         ).all()
         generation = rows[0].generation if rows else None
-        return [_summary(r) for r in rows], generation
+        total = int(rows[0].total) if rows else (0 if offset == 0 else None)
+        return [_summary(r) for r in rows], generation, total
 
     async def detail(self, case_id: UUID) -> CaseDetail | None:
         """Return one case with its bounded history, in one statement.

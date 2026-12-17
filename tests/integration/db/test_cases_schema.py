@@ -632,10 +632,14 @@ async def test_the_currency_role_holds_exactly_its_reads(env: Env) -> None:
     got: dict[str, set[str]] = {}
     for r in rows:
         got.setdefault(r.table_name, set()).add(r.column_name)
-    from tests.integration.db.registry import CURRENCY_READS
+    from tests.integration.db.registry import CURRENCY_READS, PROVENANCE_READS
 
-    expected = {t.removeprefix("spa."): {c.strip() for c in cols.split(",")}
-                for t, cols in CURRENCY_READS.items()}  # fmt: skip
+    expected: dict[str, set[str]] = {}
+    # Evidence currency's reads, plus the provenance functions' (migration 0012).
+    for t, cols in [*CURRENCY_READS.items(), *PROVENANCE_READS.items()]:
+        expected.setdefault(t.removeprefix("spa."), set()).update(
+            c.strip() for c in cols.split(",")
+        )
     views = {"month_current_version", "month_supplier_coverage"}
     assert {k: v for k, v in got.items() if k not in views} == expected
     members = await env.sql(

@@ -7,21 +7,32 @@
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-1b2a41)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8a6a1f)](LICENSE)
 
-UK councils publish what they pay their suppliers, month by month. This service turns
-those files into evidence a finance team can act on: it imports a council's monthly
-file, turns every record into a payment that reconciles to the file, groups the
-payments by supplier, finds likely duplicate payments across months, and turns them into
-review cases with an exact potential exposure that a person decides. Each run's
-findings are stored as immutable evidence the database itself has checked.
+Supplier Payment Assurance is a financial-control product for organisations that pay
+suppliers. Finance teams check invoices before payment, payment-assurance teams
+investigate duplicate and wrong payments after payment, compliance teams review supplier
+screening, and internal and external auditors read the evidence without deciding cases.
+Code calculates, AI explains, people decide.
 
-It works on **historical published data only** (Leeds City Council spending today);
-there is no live payment system behind it, and it never executes payments or makes
-compliance decisions on its own. *Brackenford Assurance* is a fictional company used for
-naming; Leeds, Kent and Camden are data sources, not customers or endorsers.
+The after-payment half is built. It imports an organisation's monthly spending file,
+turns every record into a payment that reconciles to the file, groups the payments by
+supplier, finds likely duplicate payments across months, and turns them into review
+cases with an exact potential exposure that a payment-assurance analyst decides in the
+review screen. Each run's findings are stored as immutable evidence the database itself
+has checked. Invoice holds before payment, screening, the AI investigation and auditor
+evidence are planned.
+
+It runs as a vendor-hosted, multi-tenant service: each tenant is one paying organisation
+that owns its records, members and decisions. *Brackenford Assurance* is the fictional
+software vendor; it runs the platform and takes no part in a customer's payments,
+recovery, compliance or audit. The demo organisations are representative, and their
+ledgers come from UK councils' published spending data (Leeds today; Kent and Camden
+next). No council is a customer, operator or endorser. There is no live payment system
+behind it: it never executes or blocks a real payment, contacts a supplier or makes an
+adverse decision on its own.
 
 - **Built so far:** council ingestion, normalization, supplier resolution, cross-month
-  duplicate detection and review cases decided by people through the API, with tenant
-  isolation, sign-in and background work underneath.
+  duplicate detection and review cases decided by people in the review screen, with
+  tenant isolation, sign-in and background work underneath.
 - **Correct before fast:** money is exact decimal, every count the database can derive
   from the stored rows is recounted by it, and a run either publishes complete, sealed
   evidence or nothing.
@@ -31,6 +42,21 @@ naming; Leeds, Kent and Camden are data sources, not customers or endorsers.
   happens beyond it.
 - **Technology:** Python 3.12, FastAPI, PostgreSQL 16 with forced row-level security,
   Azure Storage Queues (Azurite locally), React, Docker and GitHub Actions.
+
+## Who uses what, and when
+
+Everyone below works for the paying organisation, except external auditors: they are
+guests from an audit firm, not employees. Any auditor's access is limited to one engagement
+and decides nothing.
+
+| Stage | Who | Role | What they do | Status |
+| --- | --- | --- | --- | --- |
+| Before payment | Finance: AP clerk | `ap_clerk` | Registers invoices (simulated) | Planned |
+| Before payment | Finance: AP approver | `ap_approver` | Releases or rejects a held invoice, never one they registered | Planned |
+| After payment | Payment assurance (recovery or counter-fraud) | `assurance_analyst` | Reviews duplicate cases and records each decision | **Built**: review screen and API |
+| Across the lifecycle | Compliance | `compliance_reviewer` | Reviews supplier sanctions screening | Planned |
+| Read-only | Internal auditor, or external auditor (a guest) | `auditor` | Reads and exports the evidence in its engagement; when that access ends is not yet decided | Planned |
+| Administration | The organisation's IT administrator | `admin` | Reads the audit log and recovers the organisation's own background work | **Built** (API); member management planned |
 
 ## Solution architecture
 
@@ -101,6 +127,31 @@ flowchart LR
 
 Details: [data sources](docs/data-sources.md) and the [data model](docs/data-model.md).
 
+## The review screen
+
+The payment-assurance analyst's workspace, for company laptops and monitors. It names the
+signed-in organisation, and every figure comes from the API. It runs locally against the
+API; the hosted environment serves the API only, so the screen isn't deployed yet. These
+screenshots are from a local run on synthetic records, which the screen labels as such.
+
+![Recovery queue for a representative demo organisation: potential exposure, cases to review, months checked and evidence status, a search and filters on one line, and the case list](docs/media/review-queue.png)
+
+![A case: a full-width summary, the member payments with their filters beside the decision form, and tabs for flags, decision history, linked cases and the planned AI investigation](docs/media/review-case.png)
+
+- **Queue:** search by case ID or supplier across all the organisation's cases, filter by
+  status, family and severity, and page through them. The potential exposure card shows
+  what is still open, with the decided cases' share named beside it.
+- **Case:** every fact once in the summary, then the evidence (member payments with date
+  and amount filters, flags, decisions, linked cases) beside the decision.
+- **Decision:** one of four reason codes on the version shown, after a fresh Microsoft
+  sign-in when the last one is over 15 minutes old. A change by someone else, an answer
+  that never arrived and a retry are each handled without recording twice. Outcomes
+  appear in a pop-up at the top right. A repeated budget-holder query shows when the
+  latest was and how many there have been.
+- **Planned:** the AI investigation tab says what is coming and calls nothing. Invoice
+  controls, supplier screening and audit evidence appear in the navigation as planned,
+  each only to the roles whose permissions cover it.
+
 ## Implementation status
 
 | Capability | Status |
@@ -112,8 +163,8 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 | Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
-| Review cases with potential exposure, and audited human decisions through the API | **Implemented** (API only; the review screen is next) |
-| Anomaly detection, sanctions and ownership screening, invoice holds, investigation agent, MCP server | Planned |
+| Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen runs locally and isn't deployed yet |
+| Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
 
@@ -262,8 +313,12 @@ Every pull request runs the same gates
 - **Supply chain and secrets:** dependency audits for Python and the web app, a secret
   scan of the full history (with a self-test that plants and detects a credential), and
   an image gate that fails on any fixable HIGH or CRITICAL finding.
+- **Review screen:** browser tests drive the built UI against the real API and a fresh
+  PostgreSQL 16 as each role: search and paging, every evidence tab, decisions with
+  step-up, conflicts, unconfirmed answers and retries, sign-out and tenant isolation.
 - **Smoke:** the built image migrates a fresh database, connects as the unprivileged app
-  role, and survives a database outage and recovery in browser checks.
+  role, carries no test code or test routes, and survives a database outage and
+  recovery in browser checks.
 
 The charts on this page are drawn from the evidence by
 [`scripts/readme_charts.py`](scripts/readme_charts.py), which refuses a figure unless
@@ -271,6 +326,13 @@ every number it shows appears in its quoted evidence.
 
 ## Limitations and trade-offs
 
+- **Demo records are synthetic, and say so.** The hosted environment and the local demo
+  run on generated months in Leeds's published file layout. Each payment's provenance
+  comes from its own import record, so the review screen labels these "Synthetic data"
+  and states that their exposure is not an actual council loss: they are no council's
+  real ledger. Months imported from a council's published file under a recognised open
+  licence read as published expenditure; anything else, including an unrecognised licence,
+  reads as unknown, never as published.
 - **Historical data only.** There's no live payment system and no live data volume, so
   the size limits (100,000 records per file, 11 months per detection, 10,000 flags per
   run and the rest) are declared design assumptions, each with a safe refusal beyond it,
@@ -324,6 +386,8 @@ every number it shows appears in its quoted evidence.
   new month arrives and before they are, a decision is refused rather than made on stale
   evidence. A decision isn't carried to a republished month's cases; the new case is
   decided again. Auditors can't read cases yet.
+- **Laptops and monitors only.** The review screen is an internal tool laid out for
+  screens 1280 to 2560 px wide; there is no phone or tablet layout.
 - **Duplicate candidates are leads, not findings.** There are no labelled duplicates to
   measure precision or recall against. Same-supplier pairs under £500 are counted, not
   flagged. Leeds references identify single lines, so the reference rules don't run on
@@ -355,6 +419,10 @@ and a loopback host before connecting, refuses URL query parameters (they can re
 the connection), and refuses a cluster that holds anything else. Queue tests need
 `SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
 Optional local hooks: `uv run --locked pre-commit install`.
+
+The review screen's browser tests use the same disposable cluster, through a test-only
+launcher that signs people in with a local key:
+`cd web && npm ci && npm run build:e2e && npm run build:nocfg && npm run test:review`.
 
 Background jobs run from a checkout against the same stack, each as its own login
 (set the optional worker and dispatcher passwords in `.env`, then

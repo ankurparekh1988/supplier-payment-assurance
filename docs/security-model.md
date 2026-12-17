@@ -79,7 +79,7 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 
 **Session key.** A session belongs to one sign-in session (`sid`) of one person in one tenant. It lives in `spa.user_session`, and every time comes from the database clock.
 
-**Idle timeout.** A request extends the session only if it was used in the last 15 minutes. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
+**Idle timeout.** A request extends the session only if it was used within the idle limit: 15 minutes unless `SPA_SESSION_IDLE_MINUTES` sets 1 to 60. `/me` reports the limit so the web page follows the same value. There is no absolute session lifetime: an active person stays signed in. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
 
 **Creating or renewing a session.** Only a completed **step-up** creates or renews a session; an ordinary request never does.
 1. `POST /api/v1/step-up/challenge` needs a valid access token and a live membership, but no session, because that is how the first session starts.
@@ -146,11 +146,40 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 
 **Engagement record classes** are limited to `payment`, `supplier`, `flag`, `case`, `invoice`, `decision` and `evidence`. The limit is enforced by a database `CHECK` and mirrored by a Python enum. A new class arrives with the feature that needs it.
 
+## The browser
+
+The built UI is served by the API container with its own headers; API responses never get
+them. The content security policy allows only same-origin scripts, styles and requests,
+plus requests to Microsoft sign-in, and no frames: sign-in and the session start are full-page redirects, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
+fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
+A read refused because the session ended returns the person to "Your session has ended"
+to sign in again. That happens after the idle limit, or in a tab whose tokens predate a
+newer sign-in in another tab. Moving the mouse, typing, scrolling or touching counts as
+activity: the page passes it on to the server as a keep-alive (`GET /me`), at most once a
+minute. The tab doesn't wait for a click: once the idle limit passes with no answered
+request and no input, the page and its data are replaced by that screen. Only requests
+that touch the session count as answers: a step-up challenge, which the server issues
+without one, doesn't keep a still page open. A page restored from the browser's
+back-forward cache shows nothing until `/me` confirms the session again. After signing
+in, the person starts at the case list and chooses where to go.
+Once `/me` answers, the page pins its account and tenant: every later request, including
+step-up and decision retries, sends that tenant as `X-Tenant`, and is sent only while the
+same account is signed in. A pending decision carries the epoch, account and tenant it
+was made in and is never sent or completed outside them. If the account changes, or the
+pinned tenant no longer answers (the membership moved), the page and its data close with
+"Your account or organisation changed"; only a deliberate sign-in opens the new one. The server never silently serves another tenant to an open page.
+`Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` apply to every
+file. Auditors get no case views yet: the API refuses them until auditor access is built.
+
 ## API
 
 | Route | Needs | Returns |
 | --- | --- | --- |
-| `GET /api/v1/me` | session | Tenant, roles, engagement, last fresh sign-in; no identifiers |
+| `GET /api/v1/me` | session | Tenant and its display name, roles, their permissions, engagement, last fresh sign-in; no personal names or person identifiers |
+| `GET /api/v1/cases/summary` | session, `case.read` | The tenant's evidence state, months checked, case counts, and potential exposure in total and by each case's current status |
+| `GET /api/v1/cases` | session, `case.read` | A page of cases; status, family, severity and data-source filters; `q` matches a case ID or its start, or part of a supplier name, across all of them; pages by `cursor`, or by `offset` with a `total` |
+| `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
+| `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
@@ -250,6 +279,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience). Must differ from the API's |
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
 | `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
+| `SPA_SESSION_IDLE_MINUTES` | Optional. Minutes of inactivity before a session ends, 1 to 60; 15 by default |
 
 Recovery needs a window-state source: `local-open` locally, `database` in Azure (every
 transaction is then admitted against the window state; see the

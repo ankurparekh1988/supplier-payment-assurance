@@ -227,12 +227,17 @@ class EngagementView(BaseModel):
 
 
 class MeView(BaseModel):
-    """The caller as the API sees them; no identifiers or names."""
+    """The caller as the API sees them; the organisation is named, people never are."""
 
     tenant_id: UUID
+    tenant_name: str | None
     roles: list[str]
+    # What the roles allow, from the server's one permission table: the UI shows only what
+    # the person may use and keeps no role list of its own. The server still enforces.
+    permissions: list[str]
     engagement: EngagementView | None
     fresh_auth_at: datetime | None
+    idle_minutes: int = Field(description="Minutes without a request before the session ends.")
 
 
 class ChallengeView(BaseModel):
@@ -292,7 +297,7 @@ def auth_router() -> APIRouter:
 
     @router.get("/me", tags=["identity"])
     async def me(service: Service, token: Token, tenant: TenantHeader = None) -> MeView:
-        """Return the caller's tenant, roles, engagement and session freshness.
+        """Return the caller's tenant and its name, roles, engagement and session freshness.
 
         Args:
             service (IdentityService): The identity use cases.
@@ -304,10 +309,13 @@ def auth_router() -> APIRouter:
         """
         async with service.authorize(token, tenant) as request:
             principal = request.principal
+            name = await request.transaction.tenant_name()
         engagement = principal.engagement
         return MeView(
             tenant_id=principal.tenant_id,
+            tenant_name=name,
             roles=sorted(role.value for role in principal.roles),
+            permissions=sorted(p.value for p in principal.permissions),
             engagement=EngagementView(
                 id=engagement.id,
                 period_start=engagement.period_start,
@@ -317,6 +325,7 @@ def auth_router() -> APIRouter:
             if engagement
             else None,
             fresh_auth_at=principal.step_up_at,
+            idle_minutes=int(service.idle.total_seconds() // 60),
         )
 
     @router.post("/step-up/challenge", tags=["identity"], responses=_RATE_LIMITED)

@@ -245,8 +245,55 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      # The product bundle never carries the test sign-in harness or its routes.
+      - run: "! grep -rq -e '__e2e' -e 'e2e-harness' dist"
       - name: npm audit (fails on high or critical, all dependencies)
         run: npm audit --audit-level=high
+
+  review-ui:
+    # The review screens against the real API and a per-run PostgreSQL, through the
+    # test-only launcher (tests/e2e/launcher.py). Browser tests only; no pytest here.
+    name: review UI (browser, real API)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install (locked)
+        run: uv sync --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+      - name: Start PostgreSQL 16 (random per-run password)
+        run: |
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --detach --name ci-postgres --publish 127.0.0.1:5432:5432             --env POSTGRES_USER=spa --env POSTGRES_PASSWORD="$password" --env POSTGRES_DB=spa             pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+          for _ in $(seq 1 30); do
+            docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1 && break
+            sleep 2
+          done
+          docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1
+          echo "SPA_TEST_DATABASE_URL=postgresql+asyncpg://spa:$password@127.0.0.1:5432/spa" >> "$GITHUB_ENV"
+      - name: Build the test and no-sign-in bundles
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build:e2e
+          npm run build:nocfg
+          npx playwright install --with-deps chromium
+      - name: Review UI browser tests (real API, disposable cluster)
+        working-directory: web
+        env:
+          # The per-run container above holds nothing else.
+          SPA_TEST_CLUSTER_DISPOSABLE: "1"
+          CI: "true"
+        run: npx playwright test -c playwright.review.config.ts
 
   image:
     name: image scan and smoke
@@ -298,7 +345,7 @@ jobs:
     # and attest it, so a window deploys only an attested digest from this repository's CI.
     name: publish image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [secrets, python, test-coverage, python-audit, infra, web, image]
+    needs: [secrets, python, test-coverage, python-audit, infra, web, review-ui, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -337,7 +384,7 @@ jobs:
     # skipped, cancelled or failed all fail the gate.
     name: ci-gate
     if: always()
-    needs: [secrets, python, test-coverage, python-audit, infra, web, image]
+    needs: [secrets, python, test-coverage, python-audit, infra, web, review-ui, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -346,4 +393,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          echo "$RESULTS" | jq -e 'length == 7 and all(. == "success")' > /dev/null
+          echo "$RESULTS" | jq -e 'length == 8 and all(. == "success")' > /dev/null

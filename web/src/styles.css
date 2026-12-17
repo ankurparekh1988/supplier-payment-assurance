@@ -1,107 +1,246 @@
-/* Brackenford palette: deep navy, muted teal, restrained gold. Contrast checked by axe in CI. */
+/* The fixed palette and type scale (SPA-11 design §16.2). Every colour in the app is one of
+   these tokens; tokens.ts holds the same values for Material UI's theme (a test keeps them
+   equal). Material UI's theme styles the components; this file styles the rest. */
 :root {
-  --navy: #1b2a41;
-  --teal: #1f6f6b;
-  --gold: #8a6a1f;
-  --bg: #f7f8fa;
-  --surface: #ffffff;
-  --text: #1b2a41;
-  --muted: #47566b;
-  --ok: #1f6f6b;
-  --bad: #9b2c2c;
-  color-scheme: light dark;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--text);
+  --brand-navy: #1B2A41;
+  --brand-teal: #1F6F6B;
+  --brand-gold: #8A6A1F;
+  --page: #F7F8FA;
+  --surface: #FFFFFF;
+  --surface-subtle: #EEF1F5;
+  --text: #1B2A41;
+  --text-muted: #47566B;
+  --border: #D5DCE5;
+  --shell: #FFFFFF;
+  --shell-text: #1B2A41;
+  --shell-muted: #47566B;
+  --primary: #1F6F6B;
+  --primary-hover: #195A57;
+  --on-primary: #FFFFFF;
+  --success: #1F6F6B;
+  --success-bg: #E6F2EF;
+  --warning: #8A6A1F;
+  --warning-bg: #FBF3DC;
+  --danger: #9B2C2C;
+  --danger-bg: #FBEAEA;
+  --info: #315F88;
+  --info-bg: #E8F0F8;
+  --disabled: #66758A;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f1724;
-    --surface: #18243a;
-    --text: #e8edf4;
-    --muted: #b6c2d3;
-    --gold: #d9b45a;
-    --ok: #5cc5bd;
-    --bad: #f08c8c;
+    --brand-navy: #1B2A41;
+    --brand-teal: #1F6F6B;
+    --brand-gold: #8A6A1F;
+    --page: #0F1724;
+    --surface: #18243A;
+    --surface-subtle: #223149;
+    --text: #E8EDF4;
+    --text-muted: #B6C2D3;
+    --border: #3B4B63;
+    --shell: #1B2A41;
+    --shell-text: #FFFFFF;
+    --shell-muted: #B6C2D3;
+    --primary: #5CC5BD;
+    --primary-hover: #79D2CB;
+    --on-primary: #0F1724;
+    --success: #5CC5BD;
+    --success-bg: #173C3B;
+    --warning: #D9B45A;
+    --warning-bg: #3D3320;
+    --danger: #F08C8C;
+    --danger-bg: #42292E;
+    --info: #9BBDE5;
+    --info-bg: #233B55;
+    --disabled: #8493A8;
   }
 }
 
-body {
-  margin: 0;
+a {
+  color: var(--primary);
 }
 
-.shell {
-  max-width: 44rem;
-  margin: 0 auto;
-  padding: 3rem 1.5rem;
+a:hover {
+  color: var(--primary-hover);
 }
 
-.brand-company {
-  margin: 0;
-  color: var(--gold);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  font-size: 0.85rem;
+.mono {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 14px;
 }
 
-h1 {
-  margin: 0.25rem 0;
-  font-size: 2rem;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.tagline {
-  margin: 0 0 2rem;
-  color: var(--muted);
-}
-
-.status-card {
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -48px;
+  padding: 8px 12px;
   background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--muted) 30%, transparent);
-  border-radius: 0.75rem;
-  padding: 1.5rem;
+  color: var(--text);
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  z-index: 1300;
 }
 
-.status-card h2 {
-  margin-top: 0;
-  font-size: 1.1rem;
+.skip-link:focus {
+  top: 16px;
 }
 
+/* The type scale's small text: captions, provenance and status labels. */
+.caption,
+.note,
+.provenance {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.problem {
+  color: var(--danger);
+}
+
+.notice-line {
+  border-left: 4px solid var(--warning);
+  background: var(--warning-bg);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0 16px;
+}
+
+.notice-line:focus {
+  outline: none;
+}
+
+/* Status words, coloured by meaning (never colour alone): ready, checking, unavailable. */
 .status {
-  font-size: 1.25rem;
-  font-weight: 600;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .status-ready {
-  color: var(--ok);
+  color: var(--success);
 }
 
 .status-unavailable {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .status-checking {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
-button {
-  font: inherit;
-  padding: 0.5rem 1rem;
-  border-radius: 0.5rem;
-  border: 1px solid var(--teal);
-  background: var(--teal);
-  color: #ffffff;
+/* Summary metrics on the queue. */
+.metric-value {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Case summary: each fact a name over its value, in as many columns as the width allows;
+   long values (supplier, case ID, data source) take two. */
+.facts dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+}
+
+.facts dl > .wide {
+  grid-column: span 2;
+}
+
+.facts dt {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.facts dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.tab-panel {
+  padding: 8px 0;
+}
+
+.tab-panel:focus-visible {
+  outline: 1px solid var(--primary);
+}
+
+table.data .num {
+  font-variant-numeric: tabular-nums;
+}
+
+table.data tr.original th,
+table.data tr.original td {
+  background: var(--warning-bg);
+}
+
+/* Each reason code is a compact full-width radio row, its effect beneath the name. */
+.decision fieldset {
+  border: none;
+  padding: 0;
+  margin: 0 0 12px;
+}
+
+.decision legend {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.choice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   cursor: pointer;
 }
 
-button:focus-visible {
-  outline: 3px solid var(--gold);
-  outline-offset: 2px;
+.choice:hover {
+  background: var(--surface-subtle);
 }
 
-.disclaimer {
-  margin-top: 2rem;
-  font-size: 0.85rem;
-  color: var(--muted);
+.choice:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--success-bg);
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.effect {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.decision-message:empty {
+  display: none;
 }

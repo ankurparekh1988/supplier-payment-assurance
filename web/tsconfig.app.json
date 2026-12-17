@@ -23,5 +23,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "a9"]
+  "include": ["src", "a9", "e2e-harness"]
 }

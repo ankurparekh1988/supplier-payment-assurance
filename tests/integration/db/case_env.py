@@ -1,6 +1,6 @@
 """Helpers for SPA-10 integration tests: publish Leeds-format months, detect, build."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
@@ -9,9 +9,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.adapters.councils.leeds import HEADER
+from spa.adapters.councils.synthetic import SPEC as SYNTHETIC
 from spa.app.cases import CaseBuilder
 from spa.app.duplicates import Detector, Outcome, backlog
 from spa.app.ingest import Outcome as Staged
+from spa.app.ingest import SourceSpec
 from spa.app.lifecycle import Gate, LocalOpenWindow, RunMode
 from spa.app.suppliers import Resolver
 from spa.db import context
@@ -39,10 +41,18 @@ def line(n: int, name: str, amount: str, day: str, ref: str | None = None) -> li
 
 
 async def loaded(
-    env: Env, lines: Sequence[list[str]], period: date = SEPTEMBER, tenant: UUID = TENANT_A
+    env: Env,
+    lines: Sequence[list[str]],
+    period: date = SEPTEMBER,
+    tenant: UUID = TENANT_A,
+    spec: SourceSpec = SYNTHETIC,
 ) -> UUID:
-    """Stage, normalize and resolve one month; return its manifest."""
-    result = await env.ingestor(download(csv_bytes(lines))).run(tenant, period)
+    """Stage, normalize and resolve one month; return its manifest.
+
+    The records are made up, so by default the manifest says so (the synthetic licence);
+    pass the council's own spec to stand for a month it published.
+    """
+    result = await env.ingestor(download(csv_bytes(lines)), spec=spec).run(tenant, period)
     assert result.outcome is Staged.STAGED_NEW_VERSION, result
     assert result.manifest_id is not None
     assert (await env.normalizer().run(tenant, result.manifest_id)).ok
@@ -60,10 +70,14 @@ async def detected(env: Env, manifest: UUID, tenant: UUID = TENANT_A) -> None:
 
 
 async def published(
-    env: Env, lines: Sequence[list[str]], period: date = SEPTEMBER, tenant: UUID = TENANT_A
+    env: Env,
+    lines: Sequence[list[str]],
+    period: date = SEPTEMBER,
+    tenant: UUID = TENANT_A,
+    spec: SourceSpec = SYNTHETIC,
 ) -> UUID:
     """Stage, normalize, resolve and detect one month; return its manifest."""
-    manifest = await loaded(env, lines, period, tenant)
+    manifest = await loaded(env, lines, period, tenant, spec)
     await detected(env, manifest, tenant)
     return manifest
 
@@ -88,14 +102,23 @@ COVERED = [date(2026, m, 1) for m in (8, 9, 10, 11, 12)] + [date(2027, 1, 1)]
 four after), so their reversal statuses are complete and a case can reach review."""
 
 
-async def covered_world(env: Env, september: Sequence[list[str]], tenant: UUID = TENANT_A) -> None:
-    """Publish August 2026 to January 2027 (September as given), then re-detect them all."""
+async def covered_world(
+    env: Env,
+    september: Sequence[list[str]],
+    tenant: UUID = TENANT_A,
+    others: Mapping[date, Sequence[list[str]]] | None = None,
+    spec_of: Callable[[date], SourceSpec] = lambda _: SYNTHETIC,
+) -> None:
+    """Publish August 2026 to January 2027 (September as given), then re-detect them all.
+
+    ``others`` adds records to other months; ``spec_of`` picks each month's source spec
+    (synthetic unless a test stands a month in for one a council published).
+    """
     for period in COVERED:
-        lines = september if period == SEPTEMBER else [
-            line(900 + period.month, "Quiet Supplier Ltd", "75.00",
-                 f"10/{period.month:02d}/{period.year}")
-        ]  # fmt: skip
-        await published(env, lines, period, tenant)
+        quiet = [line(900 + period.month, "Quiet Supplier Ltd", "75.00",
+                      f"10/{period.month:02d}/{period.year}")]  # fmt: skip
+        lines = september if period == SEPTEMBER else [*quiet, *(others or {}).get(period, [])]
+        await published(env, lines, period, tenant, spec_of(period))
     detector = Detector(PostgresDuplicateStore(env.worker), GATE, dup.fingerprint())
     results, _ = await backlog(detector, PostgresDuplicateStore(env.worker), tenant, None, 24)
     assert all(r.ok for r in results), results
@@ -161,3 +184,12 @@ async def redetect(env: Env, tenant: UUID = TENANT_A) -> None:
     store = PostgresDuplicateStore(env.worker)
     results, _ = await backlog(Detector(store, GATE, dup.fingerprint()), store, tenant, None, 24)
     assert all(r.ok for r in results), results
+
+
+THREE = [
+    line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
+    line(2, "Acme Widgets Ltd", "1250.00", "05/09/2026"),
+    line(3, "Acme Widgets Ltd", "1250.00", "08/09/2026"),
+]
+TWO_CASES = [*THREE, line(5, "Beta Gadgets Ltd", "900.00", "03/09/2026"),
+             line(6, "Beta Gadgets Ltd", "900.00", "06/09/2026")]  # fmt: skip

@@ -38,13 +38,13 @@ systems, agent memory across runs, and any claim of production certification.
 | --- | --- | --- |
 | `spa.api` | FastAPI routes, request schemas, error mapping | Implemented: `/health`, `/ready`, sign-in, outbox recovery, review cases and decisions |
 | `spa.app` | Use cases, authorization, ports | Implemented: readiness, sign-in, background work, ingestion, normalization, supplier resolution, duplicate detection, case build, case reads and decisions |
-| `spa.db` | Engines, sessions, migrations, query modules | Implemented: migrations through `0008`, a store per use case, the readiness probe |
+| `spa.db` | Engines, sessions, migrations, query modules | Implemented: migrations through `0012`, a store per use case, the readiness probe |
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
 | `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; no business handlers yet |
 | `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
-| `web/` | React + TypeScript UI, served by the API container | Implemented: status page |
+| `web/` | React + TypeScript UI, served by the API container | Implemented: status page, sign-in, the recovery queue, case evidence and decisions |
 
 Package boundaries are enforced in CI by import-linter contracts and an AST check.
 
@@ -64,6 +64,27 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   idempotency key; currency; the decision row; the case's move to the status the
   decision names; the audit row. The database refuses a decision that doesn't cite the
   case as it stands, or a case move without its decision.
+
+## Review screens (implemented)
+
+- **What they are.** React 19 with Material UI, built by Vite and served by the API
+  container under a strict content security policy: same-origin scripts only, no
+  frames, and requests only to this API and Microsoft sign-in. Material UI's styles carry
+  a per-page nonce the server issues with each page. Built for company laptops and
+  monitors (1280 to 2560 px wide); there is no phone or tablet layout.
+- **What they show.** The signed-in organisation's recovery queue (exposure, evidence
+  status and months checked; search by case ID or supplier across all of its cases;
+  status, family and severity filters; numbered pages), and each case: a summary, its
+  member payments, flags, decision history and linked cases, the decision form, and a
+  planned AI investigation tab that calls nothing. Every value comes from the API; the
+  data source and whether its records are published or synthetic come from each
+  payment's import record.
+- **What they decide.** Nothing on their own. The navigation and the decision form follow
+  the permissions `/me` reports from the server's table, and the server checks again. A
+  decision sends the version the person saw and an idempotency key; a step-up opens
+  Microsoft's pop-up from the same click. An answer the browser can't confirm keeps the
+  same request and key until a retry or a re-read of the case settles it, and a sign-out,
+  account switch or page change drops every answer still in flight.
 
 ## Request paths (planned)
 
@@ -89,11 +110,37 @@ sequenceDiagram
   part is implemented: the dispatcher, worker, poison handling, replay and retention
   ([outbox lifecycle](data-model.md#outbox-lifecycle)); the invoice path above is not.
 
-## Tenancy and security (planned)
+## Tenancy and security
 
-- A tenant comes only from the signed-in user's server-side membership, never from a
-  header or a request body. PostgreSQL forced row-level security enforces the same
-  boundary again, with restrictive policies for compliance-only and auditor scopes.
+- **One tenant is one paying organisation.** Its own people hold its memberships and make
+  its decisions; the vendor hosts the platform and holds no business membership in any
+  tenant. Tenants and their first members are provisioned by a controlled operator
+  script, not a self-service portal. The same build can run for a single organisation
+  with one tenant.
+- **The tenant comes from the signed-in person's own live memberships.** An `X-Tenant`
+  header can only choose among them; any other value is not found, so a tenant's
+  existence isn't revealed ([choosing a tenant](security-model.md#choosing-a-tenant)).
+  Roles apply only in the tenant they were granted in: an administrator of one tenant
+  has nothing in another. Implemented.
+- **PostgreSQL forced row-level security is the boundary,** with restrictive policies for
+  compliance-only and auditor scopes. Every tenant table has it, a connection with no
+  tenant set sees nothing, and security-definer functions take the tenant from the
+  connection's context, never from an argument. Unique keys begin with the tenant, so
+  the same supplier or payment reference in two tenants never collides. Implemented.
+- **An id is never the boundary on its own.** By-id statements on the decision path also
+  name the context's tenant, so another tenant's id reaches nothing even for a role that
+  bypasses row-level security. Background jobs run under a service-mode context for one
+  tenant at a time. Implemented.
+- **The UI asks only for the signed-in organisation's data,** names that organisation from
+  the server's tenant record, and never filters another tenant's records on the client.
+  Signing out aborts pending requests, drops late answers and discards page state; API
+  responses are never cached. Implemented.
+- **Every feature is checked with at least two tenants:** each sees only its own data,
+  totals and search results; identical business identifiers stay separate; a change in
+  one leaves the other's identical record untouched; another tenant's id, header or
+  address is not found; signing out and in as another organisation's user shows none of
+  the first one's data; a role in one tenant grants nothing in another. Exports, reports
+  and AI retrieval, when built, carry the same checks.
 - Releasing an invoice requires every mandatory check to be current, passing and fresh
   at the moment of the final update; anything stale returns the invoice to
   checks-pending, and anything adverse holds it.

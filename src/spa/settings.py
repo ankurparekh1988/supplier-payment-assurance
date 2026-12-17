@@ -215,6 +215,8 @@ class Settings(_DatabaseIdentity):
             false until the real-provider check.
         pseudonym_key (SecretStr | None): Base64 key, at least 32 bytes, for subject
             pseudonyms. Never committed; no default.
+        session_idle_minutes (int): A session ends after this many minutes without a
+            request, 1 to 60. The web page follows the same value through ``/me``.
     """
 
     web_dist_dir: Path | None = None
@@ -224,6 +226,7 @@ class Settings(_DatabaseIdentity):
     entra_allowed_tenants: str | None = None
     entra_access_auth_time: bool = False
     pseudonym_key: SecretStr | None = None
+    session_idle_minutes: int = Field(default=15, ge=1, le=60)
     queue_connection: SecretStr | None = None
     queue_account_url: str | None = None
     queue_work: str = "spa-work"
