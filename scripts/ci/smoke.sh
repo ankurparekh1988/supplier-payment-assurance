@@ -52,11 +52,12 @@ docker compose run --rm --no-deps provision >/dev/null || fail "provision rerun 
 docker compose run --rm --no-deps migrate >/dev/null || fail "migrate rerun failed"
 
 # The API holds only its own identity and connects as the unprivileged spa_app. The
-# sign-in settings are present but empty here, so sign-in is off.
+# sign-in settings are present but empty here, so sign-in is off. The idle limit isn't secret.
 api_env="$(docker compose exec -T api env | cut -d= -f1 | grep '^SPA_' | sort | xargs)"
 expected_env="SPA_DATABASE_PASSWORD SPA_DATABASE_URL SPA_ENTRA_ALLOWED_TENANTS"
 expected_env="$expected_env SPA_ENTRA_API_CLIENT_ID SPA_ENTRA_SPA_CLIENT_ID SPA_PSEUDONYM_KEY"
-[ "$api_env" = "$expected_env SPA_WEB_DIST_DIR SPA_WINDOW_STATE" ] \
+expected_env="$expected_env SPA_SESSION_IDLE_MINUTES SPA_WEB_DIST_DIR SPA_WINDOW_STATE"
+[ "$api_env" = "$expected_env" ] \
   || fail "api environment holds unexpected settings: $api_env"
 identity="$(docker compose exec -T api python - <<'PY'
 import asyncio
