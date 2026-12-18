@@ -309,6 +309,40 @@ Tokens are never logged.
 
 `SPA_ENTRA_ACCESS_AUTH_TIME` must stay `false`: access-token `auth_time` is never accepted as proof of a fresh sign-in. Its use as the session replay marker is separate and always on.
 
+## Untrusted text and AI services
+
+Council text and a person's question are untrusted: either may carry instructions aimed
+at a model. Before any of it can reach a model it passes one gate, and any doubt refuses
+the request rather than dropping a part of it. This part is tested with deterministic
+fakes and hand-written provider responses; no real AI service has been called yet.
+
+- **Prompt Shields.** The question is screened as the user prompt on every call, even
+  when there is no evidence. Evidence is cut into pieces of at most 9,500 characters that
+  overlap by 500, and each distinct piece is screened. Only an explicit "no attack" for
+  the question and every piece passes; a missing, extra or malformed answer counts as
+  unchecked. A question over 10,000 characters is refused, never truncated.
+- **Personal data.** The question and the evidence are checked for people's names,
+  contact details, addresses, and bank and identity numbers, in overlapping pieces, and
+  each finding is replaced with a label such as `[EMAIL]`. Supplier organisations, dates
+  and amounts are the evidence itself and are left as they are. This is a second
+  control, not anonymisation. The provider is asked not to log the text, and its answer
+  is checked document by document before any position in it is used.
+- **Wrapping.** Angle brackets in untrusted text are replaced with look-alike quotation
+  marks, and the text is wrapped in `<untrusted-question>` and `<untrusted-data>`
+  blocks. The application's own instructions travel separately. Delimiters reduce
+  injection risk; they don't prevent it.
+- **Caches.** Screening verdicts and personal-data positions are kept in memory, at most
+  2,000 of each. A verdict is reused only for the same question, pieces and versions;
+  positions are kept per organisation and text, never the text itself. Failures are
+  never cached.
+- **Configuration.** `SPA_AI_MODE` is `fake` by default. In `azure` mode every service
+  endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
+  and each token scope must match its service. There are no key settings: the process's
+  managed identity (or a workflow's federated identity) is the only credential. Until
+  the spend ledger exists, azure mode refuses every call before a token is requested.
+- **Logs and errors** carry counts, reason codes and timings. They never contain the
+  question, evidence, model output, entity text or a provider's response body.
+
 ## Not covered yet
 
 - **Real-provider check:** done locally, with the harness in `web/a9` (see the verification status note at the top). It isn't repeated in CI, which uses locally signed tokens. Against the deployed API, start it with `SPA_A9_API=<the API's https URL> npm run a9`: the browser stays on the registered `http://localhost:5174/` and the harness's proxy forwards `/api`.
