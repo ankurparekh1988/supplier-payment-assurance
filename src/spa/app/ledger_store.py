@@ -1,0 +1,144 @@
+"""Ports for the spend ledger's table and its snapshot container (contract 11).
+
+Every entity lives in one partition, so one call to :meth:`LedgerStore.transact` is one
+atomic entity-group transaction: every operation applies, or none does.
+"""
+
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Protocol
+
+MAX_OPS: Final = 100
+"""An entity-group transaction holds at most this many operations."""
+
+
+class LedgerUnavailableError(Exception):
+    """The store couldn't be reached or answered uncertainly; never carries SDK text."""
+
+
+class LedgerConflictError(Exception):
+    """An ``If-Match`` condition failed (HTTP 412): someone changed the row."""
+
+
+class LedgerExistsError(Exception):
+    """An insert found the row already present."""
+
+
+@dataclass(frozen=True)
+class Versioned:
+    """One entity as read, with the ETag a later conditional write must match.
+
+    Attributes:
+        key (str): The row key.
+        doc (Mapping[str, Any]): The entity's document.
+        etag (str): Its version.
+    """
+
+    key: str
+    doc: Mapping[str, Any]
+    etag: str
+
+
+@dataclass(frozen=True)
+class Insert:
+    """Create ``key``; fails the whole transaction if it exists."""
+
+    key: str
+    doc: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Replace:
+    """Replace ``key`` only if it still has ``etag``."""
+
+    key: str
+    doc: Mapping[str, Any]
+    etag: str
+
+
+@dataclass(frozen=True)
+class Touch:
+    """Change nothing, but fail the transaction unless ``key`` still has ``etag``.
+
+    Used to make a dispatch conditional on the month and run rows it validated.
+    """
+
+    key: str
+    etag: str
+
+
+Op = Insert | Replace | Touch
+
+
+class LedgerStore(Protocol):
+    """The ledger table."""
+
+    async def get(self, keys: Sequence[str]) -> dict[str, Versioned]:
+        """Read the keys that exist; absent keys are simply missing from the result."""
+        ...
+
+    def scan(self, prefix: str) -> AsyncIterator[Versioned]:
+        """Every entity whose key starts with ``prefix``, in key order, paged."""
+        ...
+
+    async def transact(self, ops: Sequence[Op]) -> None:
+        """Apply every operation atomically, or raise and apply none."""
+        ...
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """An append-only copy of every ledger entity, chained to its predecessor.
+
+    Attributes:
+        id (str): Sortable, unique: ``<UTC timestamp>-<random>``.
+        taken_at (str): ISO time.
+        predecessor (str | None): The previous snapshot's id; None only for the first.
+        entities (Mapping[str, Mapping[str, Any]]): Documents by key.
+    """
+
+    id: str
+    taken_at: str
+    predecessor: str | None
+    entities: Mapping[str, Mapping[str, Any]]
+
+
+@dataclass(frozen=True)
+class Health:
+    """The snapshot workflow's verdict, read at every admission and dispatch.
+
+    Attributes:
+        status (str): ``OK``, ``UNCERTAIN`` or ``MISMATCH``.
+        checked_at (str): ISO time of the comparison.
+        snapshot_id (str | None): The latest good snapshot.
+        generations (Mapping[str, int]): Month generation seen, by month key.
+    """
+
+    status: str
+    checked_at: str
+    snapshot_id: str | None
+    generations: Mapping[str, int]
+
+
+class SnapshotStore(Protocol):
+    """The snapshot container: written only by the snapshot identity."""
+
+    async def latest(self) -> Snapshot | None:
+        """The most recent snapshot, or None if there has never been one."""
+        ...
+
+    async def latest_id(self) -> str | None:
+        """The most recent snapshot's id, without reading its body."""
+        ...
+
+    async def health(self) -> Health | None:
+        """The current health result, or None."""
+        ...
+
+    async def append(self, snapshot: Snapshot) -> None:
+        """Add a snapshot; never replaces one."""
+        ...
+
+    async def publish(self, health: Health) -> None:
+        """Replace the health result."""
+        ...
