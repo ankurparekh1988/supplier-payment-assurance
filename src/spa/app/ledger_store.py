@@ -28,6 +28,10 @@ class SnapshotExistsError(ValueError):
     """A snapshot id is already taken: appends never replace and never fork."""
 
 
+class HealthConflictError(Exception):
+    """Health changed since it was read: a newer result stands, this one isn't published."""
+
+
 @dataclass(frozen=True)
 class Versioned:
     """One entity as read, with the ETag a later conditional write must match.
@@ -151,6 +155,18 @@ class SnapshotStore(Protocol):
         """The current health result, or None."""
         ...
 
+    async def health_version(self) -> tuple[Health | None, str | None]:
+        """The health result and its version (None for both when there is none yet)."""
+        ...
+
+    async def publish_if(self, health: Health, version: str | None) -> None:
+        """Replace health only if it is still at ``version``; None creates it only if absent.
+
+        Raises:
+            HealthConflictError: If health changed (or appeared) since that read.
+        """
+        ...
+
     async def append(self, snapshot: Snapshot) -> None:
         """Add a snapshot; never replaces one.
 
@@ -160,5 +176,5 @@ class SnapshotStore(Protocol):
         ...
 
     async def publish(self, health: Health) -> None:
-        """Replace the health result."""
+        """Tests only: replace the health result unconditionally."""
         ...

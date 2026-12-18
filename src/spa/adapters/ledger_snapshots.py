@@ -10,11 +10,24 @@ from dataclasses import asdict
 from types import TracebackType
 from typing import Any, Final, Self
 
+from azure.core import MatchConditions
 from azure.core.credentials_async import AsyncTokenCredential
-from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
+from azure.core.exceptions import (
+    AzureError,
+    HttpResponseError,
+    ResourceExistsError,
+    ResourceModifiedError,
+    ResourceNotFoundError,
+)
 from azure.storage.blob.aio import ContainerClient
 
-from spa.app.ledger_store import Health, LedgerUnavailableError, Snapshot, SnapshotExistsError
+from spa.app.ledger_store import (
+    Health,
+    HealthConflictError,
+    LedgerUnavailableError,
+    Snapshot,
+    SnapshotExistsError,
+)
 
 _PREFIX: Final = "snapshots/"
 _HEALTH: Final = "health.json"
@@ -84,8 +97,43 @@ class BlobSnapshotStore:
 
     async def health(self) -> Health | None:
         """The published health result."""
-        data = await self._read(_HEALTH)
-        return Health(**data) if data is not None else None
+        return (await self.health_version())[0]
+
+    async def health_version(self) -> tuple[Health | None, str | None]:
+        """The health result and its ETag."""
+        try:
+            downloader = await self._container.download_blob(_HEALTH)
+            data = json.loads(await downloader.readall())
+        except ResourceNotFoundError:
+            return None, None
+        except (AzureError, ValueError):
+            raise LedgerUnavailableError from None
+        if not isinstance(data, dict):
+            raise LedgerUnavailableError
+        return Health(**data), downloader.properties.etag
+
+    async def publish_if(self, health: Health, version: str | None) -> None:
+        """Replace health only if its ETag is still ``version``; None creates only."""
+        body = json.dumps(asdict(health))
+        try:
+            if version is None:
+                await self._container.upload_blob(_HEALTH, body, overwrite=False)
+            else:
+                await self._container.upload_blob(
+                    _HEALTH,
+                    body,
+                    overwrite=True,
+                    etag=version,
+                    match_condition=MatchConditions.IfNotModified,
+                )
+        except (ResourceExistsError, ResourceModifiedError):
+            raise HealthConflictError("health changed since it was read") from None
+        except HttpResponseError as error:
+            if error.status_code in (409, 412):
+                raise HealthConflictError("health changed since it was read") from None
+            raise LedgerUnavailableError from None
+        except AzureError:
+            raise LedgerUnavailableError from None
 
     async def append(self, snapshot: Snapshot) -> None:
         """Create the snapshot blob; never overwrite one."""
@@ -98,7 +146,7 @@ class BlobSnapshotStore:
             raise LedgerUnavailableError from None
 
     async def publish(self, health: Health) -> None:
-        """Replace the health result."""
+        """Tests only: replace the health result unconditionally."""
         try:
             await self._container.upload_blob(_HEALTH, json.dumps(asdict(health)), overwrite=True)
         except AzureError:

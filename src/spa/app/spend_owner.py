@@ -17,6 +17,7 @@ from typing import Any, Final
 from spa.app.ai import AiOperation, Attempt
 from spa.app.ledger_store import (
     Health,
+    HealthConflictError,
     Insert,
     LedgerConflictError,
     LedgerExistsError,
@@ -63,6 +64,7 @@ from spa.domain.ledger import (
 from spa.domain.ledger_compare import (
     Comparison,
     compare,
+    day_use,
     liability,
     overran,
     quota_consistent,
@@ -264,8 +266,11 @@ def history_problems(
     )
     if named - set(ids) or (existed and not ids):
         reasons.append("history:missing")
-    if ids and (health is None or health.tip is None):
-        reasons.append("history:tip")  # the accepted chain's end is no longer known
+    if ids and (health is None or health.tip is None) and (existed or named):
+        # The accepted chain's end is unknown although something relied on it. With no
+        # enable, write-off, reservation or run yet, nothing could have been admitted
+        # against health, so an interrupted first publication can safely be retried.
+        reasons.append("history:tip")
     return tuple(reasons)
 
 
@@ -297,12 +302,47 @@ async def check(
     return checked.verdict, checked.docs
 
 
-async def check_against(store: LedgerStore, snapshots: SnapshotStore) -> Checked:
-    """:func:`check`, also returning the exact snapshot compared and the health tip."""
-    try:
-        health = await snapshots.health()
-    except LedgerUnavailableError:
-        return Checked(Verdict("UNCERTAIN", ("unreadable",)), None)
+HEALTH_READS: Final = 3
+"""A health read is retried this many times before a check gives up (transient I/O)."""
+
+
+async def read_health(snapshots: SnapshotStore) -> tuple[Health | None, str | None]:
+    """Health and its version, rereading a transient failure a bounded number of times.
+
+    Raises:
+        LedgerUnavailableError: If every read failed.
+    """
+    for attempt in range(HEALTH_READS):
+        try:
+            return await snapshots.health_version()
+        except LedgerUnavailableError:
+            if attempt == HEALTH_READS - 1:
+                raise
+    raise LedgerUnavailableError  # pragma: no cover - the loop always returns or raises
+
+
+_UNREAD: Final = object()
+
+
+async def check_against(
+    store: LedgerStore, snapshots: SnapshotStore, *, health: Any = _UNREAD
+) -> Checked:
+    """:func:`check`, also returning the exact snapshot compared and the health tip.
+
+    Args:
+        store (LedgerStore): The table.
+        snapshots (SnapshotStore): The snapshot container.
+        health (Any): Health already read by the caller (so a publication can be bound
+            to that read); read here when omitted.
+
+    Returns:
+        Checked: The verdict, the scan, the snapshot compared and the tip.
+    """
+    if health is _UNREAD:
+        try:
+            health, _ = await read_health(snapshots)
+        except LedgerUnavailableError:
+            return Checked(Verdict("UNCERTAIN", ("unreadable",)), None)
     tip = health.tip if health else None
     try:
         ids = await snapshots.ids()
@@ -344,30 +384,34 @@ class Snapshotter:
         self._clock = clock
 
     async def run(self) -> Verdict:
-        """Compare, append a snapshot only when OK, and always publish health.
+        """Compare, append a snapshot only when OK, and publish health conditionally.
 
-        Any failure publishes ``UNCERTAIN``, even when listing snapshots fails, so an
-        earlier OK never stays in place while the health blob can be written.
+        Every publication is bound to the health version read before the comparison:
+        a run overtaken by a newer result (a later stop, a further snapshot) publishes
+        nothing and reports ``UNCERTAIN``, so a delayed OK can never erase a newer stop
+        or lower the tip. Any other failure publishes ``UNCERTAIN`` carrying the tip.
+        If health can't be read even after rereads, nothing is published: without the
+        version and tip a publication could erase the only trusted reference, and the
+        gate refuses unreadable health anyway.
         """
         try:
-            return await self._run()
+            health, version = await read_health(self._snapshots)
+        except LedgerUnavailableError:
+            return Verdict("UNCERTAIN", ("health_unreadable",))
+        tip = health.tip if health else None
+        try:
+            return await self._run(health, version, tip)
+        except HealthConflictError:
+            return Verdict("UNCERTAIN", ("concurrent",))
         except Exception:
-            tip = None
+            failed = Health("UNCERTAIN", self._clock().isoformat(), None, {}, tip)
             with contextlib.suppress(Exception):
-                previous = await self._snapshots.health()
-                tip = previous.tip if previous else None
-            now = self._clock().isoformat()
-            await self._publish(Health("UNCERTAIN", now, None, {}, tip))
+                await self._snapshots.publish_if(failed, version)
             return Verdict("UNCERTAIN", ("failed",))
 
-    async def _publish(self, health: Health) -> None:
-        # Nothing more can be done if health can't be written; the CLI exits non-zero.
-        with contextlib.suppress(Exception):
-            await self._snapshots.publish(health)
-
-    async def _run(self) -> Verdict:
+    async def _run(self, health: Health | None, version: str | None, tip: str | None) -> Verdict:
         now = self._clock()
-        checked = await check_against(self._store, self._snapshots)
+        checked = await check_against(self._store, self._snapshots, health=health)
         verdict, docs = checked.verdict, checked.docs
         generations = {
             d["key"]: int(d["generation"])
@@ -376,8 +420,8 @@ class Snapshotter:
         }
         if verdict.status != "OK" or docs is None:
             # The tip survives a non-OK result: a lost snapshot stays lost on every rerun.
-            health = Health(verdict.status, now.isoformat(), None, generations, checked.tip)
-            await self._publish(health)
+            result = Health(verdict.status, now.isoformat(), None, generations, tip)
+            await self._snapshots.publish_if(result, version)
             return verdict
         # The successor of the exact snapshot compared; if another run extended the
         # chain meanwhile, this append collides instead of chaining an older scan.
@@ -387,8 +431,9 @@ class Snapshotter:
         except SnapshotExistsError:
             # A concurrent run extended the chain first; its health stands.
             return Verdict("UNCERTAIN", ("concurrent",))
-        health = Health("OK", now.isoformat(), snapshot.id, generations, snapshot.id)
-        await self._snapshots.publish(health)
+        new_tip = max(t for t in (tip, snapshot.id) if t is not None)  # never lowered
+        ok = Health("OK", now.isoformat(), snapshot.id, generations, new_tip)
+        await self._snapshots.publish_if(ok, version)
         return verdict
 
 
@@ -772,8 +817,24 @@ class OwnerOps:
         month.day_agent_max = opening.agent_runs_per_day
         month.day_f0_max = {s: spec.records_per_day for s, spec in opening.f0.items()}
         month.day = utc_day(now)
-        month.day_agent_runs = month.day_agent_max  # today's runs are never restored
-        month.day_f0 = dict(month.day_f0_max)
+        # Today's counts start exhausted and never below what today is proven to have used.
+        runs_today, records_today = day_use(
+            key,
+            month.day,
+            [Reservation.from_doc(v.doc) async for v in self._store.scan("res:")],
+            [Run.from_doc(v.doc) async for v in self._store.scan("devrun:")],
+        )
+        same_day = [m for m in (current, snapped) if m is not None and m.day == month.day]
+        month.day_agent_runs = max(
+            [month.day_agent_max, runs_today] + [m.day_agent_runs for m in same_day]
+        )
+        month.day_f0 = {
+            s: max(
+                [month.day_f0_max.get(s, 0), records_today.get(s, 0)]
+                + [m.day_f0.get(s, 0) for m in same_day]
+            )
+            for s in {*month.day_f0_max, *records_today}
+        }
         month.changed_at = now.isoformat()
         cum_total = sum(f.cap_total for f in chain)
         from_entities, entity_overrun = await self._entity_total(key, markers)

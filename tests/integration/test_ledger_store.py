@@ -9,6 +9,7 @@ import pytest
 
 from spa.app.ledger_store import (
     Health,
+    HealthConflictError,
     Insert,
     LedgerConflictError,
     LedgerExistsError,
@@ -153,6 +154,17 @@ async def test_blob_snapshot_and_health_adapter(snapshots: SnapshotStore) -> Non
     with pytest.raises(SnapshotExistsError):  # a competing append never replaces or forks
         await snapshots.append(Snapshot(second.id, "2026-12-19T12:00:02+00:00", first.id, {}))
     health = Health("OK", "2026-12-19T12:00:01+00:00", second.id, {"2026-12": 0})
+    assert await snapshots.health_version() == (None, None)
+    await snapshots.publish_if(health, None)  # created only if absent
+    with pytest.raises(HealthConflictError):
+        await snapshots.publish_if(health, None)
+    read, version = await snapshots.health_version()
+    assert read == health and version is not None
+    stop = Health("MISMATCH", "2026-12-19T12:00:02+00:00", None, {}, second.id)
+    await snapshots.publish_if(stop, version)  # bound to the version read
+    with pytest.raises(HealthConflictError):  # a stale publisher can't overwrite it
+        await snapshots.publish_if(health, version)
+    assert await snapshots.health() == stop
     await snapshots.publish(health)
     await snapshots.publish(Health("UNCERTAIN", health.checked_at, second.id, {}))
     assert (await snapshots.health()) == Health("UNCERTAIN", health.checked_at, second.id, {})

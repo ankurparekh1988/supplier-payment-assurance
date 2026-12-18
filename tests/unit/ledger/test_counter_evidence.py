@@ -160,3 +160,28 @@ async def test_resetting_an_unfolded_late_excess_is_a_mismatch() -> None:
     world.store.tamper("month:2026-12", **with_dev(world, late_excess=0))  # before a snapshot
     verdict = await world.snapshotter().run()
     assert "late_excess:month:2026-12" in verdict.reasons
+
+
+async def test_a_future_quota_generation_never_hides_charged_records() -> None:
+    from tests.unit.ledger.support import BUDGET
+
+    f0 = {"language": {"records_per_month": 40, "records_per_day": 40, "pre_reserved": {}}}
+    world = await opened(file=budget(f0={**BUDGET["f0"], **f0}))
+    gate = world.gate()
+    async with spend_scope(DIRECT):
+        ticket = await gate.reserve(safety(40))
+        assert await gate.mark_sent(ticket)
+    assert (await world.snapshotter().run()).status == "OK"
+    world.store.tamper("quota:language:2026-12", reserved=0, generation=1)  # no write-off
+    with pytest.raises(Refused, match="quota_generation"):  # the gate refuses at once
+        async with spend_scope(DIRECT):
+            await world.ledger().reserve(safety(1))
+    verdict = await verify(world.ledger())
+    assert "quota_generation:language:2026-12" in verdict.reasons
+    await gate.settle(ticket, TextRecords(40))
+    assert quota(world).used == 40  # the genuine outcome is still recorded
+    world.clock.advance(days=1)
+    assert (await world.snapshotter().run()).status == "MISMATCH"
+    with pytest.raises(Refused):  # record 41 of 40 never
+        async with spend_scope(DIRECT):
+            await world.ledger().reserve(safety(1))

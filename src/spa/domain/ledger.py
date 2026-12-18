@@ -370,6 +370,30 @@ def admission_problem(
     return None
 
 
+def quota_generation_problem(quota: Quota, month: Month) -> str | None:
+    """Why a quota row's generation isn't supported by its month, or None.
+
+    A row kept through a write-off may be older than its month; a row rebuilt by a
+    write-off carries that write-off's generation and is exhausted for the month. A
+    generation ahead of the month, or a rebuilt row with records left, is no rebuild.
+    """
+    if quota.generation > month.generation:
+        return "quota_generation"
+    if quota.generation > 0 and quota.used < quota.soft_cap:
+        return "quota_generation"
+    return None
+
+
+def quota_tracks(quota: Quota, res_generation: int, month: Month | None) -> bool:
+    """Whether a reservation's records move this quota row.
+
+    Only a valid rebuild stops tracking older reservations; an unsupported generation
+    never hides usage (with the month row missing, the generation is taken as written).
+    """
+    valid = month is None or quota_generation_problem(quota, month) is None
+    return res_generation >= quota.generation or not valid
+
+
 @dataclass
 class Reservation:
     """One attempt's reservation (``res:<id>``)."""

@@ -213,3 +213,28 @@ async def test_an_earlier_generation_estimator_overrun_stops_with_no_money_owed(
     )
     assert after.alloc[Allocation.DEV] == before  # no extra dollar liability
     assert (await world.snapshotter().run()).status == "OK"
+
+
+async def test_an_f0_loss_recovery_keeps_proven_day_use_and_the_stop() -> None:
+    from spa.app.ai import TextRecords
+
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DIRECT):
+        ticket = await gate.reserve(safety(100))  # the whole day
+        assert await gate.mark_sent(ticket)
+        await gate.settle(ticket, TextRecords(101))  # one more than reserved
+    assert (await world.snapshotter().run()).status == "OK"
+    world.store.delete("month:2026-12")
+    assert (await verify(world.ledger())).status == "MISMATCH"
+    await world.owner().write_off([budget()], topup(1, "blob-0"))
+    after = month(world)
+    assert (after.day_f0["language"], after.overrun_price_version) == (101, "v1")
+    verdict = await world.snapshotter().run()
+    assert verdict.status == "OK", verdict.reasons  # recovery accepts its own evidence
+    for _ in range(2):
+        with pytest.raises(Refused, match="overrun"):  # a valid snapshot never clears it
+            await world.owner().enable("2026-12")
+        world.clock.advance(hours=25)
+        assert (await world.snapshotter().run()).status == "OK"
+    assert Quota.from_doc(world.docs()["quota:language:2026-12"]).used >= 101

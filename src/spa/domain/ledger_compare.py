@@ -21,6 +21,7 @@ from spa.domain.ledger import (
     Run,
     month_limits,
     month_reachable,
+    quota_generation_problem,
     reachable,
     run_reachable,
 )
@@ -184,18 +185,18 @@ def snapshot_liability(previous: Mapping[str, Any] | None, prev: Docs) -> int:
     return month.total_used() + open_run_excess(month, prev)
 
 
-def quota_consistent(quota: Quota, res: list[Reservation]) -> bool:
+def quota_consistent(quota: Quota, res: list[Reservation], *, since: int | None = None) -> bool:
     """Whether a quota row agrees with the reservations it tracks.
 
     ``reserved`` equals the units still outstanding and ``used`` covers every unit
-    consumed, for the reservations of the generation that built the row or later.
+    consumed, for the reservations from ``since`` (the row's own generation unless the
+    caller found that generation unsupported) or later.
     """
+    floor = quota.generation if since is None else since
     mine = [
         r
         for r in res
-        if r.month == quota.month
-        and r.service == quota.service
-        and r.generation >= quota.generation
+        if r.month == quota.month and r.service == quota.service and r.generation >= floor
     ]
     outstanding = sum(r.quota_units for r in mine if r.state in _OPEN)
     consumed = sum(
@@ -269,23 +270,41 @@ def _month_regressed(old: Month, new: Month) -> str | None:
     return None
 
 
+def day_use(
+    key: str, day: str, res: list[Reservation], runs: list[Run]
+) -> tuple[int, dict[str, int]]:
+    """What surviving entities prove a month used on ``day``: runs, and F0 records.
+
+    A settled call counts its actual records when more than it reserved.
+    """
+    runs_today = sum(1 for r in runs if r.month == key and r.day == day)
+    records: dict[str, int] = {}
+    for r in res:
+        if r.month == key and r.service and r.day == day and r.state is not ResState.RELEASED:
+            used = max(r.quota_units, r.records or 0) if r.state is ResState.SETTLED else 0
+            records[r.service] = records.get(r.service, 0) + max(r.quota_units, used)
+    return runs_today, records
+
+
 def _evidence(month: Month, parsed: _Parsed) -> list[str]:
     """Pinned-day counts, quota commitments and write-offs must cover what entities show."""
     reasons: list[str] = []
     key = month.key
-    runs_today = sum(1 for r in parsed.runs if r.month == key and r.day == month.day)
+    runs_today, today = day_use(key, month.day, parsed.res, parsed.runs)
     if month.day_agent_runs < runs_today:
         reasons.append(f"day_runs:month:{key}")
-    today: dict[str, int] = {}
-    for r in parsed.res:
-        if r.month == key and r.service and r.day == month.day and r.state is not ResState.RELEASED:
-            used = max(r.quota_units, r.records or 0) if r.state is ResState.SETTLED else 0
-            today[r.service] = today.get(r.service, 0) + max(r.quota_units, used)
     for service, units in today.items():
         if month.day_f0.get(service, 0) < units:
             reasons.append(f"day_records:{service}:month:{key}")
     for quota in (q for q in parsed.quotas if q.month == key):
-        if not quota_consistent(quota, parsed.res):
+        rebuilt = quota.generation == 0 or any(
+            m.month == key and m.n > 0 and m.generation == quota.generation for m in parsed.markers
+        )
+        valid = rebuilt and quota_generation_problem(quota, month) is None
+        if not valid:
+            reasons.append(f"quota_generation:{quota.service}:{key}")
+        # An unsupported generation never narrows which usage the row must cover.
+        if not quota_consistent(quota, parsed.res, since=None if valid else 0):
             reasons.append(f"quota_records:{quota.service}:{key}")
     dev = month.counters(Allocation.DEV)
     if dev.late_excess != outstanding_excess(month, parsed.res):

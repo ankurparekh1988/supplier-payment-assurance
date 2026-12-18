@@ -53,6 +53,8 @@ from spa.domain.ledger import (
     admission_problem,
     in_blackout,
     month_key,
+    quota_generation_problem,
+    quota_tracks,
     utc_day,
 )
 
@@ -336,6 +338,8 @@ class Ledger:
             if found is None:
                 raise Refused("quota_missing")
             quota = Quota.from_doc(found.doc)
+            if quota_generation_problem(quota, month):
+                raise Refused("quota_generation", quota=True)
         try:
             cost = max_cost(attempt, month.price_version)
             counted = counted_units(attempt)
@@ -547,6 +551,8 @@ class Ledger:
             if quota_found is None:
                 raise Refused("quota_missing")
             quota = Quota.from_doc(quota_found.doc)
+            if quota_generation_problem(quota, month):
+                raise Refused("quota_generation", quota=True)
             ops.append(Touch(quota_found.key, quota_found.etag))
         if problem := admission_problem(month, run, quota, res.service):
             raise Refused(problem, quota=problem in ("quota", "day_records"))
@@ -673,7 +679,7 @@ class Ledger:
                 res.records = usage.records
                 overrun = usage.records > res.quota_units
             overrun = overrun or actual > res.max_cost
-        if quota is not None and res.service and res.generation >= quota.generation:
+        if quota is not None and res.service and quota_tracks(quota, res.generation, month):
             self._move_records(res, month, quota, was_sent=was_sent, settled=usage is not None)
         if res.generation == month.generation:
             self._move(res, usage, dev, run, was_sent=was_sent)
@@ -757,9 +763,11 @@ class Ledger:
         res.state = ResState.RELEASED
         ops: list[Op] = [Replace(found.key, res.to_doc(), found.etag)]
         quota_found = rows.get(quota_row(res.service, res.month)) if res.service else None
+        month_doc = rows.get(month_row(res.month))
         if quota_found is not None:
             quota = Quota.from_doc(quota_found.doc)
-            if res.generation >= quota.generation:
+            owner = Month.from_doc(month_doc.doc) if month_doc else None
+            if quota_tracks(quota, res.generation, owner):
                 quota.reserved -= res.quota_units
                 ops.append(Replace(quota_found.key, quota.to_doc(), quota_found.etag))
         run_found = rows.get(run_row(res.run_id)) if res.run_id else None

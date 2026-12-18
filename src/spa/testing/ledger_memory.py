@@ -16,6 +16,7 @@ from typing import Any, Final
 from spa.app.ledger_store import (
     MAX_OPS,
     Health,
+    HealthConflictError,
     Insert,
     LedgerConflictError,
     LedgerExistsError,
@@ -136,6 +137,11 @@ class MemorySnapshotStore:
         self.unavailable = False
         self.list_unavailable = False
         """Tests only: listing fails while reading and publishing still work."""
+        self.health_read_failures = 0
+        """Tests only: this many health reads fail transiently."""
+        self.publish_failures = 0
+        """Tests only: this many conditional publications fail transiently."""
+        self._health_version = 0
 
     async def latest(self) -> Snapshot | None:
         """The snapshot with the greatest id."""
@@ -163,10 +169,28 @@ class MemorySnapshotStore:
 
     async def health(self) -> Health | None:
         """The published health result."""
+        return (await self.health_version())[0]
+
+    async def health_version(self) -> tuple[Health | None, str | None]:
+        """The health result and its version."""
         _guard()
-        if self.unavailable:
+        if self.unavailable or self.health_read_failures > 0:
+            self.health_read_failures = max(0, self.health_read_failures - 1)
             raise LedgerUnavailableError
-        return self.current_health
+        if self.current_health is None:
+            return None, None
+        return self.current_health, f"h{self._health_version}"
+
+    async def publish_if(self, health: Health, version: str | None) -> None:
+        """Replace health only if still at ``version`` (None: only if absent)."""
+        _guard()
+        if self.publish_failures > 0:
+            self.publish_failures -= 1
+            raise LedgerUnavailableError
+        current = None if self.current_health is None else f"h{self._health_version}"
+        if current != version:
+            raise HealthConflictError("health changed since it was read")
+        await self.publish(health)
 
     async def append(self, snapshot: Snapshot) -> None:
         """Create the snapshot only if its id is free, as the blob store does."""
@@ -175,8 +199,9 @@ class MemorySnapshotStore:
         self.snapshots.append(snapshot)
 
     async def publish(self, health: Health) -> None:
-        """Replace the health result."""
+        """Tests only: replace the health result unconditionally."""
         self.current_health = health
+        self._health_version += 1
 
 
 def entity_docs(store: MemoryLedgerStore) -> Mapping[str, Mapping[str, Any]]:

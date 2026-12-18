@@ -14,7 +14,7 @@ from spa.app.ledger_store import Snapshot
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import Snapshotter, verify
 from spa.domain.ledger import Month
-from tests.unit.ledger.support import OWNER, World, embed, opened
+from tests.unit.ledger.support import OWNER, World, budget, embed, opened
 
 
 def month(world: World) -> Month:
@@ -199,8 +199,8 @@ async def test_a_snapshot_chains_only_from_the_snapshot_it_checked(
     checked, resume = asyncio.Event(), asyncio.Event()
     original = spend_owner.check_against
 
-    async def held(*args: Any) -> Any:
-        result = await original(*args)
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
         if not checked.is_set():  # snapshot A pauses right after its check
             checked.set()
             await resume.wait()
@@ -216,3 +216,82 @@ async def test_a_snapshot_chains_only_from_the_snapshot_it_checked(
     assert [s.predecessor for s in world.snaps.snapshots] == [None, "0000000000"]
     assert (await verify(world.ledger())).status == "OK"  # the next writer check is clean
     assert (await world.snapshotter().run()).status == "OK"
+
+
+def _hold_first_publication(world: World) -> tuple[asyncio.Event, asyncio.Event]:
+    """Pause the first conditional health publication (after its snapshot is appended)."""
+    held, resume = asyncio.Event(), asyncio.Event()
+    publish_if = world.snaps.publish_if
+
+    async def paused(health: Any, version: Any) -> None:
+        if not held.is_set():
+            held.set()
+            await resume.wait()
+        await publish_if(health, version)
+
+    world.snaps.publish_if = paused  # type: ignore[method-assign]
+    return held, resume
+
+
+async def test_a_delayed_ok_never_erases_a_newer_stop() -> None:
+    world = await opened()
+    gate = world.gate()
+    ledger = world.ledger()
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        held, resume = _hold_first_publication(world)
+        a = asyncio.create_task(world.snapshotter().run())
+        await held.wait()  # A appended snapshot 1 and is about to publish OK
+        world.store.tamper("month:2026-12", day_agent_max=999)
+        assert (await world.snapshotter().run()).status == "MISMATCH"  # B
+        assert await ledger.health_problem(month(world)) == "health_mismatch"
+        resume.set()
+        assert (await a).status == "UNCERTAIN"  # A is stale: it publishes nothing
+        health = world.snaps.current_health
+        assert health is not None and health.status == "MISMATCH"
+        assert await gate.mark_sent(ticket) is False
+    assert (await world.snapshotter().run()).status == "MISMATCH"  # the next scan too
+
+
+async def test_a_delayed_ok_never_lowers_the_tip() -> None:
+    world = await opened()
+    await spend(world)
+    held, resume = _hold_first_publication(world)
+    a = asyncio.create_task(world.snapshotter().run())
+    await held.wait()  # A appended snapshot 1
+    assert (await world.snapshotter().run()).status == "OK"  # B appends and publishes 2
+    resume.set()
+    assert (await a).status == "UNCERTAIN"
+    health = world.snaps.current_health
+    assert health is not None and (health.tip, health.snapshot_id) == ("0000000002",) * 2
+    world.snaps.snapshots.pop()  # lose snapshot 2 only
+    assert (await verify(world.ledger())).status == "MISMATCH"
+    with pytest.raises(Refused):
+        async with spend_scope(DirectScope("query_embedding")):
+            await world.ledger().reserve(embed())
+    assert (await world.snapshotter().run()).status == "MISMATCH"
+    assert [s.id for s in world.snaps.snapshots] == ["0000000000", "0000000001"]
+
+
+@pytest.mark.parametrize("failures", [1, 3], ids=["one_failed_read", "unreadable"])
+async def test_a_transient_health_read_never_destroys_the_tip(failures: int) -> None:
+    world = await opened()
+    world.snaps.health_read_failures = failures
+    verdict = await world.snapshotter().run()
+    assert verdict.status == ("OK" if failures == 1 else "UNCERTAIN")
+    health = world.snaps.current_health
+    assert health is not None and health.tip is not None  # the trusted position is kept
+    assert (await world.snapshotter().run()).status == "OK"  # a fresh checked OK
+    assert (await verify(world.ledger())).status == "OK"
+    assert month(world).enabled
+
+
+async def test_an_interrupted_first_publication_is_safely_retried() -> None:
+    world = World()
+    await world.owner().open_month(budget())
+    world.snaps.publish_failures = 1  # the root is created, its OK publication fails
+    assert (await world.snapshotter().run()).status == "UNCERTAIN"
+    assert [s.id for s in world.snaps.snapshots] == ["0000000000"]
+    assert (await world.snapshotter().run()).status == "OK"  # nothing relied on health yet
+    await world.owner().enable("2026-12")
+    await spend(world)
