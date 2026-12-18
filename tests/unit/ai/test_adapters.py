@@ -90,10 +90,10 @@ async def test_task_only_shield_call_sends_an_empty_document_list() -> None:
             {"documentsAnalysis": [{"attackDetected": False}]},
             ShieldResult(Verdict.UNCHECKED, (Verdict.CLEAN,)),
         ),
-        (fixtures.shield_body(False, []), ShieldResult(Verdict.CLEAN, (Verdict.UNCHECKED,))),
+        (fixtures.shield_body(False, []), ShieldResult(Verdict.UNCHECKED, (Verdict.UNCHECKED,))),
         (
             fixtures.shield_body(False, [False, False]),
-            ShieldResult(Verdict.CLEAN, (Verdict.UNCHECKED,)),
+            ShieldResult(Verdict.UNCHECKED, (Verdict.UNCHECKED,)),
         ),
     ],
 )
@@ -351,3 +351,31 @@ async def test_untrustworthy_chat_usage_is_unknown(usage: Any) -> None:
         RefusalReason.MALFORMED, Stage.AFTER_SENT
     )
     assert settled(h) == "unknown"
+
+
+async def test_an_extra_analysis_on_a_task_only_call_is_unchecked() -> None:
+    h = harness(returning(fixtures.shield_body(False, [True])))
+    assert await shield(h).screen("q", []) == ShieldResult(Verdict.UNCHECKED, ())
+
+
+async def test_a_deeply_nested_safety_body_still_settles_its_records() -> None:
+    h = harness(returning(b"[" * 200_000))
+    assert await shield(h).screen("q", ["d"]) == Refusal(RefusalReason.MALFORMED, Stage.AFTER_SENT)
+    assert settled(h) == TextRecords(2)
+
+
+async def test_an_overflowing_embedding_value_is_refused_but_settled() -> None:
+    raw = fixtures.body(fixtures.embedding_body(1)).replace(b"0.0,", b"1" + b"0" * 400 + b",", 1)
+    h = harness(returning(raw))
+    assert await embedder(h).embed(["a"]) == Refusal(RefusalReason.MALFORMED, Stage.AFTER_SENT)
+    assert settled(h) == TokenUsage(5)
+
+
+async def test_pii_counts_per_category_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="spa.ai")
+    body = fixtures.pii_body(
+        [("1", [fixtures.entity("Email", 0, 2), fixtures.entity("Person", 2, 2)])]
+    )
+    h = harness(returning(body))
+    await pii(h).detect(TENANT, ["abcd"])
+    assert any("pii=EMAIL:1,PERSON:1" in r.getMessage() for r in caplog.records)

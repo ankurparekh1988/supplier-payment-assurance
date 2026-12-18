@@ -301,27 +301,62 @@ class ChatResult:
 _SEAL = object()
 
 
-@dataclass(frozen=True)
 class ScreenedContext:
     """Untrusted text that passed the gate, wrapped as data. Only the gate builds one.
+
+    Not a dataclass, so ``dataclasses.replace`` can't copy the seal onto new text, and
+    read-only once built.
 
     Attributes:
         question (str): The wrapped, redacted question.
         items (tuple[str, ...]): Each wrapped, redacted evidence item.
     """
 
-    question: str = field(repr=False)
-    items: tuple[str, ...] = field(repr=False)
-    _seal: object = field(repr=False, compare=False)
+    __slots__ = ("_items", "_question")
+    _question: str
+    _items: tuple[str, ...]
 
-    def __post_init__(self) -> None:
+    def __init__(self, question: str, items: tuple[str, ...], seal: object) -> None:
         """Refuse construction anywhere but the gate.
+
+        Args:
+            question (str): The wrapped question.
+            items (tuple[str, ...]): The wrapped items.
+            seal (object): The gate's private seal.
 
         Raises:
             TypeError: If not built by :func:`screen_untrusted`.
         """
-        if self._seal is not _SEAL:
+        if seal is not _SEAL:
             raise TypeError("a ScreenedContext is built only by screen_untrusted")
+        object.__setattr__(self, "_question", question)
+        object.__setattr__(self, "_items", tuple(items))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Refuse every change.
+
+        Raises:
+            AttributeError: Always.
+        """
+        raise AttributeError("a ScreenedContext is read-only")
+
+    def __repr__(self) -> str:
+        """Never show the text.
+
+        Returns:
+            str: Counts only.
+        """
+        return f"ScreenedContext(<{len(self._items)} items>)"
+
+    @property
+    def question(self) -> str:
+        """The wrapped, redacted question."""
+        return self._question
+
+    @property
+    def items(self) -> tuple[str, ...]:
+        """Each wrapped, redacted evidence item."""
+        return self._items
 
     def render(self) -> str:
         """Join the blocks for the model's user message.
@@ -329,7 +364,7 @@ class ScreenedContext:
         Returns:
             str: The question block, then each item block, one per line.
         """
-        return "\n".join((self.question, *self.items))
+        return "\n".join((self._question, *self._items))
 
 
 @dataclass(frozen=True)

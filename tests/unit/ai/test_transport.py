@@ -172,7 +172,8 @@ async def test_a_failed_settle_is_held_unknown_and_refused() -> None:
     assert await h.transport.post_once(CALL, ok) == Refusal(
         RefusalReason.SPEND_REFUSED, Stage.AFTER_SENT
     )
-    assert h.gate.names()[-2:] == ["settle", "unknown"]
+    # The settle may have committed; recovery resolves it, so no unknown follows.
+    assert h.gate.names()[-1] == "settle"
 
 
 async def test_cancellation_after_sent_is_held_unknown_and_propagates() -> None:
@@ -258,3 +259,29 @@ async def test_tokens_are_reused_per_scope_until_the_refresh_margin() -> None:
     ]
     await tokens.close()
     assert credential.closed
+
+
+async def test_any_other_error_after_sent_is_held_unknown_without_text() -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("SECRET-provider-text")
+
+    h = harness(fail)
+    result = await h.transport.post_once(CALL, ok)
+    assert result == Refusal(RefusalReason.CHECK_UNAVAILABLE, Stage.AFTER_SENT)
+    assert "SECRET" not in repr(result)
+    assert h.gate.names()[-1] == "unknown"
+
+
+async def test_a_deeply_nested_error_body_is_still_classified() -> None:
+    h = harness(respond(400, b"[" * 200_000))
+    assert await h.transport.post_once(CALL, ok) == Refusal(
+        RefusalReason.REJECTED, Stage.AFTER_SENT
+    )
+    assert h.gate.names()[-1] == "unknown"
+
+
+async def test_responses_are_requested_uncompressed() -> None:
+    # The 1 MB cap must count bytes on the wire, before anything is inflated.
+    h = harness(respond())
+    await h.transport.post_once(CALL, ok)
+    assert h.requests[0].headers["accept-encoding"] == "identity"

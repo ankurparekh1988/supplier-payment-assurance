@@ -11,6 +11,7 @@ import asyncio
 import json
 import math
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -182,6 +183,7 @@ class Interpreted[T]:
 
     usage: Usage | None
     outcome: T | Refusal
+    pii_counts: Mapping[PiiCategory, int] | None = None
 
 
 class _AttemptFailedError(Exception):
@@ -286,11 +288,11 @@ class MeteredTransport:
                 else RefusalReason.MALFORMED
             )
             return _refused(record, reason, Stage.AFTER_SENT)
-        record = _with_usage(record, interpreted.usage)
+        record = replace(_with_usage(record, interpreted.usage), pii_counts=interpreted.pii_counts)
         try:
             await self._gate.settle(ticket, interpreted.usage)
         except Exception:
-            await self._unknown(ticket)
+            # The settle may have committed; the SENT liability stays for recovery.
             return _refused(record, RefusalReason.SPEND_REFUSED, Stage.AFTER_SENT)
         if isinstance(interpreted.outcome, Refusal):
             return _refused(record, interpreted.outcome.reason, Stage.AFTER_SENT)
@@ -303,6 +305,8 @@ class MeteredTransport:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Uncompressed, so the size cap counts bytes before anything is inflated.
+            "Accept-Encoding": "identity",
         }
         try:
             # httpx timeouts apply per phase or chunk; this bounds the whole attempt.
@@ -319,9 +323,12 @@ class MeteredTransport:
                 request_id = response.headers.get("apim-request-id") or response.headers.get(
                     "x-request-id"
                 )
+        except _AttemptFailedError:
+            raise
         except (TimeoutError, httpx.TimeoutException):
             raise _AttemptFailedError(RefusalReason.TIMEOUT) from None
-        except httpx.HTTPError:
+        except Exception:
+            # Any other failure is still after SENT; its text is never kept.
             raise _AttemptFailedError(RefusalReason.CHECK_UNAVAILABLE) from None
         if 200 <= status < 300:
             return _Reply(bytes(data), request_id)
@@ -350,7 +357,7 @@ def _error_code(body: bytes) -> str | None:
     try:
         error = json.loads(body).get("error")
         code = error.get("code") if isinstance(error, dict) else None
-    except (ValueError, AttributeError):
+    except Exception:  # malformed, or nested deep enough to exhaust the parser
         return None
     return code if isinstance(code, str) else None
 
@@ -409,7 +416,7 @@ def _count(value: object) -> int | None:
 def _parse(body: bytes) -> dict[str, Any] | None:
     try:
         value = json.loads(body)
-    except ValueError:
+    except Exception:  # malformed, or nested deep enough to exhaust the parser
         return None
     return value if isinstance(value, dict) else None
 
@@ -484,7 +491,9 @@ def _shield_result(parsed: dict[str, Any], count: int) -> ShieldResult:
     prompt = _shield_verdict(parsed.get("userPromptAnalysis"))
     analyses = parsed.get("documentsAnalysis")
     if not isinstance(analyses, list) or len(analyses) != count:
-        return ShieldResult(prompt, (Verdict.UNCHECKED,) * count)
+        # A missing or extra analysis leaves the whole call unchecked, even with no documents.
+        verdict = Verdict.ATTACK if prompt is Verdict.ATTACK else Verdict.UNCHECKED
+        return ShieldResult(verdict, (Verdict.UNCHECKED,) * count)
     return ShieldResult(prompt, tuple(_shield_verdict(a) for a in analyses))
 
 
@@ -550,10 +559,10 @@ class AzurePii:
         def interpret(body: bytes) -> Interpreted[list[list[PiiSpan]]]:
             parsed = _parse(body)
             spans = None if parsed is None else _pii_spans(parsed, lengths)
-            outcome: list[list[PiiSpan]] | Refusal = (
-                Refusal(RefusalReason.MALFORMED) if spans is None else spans
-            )
-            return Interpreted(TextRecords(records), outcome)
+            if spans is None:
+                return Interpreted(TextRecords(records), Refusal(RefusalReason.MALFORMED))
+            counts = Counter(span.category for found in spans for span in found)
+            return Interpreted(TextRecords(records), spans, dict(counts))
 
         return await self._transport.post_once(call, interpret)
 
@@ -679,12 +688,15 @@ def _vectors(data: object, count: int) -> tuple[tuple[float, ...], ...] | None:
             return None
         if not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSIONS:
             return None
-        if not all(
-            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
-            for v in vector
-        ):
+        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in vector):
             return None
-        by_index[index] = tuple(float(v) for v in vector)
+        try:
+            values = tuple(float(v) for v in vector)  # an int too big for a float overflows
+        except OverflowError:
+            return None
+        if not all(math.isfinite(v) for v in values):
+            return None
+        by_index[index] = values
     return tuple(by_index[i] for i in range(count))
 
 
@@ -857,5 +869,7 @@ async def azure_ports(
             AzureChat(metered, config.openai_endpoint, config.openai_scope, config.chat_deployment),
         )
     finally:
-        await client.aclose()
-        await tokens.close()
+        try:
+            await client.aclose()
+        finally:
+            await tokens.close()

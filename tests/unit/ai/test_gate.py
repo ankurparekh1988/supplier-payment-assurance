@@ -1,5 +1,6 @@
 """AC1 and AC8: the untrusted-text gate refuses on any doubt and redacts before wrapping."""
 
+import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
@@ -176,3 +177,22 @@ async def test_pii_spans_are_mapped_back_from_overlapping_pieces() -> None:
     assert isinstance(context, ScreenedContext)
     assert context.items[0].count("[PERSON]") == 1
     assert context.items[0].endswith("[PERSON]tail</untrusted-data>")
+
+
+async def test_a_context_cannot_be_copied_with_new_text() -> None:
+    context = await screen_untrusted(FakeShield(), FakePii(), TENANT, "q", ["e"])
+    assert isinstance(context, ScreenedContext)
+    with pytest.raises(TypeError):
+        dataclasses.replace(context, question="<raw>")  # type: ignore[type-var]
+    with pytest.raises(AttributeError):
+        context.items = ("<raw>",)  # type: ignore[misc]
+
+
+async def test_phone_and_name_straddling_a_piece_boundary_are_redacted() -> None:
+    person = SYNTHETIC_PEOPLE[2]
+    pad = "p" * (PII_PIECE - 6)
+    item = f"{pad}{person} on +44 7700 900456 and {pad}"
+    context = await screen_untrusted(FakeShield(), FakePii(), TENANT, "", [item])
+    assert isinstance(context, ScreenedContext)
+    assert "[PERSON] on [PHONE] and" in context.items[0]
+    assert person not in context.items[0] and "900456" not in context.items[0]
