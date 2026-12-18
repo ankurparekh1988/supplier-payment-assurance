@@ -13,7 +13,7 @@ from tests.unit.ledger.support import BUDGET, OWNER, World, budget, embed, opene
 async def test_open_month_writes_marker_month_and_quotas_disabled() -> None:
     world = World()
     await world.owner().open_month(budget())
-    keys = world.store.keys()
+    keys = world.store.row_keys()
     assert "budgetfile:2026-12:0" in keys
     assert {"quota:language:2026-12", "quota:content_safety:2026-12"} <= set(keys)
     month = Month.from_doc(world.docs()["month:2026-12"])

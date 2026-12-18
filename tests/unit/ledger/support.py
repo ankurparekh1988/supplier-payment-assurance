@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from spa.app.ai import AiOperation, Attempt
-from spa.app.spend import Ledger, LedgerGate
+from spa.app.spend import Ledger, LedgerGate, RunScope
 from spa.app.spend_owner import BudgetFile, OwnerOps, Snapshotter, parse_budget
 from spa.testing.ledger_memory import MemoryLedgerStore, MemorySnapshotStore
 
@@ -113,3 +113,36 @@ async def opened(*, enable: bool = True, file: BudgetFile | None = None) -> Worl
     if enable:
         await world.owner().enable("2026-12")
     return world
+
+
+@dataclass
+class Lease:
+    """A fake fenced lease: ``renew`` raises once lost."""
+
+    lost: bool = False
+    renewals: int = 0
+
+    async def renew(self) -> None:
+        self.renewals += 1
+        if self.lost:
+            raise RuntimeError("lease lost")
+
+
+async def running(
+    world: World,
+    *,
+    tenant: UUID = TENANT,
+    outbox: UUID = OUTBOX,
+    lease_gen: int = 1,
+    lease: Lease | None = None,
+    run_no: int = 1,
+) -> RunScope:
+    """Claim and start a run; return its spend scope."""
+    from spa.app.spend_runs import Claimed, Runs
+
+    runs = Runs(world.ledger())
+    claimed = await runs.claim(tenant, INVESTIGATION, run_no, 0, OUTBOX_2, 1)
+    assert isinstance(claimed, Claimed)
+    await runs.take_over(claimed.run_id, tenant, outbox, lease_gen)
+    held = lease or Lease()
+    return RunScope(tenant, claimed.run_id, outbox, lease_gen, claimed.generation, held.renew)

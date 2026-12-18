@@ -1,5 +1,6 @@
 """The ledger store contract, on the in-memory store and on Azurite (same assertions)."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
@@ -119,3 +120,33 @@ async def test_blob_snapshot_and_health_adapter(snapshots: SnapshotStore) -> Non
     await snapshots.publish(health)
     await snapshots.publish(Health("UNCERTAIN", health.checked_at, second.id, {}))
     assert (await snapshots.health()) == Health("UNCERTAIN", health.checked_at, second.id, {})
+
+
+async def test_three_clients_race_300_at_cap_with_full_readback(store: LedgerStore) -> None:
+    from spa.app.ai import GateRefusedError
+    from spa.app.spend import DirectScope, Ledger, LedgerGate, spend_scope
+    from spa.app.spend_owner import OwnerOps, Snapshotter
+    from spa.domain.ledger import Allocation, Month, Reservation
+    from tests.unit.ledger.support import BUDGET, OWNER, Clock, budget, embed
+
+    clock, snaps = Clock(), MemorySnapshotStore()
+    allocations = {**BUDGET["allocations_usd"], "dev": "0.000150"}
+    owner = OwnerOps(Ledger(store, snaps, clock=clock, caller=OWNER), owner=OWNER)
+    await owner.open_month(budget(cap_total_usd="0.000150", allocations_usd=allocations))
+    await Snapshotter(store, snaps, clock=clock).run()
+    await owner.enable("2026-12")
+    gates = [LedgerGate(Ledger(store, snaps, clock=clock, caller=c)) for c in ("w", "e", "o")]
+
+    async def one(gate: LedgerGate) -> bool:
+        try:
+            async with spend_scope(DirectScope("query_embedding")):
+                await gate.reserve(embed())
+            return True
+        except GateRefusedError:
+            return False
+
+    results = await asyncio.gather(*(one(gates[i % 3]) for i in range(300)))
+    held = [Reservation.from_doc(v.doc) async for v in store.scan("res:")]
+    month = Month.from_doc((await store.get(["month:2026-12"]))["month:2026-12"].doc)
+    assert 0 < sum(results) == len(held) <= 150
+    assert sum(r.max_cost for r in held) == month.alloc[Allocation.DEV].direct_open <= 150

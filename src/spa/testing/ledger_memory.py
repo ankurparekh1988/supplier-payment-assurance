@@ -9,7 +9,7 @@ ledger call ever runs inside a database transaction.
 import asyncio
 import copy
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Final
 
@@ -50,6 +50,8 @@ class MemoryLedgerStore:
         self.unavailable = False
         self.fail_after_commit = False
         self.transactions = 0
+        self.before_transact: Callable[[Sequence[Op]], None] | None = None
+        """Tests only: runs just before a transaction's checks, to interleave a change."""
 
     def _etag(self) -> str:
         self._version += 1
@@ -86,6 +88,9 @@ class MemoryLedgerStore:
         if not 0 < len(ops) <= MAX_OPS or len({op.key for op in ops}) != len(ops):
             raise LedgerUnavailableError
         await asyncio.sleep(0)
+        if self.before_transact is not None:
+            hook, self.before_transact = self.before_transact, None
+            hook(ops)
         async with self._lock:
             for op in ops:
                 current = self._rows.get(op.key)
@@ -115,7 +120,7 @@ class MemoryLedgerStore:
         doc.update(changes)
         self._rows[key] = (doc, self._etag())
 
-    def keys(self) -> list[str]:
+    def row_keys(self) -> list[str]:
         """Tests only: every key."""
         return sorted(self._rows)
 
