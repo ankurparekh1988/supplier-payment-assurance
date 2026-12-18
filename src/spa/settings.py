@@ -486,6 +486,130 @@ class StoreSettings(BaseSettings):
         return self
 
 
+AiMode = Literal["fake", "azure"]
+"""``fake`` (the default: deterministic fakes, no provider) or ``azure``."""
+COGNITIVE_SCOPE = "https://cognitiveservices.azure.com/.default"
+_OPENAI_SCOPES = frozenset({COGNITIVE_SCOPE, "https://ai.azure.com/.default"})
+_COGNITIVE_SCOPES = frozenset({COGNITIVE_SCOPE})
+# One resource label on an Azure AI domain; nothing else is ever called.
+_AI_HOST = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"\.(?:openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)"
+)
+_DEPLOYMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _ai_origin(value: str | None, name: str) -> str:
+    try:
+        parts = urlsplit(value or "")
+        port = parts.port
+    except ValueError:
+        raise ValueError(f"{name} must be an https Azure AI origin") from None
+    host = parts.hostname or ""
+    if (
+        parts.scheme != "https"
+        or parts.username is not None
+        or parts.password is not None
+        or port is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or not _AI_HOST.fullmatch(host)
+    ):
+        raise ValueError(f"{name} must be an https Azure AI origin with no path, query or port")
+    return f"https://{host}"
+
+
+class AiSettings(BaseSettings):
+    """The AI services (``SPA_AI_*``): fakes by default, keyless Entra in Azure.
+
+    Callers never pass a URL, deployment or credential; every value is validated here.
+    Until SPA-39's spend gate exists, azure mode refuses every call before a token is
+    requested.
+
+    Attributes:
+        mode (AiMode): ``fake`` or ``azure``.
+        openai_endpoint (str | None): Azure OpenAI origin (chat and embeddings).
+        safety_endpoint (str | None): Content Safety origin (Prompt Shields).
+        language_endpoint (str | None): Language origin (PII detection).
+        chat_deployment (str | None): The chat deployment name.
+        embedding_deployment (str | None): The embedding deployment name.
+        openai_scope (str): Token scope for Azure OpenAI.
+        cognitive_scope (str): Token scope for Content Safety and Language.
+        auth (DatabaseAuthMode): ``entra-mi`` or ``entra-oidc``.
+        azure_client_id (str | None): The identity's client id.
+        azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_AI_", extra="ignore", hide_input_in_errors=True
+    )
+
+    mode: AiMode = "fake"
+    openai_endpoint: str | None = None
+    safety_endpoint: str | None = None
+    language_endpoint: str | None = None
+    chat_deployment: str | None = None
+    embedding_deployment: str | None = None
+    openai_scope: str = COGNITIVE_SCOPE
+    cognitive_scope: str = COGNITIVE_SCOPE
+    auth: DatabaseAuthMode = DatabaseAuthMode.ENTRA_MI
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
+
+    @field_validator(
+        "openai_endpoint",
+        "safety_endpoint",
+        "language_endpoint",
+        "chat_deployment",
+        "embedding_deployment",
+        "azure_client_id",
+        "azure_tenant_id",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        # Compose passes unset variables through as empty strings.
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _azure_complete(self) -> "AiSettings":
+        azure_only = (
+            self.openai_endpoint,
+            self.safety_endpoint,
+            self.language_endpoint,
+            self.chat_deployment,
+            self.embedding_deployment,
+            self.azure_client_id,
+            self.azure_tenant_id,
+        )
+        if self.mode == "fake":
+            if any(v is not None for v in azure_only):
+                raise ValueError("SPA_AI_* service settings need SPA_AI_MODE=azure")
+            return self
+        self.openai_endpoint = _ai_origin(self.openai_endpoint, "SPA_AI_OPENAI_ENDPOINT")
+        self.safety_endpoint = _ai_origin(self.safety_endpoint, "SPA_AI_SAFETY_ENDPOINT")
+        self.language_endpoint = _ai_origin(self.language_endpoint, "SPA_AI_LANGUAGE_ENDPOINT")
+        for name, value in (
+            ("SPA_AI_CHAT_DEPLOYMENT", self.chat_deployment),
+            ("SPA_AI_EMBEDDING_DEPLOYMENT", self.embedding_deployment),
+        ):
+            if not _DEPLOYMENT.fullmatch(value or ""):
+                raise ValueError(f"{name} must be a deployment name")
+        if self.openai_scope not in _OPENAI_SCOPES:
+            raise ValueError("SPA_AI_OPENAI_SCOPE must be an Azure OpenAI token scope")
+        if self.cognitive_scope not in _COGNITIVE_SCOPES:
+            raise ValueError("SPA_AI_COGNITIVE_SCOPE must be the Cognitive Services token scope")
+        if self.auth is DatabaseAuthMode.PASSWORD:
+            raise ValueError("SPA_AI_AUTH must be entra-mi or entra-oidc")
+        _canonical_uuid(self.azure_client_id, "SPA_AI_AZURE_CLIENT_ID")
+        if self.auth is DatabaseAuthMode.ENTRA_OIDC:
+            _canonical_uuid(self.azure_tenant_id, "SPA_AI_AZURE_TENANT_ID")
+        elif self.azure_tenant_id is not None:
+            raise ValueError("SPA_AI_AZURE_TENANT_ID is used only with entra-oidc")
+        return self
+
+
 class KeySettings(BaseSettings):
     """The two application keys, fingerprinted into checkpoints and checked on restore.
 

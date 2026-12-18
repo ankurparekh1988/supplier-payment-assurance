@@ -79,3 +79,27 @@ def test_aliased_constructor_is_allowed_in_metered_module(tmp_path: Path) -> Non
         {"spa/adapters/metered.py": "from openai import AsyncAzureOpenAI as C\nc = C()\n"},
     )
     assert check(root) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'URL = "https://x.openai.azure.com/openai/v1/chat/completions"\n',
+        'PATH = "contentsafety/text:shieldPrompt"\n',
+        'f"{endpoint}/language/:analyze-text?api-version=2024-11-01"\n',
+    ],
+)
+def test_ai_endpoint_literals_are_refused_outside_metered(tmp_path: Path, body: str) -> None:
+    violations = check(_tree(tmp_path, {"spa/agent/x.py": body, "spa/adapters/other.py": body}))
+    assert {(v.module, v.rule) for v in violations} == {
+        ("spa.agent.x", "AI endpoint outside metered.py"),
+        ("spa.adapters.other", "AI endpoint outside metered.py"),
+    }
+
+
+def test_ai_endpoint_literals_are_allowed_in_metered(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"spa/adapters/metered.py": 'CHAT_PATH = "openai/v1/chat/completions"\n'},
+    )
+    assert check(root) == []

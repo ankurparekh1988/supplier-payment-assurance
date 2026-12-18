@@ -1,11 +1,12 @@
 """AST guard for rules that an import graph can't express (architecture section 4).
 
-import-linter sees static imports. This guard adds three checks over conventional
+import-linter sees static imports. This guard adds four checks over conventional
 Python: stdlib and file I/O in the domain, cloud SDK imports outside adapters
-(including literal ``import_module``/``__import__`` names), and *where* metered SDK
-clients are constructed, resolving ordinary ``import ... as`` and ``from ... import ...
-as`` aliases. It is a static convention check, not a security sandbox: deliberately
-obfuscated code (``getattr`` tricks, computed module names) is out of scope.
+(including literal ``import_module``/``__import__`` names), AI endpoint path literals
+outside ``metered.py``, and *where* metered SDK clients are constructed, resolving
+ordinary ``import ... as`` and ``from ... import ... as`` aliases. It is a static
+convention check, not a security sandbox: deliberately obfuscated code (``getattr``
+tricks, computed module names) is out of scope.
 """
 
 import ast
@@ -52,6 +53,8 @@ METERED_CLIENT_NAMES = frozenset(
 )
 DYNAMIC_IMPORT_NAMES = frozenset({"import_module", "__import__"})
 METERED_MODULE = "spa.adapters.metered"
+# AI service paths: naming one is the first step to calling it, so only metered.py may.
+AI_ENDPOINT_LITERALS = ("openai/v1", "text:shieldPrompt", "language/:analyze-text")
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,13 @@ def check(src_root: Path) -> list[Violation]:
         in_domain = module == "spa.domain" or module.startswith("spa.domain.")
         for node in ast.walk(tree):
             line = getattr(node, "lineno", 0)
+            if (
+                module != METERED_MODULE
+                and isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and any(literal in node.value for literal in AI_ENDPOINT_LITERALS)
+            ):
+                violations.append(Violation(module, line, "AI endpoint outside metered.py"))
             for name in _imported_names(node, aliases):
                 if not in_adapters and _matches(name, CLOUD_SDK_PREFIXES):
                     violations.append(Violation(module, line, "cloud SDK outside adapters"))

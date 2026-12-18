@@ -86,6 +86,27 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   same request and key until a retry or a re-read of the case settles it, and a sign-out,
   account switch or page change drops every answer still in flight.
 
+## AI boundary (implemented, with fakes only)
+
+- **One gate for untrusted text.** A model reads a person's question or council evidence
+  only inside a screened context, which only the gate builds: Prompt Shields has
+  explicitly passed the question and every piece of evidence, personal data has been
+  redacted, and the text has been escaped and wrapped as data. An attack, a check that
+  can't answer or a malformed answer refuses the whole request; nothing is withheld and
+  sent anyway.
+- **One module calls AI services.** `adapters/metered.py` holds the only code that
+  reaches Azure OpenAI, Prompt Shields or PII detection: keyless Entra tokens, one
+  attempt with no retries or redirects, an absolute deadline and a 1 MB response cap. A
+  static check refuses an AI endpoint path anywhere else.
+- **Every attempt goes through the spend gate,** in a fixed order: reserve, token, a
+  confirmed sent record, one request, then settle with the reported usage, or hold the
+  attempt at its reserved maximum when the outcome isn't known. Until the spend ledger
+  exists, the gate refuses every reservation, so no AI service is called even with
+  credentials.
+- **Fakes by default.** Local runs and CI use deterministic fakes; CI has no AI endpoint
+  or credential.
+- **Logs carry counts, codes and timings,** never text.
+
 ## Request paths (planned)
 
 ```mermaid
