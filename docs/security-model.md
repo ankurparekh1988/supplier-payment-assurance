@@ -338,10 +338,30 @@ fakes and hand-written provider responses; no real AI service has been called ye
 - **Configuration.** `SPA_AI_MODE` is `fake` by default. In `azure` mode every service
   endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
   and each token scope must match its service. There are no key settings: the process's
-  managed identity (or a workflow's federated identity) is the only credential. Until
-  the spend ledger exists, azure mode refuses every call before a token is requested.
+  managed identity (or a workflow's federated identity) is the only credential. Without
+  a configured spend ledger, azure mode refuses every call before a token is requested.
 - **Logs and errors** carry counts, reason codes and timings. They never contain the
   question, evidence, model output, entity text or a provider's response body.
+
+## AI spending
+
+The spend ledger ([architecture](architecture.md#spend-ledger-implemented-tested-offline))
+is a cost control for trusted, cooperative callers, not a tamper-proof store: any
+identity allowed to write the table could change it. What protects it:
+
+- **Few writers.** Only the worker's managed identity and the owner can write the table,
+  at table scope. The snapshot job reads the table and is the only identity that writes
+  snapshots; the writers can read snapshots but not change them.
+- **Detection fails closed.** Each worker execution and local session compares the
+  table with the latest snapshot before spending. A vanished or regressed record stops
+  spending until the owner writes the month off and switches it back on after a fresh
+  healthy snapshot. An uncertain comparison spends nothing.
+- **Owner-only controls.** Opening a month, switching spending on, writing off and
+  closing run only as the configured owner, from budget files reviewed on `main`.
+  Every such change writes an audit record in the same transaction.
+- **No keys.** Every ledger client signs in with Entra; there's no connection string
+  outside the local emulator used by tests.
+- **Logs** show amounts, codes and masked identities only.
 
 ## Not covered yet
 
