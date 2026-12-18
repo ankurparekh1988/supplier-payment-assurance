@@ -11,7 +11,8 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -25,6 +26,7 @@ from spa.app.ai import (
     SHIELD_API_VERSION,
     TASK_LIMIT,
     AiOperation,
+    AiPorts,
     Attempt,
     CallRecord,
     ChatRequest,
@@ -793,3 +795,67 @@ def _tool_call(raw: object) -> ToolCall | None:
     if not all(isinstance(v, str) and v for v in (call_id, name)) or not isinstance(arguments, str):
         return None
     return ToolCall(str(call_id), str(name), arguments)
+
+
+@dataclass(frozen=True)
+class AzureAiConfig:
+    """Validated service settings (see :class:`spa.settings.AiSettings`).
+
+    Attributes:
+        openai_endpoint (str): Azure OpenAI origin.
+        safety_endpoint (str): Content Safety origin.
+        language_endpoint (str): Language origin.
+        chat_deployment (str): Chat deployment.
+        embedding_deployment (str): Embedding deployment.
+        openai_scope (str): Azure OpenAI token scope.
+        cognitive_scope (str): Content Safety and Language token scope.
+    """
+
+    openai_endpoint: str
+    safety_endpoint: str
+    language_endpoint: str
+    chat_deployment: str
+    embedding_deployment: str
+    openai_scope: str
+    cognitive_scope: str
+
+
+@asynccontextmanager
+async def azure_ports(
+    config: AzureAiConfig,
+    gate: SpendGate,
+    credential: AsyncTokenCredential,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[AiPorts]:
+    """Open the real adapters on one client; close it and the credential on exit.
+
+    Args:
+        config (AzureAiConfig): Validated endpoints, deployments and scopes.
+        gate (SpendGate): The spend gate; :class:`NoLedger` until SPA-39.
+        credential (AsyncTokenCredential): The process identity, owned from here on.
+        transport (httpx.AsyncBaseTransport | None): Tests only.
+
+    Yields:
+        AiPorts: The four adapters, uncached.
+    """
+    client = httpx.AsyncClient(
+        transport=transport or httpx.AsyncHTTPTransport(retries=0),
+        timeout=_PHASE_TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,  # no proxy or .netrc from the environment
+    )
+    tokens = ScopedTokens(credential)
+    metered = MeteredTransport(client, tokens, gate)
+    try:
+        yield AiPorts(
+            AzureShield(metered, config.safety_endpoint, config.cognitive_scope),
+            AzurePii(metered, config.language_endpoint, config.cognitive_scope),
+            AzureEmbedder(
+                metered, config.openai_endpoint, config.openai_scope, config.embedding_deployment
+            ),
+            AzureChat(metered, config.openai_endpoint, config.openai_scope, config.chat_deployment),
+        )
+    finally:
+        await client.aclose()
+        await tokens.close()
