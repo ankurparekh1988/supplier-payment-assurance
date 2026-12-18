@@ -42,6 +42,7 @@ from spa.app.ledger_store import (
 from spa.app.prices import PRICE_VERSION, actual_cost, counted_units, max_cost
 from spa.domain.ledger import (
     Allocation,
+    Counters,
     Month,
     MonthState,
     Quota,
@@ -64,6 +65,7 @@ ATTEMPT_DEADLINES: Final[Mapping[AiOperation, timedelta]] = {
 """The transport's absolute attempt deadlines (``metered.DEADLINES``)."""
 DEADLINE_MARGIN: Final = timedelta(seconds=30)
 HEALTH_MAX_AGE: Final = timedelta(hours=48)
+HEALTH_SKEW: Final = timedelta(minutes=5)
 RETRIES: Final = 5
 SERVICES: Final[Mapping[AiOperation, str]] = {
     AiOperation.SHIELD: "content_safety",
@@ -238,8 +240,11 @@ class Ledger:
             return "health_missing"
         if health.status != "OK":
             return f"health_{health.status.lower()}"
-        if self.clock() - datetime.fromisoformat(health.checked_at) > HEALTH_MAX_AGE:
+        checked = datetime.fromisoformat(health.checked_at)
+        if self.clock() - checked > HEALTH_MAX_AGE:
             return "health_stale"
+        if checked > self.clock() + HEALTH_SKEW:
+            return "health_future"
         if health.generations.get(month.key) != month.generation:
             return "health_generation"
         if health.snapshot_id is None or health.snapshot_id != latest:
@@ -375,6 +380,8 @@ class Ledger:
         run = Run.from_doc(found.doc)
         if run.tenant != str(scope.tenant_id):
             raise Refused("run_tenant")
+        if run.month != month.key:
+            raise Refused("run_month")  # liability stays in the run's own month
         if run.state is not RunState.RUNNING:
             raise Refused("run_state")
         if (run.outbox_id, run.lease_gen) != (str(scope.outbox_id), scope.lease_gen):
@@ -607,23 +614,26 @@ class Ledger:
             elif isinstance(usage, TextRecords) and usage.records > res.quota_units:
                 overrun = True
             overrun = overrun or actual > res.max_cost
+        records = usage.records if isinstance(usage, TextRecords) else res.quota_units
         if res.generation == month.generation:
             self._move(res, usage, dev, run, was_sent=was_sent)
             if quota is not None and was_sent:
                 quota.reserved -= res.quota_units
-                quota.used += res.quota_units
+                quota.used += max(records, res.quota_units)
             over_run = run is not None and run.unknown + run.settled + run.open > run.budget
             overrun = overrun or over_run or month.over_cap()
-        elif usage is not None and res.actual_cost is not None and not res.excess_recorded:
-            # An earlier generation's maximum is inside the write-off; only excess counts.
-            excess = res.actual_cost - res.max_cost
-            if excess > 0:
+        else:
+            if run is not None and run.generation == res.generation:
+                # The run belongs to the earlier generation too: its own counters still
+                # move, so it can close; the month's are inside the write-off.
+                self._move(res, usage, Counters(), run, was_sent=was_sent)
+            excess = (res.actual_cost or 0) - res.max_cost
+            if usage is not None and excess > 0 and not res.excess_recorded:
+                # An earlier generation's maximum is inside the write-off; only excess counts.
                 dev.late_excess += excess
                 res.excess_recorded = True
             else:
                 overrun = False
-        else:
-            overrun = False
         if overrun:
             month.disable_for_overrun(res.price_version)
         ops: list[Op] = [
@@ -679,9 +689,14 @@ class Ledger:
         if month_found is None:
             return ops
         month = Month.from_doc(month_found.doc)
-        if res.generation != month.generation:
-            return ops
         run_found = rows.get(run_row(res.run_id)) if res.run_id else None
+        if res.generation != month.generation:
+            if run_found is not None:
+                run = Run.from_doc(run_found.doc)
+                if run.generation == res.generation and run.state is not RunState.CLOSED:
+                    run.open -= res.max_cost
+                    ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
+            return ops
         if run_found is not None:
             run = Run.from_doc(run_found.doc)
             if run.state is not RunState.CLOSED:

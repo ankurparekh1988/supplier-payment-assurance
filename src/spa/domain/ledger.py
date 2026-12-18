@@ -241,6 +241,9 @@ class Month:
     day_f0_max: dict[str, int] = field(default_factory=dict)
     changed_at: str = ""
     overrun_price_version: str | None = None
+    switch_seq: int = 0
+    """Bumped by every owner switch (open, enable, disable, write-off); each switch's
+    audit entity records it, so the comparison can check who last turned spending on."""
 
     @classmethod
     def empty(cls, key: str) -> Month:
@@ -300,6 +303,17 @@ class Month:
         data["state"] = MonthState(data["state"])
         data["alloc"] = {Allocation(a): Counters(**c) for a, c in data["alloc"].items()}
         return cls(**data)
+
+
+def month_limits(month: Month) -> dict[str, Any]:
+    """The limits a month row must keep between owner changes (R160/R161 detection)."""
+    return {
+        "caps": {a.value: c.cap for a, c in sorted(month.alloc.items())},
+        "cap_total": month.cap_total,
+        "direct_purposes": dict(sorted(month.direct_purposes.items())),
+        "day_agent_max": month.day_agent_max,
+        "day_f0_max": dict(sorted(month.day_f0_max.items())),
+    }
 
 
 def admission_problem(
@@ -501,6 +515,8 @@ class Marker:
     covered_liability: int = 0
     snapshot_id: str | None = None
     applied_at: str = ""
+    limits: dict[str, Any] = field(default_factory=dict)
+    """The month's limits after this file applied; the comparison checks the row."""
 
     def to_doc(self) -> dict[str, Any]:
         """A JSON-ready document."""

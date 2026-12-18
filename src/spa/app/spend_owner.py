@@ -51,11 +51,12 @@ from spa.domain.ledger import (
     ResState,
     month_end,
     month_key,
+    month_limits,
     next_month_key,
     utc_day,
     validate_caps,
 )
-from spa.domain.ledger_compare import compare
+from spa.domain.ledger_compare import Comparison, compare
 
 SCAN_ATTEMPTS: Final = 3
 """A scan during which a month row changed is repeated this many times."""
@@ -195,6 +196,14 @@ class Verdict:
     reasons: tuple[str, ...] = ()
 
 
+def _compare(prev: Snapshot | None, docs: dict[str, Any]) -> Comparison:
+    """A comparison that treats an unreadable entity as a mismatch, never a crash."""
+    try:
+        return compare(prev.entities if prev else None, prev.id if prev else None, docs)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return Comparison("MISMATCH", ("malformed",))
+
+
 async def check(
     store: LedgerStore, snapshots: SnapshotStore
 ) -> tuple[Verdict, dict[str, Any] | None]:
@@ -206,13 +215,13 @@ async def check(
         return Verdict("UNCERTAIN", ("unreadable",)), None
     if first is None:
         return Verdict("UNCERTAIN", ("unstable",)), None
-    result = compare(prev.entities if prev else None, prev.id if prev else None, first)
+    result = _compare(prev, first)
     if result.status == "OK":
         return Verdict("OK"), first
     second = await stable_scan(store)
     if second is None:
         return Verdict("UNCERTAIN", ("unstable",)), None
-    again = compare(prev.entities if prev else None, prev.id if prev else None, second)
+    again = _compare(prev, second)
     if again.status == "OK":
         return Verdict("UNCERTAIN", ("changed",)), None
     return Verdict("MISMATCH", again.reasons), second
@@ -244,7 +253,19 @@ class Snapshotter:
         self._clock = clock
 
     async def run(self) -> Verdict:
-        """Compare, append a snapshot only when OK, and always publish health."""
+        """Compare, append a snapshot only when OK, and always publish health.
+
+        Any failure publishes ``UNCERTAIN``, so an earlier OK never stays in place.
+        """
+        try:
+            return await self._run()
+        except Exception:
+            now = self._clock()
+            prev_id = await self._snapshots.latest_id()
+            await self._snapshots.publish(Health("UNCERTAIN", now.isoformat(), prev_id, {}))
+            return Verdict("UNCERTAIN", ("failed",))
+
+    async def _run(self) -> Verdict:
         now = self._clock()
         verdict, docs = await check(self._store, self._snapshots)
         prev_id = await self._snapshots.latest_id()
@@ -329,17 +350,33 @@ class OwnerOps:
         month.day_f0_max = {s: spec.records_per_day for s, spec in file.f0.items()}
         month.day = utc_day(now)
         month.changed_at = now.isoformat()
+        month.switch_seq += 1
         ops: list[Op] = [
             Replace(existing.key, month.to_doc(), existing.etag)
             if existing
             else Insert(month_row(key), month.to_doc()),
-            Insert(f"budgetfile:{key}:0", self._marker(file, 0).to_doc()),
+            Insert(
+                f"budgetfile:{key}:0",
+                self._marker(file, 0, limits=self._limits(month, file)).to_doc(),
+            ),
         ]
         for service, spec in file.f0.items():
             quota = Quota(service, key, spec.records_per_month, dict(spec.pre_reserved))
             ops.append(Insert(quota_row(service, key), quota.to_doc()))
-        ops.append(audit_insert(now, self._ledger.caller, "open_month", key, blob=file.blob))
+        ops.append(
+            audit_insert(
+                now, self._ledger.caller, "open_month", key, blob=file.blob, seq=month.switch_seq
+            )
+        )
         await self._transact(ops)
+
+    @staticmethod
+    def _limits(month: Month, opening: BudgetFile) -> dict[str, Any]:
+        quotas = {
+            s: {"soft_cap": spec.records_per_month, "pre_reserved": dict(spec.pre_reserved)}
+            for s, spec in opening.f0.items()
+        }
+        return month_limits(month) | {"quotas": quotas, "price_version": month.price_version}
 
     def _marker(self, file: BudgetFile, generation: int, **extra: Any) -> Marker:
         return Marker(
@@ -383,18 +420,27 @@ class OwnerOps:
                 raise Refused("health_snapshot_older")  # it must include this open/write-off
             if problem := month.enable_problem():
                 raise Refused(problem)
-            if month.disabled_reason == "overrun":
+            if month.overrun_price_version is not None:
                 if month.overrun_price_version == PRICE_VERSION:
                     raise Refused("overrun_uncorrected")
                 month.price_version, month.overrun_price_version = PRICE_VERSION, None
             before = month.disabled_reason
             month.enabled, month.disabled_reason = True, None
+            month.switch_seq += 1
             now = self._ledger.clock()
             try:
                 await self._transact(
                     [
                         Replace(found.key, month.to_doc(), found.etag),
-                        audit_insert(now, self._ledger.caller, "enable", key, was=before),
+                        audit_insert(
+                            now,
+                            self._ledger.caller,
+                            "enable",
+                            key,
+                            was=before,
+                            price_version=month.price_version,
+                            seq=month.switch_seq,
+                        ),
                     ]
                 )
                 return
@@ -426,6 +472,7 @@ class OwnerOps:
             found = (await self._store.get([month_row(key)])).get(month_row(key))
             month = Month.from_doc(found.doc) if found else Month.empty(key)
             month.enabled, month.disabled_reason = False, reason
+            month.switch_seq += 1
             write: Op = (
                 Replace(found.key, month.to_doc(), found.etag)
                 if found
@@ -433,7 +480,17 @@ class OwnerOps:
             )
             try:
                 await self._transact(
-                    [write, audit_insert(now, self._ledger.caller, "disable", key, reason=reason)]
+                    [
+                        write,
+                        audit_insert(
+                            now,
+                            self._ledger.caller,
+                            "disable",
+                            key,
+                            reason=reason,
+                            seq=month.switch_seq,
+                        ),
+                    ]
                 )
                 return
             except LedgerConflictError:
@@ -545,18 +602,34 @@ class OwnerOps:
         month.day_f0 = dict(month.day_f0_max)
         month.changed_at = now.isoformat()
         cum_total = sum(f.cap_total for f in chain)
+        from_entities = await self._entity_total(key, markers)
+        overrun = next(
+            (m.overrun_price_version for m in (current, snapped) if m and m.overrun_price_version),
+            None,
+        )
         covered = 0
         for allocation in Allocation:
             cum = sum(f.caps.get(allocation.value, 0) for f in chain)
             known = max(
-                [m.counters(allocation).used() for m in (current, snapped) if m is not None] or [0]
+                [m.counters(allocation).used() for m in (current, snapped) if m is not None]
+                + [from_entities if allocation is Allocation.DEV else 0]
             )
+            if known > cum and overrun is None:
+                overrun = month.price_version  # a known overrun stays one after write-off
             written = max(cum, known)
             month.alloc[allocation] = Counters(
                 cap=cum + topup.caps.get(allocation.value, 0), written_off=written
             )
             covered += written
         month.cap_total = max(cum_total, covered) + topup.cap_total
+        month.overrun_price_version = overrun
+        audited = [
+            int(v.doc.get("detail", {}).get("seq", 0))
+            async for v in self._store.scan("audit:")
+            if v.doc.get("month") == key
+        ]
+        # A lost row may hide later switches; never reuse a sequence an audit recorded.
+        month.switch_seq = 1 + max([m.switch_seq for m in (current, snapped) if m] + audited + [0])
         ops: list[Op] = [
             Replace(found.key, month.to_doc(), found.etag)
             if found
@@ -571,11 +644,53 @@ class OwnerOps:
                     generation,
                     covered_liability=covered,
                     snapshot_id=latest.id if latest else None,
+                    limits=self._limits(month, opening),
                 ).to_doc(),
             )
         )
-        ops.append(audit_insert(now, self._ledger.caller, "write_off", key, generation=generation))
+        ops.append(
+            audit_insert(
+                now,
+                self._ledger.caller,
+                "write_off",
+                key,
+                generation=generation,
+                seq=month.switch_seq,
+            )
+        )
         await self._transact(ops)
+
+    async def _entity_total(self, key: str, markers: Mapping[int, Mapping[str, Any]]) -> int:
+        """What surviving entities record since the last write-off (review I5).
+
+        The last write-off's covered liability, plus everything charged in its generation
+        or later: settled actuals, held maximums, open runs' budgets, and any recorded
+        excess of earlier generations. Conservative: it never undercounts.
+        """
+        last = max((m for n, m in markers.items() if n > 0), key=lambda m: m["n"], default=None)
+        base = int(last["covered_liability"]) if last else 0
+        since = int(last["generation"]) if last else 0
+        open_runs: set[str] = set()
+        total = base
+        async for versioned in self._store.scan("devrun:"):
+            doc = versioned.doc
+            current_gen = doc.get("month") == key and int(doc.get("generation", 0)) >= since
+            if current_gen and not doc.get("transferred"):
+                open_runs.add(versioned.key.removeprefix("devrun:"))
+                total += int(doc["budget"])
+        async for versioned in self._store.scan("res:"):
+            res = Reservation.from_doc(versioned.doc)
+            if res.month != key or res.run_id in open_runs:
+                continue
+            if res.generation < since:
+                if res.excess_recorded and res.actual_cost is not None:
+                    total += res.actual_cost - res.max_cost
+                continue
+            if res.state is ResState.SETTLED:
+                total += res.actual_cost or 0
+            elif res.state is not ResState.RELEASED:
+                total += res.max_cost
+        return total
 
     async def _generations(self, key: str) -> Any:
         for prefix in ("res:", "devrun:"):
@@ -653,20 +768,7 @@ async def verify(ledger: Ledger) -> Verdict:
         ledger.blocked = "compare_mismatch"
         now = ledger.clock()
         for key in (k for k in (docs or {}) if k.startswith("month:")):
-            found = (await ledger.store.get([key])).get(key)
-            if found is None:
-                continue
-            month = Month.from_doc(found.doc)
-            month.enabled, month.disabled_reason = False, "snapshot_mismatch"
-            try:
-                await ledger.store.transact(
-                    [
-                        Replace(key, month.to_doc(), found.etag),
-                        audit_insert(now, ledger.caller, "disable", month.key, reason="mismatch"),
-                    ]
-                )
-            except LedgerConflictError:
-                continue
+            await _disable_on_mismatch(ledger, key, now)
     return verdict
 
 
@@ -685,3 +787,30 @@ async def maintain(ledger: Ledger) -> Verdict:
     verdict = await verify(ledger)
     await Runs(ledger).reconcile()
     return verdict
+
+
+async def _disable_on_mismatch(ledger: Ledger, key: str, now: datetime) -> None:
+    for _ in range(5):  # a busy ledger may change the row; re-read and try again
+        found = (await ledger.store.get([key])).get(key)
+        if found is None:
+            return
+        month = Month.from_doc(found.doc)
+        month.enabled, month.disabled_reason = False, "snapshot_mismatch"
+        month.switch_seq += 1
+        try:
+            await ledger.store.transact(
+                [
+                    Replace(key, month.to_doc(), found.etag),
+                    audit_insert(
+                        now,
+                        ledger.caller,
+                        "disable",
+                        month.key,
+                        reason="mismatch",
+                        seq=month.switch_seq,
+                    ),
+                ]
+            )
+            return
+        except LedgerConflictError:
+            continue

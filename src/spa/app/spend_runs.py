@@ -24,6 +24,7 @@ from spa.app.ledger_store import (
 from spa.app.prices import run_ceiling
 from spa.app.spend import RETRIES, Ledger, Refused, month_row, res_row, run_row
 from spa.domain.ledger import (
+    CLAIM_WINDOW,
     CLEANUP_GRACE,
     RUN_WALL_CLOCK,
     Allocation,
@@ -34,6 +35,7 @@ from spa.domain.ledger import (
     Run,
     RunState,
     admission_problem,
+    month_end,
     month_key,
     run_id,
     utc_day,
@@ -141,6 +143,9 @@ class Runs:
                 except LedgerConflictError:
                     continue
                 return Claimed(rid, run.generation)
+            if month_end(key) - now < CLAIM_WINDOW + RUN_WALL_CLOCK + CLEANUP_GRACE:
+                # A run must finish inside its claim's month; retry after the boundary.
+                raise ClaimUnavailableError
             found = rows.get(month_row(key))
             if found is None:
                 return Deferred("disabled")
@@ -216,6 +221,8 @@ class Runs:
                 raise Refused("run_binding")
             elif run.lease_gen == lease_gen:
                 return Takeover(TakeoverKind.STARTED, run.generation)
+            elif lease_gen < run.lease_gen:
+                raise Refused("stale_lease")  # an older delivery never takes over a newer one
             else:
                 kind = TakeoverKind.INTERRUPTED
             run.outbox_id, run.lease_gen = str(outbox_id), lease_gen
@@ -316,12 +323,15 @@ class Runs:
             res = Reservation.from_doc(versioned.doc)
             if now < datetime.fromisoformat(res.deadline):
                 continue
-            if res.state is ResState.SENT:
-                await self._ledger.unknown(res.id)
-                counts["unknown"] += 1
-            elif res.state is ResState.RESERVED:
-                await self._ledger.release(res.id)
-                counts["released"] += 1
+            try:
+                if res.state is ResState.SENT:
+                    await self._ledger.unknown(res.id)
+                    counts["unknown"] += 1
+                elif res.state is ResState.RESERVED:
+                    await self._ledger.release(res.id)
+                    counts["released"] += 1
+            except (LedgerUnavailableError, Refused):
+                counts["skipped"] = counts.get("skipped", 0) + 1  # one bad row never stops the rest
         async for versioned in self._store.scan("devrun:"):
             run = Run.from_doc(versioned.doc)
             expired = run.state is RunState.CLAIMED and now >= datetime.fromisoformat(
@@ -332,7 +342,11 @@ class Runs:
             )
             if expired or dead or run.state is RunState.CLOSING:
                 reason = "claim_expired" if expired else "run_interrupted"
-                closed = await self.close(UUID(run.id), "FAILED", reason, wait=False)
+                try:
+                    closed = await self.close(UUID(run.id), "FAILED", reason, wait=False)
+                except (LedgerUnavailableError, Refused):
+                    counts["skipped"] = counts.get("skipped", 0) + 1
+                    continue
                 counts["closed" if closed.done else "closing"] += 1
         return counts
 

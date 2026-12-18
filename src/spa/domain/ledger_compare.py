@@ -19,6 +19,7 @@ from spa.domain.ledger import (
     Reservation,
     ResState,
     Run,
+    month_limits,
     month_reachable,
     reachable,
     run_reachable,
@@ -108,6 +109,8 @@ def _covered(
 def _month_regressed(old: Month, new: Month) -> str | None:
     if not month_reachable(old.state, new.state) or new.generation < old.generation:
         return "month_state"
+    if new.switch_seq < old.switch_seq:
+        return "switch_seq"
     for allocation in Allocation:
         before, after = old.counters(allocation), new.counters(allocation)
         if after.written_off < before.written_off:
@@ -147,16 +150,63 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
         if expected != actual:
             reasons.append(f"counters:month:{month.key}")
     reasons += [f"counters:devrun:{r.id}" for r in runs if not _run_consistent(r, res)]
+    reasons += _limits(months, markers, current)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
             if cdoc is None:
-                if not _covered(pdoc, months, markers, prev, prev_id):
+                # A budget marker is never covered: the chain is the source of the limits.
+                if key.startswith("budgetfile:") or not _covered(
+                    pdoc, months, markers, prev, prev_id
+                ):
                     reasons.append(f"vanished:{key}")
                 continue
             if problem := _regressed(key, pdoc, cdoc):
                 reasons.append(f"{problem}:{key}")
     return Comparison("MISMATCH" if reasons else "OK", tuple(reasons))
+
+
+_SWITCHES = ("open_month", "disable", "write_off", "enable")
+
+
+def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -> list[str]:
+    """Caps, limits and the on switch must match the marker chain and owner audits."""
+    reasons: list[str] = []
+    for key, month in months.items():
+        if month.state is MonthState.PENDING_OPEN:
+            continue
+        chain = sorted((m for m in markers if m.month == key), key=lambda m: m.n)
+        if not chain or not chain[-1].limits:
+            reasons.append(f"no_marker:month:{key}")
+            continue
+        expected = chain[-1].limits
+        actual = month_limits(month)
+        if actual != {name: expected.get(name) for name in actual}:
+            reasons.append(f"limits:month:{key}")
+        for service, quota_limits in expected.get("quotas", {}).items():
+            doc = current.get(f"quota:{service}:{key}")
+            if doc is not None and (doc.get("soft_cap"), doc.get("pre_reserved")) != (
+                quota_limits["soft_cap"],
+                quota_limits["pre_reserved"],
+            ):
+                reasons.append(f"limits:quota:{service}:{key}")
+        latest = [
+            d
+            for k, d in current.items()
+            if k.startswith("audit:")
+            and d.get("month") == key
+            and d.get("action") in _SWITCHES
+            and d.get("detail", {}).get("seq") == month.switch_seq
+        ]
+        if len(latest) != 1:
+            reasons.append(f"switch:month:{key}")
+        last_enable = latest[0] if len(latest) == 1 and latest[0]["action"] == "enable" else None
+        if month.enabled and last_enable is None:
+            reasons.append(f"enable:month:{key}")
+        enabled_version = (last_enable or {}).get("detail", {}).get("price_version")
+        if month.price_version not in (expected.get("price_version"), enabled_version):
+            reasons.append(f"price_version:month:{key}")
+    return reasons
 
 
 def _regressed(key: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> str | None:
