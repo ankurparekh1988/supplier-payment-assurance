@@ -134,11 +134,13 @@ so rebuilding the app or the database never resets what has been spent.
   the same claim. Closing a run releases unsent attempts, waits for sent ones, and then
   moves what was spent to the month once. A reconciler, which runs first in the worker
   and the daily job, finishes any claim or run whose deadline has passed.
-- **Health and loss.** A scheduled read-only job copies the ledger into append-only
+- **Health and loss.** A read-only job copies the ledger into append-only, chained
   snapshots and publishes a health result; every reservation and send needs a recent,
-  matching "OK". A missing or inconsistent row stops spending. Recovery charges the
-  month's whole approved allowance (or more, if more is known), opens a new generation
-  so older records can't move the totals, and adds only a reviewed top-up.
+  matching "OK". A missing or inconsistent row, or missing snapshot history, stops
+  spending. Recovery charges the month's whole approved allowance (or more, if more is
+  known), opens a new generation so older records can't move the totals, and adds only
+  a reviewed top-up. Running that job on a schedule in Azure, and the identities' grants,
+  are planned with the infrastructure; today it runs in tests and from the command line.
 - **Owner commands.** `python -m spa.ledger` opens a month from a budget file reviewed
   on `main`, switches spending on or off, closes a month and records billing. Opening a
   month never switches it on; a fresh healthy snapshot must include it first.

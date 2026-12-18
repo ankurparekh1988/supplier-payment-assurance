@@ -349,13 +349,16 @@ The spend ledger ([architecture](architecture.md#spend-ledger-implemented-tested
 is a cost control for trusted, cooperative callers, not a tamper-proof store: any
 identity allowed to write the table could change it. What protects it:
 
-- **Few writers.** Only the worker's managed identity and the owner can write the table,
-  at table scope. The snapshot job reads the table and is the only identity that writes
-  snapshots; the writers can read snapshots but not change them.
+- **Few writers (planned grants).** Only the worker's managed identity and the owner
+  will be able to write the table, at table scope. The snapshot job will read the table
+  and be the only identity that writes snapshots; the writers will read snapshots but
+  not change them. These grants and the job's schedule come with the infrastructure;
+  none is live yet.
 - **Detection fails closed.** Each worker execution and local session compares the
-  table with the latest snapshot before spending. A vanished or regressed record stops
-  spending until the owner writes the month off and switches it back on after a fresh
-  healthy snapshot. An uncertain comparison spends nothing.
+  table with the latest snapshot before spending. A vanished or regressed record, or
+  missing snapshot history, stops spending until the owner resolves it and switches it
+  back on after a snapshot taken since the stop. An uncertain comparison spends nothing.
+  Detection runs at these checks, not continuously.
 - **Owner-only controls.** Opening a month, switching spending on, writing off and
   closing run only as the configured owner, from budget files reviewed on `main`.
   Every such change writes an audit record in the same transaction.
