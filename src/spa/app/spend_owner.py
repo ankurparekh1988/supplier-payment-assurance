@@ -668,3 +668,20 @@ async def verify(ledger: Ledger) -> Verdict:
             except LedgerConflictError:
                 continue
     return verdict
+
+
+async def maintain(ledger: Ledger) -> Verdict:
+    """What every worker execution and local azure-mode session runs first.
+
+    The snapshot check, then the reconciler: abandoned claims, dead runs and stranded
+    closes are finished even while no queue work starts (R160-03).
+
+    Args:
+        ledger (Ledger): The ledger for this process's identity.
+
+    Returns:
+        Verdict: The check's outcome; ``UNCERTAIN`` and ``MISMATCH`` block admissions.
+    """
+    verdict = await verify(ledger)
+    await Runs(ledger).reconcile()
+    return verdict
