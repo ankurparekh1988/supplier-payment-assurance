@@ -312,11 +312,11 @@ jobs:
         run: bash scripts/ci/install_tool.sh trivy "$TRIVY_URL" "$TRIVY_SHA256"
       - name: Trivy gate (fixable HIGH/CRITICAL fail)
         # Exit 3 for findings; any other non-zero (DB download or scan error) also fails.
-        run: trivy image --exit-code 3 --severity HIGH,CRITICAL --ignore-unfixed --no-progress spa-api:local
+        run: trivy image --exit-code 3 --severity HIGH,CRITICAL --ignore-unfixed --no-progress --secret-config trivy-secret.yaml spa-api:local
       - name: Trivy report (all HIGH/CRITICAL, including unfixed; informational)
         run: |
           trivy version
-          trivy image --exit-code 0 --severity HIGH,CRITICAL --no-progress spa-api:local
+          trivy image --exit-code 0 --severity HIGH,CRITICAL --no-progress --secret-config trivy-secret.yaml spa-api:local
       - name: Smoke test (compose, outage, recovery, Playwright + axe)
         run: |
           # Random, per-run passwords for each identity in the throwaway compose stack.
