@@ -1,16 +1,27 @@
 """Reserve, dispatch and outcomes through the real gate (L2-L11, L14-L17, L19, L23-L28, Q1)."""
 
 import asyncio
+from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
+from azure.core.credentials import AccessToken
 
 from spa.adapters.metered import AzureAiConfig, azure_ports
-from spa.app.ai import GateRefusedError, RefusalReason, TextRecords, TokenUsage
+from spa.app.ai import (
+    Attempt,
+    GateRefusedError,
+    RefusalReason,
+    TextRecords,
+    Ticket,
+    TokenUsage,
+    Usage,
+)
 from spa.app.ledger_store import Health
-from spa.app.spend import DirectScope, Refused, RunScope, spend_scope
+from spa.app.spend import DirectScope, LedgerGate, Refused, RunScope, spend_scope
 from spa.app.spend_runs import Runs
 from spa.domain.ledger import Allocation, Month, Quota, Reservation, ResState
 from tests.unit.ai import fixtures
@@ -159,7 +170,14 @@ async def test_dispatch_checks_month_run_reservation_atomically(change: str) -> 
         if change == "kill_switch":
             await world.owner().disable()
         elif change == "close":
-            await runs.close(scope.run_id, "FAILED", "test", wait=False)
+            await runs.close(
+                scope.run_id,
+                "FAILED",
+                "test",
+                outbox_id=scope.outbox_id,
+                lease_gen=scope.lease_gen,
+                wait=False,
+            )
         else:
             await runs.take_over(
                 scope.run_id, scope.tenant_id, scope.outbox_id, scope.lease_gen + 1
@@ -451,22 +469,86 @@ async def test_request_id_persisted_on_matching_reservation(
     assert (settled.state, settled.request_id) == (ResState.SETTLED, stored)
 
 
-async def test_spa22_order_suite_with_ledger_gate() -> None:
+@dataclass
+class Journaled:
+    """The real ledger gate, journaling each call into the transport's shared journal."""
+
+    gate: LedgerGate
+    journal: list[tuple[Any, ...]]
+
+    async def reserve(self, attempt: Attempt) -> Ticket:
+        self.journal.append(("reserve",))
+        return await self.gate.reserve(attempt)
+
+    async def mark_sent(self, ticket: Ticket) -> bool:
+        confirmed = await self.gate.mark_sent(ticket)
+        self.journal.append(("mark_sent", confirmed))
+        return confirmed
+
+    async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
+        self.journal.append(("settle",))
+        await self.gate.settle(ticket, usage, request_id=request_id)
+
+    async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
+        self.journal.append(("unknown",))
+        await self.gate.unknown(ticket, request_id=request_id)
+
+
+@dataclass
+class StopDuringToken(FakeCredential):
+    """A credential during whose token request the owner pulls the kill switch."""
+
+    world: World | None = None
+
+    async def get_token(self, *scopes: str, **kwargs: Any) -> AccessToken:
+        assert self.world is not None
+        await self.world.owner().disable()
+        return await super().get_token(*scopes, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("case", "steps", "state"),
+    [
+        ("success", ["reserve", "token", "mark_sent", "request", "settle"], ResState.SETTLED),
+        ("no_scope", ["reserve"], None),
+        ("stopped_during_token", ["reserve", "token", "mark_sent"], ResState.RESERVED),
+        (
+            "failure_after_sent",
+            ["reserve", "token", "mark_sent", "request", "unknown"],
+            ResState.UNKNOWN,
+        ),
+    ],
+)
+async def test_spa22_order_and_denials_with_the_real_gate(
+    case: str, steps: list[str], state: ResState | None
+) -> None:
     world = await opened()
-    statuses = iter([500, 200])
+    journal: list[tuple[Any, ...]] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(next(statuses), content=fixtures.body(fixtures.embedding_body(1)))
+        journal.append(("request",))
+        status = 500 if case == "failure_after_sent" else 200
+        return httpx.Response(status, content=fixtures.body(fixtures.embedding_body(1)))
 
-    async with azure_ports(
-        CONFIG, world.gate(), FakeCredential([]), transport=httpx.MockTransport(answer)
-    ) as p:
-        async with spend_scope(DIRECT):
-            await p.embedder.embed(["hello"])
-            await p.embedder.embed(["hello"])
-        await p.embedder.embed(["hello"])  # no scope: refused before any token
-    states = sorted(d["state"] for k, d in world.docs().items() if k.startswith("res:"))
-    assert states == [ResState.SETTLED, ResState.UNKNOWN]
+    credential = (
+        StopDuringToken(journal, world=world)
+        if case == "stopped_during_token"
+        else FakeCredential(journal)
+    )
+    gate = Journaled(world.gate(), journal)
+    async with azure_ports(CONFIG, gate, credential, transport=httpx.MockTransport(answer)) as p:
+        if case == "no_scope":
+            refused = await p.embedder.embed(["hello"])
+        else:
+            async with spend_scope(DIRECT):
+                refused = await p.embedder.embed(["hello"])
+    assert [step[0] for step in journal] == steps
+    held = [Reservation.from_doc(d) for k, d in world.docs().items() if k.startswith("res:")]
+    assert [r.state for r in held] == ([state] if state else [])
+    if case in ("no_scope", "stopped_during_token"):
+        assert getattr(refused, "reason", None) is RefusalReason.SPEND_REFUSED
+    if case == "stopped_during_token":
+        assert ("mark_sent", False) in journal
 
 
 @pytest.mark.parametrize(
@@ -495,23 +577,32 @@ async def test_running_gate_refuses_bad_health(health: Health) -> None:
             await gate.reserve(embed())
 
 
-async def test_three_callers_race_300_at_cap() -> None:
+async def test_300_attempts_race_for_the_last_unit() -> None:
     allocations = {"dev": "0.000150", "eval": "0", "eval_partial": "0", "di_s0": "0"}
     world = await opened(file=budget(cap_total_usd="0.000150", allocations_usd=allocations))
-    gates = [world.gate(caller) for caller in ("worker", "eval", "owner")]
+    ledgers = [world.ledger(caller) for caller in ("worker", "eval", "owner")]
+    async with spend_scope(DIRECT):
+        prefill = await ledgers[0].reserve(embed(["x" * 940]))  # 149 of the 150
+    assert res(world, prefill).max_cost == 149
 
-    async def one(gate: Any) -> bool:
+    async def one(i: int) -> str:
         try:
             async with spend_scope(DIRECT):
-                await gate.reserve(embed())
-            return True
-        except GateRefusedError:
-            return False
+                return "won:" + await ledgers[i % 3].reserve(embed())
+        except Refused as refusal:
+            return refusal.reason
 
-    results = await asyncio.gather(*(one(gates[i % 3]) for i in range(300)))
-    held = [Reservation.from_doc(d) for k, d in world.docs().items() if k.startswith("res:")]
-    assert 0 < sum(results) == len(held) <= 150
-    assert sum(r.max_cost for r in held) == month(world).alloc[Allocation.DEV].direct_open <= 150
+    results = await asyncio.gather(*(one(i) for i in range(300)))
+    won = [r.removeprefix("won:") for r in results if r.startswith("won:")]
+    refused = Counter(r for r in results if not r.startswith("won:"))
+    assert len(won) == 1 and sum(refused.values()) == 299
+    assert set(refused) <= {"allocation", "contention"} and refused["allocation"] > 0
+    held = {k.removeprefix("res:") for k in world.docs() if k.startswith("res:")}
+    assert held == {prefill, *won}
+    assert month(world).alloc[Allocation.DEV].direct_open == 150
+    with pytest.raises(Refused, match="allocation"):  # exhausted, not contended
+        async with spend_scope(DIRECT):
+            await ledgers[1].reserve(embed())
 
 
 @pytest.mark.parametrize("row", ["month", "run"])

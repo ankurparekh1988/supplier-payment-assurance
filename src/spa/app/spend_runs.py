@@ -20,9 +20,19 @@ from spa.app.ledger_store import (
     LedgerUnavailableError,
     Op,
     Replace,
+    Versioned,
 )
 from spa.app.prices import run_ceiling
-from spa.app.spend import RETRIES, Ledger, Refused, month_row, res_row, run_row
+from spa.app.spend import (
+    RETRIES,
+    Ledger,
+    Refused,
+    audit_insert,
+    month_row,
+    overrun_audit,
+    res_row,
+    run_row,
+)
 from spa.domain.ledger import (
     CLAIM_WINDOW,
     CLEANUP_GRACE,
@@ -43,6 +53,9 @@ from spa.domain.ledger import (
 
 CLOSE_POLL: Final = 0.5
 """Seconds between checks while a close waits for sent children."""
+_OUTSTANDING: Final = (ResState.RESERVED, ResState.SENT)
+_BAD_ROW: Final = (ValueError, KeyError, TypeError)
+"""A malformed entity: skipped by recovery, reported by the comparison."""
 
 
 class ClaimUnavailableError(Exception):
@@ -107,6 +120,11 @@ class Runs:
         self._store = ledger.store
         self._poll = close_poll
 
+    def _audit(self, run: Run, action: str, **detail: object) -> Op:
+        return audit_insert(
+            self._ledger.clock(), self._ledger.caller, action, run.month, run=run.id, **detail
+        )
+
     async def claim(
         self,
         tenant_id: UUID,
@@ -118,9 +136,13 @@ class Runs:
     ) -> Claimed | Deferred:
         """Claim the run ceiling and one of today's runs, idempotently.
 
+        A retry of the same delivery (same outbox row, same or newer lease) reuses its
+        claim under the same live checks as a new one; nothing else does.
+
         Raises:
-            ClaimUnavailableError: If this attempt's run exists but is expired,
-                terminal or another tenant's.
+            ClaimUnavailableError: If this attempt's run exists but is expired, terminal,
+                another tenant's or delivery's, from an older lease or an earlier
+                generation, or the month ends too soon for a run.
             LedgerUnavailableError: If the store can't be reached.
         """
         rid = run_id(tenant_id, investigation_id, run_no, attempt)
@@ -129,31 +151,36 @@ class Runs:
             key = month_key(now)
             rows = await self._store.get([month_row(key), run_row(str(rid))])
             existing = rows.get(run_row(str(rid)))
-            if existing is not None:
+            if month_end(key) - now < CLAIM_WINDOW + RUN_WALL_CLOCK + CLEANUP_GRACE:
+                # A run must finish inside its claim's month; retry after the boundary.
+                raise ClaimUnavailableError
+            found = rows.get(month_row(key))
+            month = Month.from_doc(found.doc) if found else None
+            if month is None or month.state is not MonthState.OPEN or not month.enabled:
+                return Deferred("disabled")
+            if await self._ledger.health_problem(month):
+                return Deferred("disabled")
+            if existing is not None or found is None:
+                if existing is None:
+                    return Deferred("disabled")
                 run = Run.from_doc(existing.doc)
                 if (
                     run.state is not RunState.CLAIMED
                     or now >= datetime.fromisoformat(run.claim_deadline)
                     or (run.tenant, run.investigation) != (str(tenant_id), str(investigation_id))
+                    or run.outbox_id != str(outbox_id)
+                    or lease_gen < run.lease_gen
+                    or run.generation != month.generation
                 ):
                     raise ClaimUnavailableError
-                run.outbox_id, run.lease_gen = str(outbox_id), lease_gen
+                if run.lease_gen == lease_gen:
+                    return Claimed(rid, run.generation)
+                run.lease_gen = lease_gen  # the same delivery, redelivered: no new debit
                 try:
                     await self._store.transact([Replace(existing.key, run.to_doc(), existing.etag)])
                 except LedgerConflictError:
                     continue
                 return Claimed(rid, run.generation)
-            if month_end(key) - now < CLAIM_WINDOW + RUN_WALL_CLOCK + CLEANUP_GRACE:
-                # A run must finish inside its claim's month; retry after the boundary.
-                raise ClaimUnavailableError
-            found = rows.get(month_row(key))
-            if found is None:
-                return Deferred("disabled")
-            month = Month.from_doc(found.doc)
-            if month.state is not MonthState.OPEN or not month.enabled:
-                return Deferred("disabled")
-            if await self._ledger.health_problem(month):
-                return Deferred("disabled")
             month.roll_day(utc_day(now))
             budget = run_ceiling(month.price_version)
             month.day_agent_runs += 1
@@ -177,6 +204,7 @@ class Runs:
                     [
                         Replace(found.key, month.to_doc(), found.etag),
                         Insert(run_row(run.id), run.to_doc()),
+                        self._audit(run, "run_claim"),
                     ]
                 )
                 return Claimed(rid, month.generation)
@@ -192,11 +220,14 @@ class Runs:
         """Bind the run to this delivery; tell it what it found.
 
         A ``CLAIMED`` run starts here. A ``RUNNING`` run on this outbox row with an older
-        ``lease_gen`` was interrupted: it is rebound, so the old invocation can't
-        dispatch again, and the caller closes it.
+        ``lease_gen`` was interrupted: in one write it is rebound, so the old invocation
+        can't dispatch or close, and moved to ``CLOSING`` as ``FAILED(run_interrupted)``,
+        so a crash right after is still recoverable. A newer delivery also takes over a
+        ``CLOSING`` run, to finish it.
 
         Raises:
-            Refused: If the run belongs to another tenant or another outbox row.
+            Refused: If the run belongs to another tenant or outbox row, or the lease is
+                older than the run's.
         """
         for _ in range(RETRIES):
             now = self._ledger.clock()
@@ -208,47 +239,67 @@ class Runs:
                 raise Refused("run_tenant")
             if run.state is RunState.CLOSED:
                 return Takeover(TakeoverKind.CLOSED, run.generation, run.outcome, run.reason)
-            if run.state is RunState.CLOSING:
-                return Takeover(TakeoverKind.CLOSING, run.generation)
-            kind = TakeoverKind.STARTED
+            ops: list[Op] = []
             if run.state is RunState.CLAIMED:
                 if now >= datetime.fromisoformat(run.claim_deadline):
                     return Takeover(TakeoverKind.MISSING)
+                kind = TakeoverKind.STARTED
                 run.state = RunState.RUNNING
                 run.dispatch_deadline = (now + RUN_WALL_CLOCK).isoformat()
                 run.cleanup_deadline = (now + RUN_WALL_CLOCK + CLEANUP_GRACE).isoformat()
+                ops.append(self._audit(run, "run_start"))
             elif run.outbox_id != str(outbox_id):
                 raise Refused("run_binding")
-            elif run.lease_gen == lease_gen:
-                return Takeover(TakeoverKind.STARTED, run.generation)
             elif lease_gen < run.lease_gen:
                 raise Refused("stale_lease")  # an older delivery never takes over a newer one
+            elif run.state is RunState.CLOSING:
+                if lease_gen == run.lease_gen:
+                    return Takeover(TakeoverKind.CLOSING, run.generation)
+                kind = TakeoverKind.CLOSING
+            elif lease_gen == run.lease_gen:
+                return Takeover(TakeoverKind.STARTED, run.generation)
             else:
                 kind = TakeoverKind.INTERRUPTED
+                run.state = RunState.CLOSING
+                run.outcome, run.reason = "FAILED", "run_interrupted"
+                ops.append(self._audit(run, "run_closing", outcome="FAILED"))
             run.outbox_id, run.lease_gen = str(outbox_id), lease_gen
             try:
-                await self._store.transact([Replace(found.key, run.to_doc(), found.etag)])
+                await self._store.transact([Replace(found.key, run.to_doc(), found.etag), *ops])
             except LedgerConflictError:
                 continue
             return Takeover(kind, run.generation)
         raise LedgerUnavailableError
 
     async def close(
-        self, rid: UUID, outcome: str, reason: str | None, *, wait: bool = True
+        self,
+        rid: UUID,
+        outcome: str,
+        reason: str | None,
+        *,
+        outbox_id: UUID,
+        lease_gen: int,
+        wait: bool = True,
     ) -> Closed:
-        """Close a run: stop dispatch, release unsent children, then transfer once.
+        """Close a run by the delivery bound to it: stop dispatch, release, transfer once.
 
-        Resumable: a crash at any step is finished by the next takeover or the reconciler.
-        The first recorded outcome wins.
+        The first recorded outcome wins. A caller whose binding is no longer the run's
+        (an interrupted or stale delivery) is refused; the reconciler's :meth:`recover`
+        finishes runs nobody owns any more.
 
         Args:
             rid (UUID): The run.
             outcome (str): The investigation outcome to record.
             reason (str | None): Its safe reason code.
+            outbox_id (UUID): The calling delivery's outbox row.
+            lease_gen (int): That row's lease generation.
             wait (bool): Wait for sent children (until the cleanup deadline).
 
         Returns:
             Closed: ``done`` once the final transfer committed.
+
+        Raises:
+            Refused: If the run is bound to another delivery.
         """
         key = run_row(str(rid))
         while True:
@@ -256,24 +307,77 @@ class Runs:
             if found is None:
                 return Closed(done=True, outcome=None, reason=None)
             run = Run.from_doc(found.doc)
+            if (run.outbox_id, run.lease_gen) != (str(outbox_id), lease_gen):
+                raise Refused("run_binding")
             if run.state is RunState.CLOSED:
                 return Closed(done=True, outcome=run.outcome, reason=run.reason)
-            if run.state is not RunState.CLOSING:
-                run.state = RunState.CLOSING
-                run.outcome, run.reason = run.outcome or outcome, run.reason or reason
-                try:
-                    await self._store.transact([Replace(key, run.to_doc(), found.etag)])
-                except LedgerConflictError:
-                    continue
-                continue
+            if run.state is RunState.CLOSING or await self._begin_close(found, outcome, reason):
+                return await self._finish(key, wait=wait)
+
+    async def recover(self, rid: UUID, *, wait: bool = False) -> Closed | None:
+        """Finish a run nobody owns any more: expired, dead or stranded in ``CLOSING``.
+
+        Returns:
+            Closed | None: The close, or None when the run isn't due for recovery.
+        """
+        key = run_row(str(rid))
+        while True:
+            found = (await self._store.get([key])).get(key)
+            if found is None:
+                return None
+            run = Run.from_doc(found.doc)
+            now = self._ledger.clock()
+            reason: str | None = None
+            if run.state is RunState.CLOSED:
+                return Closed(done=True, outcome=run.outcome, reason=run.reason)
+            if run.state is RunState.CLAIMED:
+                if now < datetime.fromisoformat(run.claim_deadline):
+                    return None
+                reason = "claim_expired"
+            elif run.state is RunState.RUNNING:
+                if now < datetime.fromisoformat(run.cleanup_deadline or run.claim_deadline):
+                    return None
+                reason = "run_interrupted"
+            if run.state is RunState.CLOSING or await self._begin_close(found, "FAILED", reason):
+                return await self._finish(key, wait=wait)
+
+    async def _begin_close(self, found: Versioned, outcome: str, reason: str | None) -> bool:
+        """``CLOSING`` with the outcome, under the run's ETag; False on a conflict."""
+        run = Run.from_doc(found.doc)
+        run.state = RunState.CLOSING
+        run.outcome, run.reason = run.outcome or outcome, run.reason or reason
+        try:
+            await self._store.transact(
+                [
+                    Replace(found.key, run.to_doc(), found.etag),
+                    self._audit(run, "run_closing", outcome=run.outcome),
+                ]
+            )
+        except LedgerConflictError:
+            return False
+        return True
+
+    async def _finish(self, key: str, *, wait: bool) -> Closed:
+        """Release unsent children, wait until none is outstanding, then transfer once."""
+        while True:
+            found = (await self._store.get([key])).get(key)
+            if found is None:
+                return Closed(done=True, outcome=None, reason=None)
+            run = Run.from_doc(found.doc)
+            if run.state is RunState.CLOSED:
+                return Closed(done=True, outcome=run.outcome, reason=run.reason)
             for child in await self._children(run.id):
                 if child.state is ResState.RESERVED:
                     await self._ledger.release(child.id)
+            # A zero-cost (F0) child can be outstanding at $0: look at states, not money.
+            pending = any(c.state in _OUTSTANDING for c in await self._children(run.id))
             found = (await self._store.get([key])).get(key)
             if found is None:
                 continue
             run = Run.from_doc(found.doc)
-            if run.open > 0:
+            if run.state is RunState.CLOSED:  # another closer won: report its outcome
+                return Closed(done=True, outcome=run.outcome, reason=run.reason)
+            if pending or run.open > 0:
                 deadline = run.cleanup_deadline or run.claim_deadline
                 if not wait or self._ledger.clock() >= datetime.fromisoformat(deadline):
                     return Closed(done=False, outcome=run.outcome, reason=run.reason)
@@ -290,10 +394,16 @@ class Runs:
         ]
 
     async def _transfer(self, run: Run, etag: str) -> bool:
+        """The one financial transfer: only an untransferred ``CLOSING`` run, with its month."""
+        if run.state is not RunState.CLOSING or run.transferred:
+            return False
         rows = await self._store.get([month_row(run.month)])
         month_found = rows.get(month_row(run.month))
         run.state, run.transferred = RunState.CLOSED, True
-        ops: list[Op] = [Replace(run_row(run.id), run.to_doc(), etag)]
+        ops: list[Op] = [
+            Replace(run_row(run.id), run.to_doc(), etag),
+            self._audit(run, "run_closed", outcome=run.outcome),
+        ]
         if month_found is not None:
             month = Month.from_doc(month_found.doc)
             if month.generation == run.generation:
@@ -301,8 +411,9 @@ class Runs:
                 dev.encumbered -= run.budget
                 dev.unknown += run.unknown
                 dev.settled += run.settled
-                if run.unknown + run.settled > run.budget or month.over_cap():
-                    month.disable_for_overrun(month.price_version)
+                over = run.unknown + run.settled > run.budget or month.over_cap()
+                if over and month.disable_for_overrun(month.price_version):
+                    ops.append(overrun_audit(self._ledger.clock(), self._ledger.caller, month))
                 ops.append(Replace(month_found.key, month.to_doc(), month_found.etag))
         try:
             await self._store.transact(ops)
@@ -313,40 +424,37 @@ class Runs:
     async def reconcile(self) -> dict[str, int]:
         """Resolve everything past its deadline; never release a sent attempt (L3).
 
+        An unreadable row is counted as skipped and never stops the others; the snapshot
+        comparison reports it and keeps admission blocked.
+
         Returns:
-            dict[str, int]: How many reservations became unknown or released, and how
-            many runs were closed or left closing.
+            dict[str, int]: How many reservations became unknown or released, how many
+            runs were closed or left closing, and how many rows were skipped.
         """
         now = self._ledger.clock()
-        counts = {"unknown": 0, "released": 0, "closed": 0, "closing": 0}
+        counts = {"unknown": 0, "released": 0, "closed": 0, "closing": 0, "skipped": 0}
         async for versioned in self._store.scan("res:"):
-            res = Reservation.from_doc(versioned.doc)
-            if now < datetime.fromisoformat(res.deadline):
-                continue
             try:
+                res = Reservation.from_doc(versioned.doc)
+                if now < datetime.fromisoformat(res.deadline):
+                    continue
                 if res.state is ResState.SENT:
                     await self._ledger.unknown(res.id)
                     counts["unknown"] += 1
                 elif res.state is ResState.RESERVED:
                     await self._ledger.release(res.id)
                     counts["released"] += 1
-            except (LedgerUnavailableError, Refused):
-                counts["skipped"] = counts.get("skipped", 0) + 1  # one bad row never stops the rest
+            except (*_BAD_ROW, LedgerUnavailableError, Refused):
+                counts["skipped"] += 1
         async for versioned in self._store.scan("devrun:"):
-            run = Run.from_doc(versioned.doc)
-            expired = run.state is RunState.CLAIMED and now >= datetime.fromisoformat(
-                run.claim_deadline
-            )
-            dead = run.state is RunState.RUNNING and now >= datetime.fromisoformat(
-                run.cleanup_deadline or run.claim_deadline
-            )
-            if expired or dead or run.state is RunState.CLOSING:
-                reason = "claim_expired" if expired else "run_interrupted"
-                try:
-                    closed = await self.close(UUID(run.id), "FAILED", reason, wait=False)
-                except (LedgerUnavailableError, Refused):
-                    counts["skipped"] = counts.get("skipped", 0) + 1
-                    continue
+            if versioned.doc.get("state") == RunState.CLOSED:
+                continue
+            try:
+                closed = await self.recover(UUID(str(versioned.doc["id"])))
+            except (*_BAD_ROW, LedgerUnavailableError, Refused):
+                counts["skipped"] += 1
+                continue
+            if closed is not None:
                 counts["closed" if closed.done else "closing"] += 1
         return counts
 

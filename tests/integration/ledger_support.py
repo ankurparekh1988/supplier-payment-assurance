@@ -7,8 +7,8 @@ Every test uses its own random table and container names and deletes only them.
 
 import os
 import secrets
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
 
@@ -57,3 +57,26 @@ async def scratch_container() -> AsyncIterator[BlobSnapshotStore]:
             yield store
         finally:
             await store.delete_container()
+
+
+@asynccontextmanager
+async def scratch_backing() -> AsyncIterator[
+    Callable[[], AbstractAsyncContextManager[TableLedgerStore]]
+]:
+    """A new ledger table; yields a factory of independent clients on it, deleted afterwards.
+
+    Each client is its own connection, so a test can race separate clients or drop one
+    and reopen the persisted table the way a restarted process would.
+    """
+    require_table()
+    name = f"it{secrets.token_hex(6)}"
+
+    def client() -> AbstractAsyncContextManager[TableLedgerStore]:
+        return TableLedgerStore.from_connection(TABLE_CONNECTION, name)
+
+    async with client() as admin:
+        await admin.create_table()
+        try:
+            yield client
+        finally:
+            await admin.delete_table()

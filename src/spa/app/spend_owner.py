@@ -7,6 +7,7 @@ known) under a new generation, and a reviewed top-up adds headroom. Snapshots ar
 append-only; a failed comparison publishes non-OK health and never becomes a baseline.
 """
 
+import contextlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,11 +19,13 @@ from spa.app.ledger_store import (
     Health,
     Insert,
     LedgerConflictError,
+    LedgerExistsError,
     LedgerStore,
     LedgerUnavailableError,
     Op,
     Replace,
     Snapshot,
+    SnapshotExistsError,
     SnapshotStore,
     Versioned,
 )
@@ -49,6 +52,7 @@ from spa.domain.ledger import (
     Quota,
     Reservation,
     ResState,
+    Run,
     month_end,
     month_key,
     month_limits,
@@ -56,7 +60,7 @@ from spa.domain.ledger import (
     utc_day,
     validate_caps,
 )
-from spa.domain.ledger_compare import Comparison, compare
+from spa.domain.ledger_compare import Comparison, compare, liability, overran
 
 SCAN_ATTEMPTS: Final = 3
 """A scan during which a month row changed is repeated this many times."""
@@ -196,7 +200,7 @@ class Verdict:
     reasons: tuple[str, ...] = ()
 
 
-def _compare(prev: Snapshot | None, docs: dict[str, Any]) -> Comparison:
+def _compare(prev: Snapshot | None, docs: Mapping[str, Any]) -> Comparison:
     """A comparison that treats an unreadable entity as a mismatch, never a crash."""
     try:
         return compare(prev.entities if prev else None, prev.id if prev else None, docs)
@@ -204,17 +208,77 @@ def _compare(prev: Snapshot | None, docs: dict[str, Any]) -> Comparison:
         return Comparison("MISMATCH", ("malformed",))
 
 
+def snapshot_id(position: int) -> str:
+    """A snapshot's id: its zero-padded position in the chain."""
+    return f"{position:010d}"
+
+
+def next_snapshot_id(prev_id: str | None) -> str:
+    """The id after ``prev_id``; created only if absent, so the chain can't fork."""
+    return snapshot_id(0 if prev_id is None else int(prev_id) + 1)
+
+
+def history_problems(
+    ids: list[str],
+    latest: Snapshot | None,
+    predecessor: Snapshot | None,
+    health: Health | None,
+    docs: Mapping[str, Mapping[str, Any]],
+) -> tuple[str, ...]:
+    """Why the snapshot history can't be trusted as the baseline, if it can't.
+
+    The ids must run 0, 1, 2 … with no gap; the latest must name the one before it, and
+    comparing that one with the latest must be OK. Lost history is told apart from a
+    first open by the table itself: an enable, a write-off or any reservation or run
+    means a snapshot existed, and every snapshot the table or health names must exist.
+    """
+    reasons: list[str] = []
+    if ids != [snapshot_id(n) for n in range(len(ids))]:
+        reasons.append("history:gap")
+    if ids:
+        before = ids[-2] if len(ids) > 1 else None
+        if latest is None or (latest.id, latest.predecessor) != (ids[-1], before):
+            reasons.append("history:link")
+        elif before is not None:
+            if predecessor is None or predecessor.id != before:
+                reasons.append("history:link")
+            elif _compare(predecessor, latest.entities).status != "OK":
+                reasons.append("history:invalid")
+    named = {health.snapshot_id} if health and health.snapshot_id else set()
+    for key, doc in docs.items():
+        if key.startswith("budgetfile:") and doc.get("snapshot_id"):
+            named.add(str(doc["snapshot_id"]))
+        if key.startswith("audit:") and doc.get("detail", {}).get("snapshot_id"):
+            named.add(str(doc["detail"]["snapshot_id"]))
+    existed = any(
+        k.startswith(("res:", "devrun:"))
+        or (k.startswith("audit:") and d.get("action") in ("enable", "write_off"))
+        for k, d in docs.items()
+    )
+    if named - set(ids) or (existed and not ids):
+        reasons.append("history:missing")
+    return tuple(reasons)
+
+
 async def check(
     store: LedgerStore, snapshots: SnapshotStore
 ) -> tuple[Verdict, dict[str, Any] | None]:
-    """Compare the table now with the latest good snapshot (two stable scans for MISMATCH)."""
+    """Compare the table now with the latest good snapshot (two stable scans for MISMATCH).
+
+    The baseline is trusted only when its history checks out (:func:`history_problems`).
+    """
     try:
-        prev = await snapshots.latest()
+        ids = await snapshots.ids()
+        prev = await snapshots.get(ids[-1]) if ids else None
+        before = await snapshots.get(ids[-2]) if len(ids) > 1 else None
+        health = await snapshots.health()
         first = await stable_scan(store)
     except LedgerUnavailableError:
         return Verdict("UNCERTAIN", ("unreadable",)), None
     if first is None:
         return Verdict("UNCERTAIN", ("unstable",)), None
+    if history := history_problems(ids, prev, before, health, first):
+        return Verdict("MISMATCH", history), first
     result = _compare(prev, first)
     if result.status == "OK":
         return Verdict("OK"), first
@@ -225,16 +289,6 @@ async def check(
     if again.status == "OK":
         return Verdict("UNCERTAIN", ("changed",)), None
     return Verdict("MISMATCH", again.reasons), second
-
-
-def next_snapshot_id(now: datetime, prev_id: str | None) -> str:
-    """A sortable id strictly greater than ``prev_id``: ``<UTC time>-<sequence>``."""
-    stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    if prev_id is not None:
-        prev_stamp, _, prev_seq = prev_id.partition("-")
-        if stamp <= prev_stamp:
-            return f"{prev_stamp}-{int(prev_seq) + 1:08d}"
-    return f"{stamp}-{0:08d}"
 
 
 class Snapshotter:
@@ -255,32 +309,39 @@ class Snapshotter:
     async def run(self) -> Verdict:
         """Compare, append a snapshot only when OK, and always publish health.
 
-        Any failure publishes ``UNCERTAIN``, so an earlier OK never stays in place.
+        Any failure publishes ``UNCERTAIN``, even when listing snapshots fails, so an
+        earlier OK never stays in place while the health blob can be written.
         """
         try:
             return await self._run()
         except Exception:
-            now = self._clock()
-            prev_id = await self._snapshots.latest_id()
-            await self._snapshots.publish(Health("UNCERTAIN", now.isoformat(), prev_id, {}))
+            await self._publish(Health("UNCERTAIN", self._clock().isoformat(), None, {}))
             return Verdict("UNCERTAIN", ("failed",))
+
+    async def _publish(self, health: Health) -> None:
+        # Nothing more can be done if health can't be written; the CLI exits non-zero.
+        with contextlib.suppress(Exception):
+            await self._snapshots.publish(health)
 
     async def _run(self) -> Verdict:
         now = self._clock()
         verdict, docs = await check(self._store, self._snapshots)
-        prev_id = await self._snapshots.latest_id()
         generations = {
             d["key"]: int(d["generation"])
             for k, d in (docs or {}).items()
             if k.startswith("month:")
         }
-        snapshot_id = prev_id
-        if verdict.status == "OK" and docs is not None:
-            snapshot_id = next_snapshot_id(now, prev_id)
-            await self._snapshots.append(Snapshot(snapshot_id, now.isoformat(), prev_id, docs))
-        await self._snapshots.publish(
-            Health(verdict.status, now.isoformat(), snapshot_id, generations)
-        )
+        if verdict.status != "OK" or docs is None:
+            await self._publish(Health(verdict.status, now.isoformat(), None, generations))
+            return verdict
+        prev_id = await self._snapshots.latest_id()
+        snapshot = Snapshot(next_snapshot_id(prev_id), now.isoformat(), prev_id, docs)
+        try:
+            await self._snapshots.append(snapshot)
+        except SnapshotExistsError:
+            # A concurrent run extended the chain first; its health stands.
+            return Verdict("UNCERTAIN", ("concurrent",))
+        await self._snapshots.publish(Health("OK", now.isoformat(), snapshot.id, generations))
         return verdict
 
 
@@ -393,15 +454,28 @@ class OwnerOps:
 
     # --- enable / disable -------------------------------------------------------------
 
-    async def enable(self, key: str) -> None:
+    async def enable(self, key: str, *, expect_stop: tuple[str, int] | None = None) -> None:
         """Turn spending on (R161-01, R161-02).
 
+        The owner's own comparison must be OK now, and the latest snapshot must hold the
+        month as it is now: a mismatch stop changes the month, so the OK from before the
+        failure can never clear it.
+
+        Args:
+            key (str): The month.
+            expect_stop (tuple[str, int] | None): Only lift this stop (reason and
+                switch sequence); anything since, such as an owner disable, stands.
+
         Raises:
-            Refused: Without a fresh matching OK snapshot newer than the last open or
-                write-off; without positive total and ``dev`` headroom; or after an
-                overrun, until the price table (and its overheads) changed.
+            Refused: Without an OK comparison and a fresh matching OK snapshot newer than
+                the last open, write-off or mismatch stop; without positive total and
+                ``dev`` headroom; after an overrun, until the price table changed; or
+                when the expected stop isn't the current one.
         """
         self._require_owner()
+        verdict, _ = await check(self._store, self._ledger.snapshots)
+        if verdict.status != "OK":
+            raise Refused(f"compare_{verdict.status.lower()}")
         for _ in range(5):
             found = (await self._store.get([month_row(key)])).get(month_row(key))
             if found is None:
@@ -409,6 +483,8 @@ class OwnerOps:
             month = Month.from_doc(found.doc)
             if month.state is not MonthState.OPEN:
                 raise Refused("month_state")
+            if expect_stop is not None and (month.disabled_reason, month.switch_seq) != expect_stop:
+                raise Refused("stop_changed")
             if problem := await self._ledger.health_problem(month):
                 raise Refused(problem)
             latest = await self._ledger.snapshots.latest()
@@ -418,6 +494,12 @@ class OwnerOps:
                 month.changed_at,
             ):
                 raise Refused("health_snapshot_older")  # it must include this open/write-off
+            if month.disabled_reason == "snapshot_mismatch" and (
+                snapped.get("switch_seq") != month.switch_seq
+            ):
+                # Only a snapshot taken after the stop proves it resolved; the OK from
+                # before the failure never clears it.
+                raise Refused("health_snapshot_older")
             if problem := month.enable_problem():
                 raise Refused(problem)
             if month.overrun_price_version is not None:
@@ -440,6 +522,7 @@ class OwnerOps:
                             was=before,
                             price_version=month.price_version,
                             seq=month.switch_seq,
+                            snapshot_id=latest.id if latest else None,
                         ),
                     ]
                 )
@@ -449,15 +532,14 @@ class OwnerOps:
         raise LedgerUnavailableError
 
     async def disable(self) -> dict[str, int]:
-        """The kill switch: current and next month off; a placeholder if next is absent.
+        """The kill switch: current and next month off together; a placeholder if absent.
 
         Returns:
             dict[str, int]: Outstanding ``SENT`` and ``UNKNOWN`` totals (micro-USD).
         """
         self._require_owner()
         now = self._ledger.clock()
-        for key in (month_key(now), next_month_key(month_key(now))):
-            await self._set_disabled(key, "kill_switch", now)
+        await self._stop([month_key(now), next_month_key(month_key(now))], "kill_switch", now)
         totals = {"sent": 0, "unknown": 0}
         async for versioned in self._store.scan("res:"):
             res = Reservation.from_doc(versioned.doc)
@@ -467,38 +549,45 @@ class OwnerOps:
                 totals["unknown"] += res.max_cost
         return totals
 
-    async def _set_disabled(self, key: str, reason: str, now: datetime) -> None:
+    async def _stop(self, keys: list[str], reason: str, now: datetime) -> dict[str, int]:
+        """Turn the months off in one transaction, each with its switch audit.
+
+        A lost response is settled by re-reading: done only if every month carries this
+        stop. Returns each month's switch sequence for this stop.
+        """
         for _ in range(5):
-            found = (await self._store.get([month_row(key)])).get(month_row(key))
-            month = Month.from_doc(found.doc) if found else Month.empty(key)
-            month.enabled, month.disabled_reason = False, reason
-            month.switch_seq += 1
-            write: Op = (
-                Replace(found.key, month.to_doc(), found.etag)
-                if found
-                else Insert(month_row(key), month.to_doc())
-            )
-            try:
-                await self._transact(
-                    [
-                        write,
-                        audit_insert(
-                            now,
-                            self._ledger.caller,
-                            "disable",
-                            key,
-                            reason=reason,
-                            seq=month.switch_seq,
-                        ),
-                    ]
+            rows = await self._store.get([month_row(k) for k in keys])
+            ops: list[Op] = []
+            seqs: dict[str, int] = {}
+            for key in keys:
+                found = rows.get(month_row(key))
+                month = Month.from_doc(found.doc) if found else Month.empty(key)
+                month.enabled, month.disabled_reason = False, reason
+                month.switch_seq += 1
+                seqs[key] = month.switch_seq
+                ops.append(
+                    Replace(found.key, month.to_doc(), found.etag)
+                    if found
+                    else Insert(month_row(key), month.to_doc())
                 )
-                return
-            except LedgerConflictError:
+                ops.append(
+                    audit_insert(
+                        now, self._ledger.caller, "disable", key, reason=reason, seq=seqs[key]
+                    )
+                )
+            try:
+                await self._transact(ops)
+                return seqs
+            except (LedgerConflictError, LedgerExistsError):
                 continue
-            except Exception:
-                if found is None:
-                    continue
-                raise
+            except LedgerUnavailableError:
+                after = await self._store.get([month_row(k) for k in keys])
+                stopped = [Month.from_doc(v.doc) for v in after.values()]
+                if len(stopped) == len(keys) and all(
+                    (m.enabled, m.disabled_reason, m.switch_seq) == (False, reason, seqs[m.key])
+                    for m in stopped
+                ):
+                    return seqs
         raise LedgerUnavailableError
 
     # --- close and billing ------------------------------------------------------------
@@ -530,11 +619,19 @@ class OwnerOps:
         if found is None:
             raise Refused("no_month")
         month = Month.from_doc(found.doc)
-        month.state, month.enabled = MonthState.CLOSED, False
+        month.state, month.enabled, month.disabled_reason = MonthState.CLOSED, False, "closed"
+        month.switch_seq += 1
         await self._transact(
             [
                 Replace(found.key, month.to_doc(), found.etag),
-                audit_insert(now, self._ledger.caller, "close_month", key, archived=len(held)),
+                audit_insert(
+                    now,
+                    self._ledger.caller,
+                    "close_month",
+                    key,
+                    archived=len(held),
+                    seq=month.switch_seq,
+                ),
             ]
         )
 
@@ -602,10 +699,11 @@ class OwnerOps:
         month.day_f0 = dict(month.day_f0_max)
         month.changed_at = now.isoformat()
         cum_total = sum(f.cap_total for f in chain)
-        from_entities = await self._entity_total(key, markers)
+        from_entities, entity_overrun = await self._entity_total(key, markers)
+        # A stop for an overrun survives the loss of the row that recorded it.
         overrun = next(
             (m.overrun_price_version for m in (current, snapped) if m and m.overrun_price_version),
-            None,
+            entity_overrun,
         )
         covered = 0
         for allocation in Allocation:
@@ -635,7 +733,7 @@ class OwnerOps:
             if found
             else Insert(month_row(key), month.to_doc())
         ]
-        ops += await self._quota_ops(key, opening, latest)
+        ops += await self._quota_ops(key, opening, latest, generation)
         ops.append(
             Insert(
                 f"budgetfile:{key}:{topup.n}",
@@ -660,37 +758,48 @@ class OwnerOps:
         )
         await self._transact(ops)
 
-    async def _entity_total(self, key: str, markers: Mapping[int, Mapping[str, Any]]) -> int:
-        """What surviving entities record since the last write-off (review I5).
+    async def _entity_total(
+        self, key: str, markers: Mapping[int, Mapping[str, Any]]
+    ) -> tuple[int, str | None]:
+        """What surviving entities record since the last write-off, and any overrun.
 
         The last write-off's covered liability, plus everything charged in its generation
-        or later: settled actuals, held maximums, open runs' budgets, and any recorded
-        excess of earlier generations. Conservative: it never undercounts.
+        or later: settled actuals, held maximums, and each untransferred run at its
+        budget or more if its counters or children show more. An earlier
+        generation's excess counts only until a write-off folds it. Never undercounts.
+
+        Returns:
+            tuple[int, str | None]: The total, and the price version of a surviving
+            reservation that overran its estimate, if any.
         """
         last = max((m for n, m in markers.items() if n > 0), key=lambda m: m["n"], default=None)
         base = int(last["covered_liability"]) if last else 0
         since = int(last["generation"]) if last else 0
-        open_runs: set[str] = set()
-        total = base
+        open_runs: dict[str, Run] = {}
         async for versioned in self._store.scan("devrun:"):
-            doc = versioned.doc
-            current_gen = doc.get("month") == key and int(doc.get("generation", 0)) >= since
-            if current_gen and not doc.get("transferred"):
-                open_runs.add(versioned.key.removeprefix("devrun:"))
-                total += int(doc["budget"])
+            run = Run.from_doc(versioned.doc)
+            if run.month == key and run.generation >= since and not run.transferred:
+                open_runs[run.id] = run
+        children: dict[str, int] = {}
+        total, overrun = base, None
         async for versioned in self._store.scan("res:"):
             res = Reservation.from_doc(versioned.doc)
-            if res.month != key or res.run_id in open_runs:
+            if res.month != key:
                 continue
+            if overran(res):
+                overrun = overrun or res.price_version
             if res.generation < since:
-                if res.excess_recorded and res.actual_cost is not None:
+                unfolded = (res.excess_generation or 0) >= since
+                if res.excess_recorded and res.actual_cost is not None and unfolded:
                     total += res.actual_cost - res.max_cost
                 continue
-            if res.state is ResState.SETTLED:
-                total += res.actual_cost or 0
-            elif res.state is not ResState.RELEASED:
-                total += res.max_cost
-        return total
+            if res.run_id in open_runs:
+                children[res.run_id] = children.get(res.run_id, 0) + liability(res)
+            else:
+                total += liability(res)
+        for run in open_runs.values():
+            total += max(run.budget, run.open + run.unknown + run.settled, children.get(run.id, 0))
+        return total, overrun
 
     async def _generations(self, key: str) -> Any:
         for prefix in ("res:", "devrun:"):
@@ -698,7 +807,9 @@ class OwnerOps:
                 if versioned.doc.get("month") == key:
                     yield int(versioned.doc.get("generation", 0))
 
-    async def _quota_ops(self, key: str, opening: BudgetFile, latest: Snapshot | None) -> list[Op]:
+    async def _quota_ops(
+        self, key: str, opening: BudgetFile, latest: Snapshot | None, generation: int
+    ) -> list[Op]:
         """Keep a quota only if provable from the snapshot; otherwise exhaust it."""
         ops: list[Op] = []
         for service, spec in opening.f0.items():
@@ -710,7 +821,7 @@ class OwnerOps:
                 if now_q.used >= then_q.used and now_q.soft_cap == then_q.soft_cap:
                     continue
             quota = Quota(service, key, spec.records_per_month, dict(spec.pre_reserved))
-            quota.used = quota.soft_cap
+            quota.used, quota.generation = quota.soft_cap, generation
             ops.append(
                 Replace(row, quota.to_doc(), found.etag) if found else Insert(row, quota.to_doc())
             )
@@ -721,37 +832,52 @@ class OwnerOps:
     async def selftest(self, key: str) -> dict[str, str]:
         """The recorded $0 real-table run; never enables a month that was disabled.
 
+        Only the current month: a reservation always lands there. It restores only its
+        own stop, so an owner's stop made meanwhile stands, and a check that fails
+        cleans up after itself and makes ``result`` FAILED.
+
         Returns:
-            dict[str, str]: What each step showed.
+            dict[str, str]: What each step showed, and ``result`` (``ok`` or ``FAILED``).
+
+        Raises:
+            Refused: For any month but the current one, before any write.
         """
         self._require_owner()
+        if key != month_key(self._ledger.clock()):
+            raise Refused("month")
         report: dict[str, str] = {}
         found = (await self._store.get([month_row(key)])).get(month_row(key))
         if found is None:
             raise Refused("no_month")
-        was_enabled = Month.from_doc(found.doc).enabled
-        if was_enabled:
+        failed = False
+        if Month.from_doc(found.doc).enabled:
             attempt = Attempt(AiOperation.EMBEDDINGS, b'{"input":["x"]}')
             async with spend_scope(DirectScope(SELFTEST_PURPOSE)):
                 res_id = await self._ledger.reserve(attempt)
             await self._ledger.release(res_id)
             report["reserve_release"] = "ok"
-            now = self._ledger.clock()
-            await self._set_disabled(key, "selftest", now)
+            seqs = await self._stop([key], "selftest", self._ledger.clock())
             try:
                 async with spend_scope(DirectScope(SELFTEST_PURPOSE)):
-                    await self._ledger.reserve(attempt)
-                report["disabled_refuses"] = "FAILED"
+                    leaked = await self._ledger.reserve(attempt)
+                await self._ledger.release(leaked)
+                report["disabled_refuses"], failed = "FAILED", True
             except Refused:
                 report["disabled_refuses"] = "ok"
-            await self.enable(key)
-            report["restored"] = "enabled"
+            try:
+                await self.enable(key, expect_stop=("selftest", seqs[key]))
+                report["restored"] = "enabled"
+            except Refused as refusal:
+                report["restored"] = f"left disabled: {refusal.reason}"
+                failed = failed or refusal.reason != "stop_changed"
         else:
             report["reserve_release"] = "skipped: month disabled at start"
             report["restored"] = "left disabled"
         report["reconcile"] = str(await Runs(self._ledger).reconcile())
         verdict, _ = await check(self._store, self._ledger.snapshots)
         report["compare"] = verdict.status
+        failed = failed or verdict.status != "OK"
+        report["result"] = "FAILED" if failed else "ok"
         return report
 
 

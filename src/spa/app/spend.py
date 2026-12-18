@@ -194,6 +194,24 @@ def audit_insert(now: datetime, who: str, action: str, month: str, **detail: Any
     return Insert(key, {"who": who, "action": action, "month": month, "detail": detail})
 
 
+def overrun_audit(now: datetime, who: str, month: Month) -> Insert:
+    """The switch audit for an automatic overrun stop (same transaction as the stop)."""
+    return audit_insert(now, who, "disable", month.key, reason="overrun", seq=month.switch_seq)
+
+
+@dataclass(frozen=True)
+class _Dispatch:
+    """A prepared dispatch: its operations (None on a replay) and when sending must stop."""
+
+    ops: list[Op] | None
+    cutoff: datetime
+    month: str
+
+    def open(self, now: datetime) -> bool:
+        """Whether a send may still start at ``now`` (deadline, month and blackout)."""
+        return now < self.cutoff and month_key(now) == self.month and not in_blackout(now)
+
+
 class Ledger:
     """The ledger's operations for one caller identity."""
 
@@ -394,49 +412,69 @@ class Ledger:
 
     # --- dispatch ---------------------------------------------------------------------
 
-    async def dispatch(self, res_id: str, scope: Scope, fingerprint: str, token_hash: str) -> bool:
-        """Durably mark the reservation SENT, conditional on month, run and reservation.
+    async def dispatch(
+        self,
+        res_id: str,
+        scope: Scope,
+        fingerprint: str,
+        token_hash: str,
+        *,
+        active: Callable[[], bool] = lambda: True,
+    ) -> bool:
+        """Durably mark the reservation SENT, conditional on month, run, quota and reservation.
+
+        Every attempt re-reads and re-checks everything, renews the run's lease just
+        before its conditional write, and refuses once the calling scope is gone.
 
         Args:
             res_id (str): The reservation.
             scope (Scope): The scope it was reserved under.
             fingerprint (str): SHA-256 of the body about to be sent.
             token_hash (str): SHA-256 of this invocation's one-shot nonce.
+            active (Callable[[], bool]): Whether the calling invocation is still live.
 
         Returns:
             bool: True only when ``SENT`` is confirmed with this invocation's token and
-            every local check still holds. Nothing may be sent otherwise.
+            every check still holds after it. Nothing may be sent otherwise; a confirmed
+            but late ``SENT`` stays held for the reconciler.
         """
+        plan: _Dispatch | None = None
         for _ in range(RETRIES):
-            now = self.clock()
             try:
-                ops = await self._dispatch_ops(res_id, scope, fingerprint, token_hash, now)
-            except Refused:
-                return False
-            except LedgerUnavailableError:
-                return False
-            if ops is None:  # already SENT with this token: a lost response
+                plan = await self._dispatch_ops(res_id, scope, fingerprint, token_hash)
+                if plan.ops is None:  # already SENT with this token: a lost response
+                    break
+                if not await self._still_live(scope, active) or not plan.open(self.clock()):
+                    return False
+                await self.store.transact(plan.ops)
                 break
-            try:
-                await self.store.transact(ops)
+            except (Refused, LedgerUnavailableError) as failure:
+                if isinstance(failure, Refused) or not await self._sent_with(res_id, token_hash):
+                    return False
                 break
             except LedgerConflictError:
                 continue
-            except (LedgerUnavailableError, LedgerExistsError):
+            except LedgerExistsError:
                 if not await self._sent_with(res_id, token_hash):
                     return False
                 break
         else:
             return False
-        reservation = await self._reservation_doc(res_id)
-        if reservation is None:
+        if plan is None:
             return False
-        now = self.clock()
-        return (
-            month_key(now) == reservation.month
-            and not in_blackout(now)
-            and now < datetime.fromisoformat(reservation.deadline)
-        )
+        return active() and plan.open(self.clock())
+
+    @staticmethod
+    async def _still_live(scope: Scope, active: Callable[[], bool]) -> bool:
+        """Renew the run's lease immediately before a send transition (§14.1)."""
+        if not active():
+            return False
+        if isinstance(scope, RunScope):
+            try:
+                await scope.renew()
+            except Exception:
+                return False
+        return active()  # the scope may have closed while the renewal waited
 
     async def _reservation_doc(self, res_id: str) -> Reservation | None:
         found = (await self.store.get([res_row(res_id)])).get(res_row(res_id))
@@ -454,33 +492,29 @@ class Ledger:
         )
 
     async def _dispatch_ops(
-        self, res_id: str, scope: Scope, fingerprint: str, token_hash: str, now: datetime
-    ) -> list[Op] | None:
+        self, res_id: str, scope: Scope, fingerprint: str, token_hash: str
+    ) -> "_Dispatch":
+        now = self.clock()
         found = (await self.store.get([res_row(res_id)])).get(res_row(res_id))
         if found is None:
             raise Refused("no_reservation")
         res = Reservation.from_doc(found.doc)
-        if res.state is ResState.SENT and res.dispatch_token_hash == token_hash:
-            return None
-        if res.state is not ResState.RESERVED:
+        if res.purpose == SELFTEST_PURPOSE:
+            raise Refused("selftest")  # the selftest only reserves and releases
+        replay = res.state is ResState.SENT and res.dispatch_token_hash == token_hash
+        if not replay and res.state is not ResState.RESERVED:
             raise Refused("state")
         if res.caller != self.caller or res.fingerprint != fingerprint:
             raise Refused("binding")
         keys = [month_row(res.month)] + ([run_row(res.run_id)] if res.run_id else [])
+        if res.service:
+            keys.append(quota_row(res.service, res.month))
         rows = await self.store.get(keys)
         if month_row(res.month) not in rows:
             raise Refused("no_month")
         month = Month.from_doc(rows[month_row(res.month)].doc)
-        if month.state is not MonthState.OPEN or not month.enabled:
-            raise Refused("disabled")
-        if (res.generation, res.price_version) != (month.generation, month.price_version):
-            raise Refused("generation")
-        if problem := await self.health_problem(month):
-            raise Refused(problem)
-        if month_key(now) != res.month or in_blackout(now):
-            raise Refused("blackout")
-        if now >= datetime.fromisoformat(res.deadline):
-            raise Refused("deadline")
+        cutoff = datetime.fromisoformat(res.deadline)
+        run: Run | None = None
         ops: list[Op] = []
         if isinstance(scope, RunScope):
             binding = (str(scope.tenant_id), str(scope.run_id), str(scope.outbox_id))
@@ -491,14 +525,38 @@ class Ledger:
             run_found = rows.get(run_row(res.run_id or ""))
             if run_found is None:
                 raise Refused("no_run")
+            run = Run.from_doc(run_found.doc)
+            cutoff = min(cutoff, datetime.fromisoformat(run.dispatch_deadline or res.deadline))
+            if replay:
+                return _Dispatch(None, cutoff, res.month)
             self._check_run(run_found, scope, month, now)
             ops.append(Touch(run_found.key, run_found.etag))
         elif res.run_id is not None or res.purpose != scope.purpose:
             raise Refused("binding")
+        if replay:
+            return _Dispatch(None, cutoff, res.month)
+        if month.state is not MonthState.OPEN or not month.enabled:
+            raise Refused("disabled")
+        if (res.generation, res.price_version) != (month.generation, month.price_version):
+            raise Refused("generation")
+        if problem := await self.health_problem(month):
+            raise Refused(problem)
+        quota: Quota | None = None
+        if res.service:
+            quota_found = rows.get(quota_row(res.service, res.month))
+            if quota_found is None:
+                raise Refused("quota_missing")
+            quota = Quota.from_doc(quota_found.doc)
+            ops.append(Touch(quota_found.key, quota_found.etag))
+        if problem := admission_problem(month, run, quota, res.service):
+            raise Refused(problem, quota=problem in ("quota", "day_records"))
+        plan = _Dispatch(ops, cutoff, res.month)
+        if not plan.open(now):
+            raise Refused("deadline")
         sent = replace(res, state=ResState.SENT, dispatch_token_hash=token_hash)
         ops.insert(0, Replace(found.key, sent.to_doc(), found.etag))
         ops.insert(1, Touch(month_row(res.month), rows[month_row(res.month)].etag))
-        return ops
+        return plan
 
     # --- outcomes ---------------------------------------------------------------------
 
@@ -611,15 +669,14 @@ class Ledger:
                 res.prompt_tokens = usage.prompt_tokens
                 res.completion_tokens = usage.completion_tokens
                 overrun = usage.prompt_tokens > res.counted_units
-            elif isinstance(usage, TextRecords) and usage.records > res.quota_units:
-                overrun = True
+            elif isinstance(usage, TextRecords):
+                res.records = usage.records
+                overrun = usage.records > res.quota_units
             overrun = overrun or actual > res.max_cost
-        records = usage.records if isinstance(usage, TextRecords) else res.quota_units
+        if quota is not None and res.service and res.generation >= quota.generation:
+            self._move_records(res, month, quota, was_sent=was_sent, settled=usage is not None)
         if res.generation == month.generation:
             self._move(res, usage, dev, run, was_sent=was_sent)
-            if quota is not None and was_sent:
-                quota.reserved -= res.quota_units
-                quota.used += max(records, res.quota_units)
             over_run = run is not None and run.unknown + run.settled + run.open > run.budget
             overrun = overrun or over_run or month.over_cap()
         else:
@@ -631,20 +688,34 @@ class Ledger:
             if usage is not None and excess > 0 and not res.excess_recorded:
                 # An earlier generation's maximum is inside the write-off; only excess counts.
                 dev.late_excess += excess
-                res.excess_recorded = True
+                res.excess_recorded, res.excess_generation = True, month.generation
             else:
                 overrun = False
-        if overrun:
-            month.disable_for_overrun(res.price_version)
+        stopped = overrun and month.disable_for_overrun(res.price_version)
         ops: list[Op] = [
             Replace(found.key, res.to_doc(), found.etag),
             Replace(month_row(res.month), month.to_doc(), rows[month_row(res.month)].etag),
         ]
+        if stopped:
+            ops.append(overrun_audit(self.clock(), self.caller, month))
         if run is not None and run_found is not None:
             ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
         if quota is not None and quota_found is not None:
             ops.append(Replace(quota_found.key, quota.to_doc(), quota_found.etag))
         return ops
+
+    @staticmethod
+    def _move_records(
+        res: Reservation, month: Month, quota: Quota, *, was_sent: bool, settled: bool
+    ) -> None:
+        """Move F0 records once: ``reserved → used`` when sent, any excess at settlement."""
+        if was_sent:
+            quota.reserved -= res.quota_units
+            quota.used += res.quota_units
+        extra = max(0, (res.records or 0) - res.quota_units) if settled else 0
+        quota.used += extra
+        if extra and res.day == month.day and res.service:
+            month.day_f0[res.service] = month.day_f0.get(res.service, 0) + extra
 
     @staticmethod
     def _move(
@@ -685,33 +756,28 @@ class Ledger:
         rows = await self._rows_for(res)
         res.state = ResState.RELEASED
         ops: list[Op] = [Replace(found.key, res.to_doc(), found.etag)]
+        quota_found = rows.get(quota_row(res.service, res.month)) if res.service else None
+        if quota_found is not None:
+            quota = Quota.from_doc(quota_found.doc)
+            if res.generation >= quota.generation:
+                quota.reserved -= res.quota_units
+                ops.append(Replace(quota_found.key, quota.to_doc(), quota_found.etag))
+        run_found = rows.get(run_row(res.run_id)) if res.run_id else None
+        if run_found is not None:
+            run = Run.from_doc(run_found.doc)
+            if run.generation == res.generation and run.state is not RunState.CLOSED:
+                run.open -= res.max_cost
+                ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
         month_found = rows.get(month_row(res.month))
         if month_found is None:
             return ops
         month = Month.from_doc(month_found.doc)
-        run_found = rows.get(run_row(res.run_id)) if res.run_id else None
         if res.generation != month.generation:
-            if run_found is not None:
-                run = Run.from_doc(run_found.doc)
-                if run.generation == res.generation and run.state is not RunState.CLOSED:
-                    run.open -= res.max_cost
-                    ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
-            return ops
-        if run_found is not None:
-            run = Run.from_doc(run_found.doc)
-            if run.state is not RunState.CLOSED:
-                run.open -= res.max_cost
-                ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
-        elif res.run_id is None:
+            return ops  # inside a write-off: no month counter moves, no day unit returns
+        if res.run_id is None:
             month.counters(res.allocation).direct_open -= res.max_cost
-        if res.service:
-            quota_found = rows.get(quota_row(res.service, res.month))
-            if quota_found is not None:
-                quota = Quota.from_doc(quota_found.doc)
-                quota.reserved -= res.quota_units
-                ops.append(Replace(quota_found.key, quota.to_doc(), quota_found.etag))
-            if res.day == month.day:  # an earlier day's units are never returned
-                month.day_f0[res.service] = month.day_f0.get(res.service, 0) - res.quota_units
+        if res.service and res.day == month.day:  # an earlier day's units are never returned
+            month.day_f0[res.service] = month.day_f0.get(res.service, 0) - res.quota_units
         ops.append(Replace(month_found.key, month.to_doc(), month_found.etag))
         return ops
 
@@ -758,11 +824,19 @@ class LedgerGate:
         self._ledger = ledger
         self._live: dict[str, _Live] = {}
 
+    def _retire(self) -> None:
+        # An exited scope's invocations are over: their evidence is no longer live (L24).
+        for key in [k for k, live in self._live.items() if live.holder.closed]:
+            del self._live[key]
+
     async def reserve(self, attempt: Attempt) -> Ticket:
         """Reserve under the current scope, or raise :class:`GateRefusedError`."""
+        self._retire()
         holder = _SCOPE.get()
         if holder is None or holder.closed:
             raise GateRefusedError(RefusalReason.SPEND_REFUSED)
+        if isinstance(holder.scope, DirectScope) and holder.scope.purpose == SELFTEST_PURPOSE:
+            raise GateRefusedError(RefusalReason.SPEND_REFUSED)  # never a provider call
         try:
             res_id = await self._ledger.reserve(attempt)
         except Refused as refusal:
@@ -774,30 +848,32 @@ class LedgerGate:
         return Ticket(res_id)
 
     async def mark_sent(self, ticket: Ticket) -> bool:
-        """Renew the live lease, then dispatch; True at most once per reservation."""
+        """Dispatch once, only from the scope that reserved it while it is still live."""
         live = self._live.get(ticket.value)
-        if live is None or live.attempted or live.holder.closed:
+        if live is None or live.attempted or not self._is_active(live):
             return False
         live.attempted = True  # one shot, whatever happens next
-        scope = live.holder.scope
-        if isinstance(scope, RunScope):
-            try:
-                await scope.renew()
-            except Exception:
-                return False
         nonce = secrets.token_bytes(32)
         confirmed = await self._ledger.dispatch(
-            ticket.value, scope, live.fingerprint, hashlib.sha256(nonce).hexdigest()
+            ticket.value,
+            live.holder.scope,
+            live.fingerprint,
+            hashlib.sha256(nonce).hexdigest(),
+            active=lambda: self._is_active(live),
         )
         live.sent = confirmed
         return confirmed
 
+    @staticmethod
+    def _is_active(live: _Live) -> bool:
+        return not live.holder.closed and _SCOPE.get() is live.holder
+
     async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
-        """Record the usage in full."""
+        """Record the usage in full; ``UNKNOWN`` settles only for the live invocation (L24)."""
         live = self._live.get(ticket.value)
-        await self._ledger.settle(
-            ticket.value, usage, request_id=request_id, live=live is not None and live.sent
-        )
+        genuine = live is not None and live.sent and not live.holder.closed
+        await self._ledger.settle(ticket.value, usage, request_id=request_id, live=genuine)
+        self._live.pop(ticket.value, None)
 
     async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Hold the attempt at its maximum."""

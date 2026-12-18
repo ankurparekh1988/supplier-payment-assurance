@@ -50,10 +50,13 @@ async def test_snapshot_writes_health_ok() -> None:
 
 async def test_compare_accepts_legal_late_settlement() -> None:
     world = await opened()
-    gate, ticket = await sent(world)
-    await gate.unknown(ticket)
-    assert (await world.snapshotter().run()).status == "OK"
-    await gate.settle(ticket, TokenUsage(5))  # unknown goes down: legal (L24)
+    gate = world.gate()
+    async with spend_scope(DIRECT):
+        ticket = await gate.reserve(embed())
+        assert await gate.mark_sent(ticket)
+        await gate.unknown(ticket)
+        assert (await world.snapshotter().run()).status == "OK"
+        await gate.settle(ticket, TokenUsage(1))  # lower than held: legal (L24)
     assert (await world.snapshotter().run()).status == "OK"
 
 

@@ -22,6 +22,7 @@ from spa.app.ledger_store import (
     LedgerUnavailableError,
     Op,
     Snapshot,
+    SnapshotExistsError,
     Touch,
     Versioned,
 )
@@ -133,18 +134,32 @@ class MemorySnapshotStore:
         self.snapshots: list[Snapshot] = []
         self.current_health: Health | None = None
         self.unavailable = False
+        self.list_unavailable = False
+        """Tests only: listing fails while reading and publishing still work."""
 
     async def latest(self) -> Snapshot | None:
-        """The last appended snapshot."""
+        """The snapshot with the greatest id."""
+        latest = await self.latest_id()
+        return await self.get(latest) if latest is not None else None
+
+    async def latest_id(self) -> str | None:
+        """The greatest snapshot id."""
+        ids = await self.ids()
+        return ids[-1] if ids else None
+
+    async def ids(self) -> list[str]:
+        """Every snapshot id, in order."""
+        _guard()
+        if self.unavailable or self.list_unavailable:
+            raise LedgerUnavailableError
+        return sorted(s.id for s in self.snapshots)
+
+    async def get(self, snapshot_id: str) -> Snapshot | None:
+        """One snapshot by id."""
         _guard()
         if self.unavailable:
             raise LedgerUnavailableError
-        return self.snapshots[-1] if self.snapshots else None
-
-    async def latest_id(self) -> str | None:
-        """The last appended snapshot's id."""
-        latest = await self.latest()
-        return latest.id if latest else None
+        return next((s for s in self.snapshots if s.id == snapshot_id), None)
 
     async def health(self) -> Health | None:
         """The published health result."""
@@ -154,9 +169,9 @@ class MemorySnapshotStore:
         return self.current_health
 
     async def append(self, snapshot: Snapshot) -> None:
-        """Append; ids must increase."""
-        if self.snapshots and snapshot.id <= self.snapshots[-1].id:
-            raise ValueError("snapshot ids must increase")
+        """Create the snapshot only if its id is free, as the blob store does."""
+        if any(s.id == snapshot.id for s in self.snapshots):
+            raise SnapshotExistsError("snapshot already exists")
         self.snapshots.append(snapshot)
 
     async def publish(self, health: Health) -> None:

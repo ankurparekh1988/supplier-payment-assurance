@@ -24,6 +24,10 @@ class LedgerExistsError(Exception):
     """An insert found the row already present."""
 
 
+class SnapshotExistsError(ValueError):
+    """A snapshot id is already taken: appends never replace and never fork."""
+
+
 @dataclass(frozen=True)
 class Versioned:
     """One entity as read, with the ETag a later conditional write must match.
@@ -91,7 +95,8 @@ class Snapshot:
     """An append-only copy of every ledger entity, chained to its predecessor.
 
     Attributes:
-        id (str): Sortable, unique: ``<UTC timestamp>-<random>``.
+        id (str): Its position in the chain, zero-padded so ids sort; created only if
+            absent, so two competing appends can't both extend the same predecessor.
         taken_at (str): ISO time.
         predecessor (str | None): The previous snapshot's id; None only for the first.
         entities (Mapping[str, Mapping[str, Any]]): Documents by key.
@@ -131,12 +136,24 @@ class SnapshotStore(Protocol):
         """The most recent snapshot's id, without reading its body."""
         ...
 
+    async def ids(self) -> list[str]:
+        """Every snapshot id in the container, in order."""
+        ...
+
+    async def get(self, snapshot_id: str) -> Snapshot | None:
+        """One snapshot by id, or None if it isn't there."""
+        ...
+
     async def health(self) -> Health | None:
         """The current health result, or None."""
         ...
 
     async def append(self, snapshot: Snapshot) -> None:
-        """Add a snapshot; never replaces one."""
+        """Add a snapshot; never replaces one.
+
+        Raises:
+            SnapshotExistsError: If that id exists (a competing append won).
+        """
         ...
 
     async def publish(self, health: Health) -> None:

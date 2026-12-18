@@ -1,13 +1,15 @@
 """``python -m spa.ledger``: the owner's spend-ledger commands and the snapshot run.
 
 Owner commands sign in with the owner's Azure CLI identity and refuse any other.
-Budget files are read from ``origin/main`` (reviewed in a PR) and bound by their git
-blob hash; the working tree is never trusted. Output is amounts and codes only, and
-identities are masked.
+Budget files are read from one resolved ``origin/main`` commit (reviewed in a PR) and
+bound by their git blob hash, whose exact bytes are the ones parsed; the working tree is
+never trusted. Output is amounts and codes only, and identities are masked. A check that
+isn't OK exits non-zero.
 """
 
 import argparse
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +33,7 @@ from spa.main import ledger_stores
 from spa.settings import LedgerSettings
 
 Runner = Callable[[Sequence[str]], str]
+_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 
 
 class CommittedFileError(RuntimeError):
@@ -49,31 +52,54 @@ def _git(arguments: Sequence[str]) -> str:
     return result.stdout
 
 
-def committed(path: str, run: Runner = _git) -> tuple[dict[str, Any], str]:
-    """A budget file as committed on ``origin/main``, and its blob hash.
+def reviewed_revision(run: Runner = _git) -> str:
+    """The commit ``origin/main`` points at now, resolved once per command."""
+    revision = run(["rev-parse", "--verify", "origin/main^{commit}"]).strip()
+    if not revision:
+        raise CommittedFileError("origin/main can't be resolved")
+    return revision
+
+
+def committed(path: str, revision: str, run: Runner = _git) -> tuple[dict[str, Any], str]:
+    """A budget file as committed at ``revision``, and its blob hash.
+
+    The bytes parsed are the blob's own (``git cat-file``), so the recorded hash is
+    always of what was used, even if ``origin/main`` moves meanwhile.
 
     Args:
         path (str): Repository path, e.g. ``ops/budget/2026-12.yaml``.
+        revision (str): The commit from :func:`reviewed_revision`.
         run (Runner): Tests only; runs git and returns its output.
 
     Returns:
         tuple[dict[str, Any], str]: The parsed YAML and the blob hash.
 
     Raises:
-        CommittedFileError: If the file isn't on ``origin/main``, or isn't a mapping.
+        CommittedFileError: If the file isn't in that commit, or isn't a mapping.
     """
-    blob = run(["rev-parse", f"origin/main:{path}"]).strip()
-    data = yaml.safe_load(run(["show", f"origin/main:{path}"]))
-    if not isinstance(data, dict) or not blob:
+    blob = run(["rev-parse", "--verify", f"{revision}:{path}"]).strip()
+    if not blob:
+        raise CommittedFileError("not committed on origin/main")
+    data = yaml.safe_load(run(["cat-file", "blob", blob]))
+    if not isinstance(data, dict):
         raise CommittedFileError("not a budget file")
     return data, blob
 
 
-def budget_file(month: str, n: int, run: Runner = _git) -> BudgetFile:
-    """The opening file (n = 0) or top-up ``n`` of ``month``, from ``origin/main``."""
+def budget_file(month: str, n: int, revision: str, run: Runner = _git) -> BudgetFile:
+    """The opening file (n = 0) or top-up ``n`` of ``month``, from ``revision``.
+
+    Raises:
+        CommittedFileError: If the file's own month or top-up number isn't the one asked for.
+    """
+    if not _MONTH.fullmatch(month) or n < 0:
+        raise CommittedFileError("month must be YYYY-MM and n non-negative")
     name = f"{month}.yaml" if n == 0 else f"{month}-topup-{n}.yaml"
-    data, blob = committed(f"ops/budget/{name}", run)
-    return parse_budget(data, blob=blob)
+    data, blob = committed(f"ops/budget/{name}", revision, run)
+    file = parse_budget(data, blob=blob)
+    if (file.month, file.n) != (month, n):
+        raise CommittedFileError(f"{name} is not {month} file {n}")
+    return file
 
 
 def _usd(micro: int) -> str:
@@ -115,51 +141,55 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def run(args: argparse.Namespace, settings: LedgerSettings) -> str:
-    """Run one command; returns what to print."""
+async def run(args: argparse.Namespace, settings: LedgerSettings) -> tuple[str, bool]:
+    """Run one command; returns what to print and whether every check was OK."""
     async with ledger_stores(settings) as (store, snapshots, caller):
         if args.command == "snapshot":
-            return f"snapshot: {(await Snapshotter(store, snapshots).run()).status}"
+            verdict = await Snapshotter(store, snapshots).run()
+            return f"snapshot: {verdict.status}", verdict.status == "OK"
         ledger = Ledger(store, snapshots, caller=caller)
         if args.command == "reconcile":
-            return f"maintained: {(await maintain(ledger)).status}"
+            verdict = await maintain(ledger)
+            return f"maintained: {verdict.status}", verdict.status == "OK"
         owner = OwnerOps(ledger, owner=settings.owner_object_id or "")
         if args.command == "open-month":
-            await owner.open_month(budget_file(args.month, 0))
+            await owner.open_month(budget_file(args.month, 0, reviewed_revision()))
         elif args.command == "enable":
             await owner.enable(args.month)
         elif args.command == "disable":
             totals = await owner.disable()
             sent, unknown = _usd(totals["sent"]), _usd(totals["unknown"])
-            return f"disabled; outstanding sent {sent}, unknown {unknown}"
+            return f"disabled; outstanding sent {sent}, unknown {unknown}", True
         elif args.command == "close-month":
             await owner.close_month(args.month)
         elif args.command == "record-billing":
             await owner.record_billing(args.month, int(args.usd * 1_000_000))
         elif args.command == "write-off":
-            chain = [budget_file(args.month, i) for i in range(args.n)]
-            await owner.write_off(chain, budget_file(args.month, args.n))
+            revision = reviewed_revision()
+            chain = [budget_file(args.month, i, revision) for i in range(args.n)]
+            await owner.write_off(chain, budget_file(args.month, args.n, revision))
         elif args.command == "selftest":
             report = await owner.selftest(args.month)
-            return "\n".join(f"{k}: {v}" for k, v in report.items())
+            return "\n".join(f"{k}: {v}" for k, v in report.items()), report["result"] == "ok"
         found = await ledger.read_month(args.month)
         status = describe(found[0]) if found else f"month {args.month}: no row"
-        return f"{status}\ncaller {_mask(caller)}"
+        return f"{status}\ncaller {_mask(caller)}", True
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point."""
+    """Entry point: 0 when done and every check OK, 1 when refused or a check failed."""
     args = _parser().parse_args(argv)
     settings = LedgerSettings()
     if not settings.configured:
         print("SPA_LEDGER_TABLE_ENDPOINT is not set", file=sys.stderr)
         return 2
     try:
-        print(asyncio.run(run(args, settings)))
+        text, ok = asyncio.run(run(args, settings))
     except (Refused, BudgetError, CommittedFileError, NotOwnerError) as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
         return 1
-    return 0
+    print(text)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

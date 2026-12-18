@@ -6,10 +6,11 @@ import pytest
 
 from spa.app.ai import GateRefusedError, TokenUsage
 from spa.app.prices import run_ceiling
-from spa.app.spend import DirectScope, Refused, spend_scope
+from spa.app.spend import DirectScope, Refused, RunScope, spend_scope
 from spa.app.spend_runs import (
     Claimed,
     ClaimUnavailableError,
+    Closed,
     Deferred,
     Runs,
     TakeoverKind,
@@ -43,6 +44,13 @@ def run(world: World, run_id: object) -> Run:
 
 def runs(world: World) -> Runs:
     return Runs(world.ledger(), close_poll=0)
+
+
+async def closing(world: World, scope: RunScope, outcome: str, reason: str | None = None) -> Closed:
+    """Close as the delivery bound to the run."""
+    return await runs(world).close(
+        scope.run_id, outcome, reason, outbox_id=scope.outbox_id, lease_gen=scope.lease_gen
+    )
 
 
 async def test_claim_encumbers_and_counts_day_once() -> None:
@@ -139,7 +147,9 @@ async def test_interrupted_running_rebound_and_closed() -> None:
     assert took.kind is TakeoverKind.INTERRUPTED
     async with spend_scope(scope):
         assert await gate.mark_sent(ticket) is False  # the old invocation can't dispatch
-    closed = await runs(world).close(scope.run_id, "FAILED", "run_interrupted")
+    closed = await runs(world).close(
+        scope.run_id, "FAILED", "run_interrupted", outbox_id=scope.outbox_id, lease_gen=2
+    )
     assert closed.done
     assert run(world, scope.run_id).state is RunState.CLOSED
     assert month(world).alloc[Allocation.DEV].encumbered == 0
@@ -151,7 +161,7 @@ async def test_closing_blocks_reserved_dispatch() -> None:
     gate = world.gate()
     async with spend_scope(scope):
         ticket = await gate.reserve(chat())
-        close = asyncio.create_task(runs(world).close(scope.run_id, "DRAFTED", None))
+        close = asyncio.create_task(closing(world, scope, "DRAFTED"))
         sent = await gate.mark_sent(ticket)  # L26: either order is safe
         if sent:
             await gate.settle(ticket, TokenUsage(10, 5))
@@ -194,7 +204,7 @@ async def test_overrun_run_transfers_full_liability() -> None:
         ticket = await gate.reserve(chat())
         await gate.mark_sent(ticket)
         await gate.settle(ticket, TokenUsage(100_000, 50_000))  # far above the run budget
-    await runs(world).close(scope.run_id, "FAILED", "overrun")
+    await closing(world, scope, "FAILED", "overrun")
     after = month(world)
     actual = Reservation.from_doc(world.docs()[f"res:{ticket.value}"]).actual_cost or 0
     assert after.alloc[Allocation.DEV].settled == actual > CEILING
@@ -205,14 +215,16 @@ async def test_late_settlement_after_close_moves_month_once() -> None:
     world = await opened()
     scope = await running(world)
     gate = world.gate()
-    async with spend_scope(scope):
+    async with spend_scope(scope):  # the invocation is still waiting on the provider
         ticket = await gate.reserve(chat())
         await gate.mark_sent(ticket)
         await gate.unknown(ticket)
-    await runs(world).close(scope.run_id, "INCOMPLETE", None)
-    held = month(world).alloc[Allocation.DEV].unknown
-    await gate.settle(ticket, TokenUsage(10, 5))
-    await gate.settle(ticket, TokenUsage(10, 5))
+        world.clock.advance(seconds=181)
+        await runs(world).reconcile()  # the run is closed past its cleanup deadline
+        assert run(world, scope.run_id).state is RunState.CLOSED
+        held = month(world).alloc[Allocation.DEV].unknown
+        await gate.settle(ticket, TokenUsage(10, 5))  # the genuine late reply (L22, L24)
+        await world.gate().settle(ticket, TokenUsage(10, 5))  # a replay moves nothing
     dev = month(world).alloc[Allocation.DEV]
     settled = Reservation.from_doc(world.docs()[f"res:{ticket.value}"])
     assert (dev.unknown, dev.settled) == (held - settled.max_cost, settled.actual_cost)
@@ -224,7 +236,13 @@ async def test_closing_resumed_by_takeover_after_crash_before_final() -> None:
     world.store.tamper(f"devrun:{scope.run_id}", state="CLOSING", outcome="DRAFTED")
     took = await runs(world).take_over(scope.run_id, TENANT, scope.outbox_id, scope.lease_gen + 1)
     assert took.kind is TakeoverKind.CLOSING
-    closed = await runs(world).close(scope.run_id, "FAILED", "run_interrupted")
+    closed = await runs(world).close(
+        scope.run_id,
+        "FAILED",
+        "run_interrupted",
+        outbox_id=scope.outbox_id,
+        lease_gen=scope.lease_gen + 1,
+    )
     assert (closed.done, closed.outcome) == (True, "DRAFTED")  # the first outcome wins
     assert month(world).alloc[Allocation.DEV].encumbered == 0
     again = await runs(world).take_over(scope.run_id, TENANT, scope.outbox_id, scope.lease_gen + 2)
@@ -245,7 +263,7 @@ async def test_more_than_eight_calls_refused() -> None:
 async def test_recorded_outcome_replayed_once() -> None:
     world = await opened()
     scope = await running(world)
-    await runs(world).close(scope.run_id, "INCOMPLETE", "agent_not_available")
+    await closing(world, scope, "INCOMPLETE", "agent_not_available")
     before = month(world)
     took = await runs(world).take_over(scope.run_id, TENANT, scope.outbox_id, scope.lease_gen + 1)
     assert (took.kind, took.outcome, took.reason) == (
@@ -253,5 +271,6 @@ async def test_recorded_outcome_replayed_once() -> None:
         "INCOMPLETE",
         "agent_not_available",
     )
-    await runs(world).close(scope.run_id, "FAILED", "other")
+    again = await closing(world, scope, "FAILED", "other")
+    assert (again.done, again.outcome) == (True, "INCOMPLETE")  # replayed, not re-recorded
     assert month(world) == before

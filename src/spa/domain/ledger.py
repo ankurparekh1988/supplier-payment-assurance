@@ -269,11 +269,18 @@ class Month:
         if day > self.day:
             self.day, self.day_agent_runs, self.day_f0 = day, 0, {}
 
-    def disable_for_overrun(self, price_version: str) -> None:
-        """Stop spending: an estimator or cap was exceeded (L10, L27)."""
-        self.enabled = False
-        self.disabled_reason = "overrun"
-        self.overrun_price_version = price_version
+    def disable_for_overrun(self, price_version: str) -> bool:
+        """Stop spending: an estimator or cap was exceeded (L10, L27).
+
+        Returns:
+            bool: Whether the stop changed; a change is a switch the caller audits.
+        """
+        stop = (False, "overrun", price_version)
+        if (self.enabled, self.disabled_reason, self.overrun_price_version) == stop:
+            return False
+        self.enabled, self.disabled_reason, self.overrun_price_version = stop
+        self.switch_seq += 1
+        return True
 
     def enable_problem(self) -> str | None:
         """Why the month can't be enabled on headroom grounds, or None (R161-01).
@@ -391,6 +398,10 @@ class Reservation:
     actual_cost: int | None = None
     operation_location: str | None = None
     excess_recorded: bool = False
+    excess_generation: int | None = None
+    """The month generation that recorded the excess; a later write-off folds it once."""
+    records: int | None = None
+    """F0 text records the provider reported at settlement."""
 
     def to_doc(self) -> dict[str, Any]:
         """A JSON-ready document."""
@@ -430,6 +441,8 @@ class Run:
     month: str = ""
     generation: int = 0
     transferred: bool = False
+    day: str = ""
+    """The UTC day whose run count the claim debited."""
 
     @classmethod
     def claimed(
@@ -459,6 +472,7 @@ class Run:
             claim_deadline=(now + CLAIM_WINDOW).isoformat(),
             month=month,
             generation=generation,
+            day=utc_day(now),
         )
 
     def to_doc(self) -> dict[str, Any]:
@@ -483,6 +497,8 @@ class Quota:
     pre_reserved: dict[str, int] = field(default_factory=dict)
     reserved: int = 0
     used: int = 0
+    generation: int = 0
+    """The month generation that built this row; it tracks reservations from then on."""
 
     def pre_reserved_other(self, allocation: Allocation = Allocation.DEV) -> int:
         """Records held back for allocations other than the caller's (Q1)."""

@@ -14,7 +14,7 @@ from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
 from azure.storage.blob.aio import ContainerClient
 
-from spa.app.ledger_store import Health, LedgerUnavailableError, Snapshot
+from spa.app.ledger_store import Health, LedgerUnavailableError, Snapshot, SnapshotExistsError
 
 _PREFIX: Final = "snapshots/"
 _HEALTH: Final = "health.json"
@@ -54,25 +54,33 @@ class BlobSnapshotStore:
         """Close the client."""
         await self._container.close()
 
-    async def latest_id(self) -> str | None:
-        """The greatest snapshot id (ids sort by time)."""
+    async def ids(self) -> list[str]:
+        """Every snapshot id, in order (ids are zero-padded chain positions)."""
         try:
             names = [b.name async for b in self._container.list_blobs(name_starts_with=_PREFIX)]
         except AzureError:
             raise LedgerUnavailableError from None
-        if not names:
-            return None
-        return max(names).removeprefix(_PREFIX).removesuffix(".json")
+        return sorted(n.removeprefix(_PREFIX).removesuffix(".json") for n in names)
+
+    async def latest_id(self) -> str | None:
+        """The greatest snapshot id."""
+        ids = await self.ids()
+        return ids[-1] if ids else None
+
+    async def get(self, snapshot_id: str) -> Snapshot | None:
+        """One snapshot by id, or None if it isn't there."""
+        data = await self._read(f"{_PREFIX}{snapshot_id}.json")
+        return Snapshot(**data) if data is not None else None
 
     async def latest(self) -> Snapshot | None:
         """The most recent snapshot."""
         snapshot_id = await self.latest_id()
         if snapshot_id is None:
             return None
-        data = await self._read(f"{_PREFIX}{snapshot_id}.json")
-        if data is None:
+        snapshot = await self.get(snapshot_id)
+        if snapshot is None:
             raise LedgerUnavailableError
-        return Snapshot(**data)
+        return snapshot
 
     async def health(self) -> Health | None:
         """The published health result."""
@@ -85,7 +93,7 @@ class BlobSnapshotStore:
         try:
             await self._container.upload_blob(f"{_PREFIX}{snapshot.id}.json", body)
         except ResourceExistsError:
-            raise ValueError("snapshot already exists") from None
+            raise SnapshotExistsError("snapshot already exists") from None
         except AzureError:
             raise LedgerUnavailableError from None
 

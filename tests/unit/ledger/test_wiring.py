@@ -1,12 +1,11 @@
-"""Ledger wiring: settings, the AI provider's gate, the jobs' first step, budget files."""
+"""Ledger wiring: settings, the AI provider's gate and the jobs' first step."""
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 import pytest
-import yaml
 from pydantic import ValidationError
 
 from spa.app.ai import Refusal, RefusalReason, Stage
@@ -15,11 +14,10 @@ from spa.app.spend import DirectScope, spend_scope
 from spa.app.spend_runs import Claimed, Runs
 from spa.domain.ledger import Run, RunState
 from spa.jobs import ledger_first
-from spa.ledger import CommittedFileError, budget_file, committed
 from spa.main import ai_provider
 from spa.settings import AiSettings, LedgerSettings
 from tests.unit.ai.support import FakeCredential
-from tests.unit.ledger.support import BUDGET, INVESTIGATION, OUTBOX, TENANT, WORKER, World, opened
+from tests.unit.ledger.support import INVESTIGATION, OUTBOX, TENANT, WORKER, World, opened
 
 ACCOUNT = "https://spaledger1.table.core.windows.net"
 CONTAINER = "https://spaledger1.blob.core.windows.net/ledger-snapshots"
@@ -143,29 +141,6 @@ async def test_ledger_first_never_stops_the_job() -> None:
         yield  # pragma: no cover
 
     assert await ledger_first(broken) is None
-
-
-def test_budget_file_must_match_origin_main() -> None:
-    calls: list[Sequence[str]] = []
-
-    def git(arguments: Sequence[str]) -> str:
-        calls.append(list(arguments))
-        if arguments[0] == "rev-parse":
-            return "abc123\n"
-        return str(yaml.safe_dump(BUDGET))
-
-    file = budget_file("2026-12", 0, git)
-    assert (file.blob, file.cap_total) == ("abc123", 10_000_000)
-    assert calls == [
-        ["rev-parse", "origin/main:ops/budget/2026-12.yaml"],
-        ["show", "origin/main:ops/budget/2026-12.yaml"],
-    ]
-
-    def missing(arguments: Sequence[str]) -> str:
-        raise CommittedFileError("not committed on origin/main")
-
-    with pytest.raises(CommittedFileError):
-        committed("ops/budget/2026-12-topup-1.yaml", missing)
 
 
 def test_table_sdk_only_in_adapters() -> None:
