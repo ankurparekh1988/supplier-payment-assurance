@@ -75,7 +75,7 @@ async def test_a_failed_selftest_check_cleans_up_and_reports_failed() -> None:
     world = await opened()
     owner = world.owner()
 
-    async def no_stop(keys: list[str], reason: str, now: object) -> dict[str, int]:
+    async def no_stop(keys: list[str], reason: str, now: object, **_: object) -> dict[str, int]:
         return {k: month(world, k).switch_seq for k in keys}  # the stop silently fails
 
     owner._stop = no_stop  # type: ignore[method-assign]
@@ -158,3 +158,20 @@ async def test_an_overrun_stop_is_an_audited_switch_and_cannot_be_flipped_back()
     world.store.tamper("month:2026-12", enabled=True, disabled_reason=None)
     verdict = await world.snapshotter().run()
     assert "switch:month:2026-12" in verdict.reasons
+
+
+async def test_an_owner_stop_before_the_selftest_stop_is_never_replaced() -> None:
+    world = await opened()
+    ledger = world.ledger(OWNER)
+    owner = OwnerOps(ledger, owner=OWNER)
+    release = ledger.release
+
+    async def release_then_owner_stops(res_id: str) -> None:
+        await release(res_id)
+        await world.owner().disable()  # between the selftest's release and its own stop
+
+    ledger.release = release_then_owner_stops  # type: ignore[method-assign]
+    report = await owner.selftest("2026-12")
+    assert (month(world).enabled, month(world).disabled_reason) == (False, "kill_switch")
+    assert report["restored"] == "left disabled: stop_changed"
+    assert [a for a, _ in switch_audits(world, "2026-12")].count("disable") == 1

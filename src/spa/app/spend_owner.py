@@ -60,7 +60,14 @@ from spa.domain.ledger import (
     utc_day,
     validate_caps,
 )
-from spa.domain.ledger_compare import Comparison, compare, liability, overran
+from spa.domain.ledger_compare import (
+    Comparison,
+    compare,
+    liability,
+    overran,
+    quota_consistent,
+    snapshot_liability,
+)
 
 SCAN_ATTEMPTS: Final = 3
 """A scan during which a month row changed is repeated this many times."""
@@ -244,7 +251,7 @@ def history_problems(
                 reasons.append("history:link")
             elif _compare(predecessor, latest.entities).status != "OK":
                 reasons.append("history:invalid")
-    named = {health.snapshot_id} if health and health.snapshot_id else set()
+    named = {i for i in (health.snapshot_id, health.tip) if i} if health else set()
     for key, doc in docs.items():
         if key.startswith("budgetfile:") and doc.get("snapshot_id"):
             named.add(str(doc["snapshot_id"]))
@@ -257,7 +264,26 @@ def history_problems(
     )
     if named - set(ids) or (existed and not ids):
         reasons.append("history:missing")
+    if ids and (health is None or health.tip is None):
+        reasons.append("history:tip")  # the accepted chain's end is no longer known
     return tuple(reasons)
+
+
+@dataclass(frozen=True)
+class Checked:
+    """A comparison's outcome and what it was made against.
+
+    Attributes:
+        verdict (Verdict): The outcome.
+        docs (dict[str, Any] | None): The scanned entities, when stable.
+        base (str | None): The snapshot compared against; a new snapshot must follow it.
+        tip (str | None): The accepted chain's end from health, when readable.
+    """
+
+    verdict: Verdict
+    docs: dict[str, Any] | None
+    base: str | None = None
+    tip: str | None = None
 
 
 async def check(
@@ -267,28 +293,39 @@ async def check(
 
     The baseline is trusted only when its history checks out (:func:`history_problems`).
     """
+    checked = await check_against(store, snapshots)
+    return checked.verdict, checked.docs
+
+
+async def check_against(store: LedgerStore, snapshots: SnapshotStore) -> Checked:
+    """:func:`check`, also returning the exact snapshot compared and the health tip."""
+    try:
+        health = await snapshots.health()
+    except LedgerUnavailableError:
+        return Checked(Verdict("UNCERTAIN", ("unreadable",)), None)
+    tip = health.tip if health else None
     try:
         ids = await snapshots.ids()
         prev = await snapshots.get(ids[-1]) if ids else None
         before = await snapshots.get(ids[-2]) if len(ids) > 1 else None
-        health = await snapshots.health()
         first = await stable_scan(store)
     except LedgerUnavailableError:
-        return Verdict("UNCERTAIN", ("unreadable",)), None
+        return Checked(Verdict("UNCERTAIN", ("unreadable",)), None, tip=tip)
+    base = prev.id if prev else None
     if first is None:
-        return Verdict("UNCERTAIN", ("unstable",)), None
+        return Checked(Verdict("UNCERTAIN", ("unstable",)), None, base, tip)
     if history := history_problems(ids, prev, before, health, first):
-        return Verdict("MISMATCH", history), first
+        return Checked(Verdict("MISMATCH", history), first, base, tip)
     result = _compare(prev, first)
     if result.status == "OK":
-        return Verdict("OK"), first
+        return Checked(Verdict("OK"), first, base, tip)
     second = await stable_scan(store)
     if second is None:
-        return Verdict("UNCERTAIN", ("unstable",)), None
+        return Checked(Verdict("UNCERTAIN", ("unstable",)), None, base, tip)
     again = _compare(prev, second)
     if again.status == "OK":
-        return Verdict("UNCERTAIN", ("changed",)), None
-    return Verdict("MISMATCH", again.reasons), second
+        return Checked(Verdict("UNCERTAIN", ("changed",)), None, base, tip)
+    return Checked(Verdict("MISMATCH", again.reasons), second, base, tip)
 
 
 class Snapshotter:
@@ -315,7 +352,12 @@ class Snapshotter:
         try:
             return await self._run()
         except Exception:
-            await self._publish(Health("UNCERTAIN", self._clock().isoformat(), None, {}))
+            tip = None
+            with contextlib.suppress(Exception):
+                previous = await self._snapshots.health()
+                tip = previous.tip if previous else None
+            now = self._clock().isoformat()
+            await self._publish(Health("UNCERTAIN", now, None, {}, tip))
             return Verdict("UNCERTAIN", ("failed",))
 
     async def _publish(self, health: Health) -> None:
@@ -325,24 +367,39 @@ class Snapshotter:
 
     async def _run(self) -> Verdict:
         now = self._clock()
-        verdict, docs = await check(self._store, self._snapshots)
+        checked = await check_against(self._store, self._snapshots)
+        verdict, docs = checked.verdict, checked.docs
         generations = {
             d["key"]: int(d["generation"])
             for k, d in (docs or {}).items()
             if k.startswith("month:")
         }
         if verdict.status != "OK" or docs is None:
-            await self._publish(Health(verdict.status, now.isoformat(), None, generations))
+            # The tip survives a non-OK result: a lost snapshot stays lost on every rerun.
+            health = Health(verdict.status, now.isoformat(), None, generations, checked.tip)
+            await self._publish(health)
             return verdict
-        prev_id = await self._snapshots.latest_id()
-        snapshot = Snapshot(next_snapshot_id(prev_id), now.isoformat(), prev_id, docs)
+        # The successor of the exact snapshot compared; if another run extended the
+        # chain meanwhile, this append collides instead of chaining an older scan.
+        snapshot = Snapshot(next_snapshot_id(checked.base), now.isoformat(), checked.base, docs)
         try:
             await self._snapshots.append(snapshot)
         except SnapshotExistsError:
             # A concurrent run extended the chain first; its health stands.
             return Verdict("UNCERTAIN", ("concurrent",))
-        await self._snapshots.publish(Health("OK", now.isoformat(), snapshot.id, generations))
+        health = Health("OK", now.isoformat(), snapshot.id, generations, snapshot.id)
+        await self._snapshots.publish(health)
         return verdict
+
+
+def _snapshot_overrun(key: str, docs: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """The price version of an overrun the snapshot already held, if any."""
+    for doc_key, doc in docs.items():
+        if doc_key.startswith("res:") and doc.get("month") == key:
+            res = Reservation.from_doc(doc)
+            if overran(res):
+                return res.price_version
+    return None
 
 
 class OwnerOps:
@@ -494,11 +551,9 @@ class OwnerOps:
                 month.changed_at,
             ):
                 raise Refused("health_snapshot_older")  # it must include this open/write-off
-            if month.disabled_reason == "snapshot_mismatch" and (
-                snapped.get("switch_seq") != month.switch_seq
-            ):
-                # Only a snapshot taken after the stop proves it resolved; the OK from
-                # before the failure never clears it.
+            if month.mismatch_seq and int(snapped.get("switch_seq", 0)) < month.mismatch_seq:
+                # Only a snapshot taken since the mismatch stop proves it resolved, whatever
+                # switches came after it; the OK from before the failure never clears it.
                 raise Refused("health_snapshot_older")
             if problem := month.enable_problem():
                 raise Refused(problem)
@@ -507,7 +562,7 @@ class OwnerOps:
                     raise Refused("overrun_uncorrected")
                 month.price_version, month.overrun_price_version = PRICE_VERSION, None
             before = month.disabled_reason
-            month.enabled, month.disabled_reason = True, None
+            month.enabled, month.disabled_reason, month.mismatch_seq = True, None, 0
             month.switch_seq += 1
             now = self._ledger.clock()
             try:
@@ -549,11 +604,29 @@ class OwnerOps:
                 totals["unknown"] += res.max_cost
         return totals
 
-    async def _stop(self, keys: list[str], reason: str, now: datetime) -> dict[str, int]:
+    async def _stop(
+        self,
+        keys: list[str],
+        reason: str,
+        now: datetime,
+        *,
+        only_from: tuple[int, int] | None = None,
+    ) -> dict[str, int]:
         """Turn the months off in one transaction, each with its switch audit.
 
         A lost response is settled by re-reading: done only if every month carries this
         stop. Returns each month's switch sequence for this stop.
+
+        Args:
+            keys (list[str]): The months.
+            reason (str): The stop's reason.
+            now (datetime): The audit time.
+            only_from (tuple[int, int] | None): Stop only a month still enabled at this
+                switch sequence and generation, on every attempt; any other switch
+                made meanwhile, such as an owner stop, stands.
+
+        Raises:
+            Refused: ``stop_changed`` when ``only_from`` no longer holds.
         """
         for _ in range(5):
             rows = await self._store.get([month_row(k) for k in keys])
@@ -562,6 +635,10 @@ class OwnerOps:
             for key in keys:
                 found = rows.get(month_row(key))
                 month = Month.from_doc(found.doc) if found else Month.empty(key)
+                if only_from is not None and (
+                    not month.enabled or (month.switch_seq, month.generation) != only_from
+                ):
+                    raise Refused("stop_changed")
                 month.enabled, month.disabled_reason = False, reason
                 month.switch_seq += 1
                 seqs[key] = month.switch_seq
@@ -700,17 +777,22 @@ class OwnerOps:
         month.changed_at = now.isoformat()
         cum_total = sum(f.cap_total for f in chain)
         from_entities, entity_overrun = await self._entity_total(key, markers)
+        snapshot_docs = latest.entities if latest else {}
+        # The snapshot's floor includes what its open runs held beyond their budgets: the
+        # same floor the comparison uses to accept this write-off's coverage.
+        snapshot_floor = snapshot_liability(snap_doc, snapshot_docs)
         # A stop for an overrun survives the loss of the row that recorded it.
         overrun = next(
             (m.overrun_price_version for m in (current, snapped) if m and m.overrun_price_version),
-            entity_overrun,
+            entity_overrun or _snapshot_overrun(key, snapshot_docs),
         )
         covered = 0
         for allocation in Allocation:
             cum = sum(f.caps.get(allocation.value, 0) for f in chain)
+            dev = allocation is Allocation.DEV
             known = max(
                 [m.counters(allocation).used() for m in (current, snapped) if m is not None]
-                + [from_entities if allocation is Allocation.DEV else 0]
+                + ([from_entities, snapshot_floor] if dev else [0])
             )
             if known > cum and overrun is None:
                 overrun = month.price_version  # a known overrun stays one after write-off
@@ -810,15 +892,37 @@ class OwnerOps:
     async def _quota_ops(
         self, key: str, opening: BudgetFile, latest: Snapshot | None, generation: int
     ) -> list[Op]:
-        """Keep a quota only if provable from the snapshot; otherwise exhaust it."""
+        """Keep a quota only if provable from the snapshot; otherwise exhaust it.
+
+        Provable means the surviving row follows legally from its snapshot (same limits
+        and generation, no less used), every reservation it tracked in the snapshot still
+        exists (a vanished SENT is never a release), and the row agrees with the
+        surviving reservations. Anything less exhausts the service for the month.
+        """
         ops: list[Op] = []
+        current = [Reservation.from_doc(v.doc) async for v in self._store.scan("res:")]
+        present = {r.id for r in current}
+        snapshot_docs = latest.entities if latest else {}
         for service, spec in opening.f0.items():
             row = quota_row(service, key)
             found = (await self._store.get([row])).get(row)
-            snap = latest.entities.get(row) if latest else None
+            snap = snapshot_docs.get(row)
             if found is not None and snap is not None:
                 now_q, then_q = Quota.from_doc(found.doc), Quota.from_doc(snap)
-                if now_q.used >= then_q.used and now_q.soft_cap == then_q.soft_cap:
+                tracked = [
+                    d["id"]
+                    for k, d in snapshot_docs.items()
+                    if k.startswith("res:")
+                    and d.get("month") == key
+                    and d.get("service") == service
+                    and int(d.get("generation", 0)) >= then_q.generation
+                ]
+                legal = (now_q.soft_cap, now_q.pre_reserved, now_q.generation) == (
+                    then_q.soft_cap,
+                    then_q.pre_reserved,
+                    then_q.generation,
+                ) and now_q.used >= then_q.used
+                if legal and set(tracked) <= present and quota_consistent(now_q, current):
                     continue
             quota = Quota(service, key, spec.records_per_month, dict(spec.pre_reserved))
             quota.used, quota.generation = quota.soft_cap, generation
@@ -850,26 +954,38 @@ class OwnerOps:
         if found is None:
             raise Refused("no_month")
         failed = False
-        if Month.from_doc(found.doc).enabled:
+        start = Month.from_doc(found.doc)
+        if start.enabled:
             attempt = Attempt(AiOperation.EMBEDDINGS, b'{"input":["x"]}')
             async with spend_scope(DirectScope(SELFTEST_PURPOSE)):
                 res_id = await self._ledger.reserve(attempt)
             await self._ledger.release(res_id)
             report["reserve_release"] = "ok"
-            seqs = await self._stop([key], "selftest", self._ledger.clock())
             try:
-                async with spend_scope(DirectScope(SELFTEST_PURPOSE)):
-                    leaked = await self._ledger.reserve(attempt)
-                await self._ledger.release(leaked)
-                report["disabled_refuses"], failed = "FAILED", True
-            except Refused:
-                report["disabled_refuses"] = "ok"
-            try:
-                await self.enable(key, expect_stop=("selftest", seqs[key]))
-                report["restored"] = "enabled"
+                # Only over the switch found at the start: an owner stop since stands.
+                seqs = await self._stop(
+                    [key],
+                    "selftest",
+                    self._ledger.clock(),
+                    only_from=(start.switch_seq, start.generation),
+                )
             except Refused as refusal:
+                report["disabled_refuses"] = f"skipped: {refusal.reason}"
                 report["restored"] = f"left disabled: {refusal.reason}"
-                failed = failed or refusal.reason != "stop_changed"
+            else:
+                try:
+                    async with spend_scope(DirectScope(SELFTEST_PURPOSE)):
+                        leaked = await self._ledger.reserve(attempt)
+                    await self._ledger.release(leaked)
+                    report["disabled_refuses"], failed = "FAILED", True
+                except Refused:
+                    report["disabled_refuses"] = "ok"
+                try:
+                    await self.enable(key, expect_stop=("selftest", seqs[key]))
+                    report["restored"] = "enabled"
+                except Refused as refusal:
+                    report["restored"] = f"left disabled: {refusal.reason}"
+                    failed = failed or refusal.reason != "stop_changed"
         else:
             report["reserve_release"] = "skipped: month disabled at start"
             report["restored"] = "left disabled"
@@ -923,6 +1039,7 @@ async def _disable_on_mismatch(ledger: Ledger, key: str, now: datetime) -> None:
         month = Month.from_doc(found.doc)
         month.enabled, month.disabled_reason = False, "snapshot_mismatch"
         month.switch_seq += 1
+        month.mismatch_seq = month.switch_seq
         try:
             await ledger.store.transact(
                 [

@@ -119,3 +119,44 @@ async def test_an_authorized_day_change_compares_ok() -> None:
         await world.gate().reserve(safety(1))  # rolls the day: today's counts restart
     assert (month(world).day_agent_runs, month(world).day_f0) == (0, {"language": 1})
     assert (await world.snapshotter().run()).status == "OK"
+
+
+async def test_a_surviving_child_of_a_lost_run_is_a_mismatch() -> None:
+    from spa.app.spend_runs import Runs as RunOps
+    from tests.unit.ledger.support import chat, running
+
+    world = await opened()
+    scope = await running(world)  # after the last good snapshot
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+        await gate.settle(ticket, TokenUsage(16, 0))  # 8 micro-USD
+    await RunOps(world.ledger(), close_poll=0).close(
+        scope.run_id, "DRAFTED", None, outbox_id=scope.outbox_id, lease_gen=scope.lease_gen
+    )
+    assert month(world).alloc[Allocation.DEV].settled == 8
+    world.store.delete(f"devrun:{scope.run_id}")
+    world.store.tamper("month:2026-12", **with_dev(world, settled=0))
+    verdict = await world.snapshotter().run()
+    assert f"orphan:res:{ticket.value}" in verdict.reasons
+
+
+async def test_resetting_an_unfolded_late_excess_is_a_mismatch() -> None:
+    from tests.unit.ledger.support import topup
+
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DIRECT):
+        ticket = await gate.reserve(embed())
+        assert await gate.mark_sent(ticket)
+    world.store.delete("month:2026-12")
+    await world.snapshotter().run()
+    await world.owner().write_off([budget()], topup(1, "blob-0"))
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().enable("2026-12")
+    await gate.settle(ticket, TokenUsage(100_000))
+    assert month(world).alloc[Allocation.DEV].late_excess == 15_799
+    world.store.tamper("month:2026-12", **with_dev(world, late_excess=0))  # before a snapshot
+    verdict = await world.snapshotter().run()
+    assert "late_excess:month:2026-12" in verdict.reasons

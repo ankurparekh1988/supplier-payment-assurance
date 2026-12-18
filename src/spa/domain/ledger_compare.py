@@ -40,7 +40,14 @@ _SET_ONCE = (
     "excess_generation",
 )
 """Outcome facts: written by one transition, never changed after it."""
-_SWITCHED = ("enabled", "disabled_reason", "overrun_price_version", "price_version", "changed_at")
+_SWITCHED = (
+    "enabled",
+    "disabled_reason",
+    "overrun_price_version",
+    "price_version",
+    "changed_at",
+    "mismatch_seq",
+)
 """Month fields that change only with an audited switch (``switch_seq``)."""
 
 
@@ -155,18 +162,57 @@ def _written_off_over(month_key: str, generation: int, markers: list[Marker]) ->
     )
 
 
-def _snapshot_liability(previous: Mapping[str, Any] | None, prev: Docs) -> int:
-    """A snapshot month's total liability, untransferred run overruns included."""
-    if previous is None:
-        return 0
-    month = Month.from_doc(previous)
+def open_run_excess(month: Month, docs: Docs) -> int:
+    """What the month's untransferred runs hold beyond their budgets (not yet on the row)."""
     over = 0
-    for key, doc in prev.items():
+    for key, doc in docs.items():
         if key.startswith("devrun:") and doc.get("month") == month.key:
             run = Run.from_doc(doc)
             if run.generation == month.generation and not run.transferred:
                 over += max(0, run.open + run.unknown + run.settled - run.budget)
-    return month.total_used() + over
+    return over
+
+
+def snapshot_liability(previous: Mapping[str, Any] | None, prev: Docs) -> int:
+    """A snapshot month's total liability, untransferred run overruns included.
+
+    The same floor binds a write-off and the check of its coverage.
+    """
+    if previous is None:
+        return 0
+    month = Month.from_doc(previous)
+    return month.total_used() + open_run_excess(month, prev)
+
+
+def quota_consistent(quota: Quota, res: list[Reservation]) -> bool:
+    """Whether a quota row agrees with the reservations it tracks.
+
+    ``reserved`` equals the units still outstanding and ``used`` covers every unit
+    consumed, for the reservations of the generation that built the row or later.
+    """
+    mine = [
+        r
+        for r in res
+        if r.month == quota.month
+        and r.service == quota.service
+        and r.generation >= quota.generation
+    ]
+    outstanding = sum(r.quota_units for r in mine if r.state in _OPEN)
+    consumed = sum(
+        max(r.quota_units, r.records or 0) if r.state is ResState.SETTLED else r.quota_units
+        for r in mine
+        if r.state in (*_HELD, ResState.SETTLED)
+    )
+    return quota.reserved == outstanding and quota.used >= consumed
+
+
+def outstanding_excess(month: Month, res: list[Reservation]) -> int:
+    """Late excess recorded in the month's current generation and not yet folded."""
+    return sum(
+        (r.actual_cost or 0) - r.max_cost
+        for r in res
+        if r.month == month.key and r.excess_recorded and r.excess_generation == month.generation
+    )
 
 
 def _covered(
@@ -183,7 +229,7 @@ def _covered(
     current = months.get(month_key)
     if current is None or current.generation <= generation:
         return False
-    liability_then = _snapshot_liability(prev.get(f"month:{month_key}"), prev)
+    liability_then = snapshot_liability(prev.get(f"month:{month_key}"), prev)
     return any(
         m.month == month_key
         and m.n > 0
@@ -239,23 +285,28 @@ def _evidence(month: Month, parsed: _Parsed) -> list[str]:
         if month.day_f0.get(service, 0) < units:
             reasons.append(f"day_records:{service}:month:{key}")
     for quota in (q for q in parsed.quotas if q.month == key):
-        mine = [
-            r
-            for r in parsed.res
-            if r.month == key and r.service == quota.service and r.generation >= quota.generation
-        ]
-        outstanding = sum(r.quota_units for r in mine if r.state in _OPEN)
-        consumed = sum(
-            max(r.quota_units, r.records or 0) if r.state is ResState.SETTLED else r.quota_units
-            for r in mine
-            if r.state in (*_HELD, ResState.SETTLED)
-        )
-        if quota.reserved != outstanding or quota.used < consumed:
+        if not quota_consistent(quota, parsed.res):
             reasons.append(f"quota_records:{quota.service}:{key}")
-    if month.generation > 0:
-        dev = month.counters(Allocation.DEV)
-        if dev.written_off + dev.late_excess < earlier_liability(month, parsed.res, parsed.runs):
-            reasons.append(f"written_off:month:{key}")
+    dev = month.counters(Allocation.DEV)
+    if dev.late_excess != outstanding_excess(month, parsed.res):
+        reasons.append(f"late_excess:month:{key}")  # reconciled from the reservations
+    earlier = earlier_liability(month, parsed.res, parsed.runs) if month.generation else 0
+    if dev.written_off + dev.late_excess < earlier:
+        reasons.append(f"written_off:month:{key}")
+    return reasons
+
+
+def _orphans(parsed: _Parsed) -> list[str]:
+    """Every run child needs its run row, unless a write-off covers its generation."""
+    run_ids = {r.id for r in parsed.runs}
+    reasons: list[str] = []
+    for r in parsed.res:
+        if r.run_id is None or r.run_id in run_ids:
+            continue
+        month = parsed.months.get(r.month)
+        covered = month is not None and r.generation < month.generation
+        if not (covered and _written_off_over(r.month, r.generation, parsed.markers)):
+            reasons.append(f"orphan:res:{r.id}")
     return reasons
 
 
@@ -294,6 +345,7 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
         covered = covered and _written_off_over(run.month, run.generation, markers)
         if not covered and not _run_consistent(run, parsed.res):
             reasons.append(f"counters:devrun:{run.id}")
+    reasons += _orphans(parsed)
     reasons += _limits(months, markers, current)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
@@ -376,6 +428,8 @@ def _regressed(key: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> str 
         return None if run_reachable(before_run.state, after_run.state) else "run_state"
     if key.startswith("quota:"):
         before_q, after_q = Quota.from_doc(old), Quota.from_doc(new)
+        if after_q.generation < before_q.generation:
+            return "quota_generation"
         return "quota_used" if after_q.used < before_q.used else None
     if key.startswith(("budgetfile:", "audit:")):
         return None if dict(old) == dict(new) else "immutable"

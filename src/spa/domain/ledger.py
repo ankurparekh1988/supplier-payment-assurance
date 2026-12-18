@@ -244,6 +244,9 @@ class Month:
     switch_seq: int = 0
     """Bumped by every owner switch (open, enable, disable, write-off); each switch's
     audit entity records it, so the comparison can check who last turned spending on."""
+    mismatch_seq: int = 0
+    """The switch that stopped the month for a snapshot mismatch, until enable clears it:
+    only a snapshot holding that switch or a later one proves the mismatch resolved."""
 
     @classmethod
     def empty(cls, key: str) -> Month:

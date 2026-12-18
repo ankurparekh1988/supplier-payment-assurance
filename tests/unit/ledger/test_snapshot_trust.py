@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from spa import ledger as cli
+from spa.app.ai import TokenUsage
 from spa.app.ledger_store import Snapshot
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import Snapshotter, verify
@@ -128,3 +129,90 @@ async def test_cli_exits_non_zero_when_a_check_is_not_ok(
     assert await asyncio.to_thread(cli.main, ["snapshot"]) == 1
     assert await asyncio.to_thread(cli.main, ["reconcile"]) == 1
     assert "MISMATCH" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("order", ["mismatch_then_owner_stop", "owner_stop_then_mismatch"])
+async def test_a_mismatch_stop_outlives_a_later_reason_change(order: str) -> None:
+    world = await opened()
+    if order == "owner_stop_then_mismatch":
+        await world.owner().disable()
+    world.store.tamper("month:2026-12", day_agent_max=999)
+    assert (await verify(world.ledger())).status == "MISMATCH"
+    world.store.tamper("month:2026-12", day_agent_max=60)  # repaired
+    if order == "mismatch_then_owner_stop":
+        await world.owner().disable()
+    assert month(world).disabled_reason == (
+        "kill_switch" if order == "mismatch_then_owner_stop" else "snapshot_mismatch"
+    )
+    with pytest.raises(Refused, match="health_snapshot_older"):
+        await world.owner().enable("2026-12")  # the pre-failure OK still can't clear it
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().enable("2026-12")  # a snapshot since the stop: valid recovery
+    assert month(world).enabled
+
+
+async def _settled_then_snapshotted(world: World) -> None:
+    gate = world.gate()
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        assert await gate.mark_sent(ticket)
+        await gate.settle(ticket, TokenUsage(5))
+    assert (await world.snapshotter().run()).status == "OK"  # snapshot 1
+
+
+@pytest.mark.parametrize("rolled_back", [False, True])
+async def test_a_lost_latest_snapshot_is_never_blessed_by_rerunning(rolled_back: bool) -> None:
+    world = await opened()
+    await _settled_then_snapshotted(world)
+    world.snaps.snapshots.pop()  # lose snapshot 1
+    if rolled_back:  # the settlement and its counter go too, as of snapshot 0
+        (key,) = [k for k in world.docs() if k.startswith("res:")]
+        world.store.delete(key)
+        doc = world.docs()["month:2026-12"]
+        world.store.tamper(
+            "month:2026-12", alloc={**doc["alloc"], "dev": {**doc["alloc"]["dev"], "settled": 0}}
+        )
+    world.snaps.list_unavailable = True
+    assert (await world.snapshotter().run()).status == "UNCERTAIN"
+    world.snaps.list_unavailable = False
+    for _ in range(3):
+        verdict = await world.snapshotter().run()
+        assert verdict.status == "MISMATCH" and "history:missing" in verdict.reasons
+    assert [s.id for s in world.snaps.snapshots] == ["0000000000"]
+    health = world.snaps.current_health
+    assert health is not None and (health.status, health.tip) == ("MISMATCH", "0000000001")
+    with pytest.raises(Refused):
+        async with spend_scope(DirectScope("query_embedding")):
+            await world.ledger().reserve(embed())
+
+
+async def test_a_snapshot_chains_only_from_the_snapshot_it_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spa.app import spend_owner
+
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        assert await gate.mark_sent(ticket)
+    checked, resume = asyncio.Event(), asyncio.Event()
+    original = spend_owner.check_against
+
+    async def held(*args: Any) -> Any:
+        result = await original(*args)
+        if not checked.is_set():  # snapshot A pauses right after its check
+            checked.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr(spend_owner, "check_against", held)
+    a = asyncio.create_task(world.snapshotter().run())
+    await checked.wait()
+    await gate.settle(ticket, TokenUsage(5))
+    assert (await world.snapshotter().run()).status == "OK"  # B publishes the SETTLED state
+    resume.set()
+    assert (await a).status == "UNCERTAIN"  # A's older scan never extends B's snapshot
+    assert [s.predecessor for s in world.snaps.snapshots] == [None, "0000000000"]
+    assert (await verify(world.ledger())).status == "OK"  # the next writer check is clean
+    assert (await world.snapshotter().run()).status == "OK"

@@ -147,3 +147,33 @@ async def test_a_genuine_late_reply_settles_and_a_sent_outcome_still_records() -
         ResState.SETTLED,
         ResState.SETTLED,
     )
+
+
+async def test_unknown_settles_only_in_the_active_invocation_that_sent_it() -> None:
+    world = await opened()
+    mine = await running(world)
+    theirs = await running(world, tenant=OTHER_TENANT)
+    gate = world.gate()
+    async with spend_scope(mine):
+        held = await gate.reserve(chat())
+        assert await gate.mark_sent(held)
+        await gate.unknown(held)
+        sent = await gate.reserve(chat())
+        assert await gate.mark_sent(sent)
+        async with spend_scope(theirs):  # another active run on the same gate
+            with pytest.raises(Refused, match="not_live"):
+                await gate.settle(held, TokenUsage(0, 0))
+            await gate.settle(sent, TokenUsage(10, 0))  # a SENT outcome still records
+
+        async def elsewhere() -> None:
+            async with spend_scope(theirs):
+                await gate.settle(held, TokenUsage(0, 0))
+
+        with pytest.raises(Refused, match="not_live"):
+            await asyncio.create_task(elsewhere())  # concurrently, from another task
+        assert res(world, held.value).state is ResState.UNKNOWN
+        await gate.settle(held, TokenUsage(10, 0))  # the sending invocation itself
+    assert (res(world, held.value).state, res(world, sent.value).state) == (
+        ResState.SETTLED,
+        ResState.SETTLED,
+    )

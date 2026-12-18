@@ -689,8 +689,8 @@ class Ledger:
                 # An earlier generation's maximum is inside the write-off; only excess counts.
                 dev.late_excess += excess
                 res.excess_recorded, res.excess_generation = True, month.generation
-            else:
-                overrun = False
+            # An estimator overrun stops the month even when no extra money is owed: the
+            # price table is what was wrong (L10, L27). Settlement is terminal, so once.
         stopped = overrun and month.disable_for_overrun(res.price_version)
         ops: list[Op] = [
             Replace(found.key, res.to_doc(), found.etag),
@@ -871,7 +871,9 @@ class LedgerGate:
     async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
         """Record the usage in full; ``UNKNOWN`` settles only for the live invocation (L24)."""
         live = self._live.get(ticket.value)
-        genuine = live is not None and live.sent and not live.holder.closed
+        # Relief for an UNKNOWN only from the invocation that sent it, while it is the
+        # active one; any other scope, open or not, gets no say (L24).
+        genuine = live is not None and live.sent and self._is_active(live)
         await self._ledger.settle(ticket.value, usage, request_id=request_id, live=genuine)
         self._live.pop(ticket.value, None)
 

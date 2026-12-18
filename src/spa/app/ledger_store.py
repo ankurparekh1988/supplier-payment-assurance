@@ -117,12 +117,15 @@ class Health:
         checked_at (str): ISO time of the comparison.
         snapshot_id (str | None): The latest good snapshot.
         generations (Mapping[str, int]): Month generation seen, by month key.
+        tip (str | None): The furthest chain position ever accepted. Carried through
+            every non-OK publication, so a lost latest snapshot is never forgotten.
     """
 
     status: str
     checked_at: str
     snapshot_id: str | None
     generations: Mapping[str, int]
+    tip: str | None = None
 
 
 class SnapshotStore(Protocol):
