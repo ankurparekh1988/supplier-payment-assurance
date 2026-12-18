@@ -100,12 +100,50 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   static check refuses an AI endpoint path anywhere else.
 - **Every attempt goes through the spend gate,** in a fixed order: reserve, token, a
   confirmed sent record, one request, then settle with the reported usage, or hold the
-  attempt at its reserved maximum when the outcome isn't known. Until the spend ledger
-  exists, the gate refuses every reservation, so no AI service is called even with
+  attempt at its reserved maximum when the outcome isn't known. Without a configured
+  spend ledger the gate refuses every reservation, so no AI service is called even with
   credentials.
 - **Fakes by default.** Local runs and CI use deterministic fakes; CI has no AI endpoint
   or credential.
 - **Logs carry counts, codes and timings,** never text.
+
+## Spend ledger (implemented, tested offline)
+
+Every real AI call first reserves its estimated maximum cost in one durable ledger, an
+Azure Table shared by every environment and kept apart from the application database,
+so rebuilding the app or the database never resets what has been spent.
+
+- **One partition, atomic steps.** Reserve, send, settle, hold and release are each one
+  entity-group transaction under ETag conditions. Reserving checks every cap: the
+  month's total and development allocations, the run's budget and call count, the day's
+  run count and the free-tier record quotas. Recording an outcome never fails for a
+  cap; an outcome above a cap is recorded in full and switches spending off.
+- **Sent at most once.** The send step is conditional on the month, the run and the
+  reservation all being unchanged since they were checked, and on the worker still
+  holding its lease. The process keeps a one-time token in memory and stores only its
+  hash, so a restarted process can never send the same attempt again.
+- **Unknown stays charged.** A timeout, cancellation or connection failure after the
+  request was sent keeps the attempt at its maximum for the month. Only a late reply to
+  the same process can settle it.
+- **Amounts.** Integer micro-dollars, rounded up, priced from append-only price versions
+  in the code. Input is counted as UTF-8 bytes of exactly what is sent, plus fixed
+  per-message and per-tool allowances: a conservative estimate until the first real calls
+  calibrate it. Provider usage above the estimate switches spending off.
+- **Runs.** An investigation run claims a fixed money ceiling and one of the day's runs.
+  Its identity is derived from the tenant, investigation and attempt, so a retry finds
+  the same claim. Closing a run releases unsent attempts, waits for sent ones, and then
+  moves what was spent to the month once. A reconciler, which runs first in the worker
+  and the daily job, finishes any claim or run whose deadline has passed.
+- **Health and loss.** A read-only job copies the ledger into append-only, chained
+  snapshots and publishes a health result; every reservation and send needs a recent,
+  matching "OK". A missing or inconsistent row, or missing snapshot history, stops
+  spending. Recovery charges the month's whole approved allowance (or more, if more is
+  known), opens a new generation so older records can't move the totals, and adds only
+  a reviewed top-up. Running that job on a schedule in Azure, and the identities' grants,
+  are planned with the infrastructure; today it runs in tests and from the command line.
+- **Owner commands.** `python -m spa.ledger` opens a month from a budget file reviewed
+  on `main`, switches spending on or off, closes a month and records billing. Opening a
+  month never switches it on; a fresh healthy snapshot must include it first.
 
 ## Request paths (planned)
 

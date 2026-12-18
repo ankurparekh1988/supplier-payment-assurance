@@ -12,8 +12,16 @@ import httpx
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from spa.adapters.azure_identity import AsyncTokenCredential, managed_identity, workflow_identity
+from spa.adapters.azure_identity import (
+    AsyncTokenCredential,
+    cli_identity,
+    managed_identity,
+    signed_in_object_id,
+    workflow_identity,
+)
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
+from spa.adapters.ledger_snapshots import BlobSnapshotStore
+from spa.adapters.ledger_table import TableLedgerStore
 from spa.adapters.metered import AzureAiConfig, NoLedger, azure_ports
 from spa.adapters.storage_queue import queue_opener
 from spa.api.app import CaseProvider, IdentityProvider, RecoveryProvider, create_app
@@ -22,15 +30,18 @@ from spa.app.ai_cache import CachedPii, CachedShield
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, RunMode, window_provider
 from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe
+from spa.app.spend import Ledger, LedgerGate
+from spa.app.spend_owner import maintain
 from spa.db.auth import DatabaseAuthMode
 from spa.db.auth_store import PostgresAuthStore
 from spa.db.engine import identity_engine
 from spa.db.readiness import postgres_readiness_probe
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.settings import AiSettings, Settings
+from spa.settings import AiSettings, LedgerSettings, Settings
 from spa.testing.ai_fake import fake_ports
 
 
@@ -133,23 +144,62 @@ def case_provider(settings: Settings, slot: EngineSlot | None = None) -> CasePro
     return lambda identity: CaseService(identity, gate)
 
 
+STORAGE_SCOPE = "https://storage.azure.com/.default"
+
+
+@asynccontextmanager
+async def ledger_stores(
+    settings: LedgerSettings,
+) -> AsyncIterator[tuple[LedgerStore, SnapshotStore, str]]:
+    """Open the ledger table and snapshot container, keyless, for this process.
+
+    Args:
+        settings (LedgerSettings): Configured ledger settings.
+
+    Yields:
+        tuple[LedgerStore, SnapshotStore, str]: The stores and the caller's object id.
+    """
+    if settings.auth == "entra-cli":
+        identity = cli_identity()
+    elif settings.auth == "entra-oidc":
+        identity = workflow_identity(settings.azure_tenant_id, settings.azure_client_id)
+    else:
+        identity = managed_identity(settings.azure_client_id)
+    try:
+        caller = await signed_in_object_id(identity, STORAGE_SCOPE)
+        async with (
+            TableLedgerStore.from_endpoint(
+                settings.table_endpoint or "", settings.table_name, identity
+            ) as table,
+            BlobSnapshotStore.from_url(settings.snapshot_container_url or "", identity) as snaps,
+        ):
+            yield table, snaps, caller
+    finally:
+        await identity.close()
+
+
 def ai_provider(
     settings: AiSettings,
     *,
     credential: AsyncTokenCredential | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    ledger: Callable[[], AbstractAsyncContextManager[tuple[LedgerStore, SnapshotStore, str]]]
+    | None = None,
 ) -> Callable[[], AbstractAsyncContextManager[AiPorts]]:
     """Build the AI ports for this process, behind the contract 13 caches.
 
-    Fake mode wires the deterministic fakes. Azure mode wires the real adapters with
-    :class:`NoLedger`, so every call is refused before a token is requested until SPA-39
-    supplies its spend gate.
+    Fake mode wires the deterministic fakes. Azure mode wires the real adapters with the
+    durable ledger's gate when the ledger is configured, after the session-start check
+    and reconciliation; otherwise :class:`NoLedger`, so every call is refused before a
+    token is requested.
 
     Args:
         settings (AiSettings): Validated AI settings.
         credential (AsyncTokenCredential | None): Tests only; otherwise the configured
             identity.
         transport (httpx.AsyncBaseTransport | None): Tests only.
+        ledger (Callable | None): Opens the ledger stores (see :func:`ledger_stores`);
+            None keeps :class:`NoLedger`.
 
     Returns:
         Callable[[], AbstractAsyncContextManager[AiPorts]]: Opens the ports for the
@@ -179,8 +229,16 @@ def ai_provider(
             identity = workflow_identity(settings.azure_tenant_id, settings.azure_client_id)
         else:
             identity = managed_identity(settings.azure_client_id)
-        async with azure_ports(config, NoLedger(), identity, transport=transport) as ports:
-            yield cached(ports)
+        if ledger is None:
+            async with azure_ports(config, NoLedger(), identity, transport=transport) as ports:
+                yield cached(ports)
+            return
+        async with ledger() as (store, snapshots, caller):
+            spend = Ledger(store, snapshots, caller=caller)
+            await maintain(spend)
+            gate = LedgerGate(spend)
+            async with azure_ports(config, gate, identity, transport=transport) as ports:
+                yield cached(ports)
 
     return provide
 

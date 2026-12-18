@@ -94,10 +94,10 @@ class NoLedger:
         """
         return False
 
-    async def settle(self, ticket: Ticket, usage: Usage) -> None:
+    async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
         """Unreachable: nothing is sent."""
 
-    async def unknown(self, ticket: Ticket) -> None:
+    async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Unreachable: nothing is sent."""
 
 
@@ -281,7 +281,7 @@ class MeteredTransport:
         except Exception:
             interpreted = Interpreted(None, Refusal(RefusalReason.MALFORMED))
         if interpreted.usage is None:
-            await self._unknown(ticket)
+            await self._unknown(ticket, reply.request_id)
             reason = (
                 interpreted.outcome.reason
                 if isinstance(interpreted.outcome, Refusal)
@@ -290,7 +290,7 @@ class MeteredTransport:
             return _refused(record, reason, Stage.AFTER_SENT)
         record = replace(_with_usage(record, interpreted.usage), pii_counts=interpreted.pii_counts)
         try:
-            await self._gate.settle(ticket, interpreted.usage)
+            await self._gate.settle(ticket, interpreted.usage, request_id=reply.request_id)
         except Exception:
             # The settle may have committed; the SENT liability stays for recovery.
             return _refused(record, RefusalReason.SPEND_REFUSED, Stage.AFTER_SENT)
@@ -339,9 +339,9 @@ class MeteredTransport:
             return _Reply(bytes(data), request_id)
         raise _AttemptFailedError(_status_reason(status, bytes(data)))
 
-    async def _unknown(self, ticket: Ticket) -> None:
+    async def _unknown(self, ticket: Ticket, request_id: str | None = None) -> None:
         try:
-            await self._gate.unknown(ticket)
+            await self._gate.unknown(ticket, request_id=request_id)
         except Exception:
             # The confirmed SENT liability stays for SPA-39's recovery.
             return

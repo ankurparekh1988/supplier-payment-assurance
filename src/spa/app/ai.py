@@ -195,11 +195,14 @@ class SpendGate(Protocol):
         """Durably record SENT; True only when confirmed. Nothing is sent otherwise."""
         ...
 
-    async def settle(self, ticket: Ticket, usage: Usage) -> None:
-        """Record the provider-reported usage in full, overrun included."""
+    async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
+        """Record the provider-reported usage in full, overrun included.
+
+        ``request_id`` is the reply's provider request id, when it had one.
+        """
         ...
 
-    async def unknown(self, ticket: Ticket) -> None:
+    async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Hold the attempt at its maximum: the outcome after SENT isn't known."""
         ...
 
