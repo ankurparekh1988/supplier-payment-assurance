@@ -6,6 +6,7 @@ trustworthy usage settles in full.
 """
 
 import asyncio
+import gzip
 import json
 from typing import Any
 
@@ -285,3 +286,20 @@ async def test_responses_are_requested_uncompressed() -> None:
     h = harness(respond())
     await h.transport.post_once(CALL, ok)
     assert h.requests[0].headers["accept-encoding"] == "identity"
+
+
+async def test_a_compressed_response_is_refused_before_it_is_read() -> None:
+    stream = ClosingStream(gzip.compress(b"x" * (8 * MAX_RESPONSE_BYTES)))
+    h = harness(lambda r: httpx.Response(200, stream=stream, headers={"content-encoding": "gzip"}))
+    assert await h.transport.post_once(CALL, ok) == Refusal(
+        RefusalReason.MALFORMED, Stage.AFTER_SENT
+    )
+    assert stream.closed
+    assert stream.read == 0  # refused on the header, nothing decoded or buffered
+    assert len(h.requests) == 1
+    assert h.gate.names()[-1] == "unknown"
+
+
+async def test_an_identity_encoded_response_is_read() -> None:
+    h = harness(respond(body=b"plain", headers={"content-encoding": "identity"}))
+    assert await h.transport.post_once(CALL, ok) == "plain"

@@ -134,7 +134,23 @@ async def test_pii_request_contract() -> None:
     assert body["kind"] == "PiiEntityRecognition"
     assert body["parameters"]["stringIndexType"] == "UnicodeCodePoint"
     assert body["parameters"]["loggingOptOut"] is True
-    assert "Organization" not in body["parameters"]["piiCategories"]
+    # The project's entity policy: people and UK identifiers in council payment evidence,
+    # never the suppliers, dates and amounts that are the evidence.
+    assert body["parameters"]["piiCategories"] == [
+        "Person",
+        "Email",
+        "PhoneNumber",
+        "Address",
+        "InternationalBankingAccountNumber",
+        "SWIFTCode",
+        "CreditCardNumber",
+        "UKNationalInsuranceNumber",
+        "UKNationalHealthNumber",
+        "UKUniqueTaxpayerNumber",
+        "UKDriversLicenseNumber",
+        "UKElectoralRollNumber",
+        "USUKPassportNumber",
+    ]
     assert body["analysisInput"]["documents"] == [
         {"id": "1", "language": "en", "text": "one"},
         {"id": "2", "language": "en", "text": "two"},
@@ -379,3 +395,36 @@ async def test_pii_counts_per_category_are_logged(caplog: pytest.LogCaptureFixtu
     h = harness(returning(body))
     await pii(h).detect(TENANT, ["abcd"])
     assert any("pii=EMAIL:1,PERSON:1" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"content": "Answer.", "tool_calls": {}},  # wrong type, not "absent"
+        {"content": "Answer.", "tool_calls": []},
+        {"content": 5, "tool_calls": None},
+        {"content": "Answer.", "refusal": 7},
+    ],
+)
+async def test_wrongly_typed_stop_fields_are_malformed_but_settled(message: dict[str, Any]) -> None:
+    body = fixtures.chat_body()
+    body["choices"][0]["message"] = {"role": "assistant", **message}
+    h = harness(returning(body))
+    context = await fixtures.screened_context()
+    assert await chat(h).complete(fixtures.chat_request(context)) == Refusal(
+        RefusalReason.MALFORMED, Stage.AFTER_SENT
+    )
+    assert settled(h) == TokenUsage(40, 12)
+
+
+async def test_numeric_content_beside_valid_tool_calls_is_malformed() -> None:
+    calls = [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
+    body = fixtures.chat_body(content=None, finish="tool_calls", tool_calls=calls)
+    body["choices"][0]["message"]["content"] = 42
+    tool = {"type": "function", "function": {"name": "lookup", "parameters": {}}}
+    context = await fixtures.screened_context()
+    h = harness(returning(body))
+    assert await chat(h).complete(fixtures.chat_request(context, tools=(tool,))) == Refusal(
+        RefusalReason.MALFORMED, Stage.AFTER_SENT
+    )
+    assert settled(h) == TokenUsage(40, 12)

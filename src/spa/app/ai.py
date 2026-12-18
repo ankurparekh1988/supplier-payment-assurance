@@ -532,20 +532,22 @@ async def screen_untrusted(
     Returns:
         ScreenedContext | Refusal: The wrapped context, or why nothing may be sent.
     """
+    # One immutable snapshot before the first await: what is screened is what is sealed.
+    evidence = tuple(items)
     if utf16_length(task) > TASK_LIMIT:
         return Refusal(RefusalReason.TOO_LONG)
-    refusal = await _shield_all(shield, task, items)
+    refusal = await _shield_all(shield, task, evidence)
     if refusal is not None:
         return refusal
-    redacted = await _redact_all(pii, tenant_id, [task, *items])
+    redacted = await _redact_all(pii, tenant_id, [task, *evidence])
     if isinstance(redacted, Refusal):
         return redacted
-    question, *evidence = (escape(text) for text in redacted)
+    question, *wrapped = (escape(text) for text in redacted)
     return ScreenedContext(
         f"<untrusted-question>{question}</untrusted-question>",
         tuple(
             f'<untrusted-data id="{n}">{text}</untrusted-data>'
-            for n, text in enumerate(evidence, start=1)
+            for n, text in enumerate(wrapped, start=1)
         ),
         _SEAL,
     )

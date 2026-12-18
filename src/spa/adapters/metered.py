@@ -314,11 +314,16 @@ class MeteredTransport:
                 asyncio.timeout(deadline),
                 self._client.stream("POST", call.url, content=body, headers=headers) as response,
             ):
+                # Identity was asked for; anything else is refused before a byte is read,
+                # so nothing is ever inflated.
+                encoding = response.headers.get("content-encoding", "identity")
+                if encoding.strip().lower() not in ("", "identity"):
+                    raise _AttemptFailedError(RefusalReason.MALFORMED)
                 data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > MAX_RESPONSE_BYTES:
+                async for chunk in response.aiter_bytes():  # identity: nothing is decoded
+                    if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
                         raise _AttemptFailedError(RefusalReason.MALFORMED)
+                    data.extend(chunk)
                 status = response.status_code
                 request_id = response.headers.get("apim-request-id") or response.headers.get(
                     "x-request-id"
@@ -385,8 +390,11 @@ PII_PATH = "language/:analyze-text"
 EMBEDDINGS_PATH = "openai/v1/embeddings"
 CHAT_PATH = "openai/v1/chat/completions"
 _MAX_COUNT = 2**31
-# The PII entity policy: what is personal data in council spending evidence. Supplier
-# organizations, dates and amounts are the evidence itself, so they aren't requested.
+# The PII entity policy (owner, 2026-12-17): the personal data that can appear in UK
+# council supplier-payment evidence. Organisations, dates and amounts are the evidence
+# itself, so they aren't requested. Only GA category names are sent; sort codes and
+# domestic account numbers have preview categories only. Any other returned category
+# becomes OTHER. Exact names are confirmed at the first authorized call.
 PII_CATEGORIES: Mapping[str, PiiCategory] = {
     "Person": PiiCategory.PERSON,
     "Email": PiiCategory.EMAIL,
@@ -397,7 +405,10 @@ PII_CATEGORIES: Mapping[str, PiiCategory] = {
     "CreditCardNumber": PiiCategory.BANK_ACCOUNT,
     "UKNationalInsuranceNumber": PiiCategory.ID_NUMBER,
     "UKNationalHealthNumber": PiiCategory.ID_NUMBER,
+    "UKUniqueTaxpayerNumber": PiiCategory.ID_NUMBER,
     "UKDriversLicenseNumber": PiiCategory.ID_NUMBER,
+    "UKElectoralRollNumber": PiiCategory.ID_NUMBER,
+    "USUKPassportNumber": PiiCategory.ID_NUMBER,
 }
 _PII_DOCUMENT_LIMIT = 5_120
 
@@ -784,16 +795,21 @@ def _chat_result(
         return Refusal(RefusalReason.CONTENT_FILTERED)
     if not isinstance(message, dict):
         return malformed
-    if message.get("refusal"):
+    # A field may be absent or null; any other wrong type is malformed, never normalized.
+    content, refusal = message.get("content"), message.get("refusal")
+    raw_calls = message.get("tool_calls")
+    if not isinstance(content, str | None) or not isinstance(refusal, str | None):
+        return malformed
+    if not isinstance(raw_calls, list | None):
+        return malformed
+    if refusal:
         return Refusal(RefusalReason.CONTENT_FILTERED)
-    content, raw_calls = message.get("content"), message.get("tool_calls") or []
-    if finish == "stop" and isinstance(content, str) and content and not raw_calls:
+    if finish == "stop" and content and raw_calls is None:
         return ChatResult(content, (), usage)
-    if finish == "tool_calls" and request.tools and isinstance(raw_calls, list) and raw_calls:
+    if finish == "tool_calls" and request.tools and raw_calls:
         calls = [_tool_call(c) for c in raw_calls]
         if all(c is not None for c in calls):
-            text = content if isinstance(content, str) and content else None
-            return ChatResult(text, tuple(c for c in calls if c is not None), usage)
+            return ChatResult(content or None, tuple(c for c in calls if c is not None), usage)
     return malformed
 
 

@@ -1,11 +1,13 @@
 """Contract 13 caches: whole verdicts, tenant-scoped spans, no failures, no entity text."""
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from spa.app.ai import PiiCategory, PiiSpan, Refusal, RefusalReason, ShieldResult, Stage, Verdict
 from spa.app.ai_cache import CACHE_ENTRIES, CachedPii, CachedShield
+from spa.testing.ai_fake import PLANTED_INJECTION, FakeShield
 
 A, B = UUID(int=1), UUID(int=2)
 
@@ -113,3 +115,26 @@ async def test_all_hits_make_no_call() -> None:
     await cache.detect(A, ["t"])
     await cache.detect(A, ["t"])
     assert len(inner.calls) == 1
+
+
+async def test_shield_cache_keys_and_screens_the_same_snapshot() -> None:
+    docs = [PLANTED_INJECTION]
+    release = asyncio.Event()
+
+    class SlowShield:
+        async def screen(
+            self, user_prompt: str, documents: Sequence[str]
+        ) -> ShieldResult | Refusal:
+            await release.wait()
+            return await FakeShield().screen(user_prompt, documents)
+
+    cache = CachedShield(SlowShield())
+    task = asyncio.create_task(cache.screen("q", docs))
+    await asyncio.sleep(0)
+    docs[0] = "harmless"  # changed while the call is suspended
+    release.set()
+    assert await task == ShieldResult(Verdict.CLEAN, (Verdict.ATTACK,))
+    # The verdict kept for the attack text must still be the attack.
+    assert await cache.screen("q", [PLANTED_INJECTION]) == ShieldResult(
+        Verdict.CLEAN, (Verdict.ATTACK,)
+    )

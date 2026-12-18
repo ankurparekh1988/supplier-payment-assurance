@@ -29,7 +29,7 @@ from spa.app.ai import (
 CACHE_ENTRIES = 2_000
 SHIELD_POLICY = "shield-policy-1"
 """Bumped whenever what counts as clean changes, so older verdicts stop matching."""
-PII_POLICY = "pii-policy-1"
+PII_POLICY = "pii-policy-2"
 """Bumped whenever the entity categories or labels change."""
 
 
@@ -93,6 +93,9 @@ class CachedShield:
         Returns:
             ShieldResult | Refusal: The whole verdict, or the inner refusal.
         """
+        # The key and the delegated call use one snapshot, so a verdict can't be filed
+        # under text that changed while the call was in flight.
+        documents = tuple(documents)
         key = _digest(
             [SHIELD_POLICY, SHIELD_API_VERSION, user_prompt, [_digest(d) for d in documents]]
         )
@@ -132,6 +135,7 @@ class CachedPii:
         Returns:
             list[list[PiiSpan]] | Refusal: Spans per text, or the inner refusal.
         """
+        texts = tuple(texts)  # one snapshot for keys, the call and the results
         keys = [(tenant_id, _digest(t), PII_POLICY, PII_API_VERSION) for t in texts]
         found = {key: hit for key in keys if (hit := self._cache.get(key)) is not None}
         misses = list(dict.fromkeys(t for t, k in zip(texts, keys, strict=True) if k not in found))

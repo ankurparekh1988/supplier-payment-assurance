@@ -96,10 +96,11 @@ class ClosingStream(httpx.AsyncByteStream):
     """A fixed body that records being closed."""
 
     def __init__(self, body: bytes, chunk: int = 65_536) -> None:
-        self.body, self.chunk, self.closed = body, chunk, False
+        self.body, self.chunk, self.closed, self.read = body, chunk, False, 0
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for i in range(0, len(self.body), self.chunk):
+            self.read += 1
             yield self.body[i : i + self.chunk]
 
     async def aclose(self) -> None:

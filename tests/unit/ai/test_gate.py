@@ -1,5 +1,6 @@
 """AC1 and AC8: the untrusted-text gate refuses on any doubt and redacts before wrapping."""
 
+import asyncio
 import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -196,3 +197,20 @@ async def test_phone_and_name_straddling_a_piece_boundary_are_redacted() -> None
     assert isinstance(context, ScreenedContext)
     assert "[PERSON] on [PHONE] and" in context.items[0]
     assert person not in context.items[0] and "900456" not in context.items[0]
+
+
+async def test_evidence_changed_while_screening_never_enters_the_context() -> None:
+    items = ["Clean evidence."]
+
+    class SuspendingShield:
+        async def screen(
+            self, user_prompt: str, documents: Sequence[str]
+        ) -> ShieldResult | Refusal:
+            items[0] = "UNSCREENED replacement"  # the caller's list changes mid-flight
+            await asyncio.sleep(0)
+            return ShieldResult(Verdict.CLEAN, tuple(Verdict.CLEAN for _ in documents))
+
+    context = await screen_untrusted(SuspendingShield(), FakePii(), TENANT, "q", items)
+    assert isinstance(context, ScreenedContext)
+    assert "UNSCREENED" not in context.render()
+    assert "Clean evidence." in context.items[0]
