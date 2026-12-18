@@ -92,14 +92,16 @@ jobs:
           done
           docker exec ci-postgres pg_isready -U spa -d spa -h 127.0.0.1
           echo "SPA_TEST_DATABASE_URL=postgresql+asyncpg://spa:$password@127.0.0.1:5432/spa" >> "$GITHUB_ENV"
-      - name: Start Azurite (queue and blob emulator, loopback only)
-        # The same digest as compose.yaml; queue and blob tests accept only this emulator.
+      - name: Start Azurite (queue, blob and table emulator, loopback only)
+        # The same digest as compose.yaml; queue, blob and ledger tests accept only this emulator.
         run: |
           docker run --detach --name ci-azurite \
             --publish 127.0.0.1:10000:10000 --publish 127.0.0.1:10001:10001 \
+            --publish 127.0.0.1:10002:10002 \
             mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
-            azurite --blobHost 0.0.0.0 --blobPort 10000 --queueHost 0.0.0.0 --queuePort 10001
-          for port in 10000 10001; do
+            azurite --blobHost 0.0.0.0 --blobPort 10000 --queueHost 0.0.0.0 --queuePort 10001 \
+            --tableHost 0.0.0.0 --tablePort 10002
+          for port in 10000 10001 10002; do
             for _ in $(seq 1 30); do
               (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
               sleep 1
@@ -108,6 +110,7 @@ jobs:
           done
           echo "SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true" >> "$GITHUB_ENV"
           echo "SPA_TEST_BLOB_CONNECTION=UseDevelopmentStorage=true" >> "$GITHUB_ENV"
+          echo "SPA_TEST_TABLE_CONNECTION=UseDevelopmentStorage=true" >> "$GITHUB_ENV"
       - name: Tests (${{ matrix.shard }}, on PostgreSQL 16 and Azurite)
         # The integration suite provisions the roles itself, with random per-run passwords,
         # and migrates as spa_migrator. A skipped test fails the run.

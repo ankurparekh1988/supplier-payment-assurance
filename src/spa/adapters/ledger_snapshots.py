@@ -1,0 +1,117 @@
+"""Ledger snapshots and the health result in a blob container (contract 11, R161-02).
+
+Snapshots are append-only (``snapshots/<id>.json``, created only if absent) and the
+health result is one blob (``health.json``). Only the snapshot identity can write here;
+ledger writers have read access only.
+"""
+
+import json
+from dataclasses import asdict
+from types import TracebackType
+from typing import Any, Final, Self
+
+from azure.core.credentials_async import AsyncTokenCredential
+from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
+from azure.storage.blob.aio import ContainerClient
+
+from spa.app.ledger_store import Health, LedgerUnavailableError, Snapshot
+
+_PREFIX: Final = "snapshots/"
+_HEALTH: Final = "health.json"
+
+
+class BlobSnapshotStore:
+    """:class:`spa.app.ledger_store.SnapshotStore` over one container."""
+
+    def __init__(self, container: ContainerClient) -> None:
+        """Keep the client.
+
+        Args:
+            container (ContainerClient): The snapshot container.
+        """
+        self._container = container
+
+    @classmethod
+    def from_connection(cls, connection: str, container: str) -> Self:
+        """Local Azurite only (callers guard the connection string)."""
+        return cls(ContainerClient.from_connection_string(connection, container))
+
+    @classmethod
+    def from_url(cls, container_url: str, credential: AsyncTokenCredential) -> Self:
+        """Azure, keyless (Entra)."""
+        return cls(ContainerClient.from_container_url(container_url, credential=credential))
+
+    async def __aenter__(self) -> Self:
+        """Use as an async context manager."""
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Close the client."""
+        await self._container.close()
+
+    async def latest_id(self) -> str | None:
+        """The greatest snapshot id (ids sort by time)."""
+        try:
+            names = [b.name async for b in self._container.list_blobs(name_starts_with=_PREFIX)]
+        except AzureError:
+            raise LedgerUnavailableError from None
+        if not names:
+            return None
+        return max(names).removeprefix(_PREFIX).removesuffix(".json")
+
+    async def latest(self) -> Snapshot | None:
+        """The most recent snapshot."""
+        snapshot_id = await self.latest_id()
+        if snapshot_id is None:
+            return None
+        data = await self._read(f"{_PREFIX}{snapshot_id}.json")
+        if data is None:
+            raise LedgerUnavailableError
+        return Snapshot(**data)
+
+    async def health(self) -> Health | None:
+        """The published health result."""
+        data = await self._read(_HEALTH)
+        return Health(**data) if data is not None else None
+
+    async def append(self, snapshot: Snapshot) -> None:
+        """Create the snapshot blob; never overwrite one."""
+        body = json.dumps(asdict(snapshot))
+        try:
+            await self._container.upload_blob(f"{_PREFIX}{snapshot.id}.json", body)
+        except ResourceExistsError:
+            raise ValueError("snapshot already exists") from None
+        except AzureError:
+            raise LedgerUnavailableError from None
+
+    async def publish(self, health: Health) -> None:
+        """Replace the health result."""
+        try:
+            await self._container.upload_blob(_HEALTH, json.dumps(asdict(health)), overwrite=True)
+        except AzureError:
+            raise LedgerUnavailableError from None
+
+    async def create_container(self) -> None:
+        """Tests only: create the container on the emulator."""
+        await self._container.create_container()
+
+    async def delete_container(self) -> None:
+        """Tests only: drop the container on the emulator."""
+        await self._container.delete_container()
+
+    async def _read(self, name: str) -> dict[str, Any] | None:
+        try:
+            downloader = await self._container.download_blob(name)
+            data = json.loads(await downloader.readall())
+        except ResourceNotFoundError:
+            return None
+        except (AzureError, ValueError):
+            raise LedgerUnavailableError from None
+        if not isinstance(data, dict):
+            raise LedgerUnavailableError
+        return data
