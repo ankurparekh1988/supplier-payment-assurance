@@ -196,7 +196,7 @@ async def test_overrun_run_transfers_full_liability() -> None:
         await gate.settle(ticket, TokenUsage(100_000, 50_000))  # far above the run budget
     await runs(world).close(scope.run_id, "FAILED", "overrun")
     after = month(world)
-    actual = Reservation.from_doc(world.docs()[f"res:{ticket.value}"]).actual_cost
+    actual = Reservation.from_doc(world.docs()[f"res:{ticket.value}"]).actual_cost or 0
     assert after.alloc[Allocation.DEV].settled == actual > CEILING
     assert (after.enabled, after.disabled_reason) == (False, "overrun")
 
