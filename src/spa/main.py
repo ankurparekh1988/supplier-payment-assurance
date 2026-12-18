@@ -12,7 +12,6 @@ import httpx
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from spa.adapters.ai_fake import fake_ports
 from spa.adapters.azure_identity import AsyncTokenCredential, managed_identity, workflow_identity
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
 from spa.adapters.metered import AzureAiConfig, NoLedger, azure_ports
@@ -32,6 +31,7 @@ from spa.db.engine import identity_engine
 from spa.db.readiness import postgres_readiness_probe
 from spa.db.window_state import Admission, DatabaseWindow
 from spa.settings import AiSettings, Settings
+from spa.testing.ai_fake import fake_ports
 
 
 class EngineSlot:

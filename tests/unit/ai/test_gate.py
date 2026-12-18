@@ -7,7 +7,6 @@ from uuid import UUID
 
 import pytest
 
-from spa.adapters.ai_fake import PLANTED_INJECTION, SYNTHETIC_PEOPLE, FakePii, FakeShield
 from spa.app.ai import (
     PiiCategory,
     PiiSpan,
@@ -20,6 +19,7 @@ from spa.app.ai import (
     screen_untrusted,
 )
 from spa.app.ai_text import PII_PIECE, SHIELD_PIECE
+from spa.testing.ai_fake import PLANTED_INJECTION, SYNTHETIC_PEOPLE, FakePii, FakeShield
 
 TENANT = UUID(int=3)
 

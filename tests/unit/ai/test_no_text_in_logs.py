@@ -7,10 +7,10 @@ from typing import Any
 import httpx
 import pytest
 
-from spa.adapters.ai_fake import PLANTED_INJECTION, FakePii, FakeShield
 from spa.adapters.metered import AzureChat, AzureEmbedder, AzurePii, AzureShield
 from spa.app.ai import Refusal, screen_untrusted
 from spa.app.ai_cache import CachedPii, CachedShield
+from spa.testing.ai_fake import PLANTED_INJECTION, FakePii, FakeShield
 from tests.unit.ai import fixtures
 from tests.unit.ai.support import harness
 

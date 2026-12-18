@@ -9,8 +9,8 @@ import json
 from typing import Any
 from uuid import UUID
 
-from spa.adapters.ai_fake import FakePii, FakeShield
 from spa.app.ai import ChatRequest, Instructions, ScreenedContext, screen_untrusted
+from spa.testing.ai_fake import FakePii, FakeShield
 
 TENANT = UUID(int=7)
 INSTRUCTIONS = Instructions("synthetic-v1", "Answer from the evidence only.")

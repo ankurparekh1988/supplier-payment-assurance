@@ -2,15 +2,6 @@
 
 from uuid import UUID
 
-from spa.adapters.ai_fake import (
-    PLANTED_INJECTION,
-    SYNTHETIC_PEOPLE,
-    FakeEmbedder,
-    FakePii,
-    FakeShield,
-    ScriptedChat,
-    fake_ports,
-)
 from spa.app.ai import (
     EMBEDDING_DIMENSIONS,
     ChatResult,
@@ -21,6 +12,15 @@ from spa.app.ai import (
     ShieldResult,
     TokenUsage,
     Verdict,
+)
+from spa.testing.ai_fake import (
+    PLANTED_INJECTION,
+    SYNTHETIC_PEOPLE,
+    FakeEmbedder,
+    FakePii,
+    FakeShield,
+    ScriptedChat,
+    fake_ports,
 )
 from tests.unit.ai import fixtures
 

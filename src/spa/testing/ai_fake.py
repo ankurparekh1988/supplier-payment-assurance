@@ -1,6 +1,8 @@
-"""Deterministic synthetic fakes for the AI ports: the default for local runs and CI.
+"""Deterministic synthetic fakes for the AI ports, shared by tests, CI and fake mode.
 
-Nothing here calls a provider or imitates real verdicts. The shield flags only the
+``SPA_AI_MODE=fake`` (the default) routes every AI call here instead of the real
+adapters, so the same deterministic answers serve unit tests, CI and local runs. Nothing
+here calls a provider or imitates real verdicts. The shield flags only the
 labelled planted marker, PII matches only the synthetic formats below, embeddings are
 hash-derived, and chat replays a script.
 """
