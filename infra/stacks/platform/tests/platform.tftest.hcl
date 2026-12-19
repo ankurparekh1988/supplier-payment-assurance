@@ -346,3 +346,89 @@ run "campaign_job" {
     error_message = "The hosted run is a fixed command, started by hand, as the worker, within an hour."
   }
 }
+
+run "worker_queue_role" {
+  command = apply
+
+  assert {
+    condition = (
+      { for name, g in local.queue_grants : name => g.role if g.identity == "worker" } == {
+        worker-process-work = "spa Queue Worker"
+        worker-send-poison  = "Storage Queue Data Message Sender"
+      }
+      && !contains([for g in values(local.queue_grants) : g.role], "Storage Queue Data Message Processor")
+    )
+    error_message = "The worker's work-queue rights are the scoped queue worker role, never Message Processor."
+  }
+}
+
+run "no_ledger_by_default" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = (
+      length(azurerm_role_assignment.ledger) == 0
+      && alltrue([
+        for job in azurerm_container_app_job.this :
+        !contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT")
+      ])
+    )
+    error_message = "Without the ledger variable nothing grants or configures ledger access."
+  }
+}
+
+run "ledger_for_the_worker_only" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ledger = {
+      table_id               = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-bootstrap-uks/providers/Microsoft.Storage/storageAccounts/stspaldgabc123/tableServices/default/tables/spendledger"
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_id  = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-bootstrap-uks/providers/Microsoft.Storage/storageAccounts/stspaldgabc123/blobServices/default/containers/ledger-snapshots"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+  }
+
+  assert {
+    condition = (
+      { for k, a in azurerm_role_assignment.ledger : k => [a.scope, a.role_definition_name] } == {
+        table     = [var.ledger.table_id, "Storage Table Data Contributor"]
+        snapshots = [var.ledger.snapshot_container_id, "Storage Blob Data Reader"]
+      }
+      && alltrue([for a in azurerm_role_assignment.ledger : a.principal_id == azurerm_user_assigned_identity.runtime["worker"].principal_id])
+    )
+    error_message = "Only the worker gets ledger rights: the table, and reading the snapshots (never writing them)."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT") == (local.jobs[name].identity == "worker")
+    ])
+    error_message = "Only the worker identity's jobs carry the ledger settings; the maintenance identity has no ledger access."
+  }
+}
+
+run "a_ledger_outside_azure_storage_is_refused" {
+  command = plan
+
+  variables {
+    ledger = {
+      table_id               = "/subscriptions/x/tables/spendledger"
+      table_endpoint         = "http://127.0.0.1:10002"
+      table_name             = "spendledger"
+      snapshot_container_id  = "/subscriptions/x/containers/ledger-snapshots"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+  }
+
+  expect_failures = [var.ledger]
+}

@@ -116,3 +116,26 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "ledger" {
+  description = "The spend ledger, from the bootstrap's ledger output; null (the default) gives the worker no ledger access or settings."
+  type = object({
+    table_id               = string
+    table_endpoint         = string
+    table_name             = string
+    snapshot_container_id  = string
+    snapshot_container_url = string
+    owner_object_id        = string
+  })
+  default = null
+
+  validation {
+    condition = var.ledger == null ? true : (
+      can(regex("^https://[a-z0-9]{3,24}[.]table[.]core[.]windows[.]net$", var.ledger.table_endpoint))
+      && can(regex("^https://[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net/ledger-snapshots$", var.ledger.snapshot_container_url))
+      && endswith(var.ledger.table_id, "/tables/${var.ledger.table_name}")
+      && endswith(var.ledger.snapshot_container_id, "/containers/ledger-snapshots")
+    )
+    error_message = "Use the bootstrap's ledger output: an Azure table endpoint, the ledger-snapshots container and their resource IDs."
+  }
+}

@@ -257,7 +257,10 @@ def test_the_deploy_is_one_chain_from_the_tested_image_to_the_smoke_test() -> No
 
 def test_no_workflow_restores_proves_or_reaps() -> None:
     names = {p.name for p in WORKFLOWS.glob("*.yml")}
-    assert names == {"ci.yml", "deploy.yml", "hosted-run.yml", "teardown.yml", "terraform.yml"}
+    assert names == {
+        "ci.yml", "deploy.yml", "hosted-run.yml", "ledger-snapshot.yml", "teardown.yml",
+        "terraform.yml",
+    }  # fmt: skip
     text = "\n".join(p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml"))
     assert not re.search(r"checkpoint proof|live-inventory|reaper|expires_at|window_epoch", text)
 
@@ -653,3 +656,23 @@ def test_the_smoke_test_proves_the_image_has_no_test_code_or_routes() -> None:
     smoke = (REPO / "scripts" / "ci" / "smoke.sh").read_text(encoding="utf-8")
     assert "docker run --rm --entrypoint sh spa-api:local -c '! test -e tests'" in smoke
     assert '[ "$(code /__e2e/token)" = 404 ]' in smoke
+
+
+# --- ledger snapshots: gh-cost only, off until enabled ----------------------------------------
+
+
+def test_the_ledger_snapshot_runs_as_gh_cost_only_once_enabled() -> None:
+    workflow = _load(WORKFLOWS / "ledger-snapshot.yml")
+    [job] = workflow["jobs"].values()
+    assert workflow["permissions"] == {}
+    assert job["if"] == "vars.LEDGER_SNAPSHOTS == 'enabled'"  # off until the owner enables it
+    assert (job["environment"], job["permissions"]) == (
+        "dev-cost",
+        {"contents": "read", "id-token": "write"},
+    )
+    [run] = [step for step in job["steps"] if "run" in step]
+    assert run["run"] == "uv run --no-sync python -m spa.ledger snapshot"  # nothing else
+    env = run["env"]
+    assert env["SPA_LEDGER_AUTH"] == "entra-oidc"
+    assert env["SPA_LEDGER_AZURE_CLIENT_ID"] == "${{ vars.AZURE_CLIENT_ID_COST }}"
+    assert "secrets." not in str(job)

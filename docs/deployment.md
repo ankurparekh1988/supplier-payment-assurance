@@ -54,7 +54,8 @@ The first run creates everything with local state, then moves that state into th
   - `window-checkpoints`: archives and manifests, deleted 35 days after creation, with 1-day soft delete;
   - `checkpoint-status`: deletion proofs;
   - `reference-data`.
-- **No ledger account yet:** the spend ledger's account is created with its logic in SPA-39, not before it is needed.
+- **Ledger account:** the spend ledger's `spendledger` table and its `ledger-snapshots` container. Entra only, versioned, with 7-day soft delete and a delete lock. The owner may write the table and read the snapshots; `gh-cost` reads the table and writes the snapshots. The worker's identity is rebuilt every window, so the platform grants it its two ledger roles (see the role-assignment rights below).
+- **The worker's queue role:** a custom role that reads a queue's properties and reads, publishes, renews, processes and deletes its messages, never deletes the queue or writes its metadata. It replaces Message Processor and the two roles granted by hand.
 - **The empty window group** and the rights scoped to it.
 - **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), alerting at 60, 90 and 100% of actual cost and 120% of forecast cost: US$15, 22.50, 25 and 30. Rounding the amount down makes every alert fire no later. **And a cost anomaly alert** on the whole subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
@@ -62,13 +63,13 @@ The first run creates everything with local state, then moves that state into th
 | Identity | Environment | Rights |
 | --- | --- | --- |
 | `gh-plan` | `dev-plan` | Reader on both groups, plus listing container app and job secrets (Key Vault references) to refresh them; Blob Data Contributor on `tfstate` only (the lease); reads release manifests (a resumed open's records) |
-| `gh-deploy` | `dev-infra` | A custom Contributor without deleting the group, and constrained role-assignment rights on the window group; state and release manifests; reads checkpoints and proofs (it restores); the database's Entra administrator |
+| `gh-deploy` | `dev-infra` | A custom Contributor without deleting the group, and constrained role-assignment rights on the window group and the ledger's table and snapshot container; state and release manifests; reads checkpoints and proofs (it restores); the database's Entra administrator |
 | `gh-migrate` | `dev-migrate` | None in Azure; signs in to the database as `spa_migrator` |
 | `gh-checkpoint` | `dev-checkpoint` | Writes checkpoints and proofs; signs in as `spa_checkpoint` |
-| `gh-reaper` | `dev-reaper` | A custom role that only reads and deletes in the window group (never the group), and removes, never grants, the platform's role assignments; state, release manifests; reads checkpoints and proofs |
-| `gh-cost` | `dev-cost` | Reader and Cost Management Reader on the subscription; reads proofs and release manifests |
+| `gh-reaper` | `dev-reaper` | A custom role that only reads and deletes in the window group (never the group), and removes, never grants, the platform's role assignments, the worker's ledger roles included; state, release manifests; reads checkpoints and proofs |
+| `gh-cost` | `dev-cost` | Reader and Cost Management Reader on the subscription; reads proofs and release manifests; reads the ledger table and writes its snapshots (never the table) |
 
-The role-assignment rights are limited to the platform's own roles and to service principals: AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, and the queue sender and processor. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type.
+The role-assignment rights are limited to the platform's own roles and to service principals: AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, the queue sender, and the queue worker role (Message Processor stays listed only so a deploy can remove an earlier window's assignment). At the ledger they are narrower still: Storage Table Data Contributor at the table and Storage Blob Data Reader at the snapshot container, one role at each scope. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type.
 
 ### Before anything is billed
 
@@ -78,6 +79,18 @@ In order, each with the owner's explicit authorization:
 2. **The bootstrap, priced, in one apply.** The stack creates the controls (identities, the budget and anomaly alert, the empty window group and its rights) and the persistent storage (state and data, cents a month) together, so they are authorized together. The authorization states the storage price, the budget amount in the billing currency with the conversion rate, the alert address, that the subscription can take the anomaly alert, and the exact reviewed plan. The budget counts only SPA's resource groups, so other projects sharing the subscription don't use SPA's headroom; the anomaly alert and the cost report still see the whole subscription, with other projects' spend shown as unattributed.
 3. **Verify the controls before the first deploy,** with nothing billed: the GitHub environments and variables, and the state account's protection and the identities' scopes as created.
 4. **Deploy** (section 4).
+
+### Spend ledger (SPA-39)
+
+The ledger is a later bootstrap change, applied only with its own authorization: about US$0.01–0.02 a month, the removal of the two hand-granted queue roles, and the hosted checks below. Nothing here runs before that. Then, in order:
+
+1. **Apply the bootstrap** (as above). Remove the hand-granted Storage Queue Data Reader and Storage Queue Data Contributor on `spa-work`; the next deploy gives the worker the queue worker role in their place.
+2. **Wire the platform:** add `TF_VAR_ledger` to `TERRAFORM_SETTINGS`, set to the bootstrap's `ledger` output (resource IDs, endpoints and the owner's object ID; nothing secret). The next deploy grants the worker its two ledger roles and gives the worker's jobs the ledger settings. Without it the worker has no ledger, and every investigation ends `FAILED(ledger_unavailable)`.
+3. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the same output, then `LEDGER_SNAPSHOTS=enabled`. The `ledger-snapshot` workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run.
+4. **Hosted checks (AC8),** before any month is opened:
+   - positive: the worker's trigger, message visibility updates and publication to `spa-work`; the worker reads and writes the table and reads the snapshots; `gh-cost` writes a snapshot;
+   - denials: the worker can't delete `spa-work`, write its metadata or touch another queue; `gh-cost` can't write the table; the worker and the owner can't write snapshots; the maintenance identity has no table access.
+5. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, SPA-39-CP, and the first provider call.
 
 ## 2. GitHub configuration
 
@@ -135,7 +148,7 @@ After one approval, for the commit given:
    Provisioning refuses a runtime login that is already enabled, so a first deploy that fails after its startup is torn down and deployed again.
 6. **Smoke test.** `/health` and `/ready` answer 200, and an unauthenticated `/api/v1/me` gets 401.
 
-The worker starts on its queue trigger, which counts visible messages by peeking, and each execution drains the queue (for up to 240 s) rather than taking one message. Two of the worker's permissions on `spa-work` aren't in the bootstrap's role allow-list: the trigger reads the queue's properties once 32 or more messages wait (a peek sees at most 32), and the worker updates a message's visibility to apply a failure's back-off and to renew it while a task runs (`messages/write`). In this environment both come from roles granted by hand, outside Terraform: Storage Queue Data Reader and Storage Queue Data Contributor on `spa-work`. Deploys keep them; a rebuilt environment wouldn't have them, and its failed tasks would come back only after the 5-minute receive window. The next bootstrap change replaces both with one least-privilege role in Terraform (message read, write and process, and queue read), before the first task type ships.
+The worker starts on its queue trigger, which counts visible messages by peeking, and each execution drains the queue (for up to 240 s) rather than taking one message. The trigger reads the queue's properties once 32 or more messages wait (a peek sees at most 32), and the worker updates a message's visibility to apply a failure's back-off and to renew it while a task runs (`messages/write`). Until the ledger's bootstrap change is applied, both come from roles granted by hand on `spa-work` (Storage Queue Data Reader and Storage Queue Data Contributor). That change gives the worker the queue worker role in Terraform instead, and the hand grants are removed.
 
 A sweep scheduled before the first start fails and runs again at its next schedule.
 

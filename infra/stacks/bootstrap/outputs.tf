@@ -52,3 +52,15 @@ output "operator_state_container_name" {
   description = "Container only the operator may read."
   value       = module.state.operator_container_name
 }
+
+output "ledger" {
+  description = "The spend ledger, as the platform's ledger variable takes it (no secrets)."
+  value = {
+    table_id               = local.ledger_table
+    table_endpoint         = trimsuffix(module.ledger.table_endpoint, "/")
+    table_name             = "spendledger"
+    snapshot_container_id  = local.ledger_snapshots
+    snapshot_container_url = "${module.ledger.blob_endpoint}ledger-snapshots"
+    owner_object_id        = var.operator_object_id
+  }
+}

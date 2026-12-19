@@ -41,3 +41,7 @@ output "state_container_name" {
 output "operator_state_container_name" {
   value = module.bootstrap.operator_state_container_name
 }
+
+output "ledger" {
+  value = module.bootstrap.ledger
+}

@@ -90,7 +90,7 @@ resource "azurerm_storage_queue" "this" {
 locals {
   queue_grants = {
     api-send-work        = { identity = "api", queue = var.queue_work, role = "Storage Queue Data Message Sender" }
-    worker-process-work  = { identity = "worker", queue = var.queue_work, role = "Storage Queue Data Message Processor" }
+    worker-process-work  = { identity = "worker", queue = var.queue_work, role = "${var.name_prefix} Queue Worker" }
     worker-send-poison   = { identity = "worker", queue = var.queue_poison, role = "Storage Queue Data Message Sender" }
     dispatch-send-work   = { identity = "maintenance", queue = var.queue_work, role = "Storage Queue Data Message Sender" }
     dispatch-send-poison = { identity = "maintenance", queue = var.queue_poison, role = "Storage Queue Data Message Sender" }
@@ -104,6 +104,23 @@ resource "azurerm_role_assignment" "queue" {
   scope                = azurerm_storage_queue.this[each.value.queue].id
   role_definition_name = each.value.role
   principal_id         = azurerm_user_assigned_identity.runtime[each.value.identity].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
+# --- Spend ledger --------------------------------------------------------------------------------
+
+# The worker's two ledger roles, at the bootstrap's table and snapshot container (the only roles
+# the deployer may grant there). Without a ledger the worker has none, and every investigation
+# claim ends FAILED(ledger_unavailable): nothing is ever run unbudgeted.
+resource "azurerm_role_assignment" "ledger" {
+  for_each = var.ledger == null ? {} : {
+    table     = { scope = var.ledger.table_id, role = "Storage Table Data Contributor" }
+    snapshots = { scope = var.ledger.snapshot_container_id, role = "Storage Blob Data Reader" }
+  }
+
+  scope                = each.value.scope
+  role_definition_name = each.value.role
+  principal_id         = azurerm_user_assigned_identity.runtime["worker"].principal_id
   principal_type       = "ServicePrincipal"
 }
 

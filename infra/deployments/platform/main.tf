@@ -20,4 +20,5 @@ module "platform" {
   daily_schedule          = var.daily_schedule
   failed_execution_metric = var.failed_execution_metric
   alert_email             = var.alert_email
+  ledger                  = var.ledger
 }

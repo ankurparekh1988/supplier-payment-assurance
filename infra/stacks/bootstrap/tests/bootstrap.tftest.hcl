@@ -13,9 +13,13 @@ mock_provider "azurerm" {
   }
   mock_resource "azurerm_storage_account" {
     defaults = {
-      id                    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock"
-      primary_blob_endpoint = "https://stmock.blob.core.windows.net/"
+      id                     = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock"
+      primary_blob_endpoint  = "https://stmock.blob.core.windows.net/"
+      primary_table_endpoint = "https://stmock.table.core.windows.net/"
     }
+  }
+  mock_resource "azurerm_storage_table" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock/tableServices/default/tables/spendledger" }
   }
   mock_resource "azurerm_storage_container" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Storage/storageAccounts/stmock/blobServices/default/containers/mock" }
@@ -251,5 +255,104 @@ run "budget_alerts_match_the_approved_thresholds" {
       == toset(["Actual 21.05", "Actual 31.58", "Actual 35.09", "Forecasted 42.11"])
     )
     error_message = "The alerts fall at the approved amounts in the billing currency."
+  }
+}
+
+run "ledger" {
+  command = apply
+
+  assert {
+    condition = (
+      toset(keys(module.ledger.table_ids)) == toset(["spendledger"])
+      && toset(keys(module.ledger.container_ids)) == toset(["ledger-snapshots"])
+      && module.ledger.storage_account_name == "stspaldgabc123"
+    )
+    error_message = "The ledger account holds exactly the ledger table and the snapshot container."
+  }
+
+  assert {
+    condition = (
+      output.ledger.table_endpoint == "https://stmock.table.core.windows.net"
+      && output.ledger.snapshot_container_url == "https://stmock.blob.core.windows.net/ledger-snapshots"
+      && output.ledger.owner_object_id == "00000000-0000-0000-0000-000000000003"
+    )
+    error_message = "The output is what the platform's ledger variable takes."
+  }
+}
+
+run "ledger_rights_are_exact" {
+  command = apply
+
+  assert {
+    condition = (
+      { for k, a in azurerm_role_assignment.owner_ledger : k => [a.scope, a.role_definition_name, a.principal_id] } == {
+        table     = [module.ledger.table_ids["spendledger"], "Storage Table Data Contributor", "00000000-0000-0000-0000-000000000003"]
+        snapshots = [module.ledger.container_ids["ledger-snapshots"], "Storage Blob Data Reader", "00000000-0000-0000-0000-000000000003"]
+      }
+    )
+    error_message = "The owner writes the table and only reads the snapshots."
+  }
+
+  assert {
+    condition = (
+      { for k, a in azurerm_role_assignment.cost_ledger : k => [a.scope, a.role_definition_name] } == {
+        table     = [module.ledger.table_ids["spendledger"], "Storage Table Data Reader"]
+        snapshots = [module.ledger.container_ids["ledger-snapshots"], "Storage Blob Data Contributor"]
+      }
+    )
+    error_message = "gh-cost reads the table, never writes it, and writes only the snapshot container."
+  }
+
+  assert {
+    condition = (
+      toset(keys(azurerm_role_assignment.ledger_constrained_rbac_admin)) == toset(["deploy-table", "deploy-snapshots", "reaper-table", "reaper-snapshots"])
+      && strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["deploy-table"].condition, "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3")
+      && !strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["deploy-table"].condition, "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1")
+      && strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["deploy-snapshots"].condition, "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1")
+      && !strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["deploy-snapshots"].condition, "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3")
+      && alltrue([for a in azurerm_role_assignment.ledger_constrained_rbac_admin : strcontains(a.condition, "'ServicePrincipal'")])
+    )
+    error_message = "The platform may grant the worker only its one role at each ledger scope, to service principals."
+  }
+
+  assert {
+    condition = (
+      !strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["reaper-table"].condition, "@Request[")
+      && !strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["reaper-snapshots"].condition, "@Request[")
+      && strcontains(azurerm_role_assignment.ledger_constrained_rbac_admin["deploy-table"].condition, "@Request[")
+    )
+    error_message = "Only the deployer may grant; the reaper may only remove."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in concat(values(azurerm_role_assignment.owner_ledger), values(azurerm_role_assignment.cost_ledger)) :
+      !contains(["Owner", "Contributor", "Storage Account Contributor", "Storage Table Data Owner"], a.role_definition_name)
+    ])
+    error_message = "No ledger grant manages the account or its keys."
+  }
+}
+
+run "queue_worker_role_is_least_privilege" {
+  command = apply
+
+  assert {
+    condition = (
+      toset(azurerm_role_definition.queue_worker.permissions[0].actions) == toset(["Microsoft.Storage/storageAccounts/queueServices/queues/read"])
+      && toset(azurerm_role_definition.queue_worker.permissions[0].data_actions) == toset([
+        "Microsoft.Storage/storageAccounts/queueServices/queues/messages/read",
+        "Microsoft.Storage/storageAccounts/queueServices/queues/messages/add/action",
+        "Microsoft.Storage/storageAccounts/queueServices/queues/messages/write",
+        "Microsoft.Storage/storageAccounts/queueServices/queues/messages/process/action",
+        "Microsoft.Storage/storageAccounts/queueServices/queues/messages/delete",
+      ])
+      && toset(azurerm_role_definition.queue_worker.assignable_scopes) == toset([azurerm_resource_group.window.id])
+    )
+    error_message = "The queue worker reads the queue's properties and handles its messages; it never deletes the queue or writes its metadata."
+  }
+
+  assert {
+    condition     = strcontains(azurerm_role_assignment.window_constrained_rbac_admin["deploy"].condition, azurerm_role_definition.queue_worker.role_definition_id)
+    error_message = "The platform may grant the queue worker role."
   }
 }

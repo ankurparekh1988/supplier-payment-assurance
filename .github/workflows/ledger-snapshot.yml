@@ -1,0 +1,45 @@
+name: ledger-snapshot
+
+# Copies the spend ledger into its append-only snapshot chain and publishes the health result
+# that every reservation and send checks. Runs as gh-cost, which reads the table and never
+# writes it. Off until the owner sets the LEDGER_SNAPSHOTS variable to "enabled", after the
+# ledger is applied (a separate authorization). A failed or mismatched check fails the run,
+# which alerts the owner, and the ledger refuses spending until a later check succeeds.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ledger-snapshot
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  snapshot:
+    if: vars.LEDGER_SNAPSHOTS == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: dev-cost
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python-tools
+      - name: Snapshot and check the ledger
+        env:
+          SPA_LEDGER_AUTH: entra-oidc
+          SPA_LEDGER_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SPA_LEDGER_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID_COST }}
+          SPA_LEDGER_TABLE_ENDPOINT: ${{ vars.SPA_LEDGER_TABLE_ENDPOINT }}
+          SPA_LEDGER_SNAPSHOT_CONTAINER_URL: ${{ vars.SPA_LEDGER_SNAPSHOT_CONTAINER_URL }}
+        run: uv run --no-sync python -m spa.ledger snapshot

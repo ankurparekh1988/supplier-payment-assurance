@@ -29,6 +29,17 @@ locals {
     SPA_QUEUE_WORK        = var.queue_work
   }
 
+  # The ledger settings, for the worker identity's jobs only (consume, the daily job's
+  # reconciler and the campaign); empty without a ledger.
+  ledger_env = var.ledger == null ? {} : {
+    SPA_LEDGER_TABLE_ENDPOINT         = var.ledger.table_endpoint
+    SPA_LEDGER_TABLE_NAME             = var.ledger.table_name
+    SPA_LEDGER_SNAPSHOT_CONTAINER_URL = var.ledger.snapshot_container_url
+    SPA_LEDGER_OWNER_OBJECT_ID        = var.ledger.owner_object_id
+    SPA_LEDGER_AUTH                   = "entra-mi"
+    SPA_LEDGER_AZURE_CLIENT_ID        = azurerm_user_assigned_identity.runtime["worker"].client_id
+  }
+
   jobs = {
     worker = {
       identity = "worker"
@@ -255,7 +266,7 @@ resource "azurerm_container_app_job" "this" {
           SPA_DATABASE_URL    = "postgresql+asyncpg://${local.runtime[each.value.identity].role}@${local.database_host}:5432/${var.database_name}"
           SPA_AZURE_CLIENT_ID = azurerm_user_assigned_identity.runtime[each.value.identity].client_id
           SPA_QUEUE_POISON    = var.queue_poison
-        })
+        }, each.value.identity == "worker" ? local.ledger_env : {})
         content {
           name  = env.key
           value = env.value

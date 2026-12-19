@@ -110,3 +110,16 @@ variable "alert_email" {
   type        = string
   sensitive   = true
 }
+
+variable "ledger" {
+  description = "The bootstrap's ledger output; null until the ledger is applied and the owner sets it."
+  type = object({
+    table_id               = string
+    table_endpoint         = string
+    table_name             = string
+    snapshot_container_id  = string
+    snapshot_container_url = string
+    owner_object_id        = string
+  })
+  default = null
+}
