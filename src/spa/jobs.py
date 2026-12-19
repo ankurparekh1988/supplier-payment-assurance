@@ -70,7 +70,8 @@ import sys
 import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import date, timedelta
+from contextlib import AbstractAsyncContextManager
+from datetime import date, datetime, timedelta
 from types import MappingProxyType
 from typing import Final
 from uuid import UUID
@@ -86,10 +87,13 @@ from spa.app.dispatch import Dispatcher
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
 from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
+from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
 from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
 from spa.app.normalize import Outcome as Normalized
 from spa.app.retention import Pruner
+from spa.app.spend import Ledger
+from spa.app.spend_owner import maintain
 from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
@@ -103,8 +107,8 @@ from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.main import log_to_stderr
-from spa.settings import DatabaseJobSettings, JobSettings
+from spa.main import ledger_stores, log_to_stderr
+from spa.settings import DatabaseJobSettings, JobSettings, LedgerSettings
 from spa.worker.consume import consume
 
 # Named, not __name__: run as ``python -m spa.jobs`` the module is ``__main__``, outside
@@ -405,6 +409,7 @@ async def _database_job(args: argparse.Namespace) -> int:
         gate = _window(settings.window_state, engine, RunMode.NORMAL)
         await require_identity(engine, _IDENTITY[args.command])
         if args.command == "prune":
+            await ledger_first()
 
             async def outbox() -> bool:
                 await Pruner(PostgresPruneStore(engine), gate).run()
@@ -764,6 +769,42 @@ async def _detect(
     return status
 
 
+LedgerOpener = Callable[[], AbstractAsyncContextManager[tuple[LedgerStore, SnapshotStore, str]]]
+
+
+async def ledger_first(
+    opener: LedgerOpener | None = None, *, clock: Callable[[], datetime] | None = None
+) -> str | None:
+    """The ledger check and reconciler, first in every worker and daily execution.
+
+    A no-op without ledger settings. A failure is logged and never stops the job:
+    without a reachable, healthy ledger nothing can be spent anyway.
+
+    Args:
+        opener (LedgerOpener | None): Tests only; otherwise the configured stores.
+        clock (Callable[[], datetime] | None): Tests only; otherwise UTC now.
+
+    Returns:
+        str | None: The check's status, or None when nothing ran.
+    """
+    if opener is None:
+        settings = LedgerSettings()
+        if not settings.configured:
+            return None
+        opener = functools.partial(ledger_stores, settings)
+    try:
+        async with opener() as (store, snapshots, caller):
+            ledger = Ledger(store, snapshots, caller=caller)
+            if clock is not None:
+                ledger.clock = clock
+            verdict = await maintain(ledger)
+    except Exception:
+        logger.warning("ledger.maintenance_failed")
+        return None
+    logger.info("ledger.maintained status=%s", verdict.status)
+    return verdict.status
+
+
 async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
     settings = JobSettings()
@@ -796,6 +837,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
             # Not available on Windows event loops; Ctrl+C still ends the process there.
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, stop.set)
+        await ledger_first()
         if args.drain:
             # Stop taking messages well inside the execution's 300 s, so the last one ends.
             loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)

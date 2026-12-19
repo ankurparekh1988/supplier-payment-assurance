@@ -38,12 +38,12 @@ class RecordingGate:
             raise self.confirm
         return self.confirm
 
-    async def settle(self, ticket: Ticket, usage: Usage) -> None:
+    async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
         self.journal.append(("settle", ticket.value, usage))
         if self.settle_error is not None:
             raise self.settle_error
 
-    async def unknown(self, ticket: Ticket) -> None:
+    async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         self.journal.append(("unknown", ticket.value))
         if self.unknown_error is not None:
             raise self.unknown_error

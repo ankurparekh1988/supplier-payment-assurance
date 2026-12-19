@@ -715,3 +715,95 @@ class ProvisionSettings(_DatabaseIdentity):
             "spa_checkpoint": self.checkpoint_password,
         }
         return {role: secret.get_secret_value() for role, secret in supplied.items() if secret}
+
+
+LedgerAuth = Literal["entra-mi", "entra-oidc", "entra-cli"]
+"""The worker's managed identity, a workflow's OIDC identity, or the owner's Azure CLI."""
+_TABLE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{2,62}")
+_CONTAINER = re.compile(r"[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,62}")
+
+
+def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> str:
+    """An https Azure Storage URL for ``service`` with exactly the path shape required."""
+    parts = urlsplit(value or "")
+    host = parts.hostname or ""
+    segments = [s for s in parts.path.split("/") if s]
+    shape_ok = (len(segments) == 1 and _CONTAINER.fullmatch(segments[0])) if path else not segments
+    if (
+        parts.scheme != "https"
+        or not re.fullmatch(rf"[a-z0-9]{{3,24}}\.{service}\.core\.windows\.net", host)
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+        or not shape_ok
+    ):
+        shape = "/<container>" if path else ""
+        raise ValueError(f"{name} must be https://<account>.{service}.core.windows.net{shape}")
+    return f"https://{host}" + (f"/{segments[0]}" if path else "")
+
+
+class LedgerSettings(BaseSettings):
+    """The durable spend ledger (``SPA_LEDGER_*``): keyless, unset unless configured.
+
+    Attributes:
+        table_endpoint (str | None): ``https://<account>.table.core.windows.net``.
+        table_name (str): The ledger table.
+        snapshot_container_url (str | None): The snapshot container's URL.
+        owner_object_id (str | None): The only identity owner commands accept.
+        auth (LedgerAuth): How this process signs in.
+        azure_client_id (str | None): Managed identity or workflow client id.
+        azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_LEDGER_", extra="ignore", hide_input_in_errors=True
+    )
+
+    table_endpoint: str | None = None
+    table_name: str = "spendledger"
+    snapshot_container_url: str | None = None
+    owner_object_id: str | None = None
+    auth: LedgerAuth = "entra-mi"
+    azure_client_id: str | None = None
+    azure_tenant_id: str | None = None
+
+    @field_validator(
+        "table_endpoint",
+        "snapshot_container_url",
+        "owner_object_id",
+        "azure_client_id",
+        "azure_tenant_id",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        return None if value == "" else value
+
+    @property
+    def configured(self) -> bool:
+        """Whether this process uses the ledger at all."""
+        return self.table_endpoint is not None
+
+    @model_validator(mode="after")
+    def _complete(self) -> "LedgerSettings":
+        if not self.configured:
+            if self.snapshot_container_url is not None:
+                raise ValueError(
+                    "SPA_LEDGER_SNAPSHOT_CONTAINER_URL needs SPA_LEDGER_TABLE_ENDPOINT"
+                )
+            return self
+        self.table_endpoint = _storage_url(
+            self.table_endpoint, "SPA_LEDGER_TABLE_ENDPOINT", "table", path=False
+        )
+        self.snapshot_container_url = _storage_url(
+            self.snapshot_container_url, "SPA_LEDGER_SNAPSHOT_CONTAINER_URL", "blob", path=True
+        )
+        if not _TABLE_NAME.fullmatch(self.table_name):
+            raise ValueError("SPA_LEDGER_TABLE_NAME must be a table name")
+        if self.owner_object_id is not None:
+            _canonical_uuid(self.owner_object_id, "SPA_LEDGER_OWNER_OBJECT_ID")
+        if self.auth != "entra-cli":
+            _canonical_uuid(self.azure_client_id, "SPA_LEDGER_AZURE_CLIENT_ID")
+        if self.auth == "entra-oidc":
+            _canonical_uuid(self.azure_tenant_id, "SPA_LEDGER_AZURE_TENANT_ID")
+        return self

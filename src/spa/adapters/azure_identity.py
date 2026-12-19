@@ -7,6 +7,7 @@ turns a credential into the password asyncpg asks for at every new connection.
 """
 
 import asyncio
+import base64
 import json
 import os
 import time
@@ -16,7 +17,11 @@ from collections.abc import Callable
 from typing import Any
 
 from azure.core.credentials_async import AsyncTokenCredential
-from azure.identity.aio import ClientAssertionCredential, ManagedIdentityCredential
+from azure.identity.aio import (
+    AzureCliCredential,
+    ClientAssertionCredential,
+    ManagedIdentityCredential,
+)
 
 __all__ = [
     "DATABASE_SCOPE",
@@ -136,3 +141,40 @@ def workflow_identity(tenant_id: str | None, client_id: str | None) -> AsyncToke
     return ClientAssertionCredential(
         tenant_id=tenant_id or "", client_id=client_id or "", func=github_oidc_assertion
     )
+
+
+def cli_identity() -> AsyncTokenCredential:
+    """The owner's Azure CLI sign-in, for owner-only ledger commands run locally.
+
+    Returns:
+        AsyncTokenCredential: The credential; the caller closes it.
+    """
+    return AzureCliCredential()
+
+
+async def signed_in_object_id(credential: AsyncTokenCredential, scope: str) -> str:
+    """The object id the credential signs in as, read from a token it issues.
+
+    Only to label the caller and match the configured owner (cooperative, APP-HARD);
+    the token isn't verified here because Azure verifies it on every request.
+
+    Args:
+        credential (AsyncTokenCredential): The credential.
+        scope (str): A scope the identity can get a token for.
+
+    Returns:
+        str: The ``oid`` claim.
+
+    Raises:
+        RuntimeError: If no object id can be read.
+    """
+    token = (await credential.get_token(scope)).token
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        oid = claims["oid"]
+    except (IndexError, KeyError, ValueError):
+        raise RuntimeError("no object id in the token") from None
+    if not isinstance(oid, str):
+        raise RuntimeError("no object id in the token")
+    return oid

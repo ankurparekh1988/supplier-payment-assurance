@@ -69,7 +69,7 @@ flowchart LR
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (planned)"]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (built, not yet in Azure)"]
   W --> CH["Companies House<br/>(planned)"]
   W --> UKSL["UK Sanctions List<br/>(planned)"]
   classDef planned stroke-dasharray: 5 5
@@ -164,7 +164,8 @@ screenshots are from a local run on synthetic records, which the screen labels a
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
 | Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen runs locally and isn't deployed yet |
-| AI safety boundary: Prompt Shields, personal-data redaction and wrapping of untrusted text, keyless Azure AI adapters behind a spend gate ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented** and tested with deterministic fakes; no AI service is called until the spend ledger exists |
+| AI safety boundary: Prompt Shields, personal-data redaction and wrapping of untrusted text, keyless Azure AI adapters behind a spend gate ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented** and tested with deterministic fakes; no AI service has been called |
+| Durable AI spend ledger: atomic reservations, send-at-most-once, unknown outcomes held, run budgets, snapshots with fail-closed checks, owner controls ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and tested offline, in memory and on the local storage emulator; not yet created in Azure |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
@@ -257,7 +258,8 @@ the 2.1 million staged rows in three bounded runs of 5.3, 4.9 and 2.2 s.
 
 Token validation, membership-based tenant selection, the permission matrix and the
 database layer are implemented today; separation-of-duties rules arrive with the
-business features, and the citation validator and spend ledger are planned.
+business features, and the citation validator is planned. The spend ledger is built and
+tested offline.
 
 ```mermaid
 flowchart TB
