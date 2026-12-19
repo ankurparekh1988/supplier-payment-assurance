@@ -69,8 +69,8 @@ import signal
 import sys
 import traceback
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
 from typing import Final
@@ -83,10 +83,11 @@ from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
 from spa.adapters.storage_queue import queue_opener
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
-from spa.app.dispatch import Dispatcher
+from spa.app.dispatch import Dispatcher, FastPath
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
 from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
+from spa.app.investigations import OpenRuns
 from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
 from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
@@ -94,15 +95,17 @@ from spa.app.normalize import Outcome as Normalized
 from spa.app.retention import Pruner
 from spa.app.spend import Ledger
 from spa.app.spend_owner import maintain
+from spa.app.spend_runs import Runs
 from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
-from spa.app.tasks import Consumer, Handler, Timings
+from spa.app.tasks import Consumer, Timings
 from spa.db.campaign import PostgresCampaignStore
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import identity_engine, require_identity
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
+from spa.db.investigations import investigation_handlers
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
@@ -115,9 +118,9 @@ from spa.worker.consume import consume
 # the ``spa`` handler, and its lines (including job failures) would be dropped.
 logger = logging.getLogger("spa.jobs")
 
-HANDLERS: Mapping[str, Handler] = MappingProxyType({})
-"""Handlers by event type. Each feature PR registers its own; until then any event
-fails until DEAD rather than being run or reported done."""
+EVENT_TYPES: frozenset[str] = frozenset(investigation_handlers())
+"""The event types the worker runs. Any other event fails until DEAD rather than being
+run or reported done."""
 
 DRAIN_BUDGET: Final = timedelta(seconds=240)
 """How long a draining worker keeps taking messages. The queue trigger peeks at most 32
@@ -772,6 +775,33 @@ async def _detect(
 LedgerOpener = Callable[[], AbstractAsyncContextManager[tuple[LedgerStore, SnapshotStore, str]]]
 
 
+def ledger_runs(opener: LedgerOpener | None = None) -> OpenRuns | None:
+    """The ledger's run operations for one delivery, or None without ledger settings.
+
+    Without them an investigation's claim is transient, and after its retries it ends
+    ``FAILED(ledger_unavailable)``: nothing is ever run unbudgeted.
+
+    Args:
+        opener (LedgerOpener | None): Tests only; otherwise the configured stores.
+
+    Returns:
+        OpenRuns | None: Opens the stores and yields their runs.
+    """
+    if opener is None:
+        settings = LedgerSettings()
+        if not settings.configured:
+            return None
+        opener = functools.partial(ledger_stores, settings)
+    opened = opener
+
+    @asynccontextmanager
+    async def open_runs() -> AsyncIterator[Runs]:
+        async with opened() as (store, snapshots, caller):
+            yield Runs(Ledger(store, snapshots, caller=caller))
+
+    return open_runs
+
+
 async def ledger_first(
     opener: LedgerOpener | None = None, *, clock: Callable[[], datetime] | None = None
 ) -> str | None:
@@ -842,7 +872,9 @@ async def _queue_job(args: argparse.Namespace) -> int:
             # Stop taking messages well inside the execution's 300 s, so the last one ends.
             loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)
         async with queue(settings.queue_work) as work:
-            consumer = Consumer(PostgresWorkerStore(engine), work, key, HANDLERS, gate, timings)
+            store = PostgresWorkerStore(engine)
+            handlers = investigation_handlers(store, ledger_runs(), FastPath(work, key).publish)
+            consumer = Consumer(store, work, key, handlers, gate, timings)
             await consume(
                 consumer, work, stop, timings.visibility, once=args.once, drain=args.drain
             )

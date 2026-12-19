@@ -9,7 +9,7 @@ is sent only after the transaction commits.
 """
 
 import re
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -24,6 +24,7 @@ from spa.app.errors import (
 )
 from spa.app.identity import IdentityService
 from spa.app.lifecycle import Gate, Job, WindowClosedError
+from spa.app.tasks import Handler, Task, terminal_hooks
 from spa.domain.envelope import Envelope
 
 _REASON = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -69,6 +70,9 @@ class RecoveryTransaction(Protocol):
             OutboxMovedError: Not replayable at that generation.
         """
 
+    async def peek(self, outbox_id: UUID) -> Task | None:
+        """The row's immutable fields (no lock, no actor), or None if not found."""
+
     async def fail(
         self,
         outbox_id: UUID,
@@ -101,7 +105,11 @@ class RecoveryService:
     """Replay and fail, for administrators."""
 
     def __init__(
-        self, identity: IdentityService, gate: Gate, fast_path: FastPath | None = None
+        self,
+        identity: IdentityService,
+        gate: Gate,
+        fast_path: FastPath | None = None,
+        handlers: Mapping[str, Handler] | None = None,
     ) -> None:
         """Wire the ports.
 
@@ -110,10 +118,13 @@ class RecoveryService:
             gate (Gate): The startup gate; recovery waits for an OPEN window.
             fast_path (FastPath | None): Sends a replay's wake-up after commit; when
                 None, the sweep publishes it.
+            handlers (Mapping[str, Handler] | None): The worker's handlers, for their
+                ``on_terminal`` when a failure makes a task DEAD.
         """
         self._identity = identity
         self._gate = gate
         self._fast_path = fast_path
+        self._handlers = handlers or {}
 
     async def replay(
         self,
@@ -190,11 +201,18 @@ class RecoveryService:
         ) as request:
             principal = request.principal
             recovery = request.transaction.recovery()
+            task = await recovery.peek(outbox_id)
+            handler = self._handlers.get(task.envelope.event_type) if task else None
+            lock, terminal = terminal_hooks(handler)
+            if task is not None and lock is not None:
+                await lock(task, recovery)  # business rows before the outbox row
             result = await _translate(
                 recovery.fail(
                     outbox_id, expected_replay_count, expected_failure_count, expected_lease_gen
                 )
             )
+            if task is not None and terminal is not None and result.after == "DEAD":
+                await terminal(task, recovery)  # atomic with the DEAD transition
             await recovery.audit(
                 principal.tenant_id,
                 principal.subject_pseudonym,

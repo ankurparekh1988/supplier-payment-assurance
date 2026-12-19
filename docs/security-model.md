@@ -131,7 +131,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 | `hold.decide` (sensitive) | | ✓ | | | | |
 | `screening.read` | | | | ✓ | | |
 | `screening.decide` (sensitive) | | | | ✓ | | |
-| `investigation.request` | | | ✓ | | | |
+| `investigation.request` | | | ✓ | ✓ | | |
 | `evidence.export` (sensitive) | | | | | ✓ (engagement) | |
 | `audit.read` | | | | | | ✓ |
 | `membership.manage` (sensitive) | | | | | | ✓ |
@@ -180,6 +180,8 @@ file. Auditors get no case views yet: the API refuses them until auditor access 
 | `GET /api/v1/cases` | session, `case.read` | A page of cases; status, family, severity and data-source filters; `q` matches a case ID or its start, or part of a supplier name, across all of them; pages by `cursor`, or by `offset` with a `total` |
 | `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
 | `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |
+| `POST /api/v1/cases/{id}/investigation` | session, `investigation.request`, `Idempotency-Key` | Queues an investigation of a case the person can see (202); the same key replays it; while one is queued or running it is a conflict |
+| `GET /api/v1/cases/{id}/investigation` | session, `case.read` | The case's investigation state, run number and a safe reason code; never that the case was investigated |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |

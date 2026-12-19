@@ -40,6 +40,7 @@ INTEGRATION: Final[dict[str, tuple[str, ...]]] = {
     ),
     "integration-2": (  # 140.1 s
         "tests/integration/db/test_migrations.py",  # 73.0
+        "tests/integration/db/test_investigations.py",  # 41 locally; timed in CI next gate
         "tests/integration/db/test_cases_adverse.py",  # 19.8
         "tests/integration/db/test_checkpoint.py",  # 13.7
         "tests/integration/db/test_outbox_worker.py",  # 11.2

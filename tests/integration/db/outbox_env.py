@@ -65,11 +65,13 @@ _TEST_SCHEMA = [
     "CREATE TABLE it_effects.effect (outbox_id uuid NOT NULL, tenant_id uuid NOT NULL, "
     "gen bigint NOT NULL)",
     "CREATE TABLE it_effects.refusal (outbox_id uuid NOT NULL, outcome text NOT NULL)",
+    "CREATE TABLE it_effects.terminal (outbox_id uuid NOT NULL)",
     # A business row the handler locks before the fence (keyed by the task, for tests).
     "CREATE TABLE it_effects.subject (id uuid PRIMARY KEY, touched integer NOT NULL DEFAULT 0)",
     "GRANT USAGE ON SCHEMA it_effects TO spa_worker",
     "GRANT SELECT, INSERT ON it_effects.effect, it_effects.refusal TO spa_worker",
     "GRANT SELECT, UPDATE ON it_effects.subject TO spa_worker",
+    "GRANT SELECT, INSERT ON it_effects.terminal TO spa_worker, spa_app",
 ]
 
 
@@ -120,6 +122,11 @@ class Script:
     prepared: list[UUID] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
     """Which final-transaction hooks were entered, in order."""
+    terminal: bool = False
+    """Register ``on_terminal`` (it records the task in ``it_effects.terminal``)."""
+    after_commit_fails: bool = False
+    committed: list[object] = field(default_factory=list)
+    """What ``after_commit`` was handed, in order."""
 
 
 def handler(script: Script | None = None, permission: Permission | None = None) -> Handler:
@@ -141,7 +148,7 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
             {"o": task.envelope.outbox_id},
         )
 
-    async def apply(task: Task, prepared: object, scope: EffectScope) -> None:
+    async def apply(task: Task, prepared: object, scope: EffectScope) -> object:
         script.calls.append("apply")
         if script.apply_fails:
             raise HandlerFailedError("apply failed")
@@ -156,6 +163,7 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
             text("UPDATE it_effects.subject SET touched = touched + 1 WHERE id = :o"),
             {"o": task.envelope.outbox_id},
         )
+        return ("applied", prepared)
 
     async def on_refused(task: Task, refusal: str, scope: EffectScope) -> None:
         script.calls.append("on_refused")
@@ -165,6 +173,20 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
             {"o": task.envelope.outbox_id, "r": refusal},
         )
 
+    async def on_terminal(task: Task, scope: EffectScope) -> None:
+        script.calls.append("on_terminal")
+        connection = getattr(scope, "connection", None)
+        assert connection is not None
+        await connection.execute(
+            text("INSERT INTO it_effects.terminal (outbox_id) VALUES (:o)"),
+            {"o": task.envelope.outbox_id},
+        )
+
+    async def after_commit(task: Task, applied: object) -> None:
+        script.committed.append(applied)
+        if script.after_commit_fails:
+            raise RuntimeError("publication failed")
+
     return Handler(
         event_type=EVENT,
         permission=permission or Permission.INVOICE_REGISTER,
@@ -173,6 +195,8 @@ def handler(script: Script | None = None, permission: Permission | None = None) 
         apply=apply,
         on_refused=on_refused,
         lock_rows=lock_rows,
+        on_terminal=on_terminal if script.terminal else None,
+        after_commit=after_commit,
     )
 
 

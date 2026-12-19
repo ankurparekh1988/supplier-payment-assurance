@@ -134,6 +134,19 @@ so rebuilding the app or the database never resets what has been spent.
   the same claim. Closing a run releases unsent attempts, waits for sent ones, and then
   moves what was spent to the month once. A reconciler, which runs first in the worker
   and the daily job, finishes any claim or run whose deadline has passed.
+- **Investigation requests.** An assurance analyst or compliance reviewer asks for an
+  investigation of a case they can see (`POST /api/v1/cases/{id}/investigation`, with an
+  idempotency key). Requests wait in the database in priority order (screening, then
+  severity, exposure and age), and each tenant runs one at a time: a partial unique index
+  holds the slot, and only the selected request has a queue event. Its first event claims
+  the run's budget; the transaction that records it running hands ownership to a second
+  event, so a stale or replayed event changes nothing. Every way a run ends (its outcome,
+  a deferral for budget or the switch, a revoked requester, a task that goes dead in the
+  worker or by an administrator's failure) frees the slot and picks the next in the same
+  transaction. Ledger calls happen outside database transactions, and the next event is
+  sent after commit or by the existing sweep. Until the agent exists, a run is claimed
+  and closed with nothing spent and ends `INCOMPLETE`; no case is ever shown as
+  investigated.
 - **Health and loss.** A read-only job copies the ledger into append-only, chained
   snapshots and publishes a health result; every reservation and send needs a recent,
   matching "OK". A missing or inconsistent row, or missing snapshot history, stops

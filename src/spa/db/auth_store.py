@@ -27,6 +27,7 @@ from spa.app.identity import (
 )
 from spa.db import context
 from spa.db.cases import PostgresCaseTransaction
+from spa.db.investigations import PostgresInvestigations
 from spa.db.outbox import PostgresRecoveryTransaction
 from spa.db.window_state import admit
 
@@ -339,6 +340,14 @@ class PostgresAuthTransaction:
             PostgresCaseTransaction: Case operations on this connection.
         """
         return PostgresCaseTransaction(self._connection)
+
+    def investigations(self) -> PostgresInvestigations:
+        """Investigation rows in this same transaction, after authorization.
+
+        Returns:
+            PostgresInvestigations: Investigation operations on this connection.
+        """
+        return PostgresInvestigations(self._connection)
 
 
 class PostgresAuthStore:

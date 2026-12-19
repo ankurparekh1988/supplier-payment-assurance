@@ -24,12 +24,19 @@ from spa.adapters.ledger_snapshots import BlobSnapshotStore
 from spa.adapters.ledger_table import TableLedgerStore
 from spa.adapters.metered import AzureAiConfig, NoLedger, azure_ports
 from spa.adapters.storage_queue import queue_opener
-from spa.api.app import CaseProvider, IdentityProvider, RecoveryProvider, create_app
+from spa.api.app import (
+    CaseProvider,
+    IdentityProvider,
+    InvestigationProvider,
+    RecoveryProvider,
+    create_app,
+)
 from spa.app.ai import AiPorts
 from spa.app.ai_cache import CachedPii, CachedShield
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.investigations import InvestigationService
 from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, RunMode, window_provider
 from spa.app.ops import RecoveryService
@@ -39,6 +46,7 @@ from spa.app.spend_owner import maintain
 from spa.db.auth import DatabaseAuthMode
 from spa.db.auth_store import PostgresAuthStore
 from spa.db.engine import identity_engine
+from spa.db.investigations import investigation_handlers
 from spa.db.readiness import postgres_readiness_probe
 from spa.db.window_state import Admission, DatabaseWindow
 from spa.settings import AiSettings, LedgerSettings, Settings
@@ -115,17 +123,50 @@ def recovery_provider(settings: Settings, slot: EngineSlot | None = None) -> Rec
     key = settings.envelope_key_bytes()
     connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
 
+    # An admin failure that makes a task DEAD runs its handler's terminal callback.
+    handlers = investigation_handlers()
+
     @asynccontextmanager
     async def provide(identity: IdentityService) -> AsyncIterator[RecoveryService]:
         if key is None or not settings.queue_configured:
             # No queue: replayed work waits for the dispatcher's sweep.
-            yield RecoveryService(identity, gate)
+            yield RecoveryService(identity, gate, handlers=handlers)
             return
         async with (
             queue_opener(connection, settings.queue_account_url, settings.azure_client_id) as queue,
             queue(settings.queue_work) as work,
         ):
-            yield RecoveryService(identity, gate, FastPath(work, key))
+            yield RecoveryService(identity, gate, FastPath(work, key), handlers)
+
+    return provide
+
+
+def investigation_provider(
+    settings: Settings, slot: EngineSlot | None = None
+) -> InvestigationProvider:
+    """Build investigation requests and reads, with the fast path when a queue is set.
+
+    Args:
+        settings (Settings): Validated settings.
+        slot (EngineSlot | None): Where the gate finds the engine (database window state).
+
+    Returns:
+        InvestigationProvider: Opens the queue client, if any, for the app's life.
+    """
+    gate = _gate(settings, slot or EngineSlot())
+    key = settings.envelope_key_bytes()
+    connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
+
+    @asynccontextmanager
+    async def provide(identity: IdentityService) -> AsyncIterator[InvestigationService]:
+        if key is None or not settings.queue_configured:
+            yield InvestigationService(identity, gate)  # the sweep publishes
+            return
+        async with (
+            queue_opener(connection, settings.queue_account_url, settings.azure_client_id) as queue,
+            queue(settings.queue_work) as work,
+        ):
+            yield InvestigationService(identity, gate, FastPath(work, key).publish)
 
     return provide
 
@@ -281,4 +322,5 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         identity_provider=identity_provider(resolved, slot),
         recovery_provider=recovery_provider(resolved, slot),
         case_provider=case_provider(resolved, slot),
+        investigation_provider=investigation_provider(resolved, slot),
     )

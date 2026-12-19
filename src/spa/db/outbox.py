@@ -44,6 +44,7 @@ from spa.domain.envelope import Envelope
 
 DEADLINE: Final = timedelta(seconds=10)
 SYSTEM_ACTOR: Final = "system:outbox"
+RECOVERY_ACTOR: Final = "outbox_recovery"
 
 _LIVE = "o.status IN ('PENDING', 'PUBLISHED')"
 _NOT_PROCESSED = (
@@ -683,6 +684,11 @@ class PostgresPruneStore:
             yield PostgresPruneTransaction(connection)
 
 
+# Unlocked: these fields never change for a row, so they can pick the locks to take first.
+_RECOVER_PEEK = text(
+    "SELECT o.id, o.tenant_id, o.event_type, o.dedup_key, o.created_at, o.replay_count, "
+    "o.subject_id FROM spa.outbox AS o WHERE o.id = :id"
+)
 _RECOVER_LOCK = text("SELECT o.status FROM spa.outbox AS o WHERE o.id = :id FOR UPDATE OF o")
 _RECOVER_NOT_PROCESSED = (
     "NOT EXISTS (SELECT 1 FROM spa.processed_event p "
@@ -724,6 +730,28 @@ class PostgresRecoveryTransaction:
             connection (AsyncConnection): Inside the request transaction.
         """
         self._connection = connection
+
+    @property
+    def connection(self) -> AsyncConnection:
+        """The request's connection: a handler's ``on_terminal`` writes through it."""
+        return self._connection
+
+    async def peek(self, outbox_id: UUID) -> Task | None:
+        """The row's immutable fields, unlocked, so its business rows can be locked first.
+
+        The actor isn't read (the admin's authority stays metadata-only): the task
+        carries the recovery service as its actor, which a terminal callback never uses.
+
+        Args:
+            outbox_id (UUID): The row.
+
+        Returns:
+            Task | None: The task, or None if there is no such row in this tenant.
+        """
+        row = (await self._connection.execute(_RECOVER_PEEK, {"id": outbox_id})).one_or_none()
+        if row is None:
+            return None
+        return Task(_envelope(row), row.subject_id, ServiceActor(RECOVERY_ACTOR))
 
     async def _locked_status(self, outbox_id: UUID) -> str:
         status: str | None = await self._connection.scalar(_RECOVER_LOCK, {"id": outbox_id})

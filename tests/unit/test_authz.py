@@ -24,7 +24,12 @@ EXPECTED = {
     "ap_clerk": {"invoice.register", "invoice.read"},
     "ap_approver": {"case.read", "invoice.read", "hold.decide"},
     "assurance_analyst": {"case.read", "case.decide", "invoice.read", "investigation.request"},
-    "compliance_reviewer": {"case.read", "screening.read", "screening.decide"},
+    "compliance_reviewer": {
+        "case.read",
+        "screening.read",
+        "screening.decide",
+        "investigation.request",
+    },
     "auditor": {"case.read", "invoice.read", "evidence.export"},
     # outbox.recover: R23 Q2 extension of the frozen matrix (replay and fail).
     "admin": {"audit.read", "membership.manage", "outbox.recover"},

@@ -46,6 +46,7 @@ from spa.app.rate_limit import StepUpLimiter
 
 if TYPE_CHECKING:
     from spa.app.cases import CaseTransaction
+    from spa.app.investigations import InvestigationRows
     from spa.app.ops import RecoveryTransaction
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,9 @@ class AuthTransaction(Protocol):
 
     def cases(self) -> "CaseTransaction":
         """Case reads and decisions in this same transaction, after authorization."""
+
+    def investigations(self) -> "InvestigationRows":
+        """Investigation rows in this same transaction, after authorization."""
 
 
 class AuthStore(Protocol):

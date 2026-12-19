@@ -217,8 +217,9 @@ INVESTIGATION = StateMachine[InvestigationState](
     "investigation",
     {
         _V.NOT_REQUESTED: frozenset({_V.QUEUED}),
-        # A deferral is resumed by queueing; a budget or kill-switch stop defers.
-        _V.QUEUED: frozenset({_V.RUNNING, _V.DEFERRED_BUDGET, _V.DEFERRED_DISABLED}),
+        # A deferral is resumed by queueing; a budget or kill-switch stop defers. A
+        # revoked requester, a dead task or a ledger that stays unreachable fails it.
+        _V.QUEUED: frozenset({_V.RUNNING, _V.FAILED, _V.DEFERRED_BUDGET, _V.DEFERRED_DISABLED}),
         # RUNNING -> QUEUED is a bounded transient retry; the runner counts attempts.
         _V.RUNNING: _OUTCOMES | {_V.QUEUED},
         # Any outcome can be re-requested as a new run.
