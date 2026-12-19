@@ -12,6 +12,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Final
+from uuid import uuid4
 
 from spa.app.ledger_store import (
     MAX_OPS,
@@ -141,6 +142,7 @@ class MemorySnapshotStore:
         """Tests only: this many health reads fail transiently."""
         self.publish_failures = 0
         """Tests only: this many conditional publications fail transiently."""
+        self.hold_token: str | None = None
         self._health_version = 0
 
     async def latest(self) -> Snapshot | None:
@@ -191,6 +193,20 @@ class MemorySnapshotStore:
         if current != version:
             raise HealthConflictError("health changed since it was read")
         await self.publish(health)
+
+    async def held(self) -> str | None:
+        """The latest failure hold's token."""
+        _guard()
+        if self.unavailable:
+            raise LedgerUnavailableError
+        return self.hold_token
+
+    async def hold(self) -> None:
+        """Record a failure that couldn't be published."""
+        _guard()
+        if self.unavailable:
+            raise LedgerUnavailableError
+        self.hold_token = uuid4().hex
 
     async def append(self, snapshot: Snapshot) -> None:
         """Create the snapshot only if its id is free, as the blob store does."""

@@ -123,6 +123,8 @@ class Health:
         generations (Mapping[str, int]): Month generation seen, by month key.
         tip (str | None): The furthest chain position ever accepted. Carried through
             every non-OK publication, so a lost latest snapshot is never forgotten.
+        cleared (str | None): The failure hold this comparison started after: a later
+            hold means a failure since that couldn't be published.
     """
 
     status: str
@@ -130,6 +132,7 @@ class Health:
     snapshot_id: str | None
     generations: Mapping[str, int]
     tip: str | None = None
+    cleared: str | None = None
 
 
 class SnapshotStore(Protocol):
@@ -164,6 +167,18 @@ class SnapshotStore(Protocol):
 
         Raises:
             HealthConflictError: If health changed (or appeared) since that read.
+        """
+        ...
+
+    async def held(self) -> str | None:
+        """The latest failure hold's token, or None if there has never been one."""
+        ...
+
+    async def hold(self) -> None:
+        """Record a failure that couldn't be published, leaving health untouched.
+
+        Writes a fresh token: admission is refused until a health result that started
+        after it (``Health.cleared``) is published.
         """
         ...
 

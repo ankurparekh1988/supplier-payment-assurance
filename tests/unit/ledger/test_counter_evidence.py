@@ -179,7 +179,9 @@ async def test_a_future_quota_generation_never_hides_charged_records() -> None:
     verdict = await verify(world.ledger())
     assert "quota_generation:language:2026-12" in verdict.reasons
     await gate.settle(ticket, TextRecords(40))
-    assert quota(world).used == 40  # the genuine outcome is still recorded
+    # The genuine outcome is still recorded; the erased commitment isn't taken again.
+    assert (quota(world).used, quota(world).reserved) == (40, 0)
+    assert "quota_generation:language:2026-12" in (await verify(world.ledger())).reasons
     world.clock.advance(days=1)
     assert (await world.snapshotter().run()).status == "MISMATCH"
     with pytest.raises(Refused):  # record 41 of 40 never

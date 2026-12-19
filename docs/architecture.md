@@ -137,7 +137,8 @@ so rebuilding the app or the database never resets what has been spent.
 - **Health and loss.** A read-only job copies the ledger into append-only, chained
   snapshots and publishes a health result; every reservation and send needs a recent,
   matching "OK". A missing or inconsistent row, or missing snapshot history, stops
-  spending. Recovery charges the month's whole approved allowance (or more, if more is
+  spending, and so does a failed check that couldn't publish its result, until a later
+  check succeeds. Recovery charges the month's whole approved allowance (or more, if more is
   known), opens a new generation so older records can't move the totals, and adds only
   a reviewed top-up. Running that job on a schedule in Azure, and the identities' grants,
   are planned with the infrastructure; today it runs in tests and from the command line.

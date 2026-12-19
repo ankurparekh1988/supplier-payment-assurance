@@ -214,6 +214,15 @@ class _Dispatch:
         return now < self.cutoff and month_key(now) == self.month and not in_blackout(now)
 
 
+def _commitment(quota: Quota, units: int, *, damaged: bool) -> int:
+    """The F0 commitment a sent or released reservation takes off ``reserved``.
+
+    A row with an unsupported generation may already have lost it: never subtract an
+    absent commitment there (the generation problem still refuses and is reported).
+    """
+    return min(units, max(quota.reserved, 0)) if damaged else units
+
+
 class Ledger:
     """The ledger's operations for one caller identity."""
 
@@ -254,12 +263,15 @@ class Ledger:
         try:
             health = await self.snapshots.health()
             latest = await self.snapshots.latest_id()
+            held = await self.snapshots.held()
         except LedgerUnavailableError:
             return "health_unreadable"
         if health is None:
             return "health_missing"
         if health.status != "OK":
             return f"health_{health.status.lower()}"
+        if held is not None and held != health.cleared:
+            return "health_held"  # a failure since this OK couldn't be published
         checked = datetime.fromisoformat(health.checked_at)
         if self.clock() - checked > HEALTH_MAX_AGE:
             return "health_stale"
@@ -680,7 +692,13 @@ class Ledger:
                 overrun = usage.records > res.quota_units
             overrun = overrun or actual > res.max_cost
         if quota is not None and res.service and quota_tracks(quota, res.generation, month):
-            self._move_records(res, month, quota, was_sent=was_sent, settled=usage is not None)
+            damaged = quota_generation_problem(quota, month) is not None
+            self._move_records(res, quota, was_sent=was_sent, settled=settling, damaged=damaged)
+        extra = max(0, (res.records or 0) - res.quota_units) if settling else 0
+        if extra and res.service and res.day == month.day:
+            # The pinned day counts proven use whether or not a rebuilt quota tracks it;
+            # settlement is terminal, so this happens once.
+            month.day_f0[res.service] = month.day_f0.get(res.service, 0) + extra
         if res.generation == month.generation:
             self._move(res, usage, dev, run, was_sent=was_sent)
             over_run = run is not None and run.unknown + run.settled + run.open > run.budget
@@ -712,16 +730,14 @@ class Ledger:
 
     @staticmethod
     def _move_records(
-        res: Reservation, month: Month, quota: Quota, *, was_sent: bool, settled: bool
+        res: Reservation, quota: Quota, *, was_sent: bool, settled: bool, damaged: bool
     ) -> None:
         """Move F0 records once: ``reserved → used`` when sent, any excess at settlement."""
         if was_sent:
-            quota.reserved -= res.quota_units
+            quota.reserved -= _commitment(quota, res.quota_units, damaged=damaged)
             quota.used += res.quota_units
-        extra = max(0, (res.records or 0) - res.quota_units) if settled else 0
-        quota.used += extra
-        if extra and res.day == month.day and res.service:
-            month.day_f0[res.service] = month.day_f0.get(res.service, 0) + extra
+        if settled:
+            quota.used += max(0, (res.records or 0) - res.quota_units)
 
     @staticmethod
     def _move(
@@ -768,7 +784,8 @@ class Ledger:
             quota = Quota.from_doc(quota_found.doc)
             owner = Month.from_doc(month_doc.doc) if month_doc else None
             if quota_tracks(quota, res.generation, owner):
-                quota.reserved -= res.quota_units
+                damaged = owner is not None and quota_generation_problem(quota, owner) is not None
+                quota.reserved -= _commitment(quota, res.quota_units, damaged=damaged)
                 ops.append(Replace(quota_found.key, quota.to_doc(), quota_found.etag))
         run_found = rows.get(run_row(res.run_id)) if res.run_id else None
         if run_found is not None:

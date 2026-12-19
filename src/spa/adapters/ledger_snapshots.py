@@ -1,7 +1,8 @@
 """Ledger snapshots and the health result in a blob container (contract 11, R161-02).
 
-Snapshots are append-only (``snapshots/<id>.json``, created only if absent) and the
-health result is one blob (``health.json``). Only the snapshot identity can write here;
+Snapshots are append-only (``snapshots/<id>.json``, created only if absent), the
+health result is one blob (``health.json``) and a failure that couldn't be published
+leaves a hold (``hold.json``) beside it. Only the snapshot identity can write here;
 ledger writers have read access only.
 """
 
@@ -9,6 +10,7 @@ import json
 from dataclasses import asdict
 from types import TracebackType
 from typing import Any, Final, Self
+from uuid import uuid4
 
 from azure.core import MatchConditions
 from azure.core.credentials_async import AsyncTokenCredential
@@ -31,6 +33,7 @@ from spa.app.ledger_store import (
 
 _PREFIX: Final = "snapshots/"
 _HEALTH: Final = "health.json"
+_HOLD: Final = "hold.json"
 
 
 class BlobSnapshotStore:
@@ -132,6 +135,25 @@ class BlobSnapshotStore:
             if error.status_code in (409, 412):
                 raise HealthConflictError("health changed since it was read") from None
             raise LedgerUnavailableError from None
+        except AzureError:
+            raise LedgerUnavailableError from None
+
+    async def held(self) -> str | None:
+        """The latest failure hold's token."""
+        data = await self._read(_HOLD)
+        if data is None:
+            return None
+        token = data.get("token")
+        if not isinstance(token, str):
+            raise LedgerUnavailableError
+        return token
+
+    async def hold(self) -> None:
+        """Record a failure that couldn't be published (health is left untouched)."""
+        try:
+            await self._container.upload_blob(
+                _HOLD, json.dumps({"token": uuid4().hex}), overwrite=True
+            )
         except AzureError:
             raise LedgerUnavailableError from None
 

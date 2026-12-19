@@ -165,6 +165,12 @@ async def test_blob_snapshot_and_health_adapter(snapshots: SnapshotStore) -> Non
     with pytest.raises(HealthConflictError):  # a stale publisher can't overwrite it
         await snapshots.publish_if(health, version)
     assert await snapshots.health() == stop
+    assert await snapshots.held() is None
+    await snapshots.hold()  # an unpublished failure, beside health
+    first_hold = await snapshots.held()
+    await snapshots.hold()
+    assert first_hold is not None and await snapshots.held() not in (None, first_hold)
+    assert await snapshots.health() == stop  # health itself is never touched
     await snapshots.publish(health)
     await snapshots.publish(Health("UNCERTAIN", health.checked_at, second.id, {}))
     assert (await snapshots.health()) == Health("UNCERTAIN", health.checked_at, second.id, {})

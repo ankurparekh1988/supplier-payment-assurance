@@ -9,7 +9,7 @@ append-only; a failed comparison publishes non-OK health and never becomes a bas
 
 import contextlib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
@@ -386,30 +386,34 @@ class Snapshotter:
     async def run(self) -> Verdict:
         """Compare, append a snapshot only when OK, and publish health conditionally.
 
-        Every publication is bound to the health version read before the comparison:
-        a run overtaken by a newer result (a later stop, a further snapshot) publishes
-        nothing and reports ``UNCERTAIN``, so a delayed OK can never erase a newer stop
-        or lower the tip. Any other failure publishes ``UNCERTAIN`` carrying the tip.
-        If health can't be read even after rereads, nothing is published: without the
-        version and tip a publication could erase the only trusted reference, and the
-        gate refuses unreadable health anyway.
+        Every publication is bound to the health version read before the comparison.
+        An OK overtaken by a newer result publishes nothing and reports ``UNCERTAIN``,
+        so a delayed OK never erases a newer stop or lowers the tip. A non-OK result
+        is never lost to an OK: on a conflict it rereads and replaces that OK (keeping
+        the furthest tip), and a newer non-OK stands. A failure that can't be published
+        (health unreadable, or the race not settled within the bound) leaves a hold
+        beside health instead of replacing a version it can't see, and admission stays
+        refused until a later comparison publishes.
         """
         try:
             health, version = await read_health(self._snapshots)
+            cleared = await self._snapshots.held()
         except LedgerUnavailableError:
+            await self._hold()
             return Verdict("UNCERTAIN", ("health_unreadable",))
         tip = health.tip if health else None
         try:
-            return await self._run(health, version, tip)
+            return await self._run(health, version, tip, cleared)
         except HealthConflictError:
             return Verdict("UNCERTAIN", ("concurrent",))
         except Exception:
-            failed = Health("UNCERTAIN", self._clock().isoformat(), None, {}, tip)
-            with contextlib.suppress(Exception):
-                await self._snapshots.publish_if(failed, version)
+            failed = Health("UNCERTAIN", self._clock().isoformat(), None, {}, tip, cleared)
+            await self._publish_failure(failed, version)
             return Verdict("UNCERTAIN", ("failed",))
 
-    async def _run(self, health: Health | None, version: str | None, tip: str | None) -> Verdict:
+    async def _run(
+        self, health: Health | None, version: str | None, tip: str | None, cleared: str | None
+    ) -> Verdict:
         now = self._clock()
         checked = await check_against(self._store, self._snapshots, health=health)
         verdict, docs = checked.verdict, checked.docs
@@ -420,8 +424,8 @@ class Snapshotter:
         }
         if verdict.status != "OK" or docs is None:
             # The tip survives a non-OK result: a lost snapshot stays lost on every rerun.
-            result = Health(verdict.status, now.isoformat(), None, generations, tip)
-            await self._snapshots.publish_if(result, version)
+            result = Health(verdict.status, now.isoformat(), None, generations, tip, cleared)
+            await self._publish_failure(result, version)
             return verdict
         # The successor of the exact snapshot compared; if another run extended the
         # chain meanwhile, this append collides instead of chaining an older scan.
@@ -431,10 +435,41 @@ class Snapshotter:
         except SnapshotExistsError:
             # A concurrent run extended the chain first; its health stands.
             return Verdict("UNCERTAIN", ("concurrent",))
-        new_tip = max(t for t in (tip, snapshot.id) if t is not None)  # never lowered
-        ok = Health("OK", now.isoformat(), snapshot.id, generations, new_tip)
+        new_tip = _furthest(tip, snapshot.id)  # never lowered
+        ok = Health("OK", now.isoformat(), snapshot.id, generations, new_tip, cleared)
         await self._snapshots.publish_if(ok, version)
         return verdict
+
+    async def _publish_failure(self, result: Health, version: str | None) -> None:
+        """Publish a non-OK result that no OK can silently replace (bounded rereads)."""
+        for _ in range(HEALTH_READS):
+            try:
+                await self._snapshots.publish_if(result, version)
+                return
+            except HealthConflictError:
+                try:
+                    current, version = await read_health(self._snapshots)
+                except LedgerUnavailableError:
+                    break
+                if current is not None and current.status != "OK":
+                    return  # a newer non-OK stands: admission is refused either way
+                # An OK won the race: replace it, keeping the furthest tip it accepted.
+                prior = current.tip if current else None
+                result = replace(result, tip=_furthest(result.tip, prior))
+            except Exception:  # unwritable: fall back to the hold, never raise from here
+                break
+        await self._hold()
+
+    async def _hold(self) -> None:
+        # If even the hold can't be written the container is unreachable, and the
+        # gates refuse unreadable health anyway.
+        with contextlib.suppress(Exception):
+            await self._snapshots.hold()
+
+
+def _furthest(*tips: str | None) -> str | None:
+    """The furthest chain position among those known (ids are zero-padded)."""
+    return max((t for t in tips if t is not None), default=None)
 
 
 def _snapshot_overrun(key: str, docs: Mapping[str, Mapping[str, Any]]) -> str | None:

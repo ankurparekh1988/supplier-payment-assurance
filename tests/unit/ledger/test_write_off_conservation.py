@@ -238,3 +238,55 @@ async def test_an_f0_loss_recovery_keeps_proven_day_use_and_the_stop() -> None:
         world.clock.advance(hours=25)
         assert (await world.snapshotter().run()).status == "OK"
     assert Quota.from_doc(world.docs()["quota:language:2026-12"]).used >= 101
+
+
+@pytest.mark.parametrize(
+    ("lost", "rollover"),
+    [("quota", False), ("month", False), ("quota", True)],
+    ids=["rebuilt_quota", "kept_quota", "rebuilt_after_rollover"],
+)
+async def test_a_late_f0_excess_after_a_write_off_counts_on_its_pinned_day(
+    lost: str, rollover: bool
+) -> None:
+    from spa.app.ai import TextRecords
+
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DIRECT):
+        ticket = await gate.reserve(safety(100))  # the whole day, sent, outcome pending
+        assert await gate.mark_sent(ticket)
+    assert (await world.snapshotter().run()).status == "OK"
+    world.store.delete("quota:language:2026-12" if lost == "quota" else "month:2026-12")
+    assert (await verify(world.ledger())).status == "MISMATCH"
+    await world.owner().write_off([budget()], topup(1, "blob-0"))
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().enable("2026-12")  # within headroom
+    if rollover:  # another day's spending moves the pinned day first
+        world.clock.advance(hours=13)
+        assert (await world.snapshotter().run()).status == "OK"
+        async with spend_scope(DIRECT):
+            other = await gate.reserve(embed())
+            assert await gate.mark_sent(other)
+            await gate.settle(other, TokenUsage(5))
+    await gate.settle(ticket, TextRecords(101))  # one more than it reserved
+    settled = world.docs()
+    await gate.settle(ticket, TextRecords(101))  # replay
+    assert world.docs() == settled
+    after = month(world)
+    assert (after.enabled, after.disabled_reason, after.overrun_price_version) == (
+        False,
+        "overrun",
+        "v1",
+    )
+    assert after.day_f0.get("language", 0) == (0 if rollover else 101)  # never another day
+    language = Quota.from_doc(world.docs()["quota:language:2026-12"])
+    if lost == "quota":  # the rebuilt allowance stays exhausted
+        assert (language.used, language.generation) == (language.soft_cap, 1)
+    else:
+        assert language.used == 101
+    for _ in range(2):
+        verdict = await world.snapshotter().run()
+        assert verdict.status == "OK", verdict.reasons  # no second write-off or top-up
+        with pytest.raises(Refused, match="overrun"):
+            await world.owner().enable("2026-12")
+        world.clock.advance(hours=25)

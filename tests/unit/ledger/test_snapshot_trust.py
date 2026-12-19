@@ -9,12 +9,22 @@ from typing import Any
 import pytest
 
 from spa import ledger as cli
-from spa.app.ai import TokenUsage
+from spa.app.ai import GateRefusedError, TokenUsage
 from spa.app.ledger_store import Snapshot
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import Snapshotter, verify
+from spa.app.spend_runs import Deferred, Runs
 from spa.domain.ledger import Month
-from tests.unit.ledger.support import OWNER, World, budget, embed, opened
+from tests.unit.ledger.support import (
+    INVESTIGATION,
+    OUTBOX,
+    OWNER,
+    TENANT,
+    World,
+    budget,
+    embed,
+    opened,
+)
 
 
 def month(world: World) -> Month:
@@ -295,3 +305,86 @@ async def test_an_interrupted_first_publication_is_safely_retried() -> None:
     assert (await world.snapshotter().run()).status == "OK"  # nothing relied on health yet
     await world.owner().enable("2026-12")
     await spend(world)
+
+
+def _pause_publications(world: World, n: int) -> list[tuple[asyncio.Event, asyncio.Event]]:
+    """Pause each of the first ``n`` conditional publications until released."""
+    gates = [(asyncio.Event(), asyncio.Event()) for _ in range(n)]
+    publish_if = world.snaps.publish_if
+    calls = iter(gates)
+
+    async def paused(health: Any, version: Any) -> None:
+        if (gate := next(calls, None)) is not None:
+            gate[0].set()
+            await gate[1].wait()
+        await publish_if(health, version)
+
+    world.snaps.publish_if = paused  # type: ignore[method-assign]
+    return gates
+
+
+async def _refused_everywhere(world: World, gate: Any, ticket: Any) -> None:
+    """Dispatch, a new reservation and a run claim are all refused."""
+    assert await gate.mark_sent(ticket) is False
+    with pytest.raises(GateRefusedError):
+        await gate.reserve(embed())
+    claim = await Runs(world.ledger()).claim(TENANT, INVESTIGATION, 1, 0, OUTBOX, 1)
+    assert claim == Deferred("disabled")
+
+
+@pytest.mark.parametrize("order", ["ok_first", "stop_first"])
+async def test_a_stop_that_loses_the_publication_race_is_never_discarded(order: str) -> None:
+    world = await opened()
+    gate = world.gate()
+    limit = world.docs()["month:2026-12"]["day_agent_max"]
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        (a_held, a_go), (b_held, b_go) = _pause_publications(world, 2)
+        a = asyncio.create_task(world.snapshotter().run())
+        await a_held.wait()  # A appended snapshot 1 and holds an OK for version h1
+        world.store.tamper("month:2026-12", day_agent_max=999)
+        b = asyncio.create_task(world.snapshotter().run())
+        await b_held.wait()  # B holds a MISMATCH for the same version
+        for go, task in ((a_go, a), (b_go, b)) if order == "ok_first" else ((b_go, b), (a_go, a)):
+            go.set()
+            await task
+        health = world.snaps.current_health
+        assert health is not None and health.status == "MISMATCH"
+        assert health.tip is not None  # the trusted position survives either order
+        await _refused_everywhere(world, gate, ticket)
+        assert (await world.snapshotter().run()).status == "MISMATCH"
+        world.store.tamper("month:2026-12", day_agent_max=limit)  # repaired
+        assert (await world.snapshotter().run()).status == "OK"  # healthy recovery
+        assert await gate.mark_sent(await gate.reserve(embed()))  # a refused ticket stays dead
+
+
+async def test_an_unpublished_failure_refuses_admission_until_a_checked_ok() -> None:
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        world.snaps.health_read_failures = 3
+        verdict = await world.snapshotter().run()
+        assert (verdict.status, verdict.reasons) == ("UNCERTAIN", ("health_unreadable",))
+        health = world.snaps.current_health  # storage is readable again
+        assert health is not None and health.status == "OK" and health.tip is not None
+        await _refused_everywhere(world, gate, ticket)  # before any successful check
+        assert (await world.snapshotter().run()).status == "OK"
+        assert await gate.mark_sent(await gate.reserve(embed()))
+
+
+async def test_a_stop_that_cannot_be_written_still_refuses_admission() -> None:
+    world = await opened()
+    gate = world.gate()
+    async with spend_scope(DirectScope("query_embedding")):
+        ticket = await gate.reserve(embed())
+        world.store.tamper("month:2026-12", day_agent_max=999)
+        world.snaps.publish_failures = 2  # the stop and any fallback write both fail
+        await world.snapshotter().run()
+        world.snaps.publish_failures = 0
+        health = world.snaps.current_health
+        assert health is not None and health.status == "OK"  # never replaced blindly
+        await _refused_everywhere(world, gate, ticket)
+    assert (await world.snapshotter().run()).status == "MISMATCH"
+    health = world.snaps.current_health
+    assert health is not None and health.status == "MISMATCH"
