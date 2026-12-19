@@ -2,10 +2,12 @@
 
 from collections.abc import Iterator
 from typing import Any
+from uuid import UUID
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.db import context
 from spa.domain.duplicates import EXPECTED_FINGERPRINT as DUP_FINGERPRINT
 from spa.domain.supplier_names import EXPECTED_FINGERPRINT
 from tests.integration.db import catalog
@@ -703,6 +705,27 @@ def _investigation(tenant: str, case: str, cls: str = "STANDARD") -> str:
     )
 
 
+async def _tenant_cases(cluster: Cluster) -> dict[str, list[Any]]:
+    """Each tenant's cases as the runtime login reads them in that tenant's context."""
+    seen: dict[str, list[Any]] = {}
+    async with connect(cluster, "spa_app", database=DATABASE) as app:
+        for tenant in (_TENANT_A, _TENANT_B):
+            async with app.begin():  # finished before the next migration
+                await context.apply(
+                    app, context.TenantContext(UUID(tenant), context.AuthMode.SERVICE)
+                )
+                seen[tenant] = await rows(app, _CASES)
+    return seen
+
+
+def _expected(seen: dict[str, list[Any]]) -> None:
+    """Each tenant sees exactly its own case, with its values, and never the other."""
+    for tenant, case, key in ((_TENANT_A, _CASE_A, "a"), (_TENANT_B, _CASE_B, "b")):
+        assert [tuple(r) for r in seen[tenant]] == [
+            (UUID(tenant), UUID(case), key * 64, "REVIEW_REQUIRED", 3, 2, "STANDARD")
+        ]
+
+
 async def _refused(admin: AsyncConnection, statement: str) -> str | None:
     try:
         await admin.exec_driver_sql(statement)
@@ -731,9 +754,11 @@ async def test_the_investigation_migration_over_populated_cases(
         try:
             before = await rows(admin, _CASES)
             await admin.commit()
+            _expected(await _tenant_cases(cluster))  # populated 0012, as each tenant sees it
             # Each step commits first, so no read lock reaches into the next migration.
             _ok(cluster, "upgrade", "0013")
             assert await rows(admin, _CASES) == before  # every case as it was
+            _expected(await _tenant_cases(cluster))  # and as each tenant sees it at 0013
             assert await rows(admin, _CLASS_KEY) == [(1,)]
             await admin.commit()
             # Another tenant's case, or a class the case doesn't have, is refused.
@@ -758,7 +783,15 @@ async def test_the_investigation_migration_over_populated_cases(
             assert "investigation_request_downgrade_refused" in refused.stderr
             assert await rows(admin, _TABLES) == [(2,)]
             assert await rows(admin, _CLASS_KEY) == [(1,)]
-            assert await rows(admin, "SELECT count(*) FROM spa.investigation_request") == [(2,)]
+            assert await rows(
+                admin,
+                "SELECT i.id, i.case_id, i.run_no, k.investigation_id, k.case_id, k.run_no "
+                "FROM spa.investigation i JOIN spa.investigation_request k "
+                "ON k.investigation_id = i.id ORDER BY k.run_no",
+            ) == [
+                (UUID(_INV), UUID(_CASE_A), 2, UUID(_INV), UUID(_CASE_A), 1),
+                (UUID(_INV), UUID(_CASE_A), 2, UUID(_INV), UUID(_CASE_A), 2),
+            ]  # the investigation and both key-to-run associations, intact
             await admin.commit()
             # Without it the round trip is clean, and the cases are untouched throughout.
             await admin.exec_driver_sql("SET session_replication_role = replica")
@@ -770,6 +803,7 @@ async def test_the_investigation_migration_over_populated_cases(
             assert (await rows(admin, _TABLES), await rows(admin, _CLASS_KEY)) == ([(0,)], [(0,)])
             assert await rows(admin, _CASES) == before
             await admin.commit()
+            _expected(await _tenant_cases(cluster))  # and as each tenant sees it, rolled back
         finally:
             await _clear_runs(admin)
     _ok(cluster, "upgrade", "head")

@@ -819,19 +819,58 @@ async def test_a_run_under_claim_recovery_is_finished_once_and_the_next_selected
     found = (await inv.ledger.store.get([f"devrun:{run['id']}"]))[f"devrun:{run['id']}"]
     assert await runs._begin_close(found, "FAILED", "claim_expired")  # reconciler paused here
     assert (await _devruns(inv))[0]["state"] == "CLOSING"
-    assert await inv.deliver(await inv.selected(first.id)) == ["done"]
-    assert await _state(inv, first.id) == ("FAILED", 1, "run_interrupted", False)
-    assert (await inv.row(second.id)).in_flight  # one next selection
-    await runs.reconcile()  # the paused reconciler resumes: nothing left to move
+    held = inv.ledger.docs()
+    event = await inv.selected(first.id)
+    assert await inv.deliver(event) == ["failed"]  # refused: counted, the ledger untouched
+    assert inv.ledger.docs() == held
+    assert (await inv.row(first.id)).in_flight and (await inv.row(second.id)).in_flight is False
+    await runs.reconcile()  # the paused reconciler resumes and transfers, once
     [closed] = await _devruns(inv)
     assert (closed["state"], closed["outcome"], closed["reason"]) == (
         "CLOSED", "FAILED", "claim_expired",
     )  # fmt: skip
+    assert await inv.deliver(event) == ["done"]  # the same event now replays CLOSED
+    assert await _state(inv, first.id) == ("FAILED", 1, "run_interrupted", False)
+    assert (await inv.row(second.id)).in_flight  # one next selection
     after = _ledger_month(inv)["alloc"]["dev"]
     assert before["encumbered"] > 0  # the claim held the run's budget
     assert after == before | {"encumbered": 0}  # returned once; settled and unknown unmoved
     requested = [t for t in await inv.tasks(second.id) if t.event_type == REQUESTED]
     assert len(requested) == 1
+
+
+@pytest.mark.parametrize("mismatch", ["tenant", "tenant_closing", "binding", "lease_ahead"])
+async def test_a_refused_takeover_never_touches_the_ledger_and_ends_bounded(
+    inv: Inv, mismatch: str
+) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.request(ANALYST, second.id)
+    await inv.deliver(await inv.selected(first.id))  # claimed; RUNNING in the database
+    event = await inv.selected(first.id)
+    [run] = await _devruns(inv)
+    key = f"devrun:{run['id']}"
+    # Deliberately inconsistent ledger rows: refusals the handler can't verify.
+    if mismatch.startswith("tenant"):
+        inv.ledger.clock.advance(minutes=16)
+        extra = {"state": "CLOSING"} if mismatch == "tenant_closing" else {}
+        inv.ledger.store.tamper(key, tenant=str(TENANT_B), **extra)
+    elif mismatch == "binding":
+        inv.ledger.clock.advance(minutes=16)
+        inv.ledger.store.tamper(key, state="CLOSING", outbox_id=str(uuid4()))
+    else:  # a newer lease in the ledger than the database granted this delivery
+        inv.ledger.store.tamper(key, state="RUNNING", outbox_id=str(event.outbox_id), lease_gen=99)
+    held = inv.ledger.docs()
+    assert await inv.deliver(event) == ["failed"]  # never STALE, never recovered by id
+    assert inv.ledger.docs() == held  # no handler change to the rejected run or counters
+    task = await inv.row(first.id)
+    [owner] = await inv.sql("SELECT status FROM spa.outbox WHERE id = :id", id=event.outbox_id)
+    assert (task.state, task.in_flight, owner.status) == ("RUNNING", True, "PENDING")
+    await inv.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=event.outbox_id)
+    assert await inv.deliver(event) == ["dead"]  # bounded: the existing DEAD path
+    assert await _state(inv, first.id) == ("FAILED", 1, "task_dead", False)
+    assert (await inv.row(second.id)).in_flight
+    assert inv.ledger.docs() == held
 
 
 async def test_a_late_retry_of_a_key_replays_and_never_starts_a_run(inv: Inv) -> None:

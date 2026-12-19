@@ -1,10 +1,11 @@
 """Investigation requests and state for a case (SPA-39; the agent itself is SPA-24).
 
 ``POST`` needs ``investigation.request`` (assurance analysts and compliance reviewers) and
-the case visible to the person; it carries an ``Idempotency-Key``, so a retry returns
-the first result. It answers 202: the investigation is queued, never done. While one is
-queued or running it is 409. ``GET`` needs ``case.read``. Neither ever reports a case as
-investigated: until the agent exists, a run ends ``INCOMPLETE(agent_not_available)``.
+the case visible to the person; it carries an ``Idempotency-Key``, so a retry, however
+late, replays the case's current state and never starts a run. It answers 202: the
+investigation is queued, never done. While one is queued or running it is 409. ``GET``
+needs ``case.read``. Neither ever reports a case as investigated: until the agent
+exists, a run ends ``INCOMPLETE(agent_not_available)``.
 """
 
 from typing import Annotated, Literal

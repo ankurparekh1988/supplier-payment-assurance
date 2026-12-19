@@ -555,15 +555,13 @@ class InvestigationHandlers:
         try:
             taken = await runs.take_over(rid, tenant, outbox_id, lease.gen)
         except Refused as refused:
-            if refused.reason == "stale_lease":
-                return STALE  # an older delivery of this same event: the newer one decides
-            # Still selected here, but the run is bound to the first event: the reconciler
-            # is closing an expired claim. Finish that close (it transfers once, whoever
-            # finishes it) without taking the run's binding.
-            recovered = await runs.recover(rid)
-            if recovered is None or not recovered.done:
-                raise LedgerUnavailableError("run still under recovery") from None
-            return INTERRUPTED
+            # The database says this event still owns the run, the ledger refuses it (an
+            # expired claim the reconciler is closing, another tenant or binding, or a
+            # newer lease there). Neither proves anything alone, so touch nothing: a
+            # counted failure under this event's fence. The reconciler finishes its own
+            # close and the next delivery replays CLOSED; anything that never resolves
+            # ends DEAD, which frees the slot. A lost fence leaves the successor alone.
+            raise HandlerFailedError(f"takeover refused: {refused.reason}") from None
         if taken.kind is TakeoverKind.CLOSED:
             return _outcome(taken.outcome, taken.reason)  # replay the recorded outcome
         if taken.kind is TakeoverKind.MISSING:
