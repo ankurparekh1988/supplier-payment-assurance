@@ -35,6 +35,7 @@ from spa.db.auth_store import PostgresAuthStore
 from spa.db.investigations import investigation_handlers
 from spa.db.outbox import PostgresDispatchStore, PostgresWorkerStore
 from spa.domain.envelope import Envelope, seal
+from spa.jobs import ledger_runs
 from spa.testing.ledger_memory import DB_TRANSACTION_OPEN
 from tests.integration.db.case_env import GATE, TWO_CASES, builder, cases, covered_world, line
 from tests.integration.db.ingest_env import (
@@ -59,7 +60,7 @@ from tests.integration.db.people import (
 from tests.integration.db.support import Cluster, connect, require_database, run, sqlstate
 from tests.integration.db.test_auth_api import Person
 from tests.tokens import DIRECTORY, OTHER_DIRECTORY, Issuer, verifier
-from tests.unit.ledger.support import World, opened
+from tests.unit.ledger.support import WORKER, World, opened
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -110,6 +111,9 @@ class Inv:
     cases_b: list[Any] = field(default_factory=list)
     ledger_down: bool = False
     no_ledger: bool = False
+    open_fails: int = 0
+    """Openings of the ledger that fail first, as a lost credential or object id would."""
+    runs_wrap: Callable[[Runs], Runs] | None = None
     publish_fails: bool = False
     wrap: Callable[[Handler], Handler] | None = None
     people: dict[UUID, Person] = field(default_factory=dict)
@@ -144,10 +148,21 @@ class Inv:
         )
 
     @asynccontextmanager
-    async def _runs(self) -> AsyncIterator[Runs]:
+    async def _opened(self) -> AsyncIterator[tuple[Any, Any, str]]:
         if self.ledger_down:
             raise LedgerUnavailableError
-        yield Runs(self.ledger.ledger())
+        if self.open_fails:
+            self.open_fails -= 1
+            raise RuntimeError("no object id in the token")
+        yield self.ledger.store, self.ledger.snaps, WORKER
+
+    @asynccontextmanager
+    async def _runs(self) -> AsyncIterator[Runs]:
+        # The worker's own opener, over the memory ledger: opening failures translate there.
+        open_runs = ledger_runs(self._opened, clock=self.ledger.clock)
+        assert open_runs is not None
+        async with open_runs() as runs:
+            yield self.runs_wrap(runs) if self.runs_wrap else runs
 
     async def _publish(self, envelope: Envelope) -> object:
         if self.publish_fails:
@@ -251,7 +266,8 @@ async def _reset(cluster: Cluster) -> None:
     async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
         await admin.exec_driver_sql("SET LOCAL session_replication_role = replica")
         await admin.exec_driver_sql(
-            "TRUNCATE spa.investigation, spa.processed_event, spa.poison_obligation, spa.outbox"
+            "TRUNCATE spa.investigation_request, spa.investigation, spa.processed_event, "
+            "spa.poison_obligation, spa.outbox"
         )
         await admin.exec_driver_sql("UPDATE spa.membership SET revoked_at = NULL")
 
@@ -775,8 +791,202 @@ async def test_only_standard_investigations_exist_until_screening(inv: Inv) -> N
         await inv.sql(
             "INSERT INTO spa.investigation (tenant_id, id, case_id, state, run_no, attempt, "
             "severity_rank, exposure, requester_directory, requester_oid, "
-            "requested_by_pseudonym, request_key, restricted_class) VALUES (:t, :i, :c, "
-            "'QUEUED', 1, 0, 0, 1, :i, :i, 'p', :i, 'SCREENING')",
+            "requested_by_pseudonym, restricted_class) VALUES (:t, :i, :c, 'QUEUED', 1, 0, "
+            "0, 1, :i, :i, 'p', 'SCREENING')",
             t=TENANT_A, i=uuid4(), c=first.id,
         )  # fmt: skip
     assert sqlstate(refused.value) == "23514"  # the STANDARD-only check
+
+
+# --- R170: claim recovery, durable keys, ledger outages, outcomes, selection failures ---
+
+
+async def _devruns(inv: Inv) -> list[dict[str, Any]]:
+    return [dict(d) for k, d in inv.ledger.docs().items() if k.startswith("devrun:")]
+
+
+async def test_a_run_under_claim_recovery_is_finished_once_and_the_next_selected(
+    inv: Inv,
+) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.request(ANALYST, second.id)
+    await inv.deliver(await inv.selected(first.id))  # claimed, bound to the first event
+    before = _ledger_month(inv)["alloc"]["dev"]
+    inv.ledger.clock.advance(minutes=16)  # the run event is delayed past the claim deadline
+    runs = Runs(inv.ledger.ledger())
+    [run] = await _devruns(inv)
+    found = (await inv.ledger.store.get([f"devrun:{run['id']}"]))[f"devrun:{run['id']}"]
+    assert await runs._begin_close(found, "FAILED", "claim_expired")  # reconciler paused here
+    assert (await _devruns(inv))[0]["state"] == "CLOSING"
+    assert await inv.deliver(await inv.selected(first.id)) == ["done"]
+    assert await _state(inv, first.id) == ("FAILED", 1, "run_interrupted", False)
+    assert (await inv.row(second.id)).in_flight  # one next selection
+    await runs.reconcile()  # the paused reconciler resumes: nothing left to move
+    [closed] = await _devruns(inv)
+    assert (closed["state"], closed["outcome"], closed["reason"]) == (
+        "CLOSED", "FAILED", "claim_expired",
+    )  # fmt: skip
+    after = _ledger_month(inv)["alloc"]["dev"]
+    assert before["encumbered"] > 0  # the claim held the run's budget
+    assert after == before | {"encumbered": 0}  # returned once; settled and unknown unmoved
+    requested = [t for t in await inv.tasks(second.id) if t.event_type == REQUESTED]
+    assert len(requested) == 1
+
+
+async def test_a_late_retry_of_a_key_replays_and_never_starts_a_run(inv: Inv) -> None:
+    first, second, _ = await _world(inv)
+    key_a = uuid4()
+    assert (await inv.request(ANALYST, first.id, key=key_a)).json()["replayed"] is False
+    await inv.drain()  # run 1 ends
+    assert (await inv.request(ANALYST_2, first.id)).json()["run_no"] == 2  # B, someone else
+    await inv.drain()  # run 2 ends
+    debits = _ledger_month(inv)["day_agent_runs"]
+    events = len(await inv.tasks(first.id))
+    retries = await asyncio.gather(*(inv.request(ANALYST, first.id, key=key_a) for _ in range(3)))
+    assert [(r.status_code, r.json()["replayed"]) for r in retries] == [(202, True)] * 3
+    row = await inv.row(first.id)
+    assert (row.run_no, row.state, row.in_flight) == (2, "INCOMPLETE", False)
+    assert (_ledger_month(inv)["day_agent_runs"], len(await inv.tasks(first.id))) == (
+        debits, events,
+    )  # no new run, event or daily debit  # fmt: skip
+    reused = await inv.request(ANALYST, second.id, key=key_a)
+    assert (reused.status_code, reused.json()["code"]) == (409, "idempotency_conflict")
+    assert (await inv.request(ANALYST_2, first.id, key=key_a)).json()["run_no"] == 3  # not theirs
+
+
+async def test_a_retry_rechecks_permission_and_visibility(inv: Inv) -> None:
+    first, *_ = await _world(inv)
+    key = uuid4()
+    await inv.request(ANALYST_2, first.id, key=key)
+    await inv.sql("UPDATE spa.membership SET role = 'ap_clerk' WHERE subject_oid = :o", o=ANALYST_2)
+    try:
+        assert (await inv.request(ANALYST_2, first.id, key=key)).status_code == 403
+    finally:
+        await inv.sql(
+            "UPDATE spa.membership SET role = 'assurance_analyst' WHERE subject_oid = :o",
+            o=ANALYST_2,
+        )
+
+
+async def test_first_event_opening_failures_retry_twice_then_fail(inv: Inv) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.request(ANALYST, second.id)
+    inv.open_fails = 99  # the credential's object id can't be had
+    for _ in range(MAX_ATTEMPTS):
+        assert await inv.deliver(await inv.selected(first.id)) == ["done"]
+    assert await _state(inv, first.id) == ("FAILED", 1, "ledger_unavailable", False)
+    assert (await inv.row(second.id)).in_flight and await _devruns(inv) == []
+
+
+async def test_first_event_recovers_after_an_opening_failure_with_one_claim(inv: Inv) -> None:
+    first, *_ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    inv.open_fails = 1
+    await inv.deliver(await inv.selected(first.id))  # attempt 0: retry row
+    await inv.deliver(await inv.selected(first.id))  # attempt 1: claimed
+    assert (await inv.row(first.id)).state == "RUNNING"
+    assert [r["attempt"] for r in await _devruns(inv)] == [1]
+
+
+async def test_second_event_outage_is_counted_and_then_recovers(inv: Inv) -> None:
+    first, *_ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.deliver(await inv.selected(first.id))
+    run = await inv.selected(first.id)
+    inv.open_fails = 1
+    assert await inv.deliver(run) == ["failed"]  # counted, not an endless retry
+    assert (await inv.row(first.id)).state == "RUNNING"
+    assert await inv.deliver(run) == ["done"]
+    assert await _state(inv, first.id) == ("INCOMPLETE", 1, "agent_not_available", False)
+    [closed] = await _devruns(inv)
+    assert (closed["state"], _ledger_month(inv)["day_agent_runs"]) == ("CLOSED", 1)
+
+
+async def test_a_lasting_second_event_outage_ends_dead_and_keeps_the_run(inv: Inv) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.request(ANALYST, second.id)
+    await inv.deliver(await inv.selected(first.id))
+    run = await inv.selected(first.id)
+    await inv.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=run.outbox_id)
+    inv.open_fails = 1
+    assert await inv.deliver(run) == ["dead"]
+    assert await _state(inv, first.id) == ("FAILED", 1, "task_dead", False)
+    assert (await inv.row(second.id)).in_flight
+    assert [r["state"] for r in await _devruns(inv)] == ["CLAIMED"]  # left to the reconciler
+
+
+class _LosesRow(Runs):
+    """Runs whose row vanishes between takeover and close."""
+
+    def __init__(self, base: Runs, inv: Inv) -> None:
+        super().__init__(base._ledger)
+        self._inv = inv
+
+    async def close(self, rid: UUID, *args: Any, **kwargs: Any) -> Any:
+        self._inv.ledger.store.delete(f"devrun:{rid}")
+        return await super().close(rid, *args, **kwargs)
+
+
+@pytest.mark.parametrize("case", ["reconciled", "missing", "drafted", "lost_during_close"])
+async def test_recovered_or_unproven_runs_are_interrupted(inv: Inv, case: str) -> None:
+    first, *_ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.deliver(await inv.selected(first.id))
+    [run] = await _devruns(inv)
+    key = f"devrun:{run['id']}"
+    if case == "reconciled":
+        inv.ledger.clock.advance(minutes=16)
+        await Runs(inv.ledger.ledger()).reconcile()
+    elif case == "missing":
+        inv.ledger.store.delete(key)
+    elif case == "drafted":
+        inv.ledger.store.tamper(key, state="CLOSED", outcome="DRAFTED", reason=None)
+    else:
+        inv.runs_wrap = lambda runs: _LosesRow(runs, inv)
+    assert await inv.deliver(await inv.selected(first.id)) == ["done"]
+    assert await _state(inv, first.id) == ("FAILED", 1, "run_interrupted", False)
+
+
+@pytest.mark.parametrize("stage", ["queued", "running"])
+async def test_a_requester_without_the_permission_fails_as_actor_revoked(
+    inv: Inv, stage: str
+) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST_2, first.id)
+    await inv.request(ANALYST, second.id)
+    if stage == "running":
+        await inv.deliver(await inv.selected(first.id))
+    event = await inv.selected(first.id)
+    await inv.sql("UPDATE spa.membership SET role = 'ap_clerk' WHERE subject_oid = :o", o=ANALYST_2)
+    try:
+        assert await inv.deliver(event) == ["refused"]
+    finally:
+        await inv.sql(
+            "UPDATE spa.membership SET role = 'assurance_analyst' WHERE subject_oid = :o",
+            o=ANALYST_2,
+        )
+    assert await _state(inv, first.id) == ("FAILED", 1, "actor_revoked", False)
+    [task] = await inv.sql("SELECT outcome FROM spa.outbox WHERE id = :id", id=event.outbox_id)
+    assert task.outcome == "unauthorized"  # the outbox audit keeps the distinct reason
+    assert (await inv.row(second.id)).in_flight
+
+
+async def test_an_unrelated_insert_failure_rolls_the_outcome_back(inv: Inv) -> None:
+    first, second, _ = await _world(inv)
+    await inv.request(ANALYST, first.id)
+    await inv.request(ANALYST, second.id)
+    waiting = await inv.row(second.id)
+    # Another row already holds the dedup key the next selection would use.
+    await inv.sql(
+        "INSERT INTO spa.outbox (id, tenant_id, event_type, dedup_key, actor_kind, "
+        "actor_service) VALUES (:id, :t, 'it_other', :d, 'SERVICE', 'it_service')",
+        id=uuid4(), t=TENANT_A,
+        d=f"investigation:{waiting.id}:1:0:{REQUESTED}",
+    )  # fmt: skip
+    await inv.deliver(await inv.selected(first.id))
+    assert await inv.deliver(await inv.selected(first.id)) == ["retry"]  # not a slot conflict
+    assert (await inv.row(first.id)).state == "RUNNING"  # the outcome rolled back with it
+    assert not (await inv.row(second.id)).in_flight

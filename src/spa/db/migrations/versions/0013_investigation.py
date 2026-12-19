@@ -6,7 +6,9 @@ Revises: 0012
 Waiting investigations stay here with no outbox event; only the one selected for a
 tenant gets one. The database itself allows at most one in flight per tenant (a partial
 unique index), and ``selected_outbox_id`` names the outbox row that currently owns the
-run, so a stale or replayed event can't change it. The row follows the tenant template:
+run, so a stale or replayed event can't change it. Each accepted request key is kept,
+insert-only, against the case and run it created, so a retry however late replays and
+never starts a run. The rows follow the tenant template:
 forced RLS, the member-or-service restriction, and the class inherited from its case
 through a composite foreign key. The admin's recovery reads only ``subject_id`` more,
 to finish an investigation whose task an admin failure made DEAD.
@@ -26,7 +28,7 @@ STATES = (
 )
 CODE = "^[a-z][a-z0-9_]{0,63}$"
 MEMBER_ONLY = (
-    "CREATE POLICY case_member_only ON spa.investigation AS RESTRICTIVE FOR ALL "
+    "CREATE POLICY case_member_only ON spa.{t} AS RESTRICTIVE FOR ALL "
     "TO PUBLIC USING (current_setting('app.auth_mode', true) IN ('member', 'service')) "
     "WITH CHECK (current_setting('app.auth_mode', true) IN ('member', 'service'))"
 )
@@ -50,7 +52,6 @@ TABLES = [
         requester_directory uuid NOT NULL,
         requester_oid uuid NOT NULL,
         requested_by_pseudonym text NOT NULL CHECK (length(requested_by_pseudonym) <= 128),
-        request_key uuid NOT NULL,
         requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
         updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
         version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -60,6 +61,7 @@ TABLES = [
         CHECK (restricted_class = 'STANDARD'),
         PRIMARY KEY (tenant_id, id),
         UNIQUE (tenant_id, case_id),
+        UNIQUE (tenant_id, id, case_id, restricted_class),
         FOREIGN KEY (tenant_id, case_id, restricted_class)
             REFERENCES spa.review_case (tenant_id, id, restricted_class),
         -- Only a waiting or running investigation holds the slot, and it names its owner.
@@ -68,6 +70,31 @@ TABLES = [
         CHECK (in_flight = (selected_outbox_id IS NOT NULL)),
         CHECK ((state IN ('QUEUED', 'RUNNING', 'DRAFTED')) = (reason_code IS NULL))
     )""",
+    f"""CREATE TABLE spa.investigation_request (
+        tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
+        requester_directory uuid NOT NULL,
+        requester_oid uuid NOT NULL,
+        request_key uuid NOT NULL,
+        investigation_id uuid NOT NULL,
+        case_id uuid NOT NULL,
+        run_no integer NOT NULL CHECK (run_no >= 1),
+        requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        {classification_column()},
+        CHECK (restricted_class = 'STANDARD'),
+        PRIMARY KEY (tenant_id, requester_directory, requester_oid, request_key),
+        UNIQUE (tenant_id, investigation_id, run_no),
+        FOREIGN KEY (tenant_id, investigation_id, case_id, restricted_class)
+            REFERENCES spa.investigation (tenant_id, id, case_id, restricted_class)
+    )""",
+    *(
+        f"CREATE TRIGGER investigation_request_{name} BEFORE {event} "
+        f"ON spa.investigation_request FOR EACH {each} "
+        "EXECUTE FUNCTION spa.reject_outcome_change()"
+        for name, event, each in (
+            ("immutable", "UPDATE OR DELETE", "ROW"),
+            ("no_truncate", "TRUNCATE", "STATEMENT"),
+        )
+    ),
     "CREATE UNIQUE INDEX investigation_one_in_flight ON spa.investigation (tenant_id) "
     "WHERE in_flight",
     # Selection order: screening first, then severity, exposure (largest first), oldest.
@@ -81,27 +108,36 @@ TABLES = [
 ]
 
 SECURITY = [
-    *forced_rls("spa.investigation"),
-    tenant_policy("spa.investigation"),
-    MEMBER_ONLY,
-    classification_policy("spa.investigation"),
+    statement
+    for table in ("investigation", "investigation_request")
+    for statement in (
+        *forced_rls(f"spa.{table}"),
+        tenant_policy(f"spa.{table}"),
+        MEMBER_ONLY.format(t=table),
+        classification_policy(f"spa.{table}"),
+    )
 ]
 
 APP_INSERT = (
     "tenant_id, id, case_id, state, run_no, attempt, in_flight, selected_outbox_id, "
     "severity_rank, exposure, requester_directory, requester_oid, requested_by_pseudonym, "
-    "request_key, restricted_class"
+    "restricted_class"
 )
 APP_UPDATE = (
     "state, run_no, attempt, in_flight, selected_outbox_id, reason_code, severity_rank, "
-    "exposure, requester_directory, requester_oid, requested_by_pseudonym, request_key, "
-    "requested_at, updated_at, version"
+    "exposure, requester_directory, requester_oid, requested_by_pseudonym, requested_at, "
+    "updated_at, version"
+)
+APP_KEY_INSERT = (
+    "tenant_id, requester_directory, requester_oid, request_key, investigation_id, case_id, "
+    "run_no, restricted_class"
 )
 WORKER_UPDATE = "state, attempt, in_flight, selected_outbox_id, reason_code, updated_at, version"
 
 GRANTS = [
     f"GRANT SELECT, INSERT ({APP_INSERT}) ON spa.investigation TO spa_app",
     f"GRANT UPDATE ({APP_UPDATE}) ON spa.investigation TO spa_app",
+    f"GRANT SELECT, INSERT ({APP_KEY_INSERT}) ON spa.investigation_request TO spa_app",
     "GRANT SELECT ON spa.investigation TO spa_worker",
     f"GRANT UPDATE ({WORKER_UPDATE}) ON spa.investigation TO spa_worker",
     # Admin failure: which investigation a task names, to finish it when it goes DEAD.
@@ -116,7 +152,7 @@ def _execute(statements: list[str]) -> None:
 
 
 def upgrade() -> None:
-    """Add the investigation table, its slot index, policies and grants."""
+    """Add the investigation and request-key tables, the slot index, policies and grants."""
     _execute([*TABLES, *SECURITY, *GRANTS])
 
 
@@ -124,10 +160,13 @@ def downgrade() -> None:
     """Remove what ``upgrade`` added; refuse while any investigation exists."""
     _execute(
         [
+            # Each refuses while its table holds a row, and the whole downgrade rolls back.
+            "ALTER TABLE spa.investigation_request "
+            "ADD CONSTRAINT investigation_request_downgrade_refused CHECK (false)",
             "ALTER TABLE spa.investigation ADD CONSTRAINT investigation_downgrade_refused "
             "CHECK (false)",
             "REVOKE SELECT (subject_id) ON spa.outbox FROM spa_app",
-            "DROP TABLE spa.investigation",
+            "DROP TABLE spa.investigation_request, spa.investigation",
             "ALTER TABLE spa.review_case DROP CONSTRAINT review_case_class_key",
         ]
     )

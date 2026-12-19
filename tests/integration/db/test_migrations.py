@@ -19,6 +19,7 @@ from tests.integration.db.support import (
     require_database,
     rows,
     run,
+    sqlstate,
 )
 
 require_database()
@@ -218,6 +219,8 @@ _SUCCESSFUL_RUN = [
 async def _clear_runs(admin: AsyncConnection) -> None:
     await admin.exec_driver_sql("SET session_replication_role = replica")
     for table in (
+        "spa.investigation_request",
+        "spa.investigation",
         "spa.review_decision",
         "spa.case_build_seal",
         "spa.case_build_batch",
@@ -659,4 +662,114 @@ async def test_a_populated_cases_schema_never_downgrades(cluster: Cluster, fresh
             await _clear_runs(admin)
     assert result.returncode == 1
     assert "review_case_downgrade_refused" in result.stderr
+    _ok(cluster, "upgrade", "head")
+
+
+# --- Investigations (0013) over populated cases --------------------------------------
+
+_TENANT_A = "00000000-0000-4000-8000-0000000013a1"
+_TENANT_B = "00000000-0000-4000-8000-0000000013b1"
+_CASE_A = "00000000-0000-4000-8000-0000000013ca"
+_CASE_B = "00000000-0000-4000-8000-0000000013cb"
+_INV = "00000000-0000-4000-8000-00000000013f"
+_PERSON = "00000000-0000-4000-8000-00000000013e"
+_CASES = (
+    "SELECT tenant_id, id, case_key, status, version, revision_no, restricted_class "
+    "FROM spa.review_case ORDER BY id"
+)
+_CLASS_KEY = "SELECT count(*) FROM pg_constraint WHERE conname = 'review_case_class_key'"
+_TABLES = (
+    "SELECT count(*) FROM pg_tables WHERE schemaname = 'spa' "
+    "AND tablename IN ('investigation', 'investigation_request')"
+)
+
+
+def _case(tenant: str, case: str, key: str) -> str:
+    return (
+        "INSERT INTO spa.review_case (tenant_id, id, case_key, case_type, family, status, "
+        "version, revision_no, created_build_id, restricted_class) VALUES "
+        f"('{tenant}', '{case}', repeat('{key}', 64), 'DUPLICATE', 'SAME_SUPPLIER', "
+        "'REVIEW_REQUIRED', 3, 2, gen_random_uuid(), 'STANDARD')"
+    )
+
+
+def _investigation(tenant: str, case: str, cls: str = "STANDARD") -> str:
+    return (
+        "INSERT INTO spa.investigation (tenant_id, id, case_id, state, run_no, attempt, "
+        "severity_rank, exposure, requester_directory, requester_oid, "
+        "requested_by_pseudonym, restricted_class) VALUES "
+        f"('{tenant}', '{_INV}', '{case}', 'DRAFTED', 2, 0, 1, 900.00, '{_PERSON}', "
+        f"'{_PERSON}', 'p', '{cls}')"
+    )
+
+
+async def _refused(admin: AsyncConnection, statement: str) -> str | None:
+    try:
+        await admin.exec_driver_sql(statement)
+    except Exception as exc:
+        await admin.rollback()
+        return sqlstate(exc)
+    await admin.rollback()
+    return None
+
+
+async def test_the_investigation_migration_over_populated_cases(
+    cluster: Cluster, fresh: str
+) -> None:
+    _ok(cluster, "upgrade", "head")
+    _ok(cluster, "downgrade", "0012")
+    async with connect(cluster, "admin", database=DATABASE) as admin:
+        for tenant in (_TENANT_A, _TENANT_B):
+            await admin.exec_driver_sql(
+                f"INSERT INTO spa.tenant (id, status) VALUES ('{tenant}', 'ACTIVE')"
+            )
+        await admin.exec_driver_sql("SET session_replication_role = replica")  # no build rows
+        await admin.exec_driver_sql(_case(_TENANT_A, _CASE_A, "a"))
+        await admin.exec_driver_sql(_case(_TENANT_B, _CASE_B, "b"))
+        await admin.exec_driver_sql("SET session_replication_role = origin")
+        await admin.commit()
+        try:
+            before = await rows(admin, _CASES)
+            await admin.commit()
+            # Each step commits first, so no read lock reaches into the next migration.
+            _ok(cluster, "upgrade", "0013")
+            assert await rows(admin, _CASES) == before  # every case as it was
+            assert await rows(admin, _CLASS_KEY) == [(1,)]
+            await admin.commit()
+            # Another tenant's case, or a class the case doesn't have, is refused.
+            assert await _refused(admin, _investigation(_TENANT_A, _CASE_B)) == "23503"
+            assert await _refused(admin, _investigation(_TENANT_A, _CASE_A, "SCREENING")) == (
+                "23514"
+            )
+            await admin.exec_driver_sql(_investigation(_TENANT_A, _CASE_A))
+            mismatched = (
+                "INSERT INTO spa.investigation_request (tenant_id, requester_directory, "
+                "requester_oid, request_key, investigation_id, case_id, run_no, "
+                f"restricted_class) VALUES ('{_TENANT_A}', '{_PERSON}', '{_PERSON}', "
+                f"gen_random_uuid(), '{_INV}', '{{case}}', {{run}}, 'STANDARD')"
+            )
+            for run_no in (1, 2):  # key history: the first request and the re-request
+                await admin.exec_driver_sql(mismatched.format(case=_CASE_A, run=run_no))
+            await admin.commit()
+            assert await _refused(admin, mismatched.format(case=_CASE_B, run=3)) == "23503"
+            # Investigation data refuses the downgrade, and nothing of it is undone.
+            refused = migrate(cluster, "downgrade", "0012", database=DATABASE)
+            assert refused.returncode == 1
+            assert "investigation_request_downgrade_refused" in refused.stderr
+            assert await rows(admin, _TABLES) == [(2,)]
+            assert await rows(admin, _CLASS_KEY) == [(1,)]
+            assert await rows(admin, "SELECT count(*) FROM spa.investigation_request") == [(2,)]
+            await admin.commit()
+            # Without it the round trip is clean, and the cases are untouched throughout.
+            await admin.exec_driver_sql("SET session_replication_role = replica")
+            await admin.exec_driver_sql("DELETE FROM spa.investigation_request")
+            await admin.exec_driver_sql("DELETE FROM spa.investigation")
+            await admin.exec_driver_sql("SET session_replication_role = origin")
+            await admin.commit()
+            _ok(cluster, "downgrade", "0012")
+            assert (await rows(admin, _TABLES), await rows(admin, _CLASS_KEY)) == ([(0,)], [(0,)])
+            assert await rows(admin, _CASES) == before
+            await admin.commit()
+        finally:
+            await _clear_runs(admin)
     _ok(cluster, "upgrade", "head")

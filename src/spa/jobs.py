@@ -88,7 +88,7 @@ from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, 
 from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
 from spa.app.investigations import OpenRuns
-from spa.app.ledger_store import LedgerStore, SnapshotStore
+from spa.app.ledger_store import LedgerStore, LedgerUnavailableError, SnapshotStore
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
 from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
 from spa.app.normalize import Outcome as Normalized
@@ -775,7 +775,9 @@ async def _detect(
 LedgerOpener = Callable[[], AbstractAsyncContextManager[tuple[LedgerStore, SnapshotStore, str]]]
 
 
-def ledger_runs(opener: LedgerOpener | None = None) -> OpenRuns | None:
+def ledger_runs(
+    opener: LedgerOpener | None = None, *, clock: Callable[[], datetime] | None = None
+) -> OpenRuns | None:
     """The ledger's run operations for one delivery, or None without ledger settings.
 
     Without them an investigation's claim is transient, and after its retries it ends
@@ -783,6 +785,7 @@ def ledger_runs(opener: LedgerOpener | None = None) -> OpenRuns | None:
 
     Args:
         opener (LedgerOpener | None): Tests only; otherwise the configured stores.
+        clock (Callable[[], datetime] | None): Tests only; otherwise UTC now.
 
     Returns:
         OpenRuns | None: Opens the stores and yields their runs.
@@ -796,8 +799,18 @@ def ledger_runs(opener: LedgerOpener | None = None) -> OpenRuns | None:
 
     @asynccontextmanager
     async def open_runs() -> AsyncIterator[Runs]:
-        async with opened() as (store, snapshots, caller):
-            yield Runs(Ledger(store, snapshots, caller=caller))
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                store, snapshots, caller = await stack.enter_async_context(opened())
+            except Exception as exc:
+                # The credential, its object id or the storage clients couldn't be had:
+                # the ledger is unavailable, which the handlers bound. Errors inside the
+                # block below keep their own meaning.
+                raise LedgerUnavailableError("ledger could not be opened") from exc
+            ledger = Ledger(store, snapshots, caller=caller)
+            if clock is not None:
+                ledger.clock = clock
+            yield Runs(ledger)
 
     return open_runs
 

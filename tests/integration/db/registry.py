@@ -954,12 +954,16 @@ for _name, _cols in PROVENANCE_READS.items():
 _A_INVESTIGATION = (
     "tenant_id, id, case_id, state, run_no, attempt, in_flight, selected_outbox_id, "
     "severity_rank, exposure, requester_directory, requester_oid, requested_by_pseudonym, "
-    "request_key, restricted_class"
+    "restricted_class"
 )
 _A_INVESTIGATION_UPDATE = (
     "state, run_no, attempt, in_flight, selected_outbox_id, reason_code, severity_rank, "
-    "exposure, requester_directory, requester_oid, requested_by_pseudonym, request_key, "
-    "requested_at, updated_at, version"
+    "exposure, requester_directory, requester_oid, requested_by_pseudonym, requested_at, "
+    "updated_at, version"
+)
+_A_REQUEST_KEY = (
+    "tenant_id, requester_directory, requester_oid, request_key, investigation_id, case_id, "
+    "run_no, restricted_class"
 )
 _W_INVESTIGATION_UPDATE = (
     "state, attempt, in_flight, selected_outbox_id, reason_code, updated_at, version"
@@ -986,6 +990,25 @@ TABLES["spa.investigation"] = Table(
     ),
     classification="dependent",
     class_parent="spa.review_case",
+)
+TABLES["spa.investigation_request"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES,
+    grants=frozenset({("spa_app", "SELECT")}),
+    column_grants=frozenset(_columns(_A_REQUEST_KEY, ("spa_app",), "INSERT")),
+    foreign_keys=frozenset(
+        {
+            TENANT_FK,
+            (
+                ("tenant_id", "investigation_id", "case_id", "restricted_class"),
+                "spa.investigation",
+                ("tenant_id", "id", "case_id", "restricted_class"),
+                "a",
+            ),
+        }
+    ),
+    classification="dependent",
+    class_parent="spa.investigation",
 )
 
 # The hosted window's state: read by the runtime roles, changed only through

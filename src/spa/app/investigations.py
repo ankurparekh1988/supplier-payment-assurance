@@ -37,7 +37,7 @@ from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.app.spend import Refused
 from spa.app.spend_runs import Claimed, ClaimUnavailableError, Deferred, Runs, TakeoverKind
-from spa.app.tasks import EffectScope, Handler, Lease, Task
+from spa.app.tasks import EffectScope, Handler, HandlerFailedError, Lease, Task
 from spa.domain.envelope import Envelope
 from spa.domain.ledger import run_id
 from spa.domain.states import INVESTIGATION, Actor, InvestigationState
@@ -75,7 +75,6 @@ class Investigation:
         reason_code (str | None): A safe reason for a failed or incomplete outcome.
         requester_directory (UUID): The requester's directory.
         requester_oid (UUID): The requester's object id.
-        request_key (UUID): The latest request's idempotency key.
     """
 
     tenant_id: UUID
@@ -89,7 +88,21 @@ class Investigation:
     reason_code: str | None
     requester_directory: UUID
     requester_oid: UUID
-    request_key: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class RequestKey:
+    """An accepted request key: the case and run it created (kept, insert-only).
+
+    Attributes:
+        case_id (UUID): The case requested.
+        investigation_id (UUID): Its investigation.
+        run_no (int): The run the request queued.
+    """
+
+    case_id: UUID
+    investigation_id: UUID
+    run_no: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,8 +151,11 @@ class InvestigationRows(Protocol):
     async def by_case(self, case_id: UUID) -> Investigation | None:
         """The case's investigation, locked ``FOR UPDATE``, or None."""
 
-    async def by_key(self, directory: UUID, oid: UUID, key: UUID) -> Investigation | None:
-        """The investigation this person's idempotency key last requested, if any."""
+    async def by_key(self, directory: UUID, oid: UUID, key: UUID) -> RequestKey | None:
+        """What this person's idempotency key requested in this tenant, if anything."""
+
+    async def record_key(self, row: Investigation, key: UUID) -> None:
+        """Keep an accepted key against the case and run it queued."""
 
     async def case_priority(self, case_id: UUID) -> CasePriority | None:
         """The visible case's class, severity and exposure; None if not visible."""
@@ -325,15 +341,8 @@ class InvestigationService:
             if earlier is not None and earlier.case_id != case_id:
                 raise IdempotencyConflictError("idempotency key reused")
             found = await rows.by_case(case_id)
-            if (
-                found is not None
-                and found.request_key == key
-                and (
-                    found.requester_directory,
-                    found.requester_oid,
-                )
-                == (person.tid, person.oid)
-            ):
+            if earlier is not None and found is not None:
+                # However late, a retry replays the case's current state: never a new run.
                 return _view(found, replayed=True)
             if found is not None and found.state in ACTIVE:
                 raise VersionConflictError("an investigation is already queued or running")
@@ -341,16 +350,17 @@ class InvestigationService:
             if found is None:
                 queued = Investigation(
                     principal.tenant_id, uuid4(), case_id, _V.QUEUED, 1, 0, False, None, None,
-                    person.tid, person.oid, key,
+                    person.tid, person.oid,
                 )  # fmt: skip
                 await rows.insert(queued, priority, pseudonym)
             else:
                 INVESTIGATION.transition(found.state, _V.QUEUED, Actor.HUMAN)
                 queued = Investigation(
                     found.tenant_id, found.id, case_id, _V.QUEUED, found.run_no + 1, 0, False,
-                    None, None, person.tid, person.oid, key,
+                    None, None, person.tid, person.oid,
                 )  # fmt: skip
                 await rows.requeue(queued, priority, pseudonym)
+            await rows.record_key(queued, key)  # committed with the request
             selected = await rows.select_next(principal.tenant_id)
             after = await rows.by_case(case_id)
             assert after is not None  # noqa: S101 - written above in this transaction
@@ -388,14 +398,20 @@ STALE: Final = _Stale()
 TRANSIENT: Final = _Transient()
 
 
+INTERRUPTED: Final = _Outcome(_V.FAILED, "run_interrupted")
+
+
 def _outcome(outcome: str | None, reason: str | None) -> _Outcome:
-    try:
-        state = InvestigationState(outcome or "FAILED")
-    except ValueError:
-        state = _V.FAILED
-    if state not in (_V.DRAFTED, _V.INCOMPLETE, _V.FAILED):
-        state = _V.FAILED
-    return _Outcome(state, reason if state is not _V.DRAFTED else None)
+    """The investigation's outcome for a run's recorded one (§6.5).
+
+    Only this handler's own close records ``INCOMPLETE``. Anything else (failed,
+    interrupted, closed by the reconciler, or missing) is ``FAILED(run_interrupted)``;
+    the ledger keeps its own reason. ``DRAFTED`` needs a stored draft, which can't exist
+    before SPA-24, so it is interrupted too.
+    """
+    if outcome == _V.INCOMPLETE.value:
+        return _Outcome(_V.INCOMPLETE, reason or "agent_not_available")
+    return INTERRUPTED
 
 
 class InvestigationHandlers:
@@ -525,23 +541,40 @@ class InvestigationHandlers:
             # ever; the reconciler still finishes the run once the ledger is back.
             return _Outcome(_V.FAILED, "ledger_unavailable")
         rid = run_id(task.envelope.tenant_id, row.id, row.run_no, row.attempt)
-        outbox_id = task.envelope.outbox_id
-        async with self._open_runs() as runs:
-            try:
-                taken = await runs.take_over(rid, task.envelope.tenant_id, outbox_id, lease.gen)
-            except Refused:
-                return STALE  # bound to another delivery: never this one's to close
-            if taken.kind is TakeoverKind.CLOSED:
-                return _outcome(taken.outcome, taken.reason)  # replay the recorded outcome
-            if taken.kind is TakeoverKind.MISSING:
-                return _Outcome(_V.FAILED, "claim_expired")
-            # No agent before SPA-24: close with nothing spent, so the whole encumbrance
-            # returns. An interrupted run keeps the outcome already recorded.
-            closed = await runs.close(
-                rid, "INCOMPLETE", "agent_not_available", outbox_id=outbox_id, lease_gen=lease.gen
-            )
+        try:
+            async with self._open_runs() as runs:
+                return await self._run(runs, rid, task, lease)
+        except LedgerUnavailableError as exc:
+            # Claimed, and the ledger (or the close) can't be reached now: a counted
+            # failure, so a lasting outage ends DEAD, which frees the slot. The run keeps
+            # its liability and recorded outcome for the next delivery or the reconciler.
+            raise HandlerFailedError("ledger unavailable after the claim") from exc
+
+    async def _run(self, runs: Runs, rid: UUID, task: Task, lease: Lease) -> object:
+        tenant, outbox_id = task.envelope.tenant_id, task.envelope.outbox_id
+        try:
+            taken = await runs.take_over(rid, tenant, outbox_id, lease.gen)
+        except Refused as refused:
+            if refused.reason == "stale_lease":
+                return STALE  # an older delivery of this same event: the newer one decides
+            # Still selected here, but the run is bound to the first event: the reconciler
+            # is closing an expired claim. Finish that close (it transfers once, whoever
+            # finishes it) without taking the run's binding.
+            recovered = await runs.recover(rid)
+            if recovered is None or not recovered.done:
+                raise LedgerUnavailableError("run still under recovery") from None
+            return INTERRUPTED
+        if taken.kind is TakeoverKind.CLOSED:
+            return _outcome(taken.outcome, taken.reason)  # replay the recorded outcome
+        if taken.kind is TakeoverKind.MISSING:
+            return INTERRUPTED
+        # No agent before SPA-24: close with nothing spent, so the whole encumbrance
+        # returns. An interrupted run keeps the outcome already recorded.
+        closed = await runs.close(
+            rid, "INCOMPLETE", "agent_not_available", outbox_id=outbox_id, lease_gen=lease.gen
+        )
         if not closed.done:
-            raise LedgerUnavailableError  # sent work still open: retried, not counted
+            raise LedgerUnavailableError("sent work still open")
         return _outcome(closed.outcome, closed.reason)
 
     async def _apply_run(self, task: Task, prepared: object, scope: EffectScope) -> object:
@@ -556,9 +589,11 @@ class InvestigationHandlers:
         self, state: InvestigationState
     ) -> Callable[[Task, str, EffectScope], Awaitable[None]]:
         async def on_refused(task: Task, refusal: str, scope: EffectScope) -> None:
+            # Revoked or no longer permitted alike, the requester's authority is gone
+            # (§6.7); the outbox row keeps the distinct refusal for its audit.
             rows, row = await self._locked(task, scope)
             if row is not None and owns(row, task, state):
-                await finish(rows, row, _V.FAILED, refusal)
+                await finish(rows, row, _V.FAILED, "actor_revoked")
 
         return on_refused
 
