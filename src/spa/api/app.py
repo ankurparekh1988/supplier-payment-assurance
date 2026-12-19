@@ -16,15 +16,20 @@ from starlette.types import Scope
 from spa import __version__
 from spa.api.auth import auth_router, install_problem_handler
 from spa.api.cases import cases_router
+from spa.api.investigations import investigations_router
 from spa.api.outbox import outbox_router
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService
+from spa.app.investigations import InvestigationService
 from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe, ReadinessProbeProvider, is_ready
 
 IdentityProvider = Callable[[], AbstractAsyncContextManager[IdentityService]]
 """Opens the identity service (its key fetcher and database engine) for the app's life."""
 RecoveryProvider = Callable[[IdentityService], AbstractAsyncContextManager[RecoveryService]]
+InvestigationProvider = Callable[
+    [IdentityService], AbstractAsyncContextManager[InvestigationService]
+]
 """Opens outbox recovery (and its queue client) on top of the identity service."""
 CaseProvider = Callable[[IdentityService], CaseService]
 """Builds the case use cases on top of the identity service."""
@@ -112,6 +117,7 @@ def create_app(
     identity_provider: IdentityProvider | None = None,
     recovery_provider: RecoveryProvider | None = None,
     case_provider: CaseProvider | None = None,
+    investigation_provider: InvestigationProvider | None = None,
 ) -> FastAPI:
     """Build the API application.
 
@@ -127,6 +133,8 @@ def create_app(
             identity service. When None, recovery routes return 503.
         case_provider (CaseProvider | None): Builds the case use cases; needs the
             identity service. When None, case routes return 503.
+        investigation_provider (InvestigationProvider | None): Opens the investigation
+            use cases; needs the identity service. When None, their routes return 503.
 
     Returns:
         FastAPI: The configured application.
@@ -151,6 +159,11 @@ def create_app(
             app.state.cases = (
                 case_provider(app.state.identity)
                 if case_provider is not None and app.state.identity is not None
+                else None
+            )
+            app.state.investigations = (
+                await stack.enter_async_context(investigation_provider(app.state.identity))
+                if investigation_provider is not None and app.state.identity is not None
                 else None
             )
             yield
@@ -201,6 +214,8 @@ def create_app(
     install_problem_handler(app)
     app.include_router(auth_router())
     app.include_router(outbox_router())
+    # Before the case routes, whose "/{case_id}/{kind}" would otherwise take this path.
+    app.include_router(investigations_router())
     app.include_router(cases_router())
 
     if web_dist_dir is not None and (web_dist_dir / "index.html").is_file():

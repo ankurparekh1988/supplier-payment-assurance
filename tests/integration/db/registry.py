@@ -71,7 +71,7 @@ _DISPATCHER_OUTBOX = (
 )
 _APP_OUTBOX_READ = (
     "id, tenant_id, event_type, dedup_key, status, lease_gen, lease_until, failure_count, "
-    "replay_count, created_at"
+    "replay_count, created_at, subject_id"
 )
 _APP_OUTBOX_UPDATE = (
     "status, failure_count, replay_count, replayed_by, replayed_by_tid, lease_owner, "
@@ -949,6 +949,67 @@ for _name, _cols in PROVENANCE_READS.items():
         column_grants=TABLES[_name].column_grants
         | _columns(_cols, ("spa_case_currency",), "SELECT"),
     )
+
+# Investigations (migration 0013): requested by people, advanced by the worker.
+_A_INVESTIGATION = (
+    "tenant_id, id, case_id, state, run_no, attempt, in_flight, selected_outbox_id, "
+    "severity_rank, exposure, requester_directory, requester_oid, requested_by_pseudonym, "
+    "restricted_class"
+)
+_A_INVESTIGATION_UPDATE = (
+    "state, run_no, attempt, in_flight, selected_outbox_id, reason_code, severity_rank, "
+    "exposure, requester_directory, requester_oid, requested_by_pseudonym, requested_at, "
+    "updated_at, version"
+)
+_A_REQUEST_KEY = (
+    "tenant_id, requester_directory, requester_oid, request_key, investigation_id, case_id, "
+    "run_no, restricted_class"
+)
+_W_INVESTIGATION_UPDATE = (
+    "state, attempt, in_flight, selected_outbox_id, reason_code, updated_at, version"
+)
+TABLES["spa.investigation"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES,
+    grants=_BOTH_READ,
+    column_grants=frozenset(
+        _columns(_A_INVESTIGATION, ("spa_app",), "INSERT")
+        | _columns(_A_INVESTIGATION_UPDATE, ("spa_app",), "UPDATE")
+        | _columns(_W_INVESTIGATION_UPDATE, ("spa_worker",), "UPDATE")
+    ),
+    foreign_keys=frozenset(
+        {
+            TENANT_FK,
+            (
+                ("tenant_id", "case_id", "restricted_class"),
+                "spa.review_case",
+                ("tenant_id", "id", "restricted_class"),
+                "a",
+            ),
+        }
+    ),
+    classification="dependent",
+    class_parent="spa.review_case",
+)
+TABLES["spa.investigation_request"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES,
+    grants=frozenset({("spa_app", "SELECT")}),
+    column_grants=frozenset(_columns(_A_REQUEST_KEY, ("spa_app",), "INSERT")),
+    foreign_keys=frozenset(
+        {
+            TENANT_FK,
+            (
+                ("tenant_id", "investigation_id", "case_id", "restricted_class"),
+                "spa.investigation",
+                ("tenant_id", "id", "case_id", "restricted_class"),
+                "a",
+            ),
+        }
+    ),
+    classification="dependent",
+    class_parent="spa.investigation",
+)
 
 # The hosted window's state: read by the runtime roles, changed only through
 # spa.window_transition (its NOLOGIN owner, for the migrator).

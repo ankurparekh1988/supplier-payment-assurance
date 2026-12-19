@@ -551,6 +551,58 @@
         "title": "HealthStatus",
         "type": "object"
       },
+      "InvestigationResponse": {
+        "description": "The case's investigation: state, run number and a safe reason code.",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "NOT_REQUESTED",
+              "QUEUED",
+              "RUNNING",
+              "DRAFTED",
+              "INCOMPLETE",
+              "FAILED",
+              "DEFERRED_BUDGET",
+              "DEFERRED_DISABLED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "state",
+          "run_no",
+          "reason_code",
+          "replayed"
+        ],
+        "title": "InvestigationResponse",
+        "type": "object"
+      },
       "MeView": {
         "description": "The caller as the API sees them; the organisation is named, people never are.",
         "properties": {
@@ -1718,6 +1770,258 @@
         "summary": "Decide",
         "tags": [
           "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/investigation": {
+      "get": {
+        "description": "The case's investigation state.\n\nArgs:\n    case_id (UUID): The case.\n    service (InvestigationService): The investigation use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    InvestigationResponse: State, run number and safe reason code.",
+        "operationId": "read_investigation_api_v1_cases__case_id__investigation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Investigation",
+        "tags": [
+          "investigations"
+        ]
+      },
+      "post": {
+        "description": "Queue an AI investigation of a visible case.\n\nArgs:\n    case_id (UUID): The case.\n    service (InvestigationService): The investigation use cases.\n    token (str): The bearer access token.\n    idempotency_key (UUID): The ``Idempotency-Key`` header.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    InvestigationResponse: The investigation after the request.",
+        "operationId": "request_investigation_api_v1_cases__case_id__investigation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version (queued or running) or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Request Investigation",
+        "tags": [
+          "investigations"
         ]
       }
     },

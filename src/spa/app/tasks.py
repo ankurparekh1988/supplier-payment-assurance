@@ -218,8 +218,10 @@ class WorkerStore(Protocol):
 
 Prepare = Callable[[Task, "Lease"], Awaitable[object]]
 LockRows = Callable[[Task, EffectScope], Awaitable[None]]
-Apply = Callable[[Task, object, EffectScope], Awaitable[None]]
+Apply = Callable[[Task, object, EffectScope], Awaitable[object]]
 OnRefused = Callable[[Task, str, EffectScope], Awaitable[None]]
+OnTerminal = Callable[[Task, EffectScope], Awaitable[None]]
+AfterCommit = Callable[[Task, object], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,12 +236,19 @@ class Handler:
         prepare (Prepare): Work outside any transaction; may make guarded external
             calls through the lease. Returns what ``apply`` needs.
         apply (Apply): The business writes, inside the final transaction, after the
-            fence has proved this worker still owns the task.
+            fence has proved this worker still owns the task. What it returns is handed
+            to ``after_commit``.
         on_refused (OnRefused | None): The feature's safe terminal writes when the
             actor is revoked or unauthorized; also only after the fence.
         lock_rows (LockRows | None): Locks (and may read) the business rows that
-            ``apply`` or ``on_refused`` will write, before the outbox row is fenced.
-            It must not write or call anything outside the database.
+            ``apply``, ``on_refused`` or ``on_terminal`` will write, before the outbox
+            row is locked. It must not write or call anything outside the database.
+        on_terminal (OnTerminal | None): Database-only writes when the task actually
+            becomes DEAD (failure limit, an interrupted DEAD completed, or an admin
+            failure), in the same transaction; never on a failure below the limit.
+        after_commit (AfterCommit | None): Best-effort work after the final transaction
+            committed, given what ``apply`` returned (e.g. publishing the next task).
+            A failure is logged and never changes the outcome; the sweep is the backstop.
 
     A callback reports a deterministic failure by raising :class:`HandlerFailedError`;
     any other exception it lets escape is retried without counting.
@@ -252,6 +261,8 @@ class Handler:
     apply: Apply
     on_refused: OnRefused | None = None
     lock_rows: LockRows | None = None
+    on_terminal: OnTerminal | None = None
+    after_commit: AfterCommit | None = None
 
 
 class LeaseLostError(Exception):
@@ -434,6 +445,27 @@ async def _handler_step(step: LockRows | None, task: Task, scope: EffectScope) -
         raise _CountedFailureError from exc
 
 
+def terminal_hooks(handler: Handler | None) -> tuple[LockRows | None, OnTerminal | None]:
+    """A handler's DEAD callback and the lock it needs first (both None without one)."""
+    if handler is None or handler.on_terminal is None:
+        return None, None
+    return handler.lock_rows, handler.on_terminal
+
+
+async def _after_commit(handler: Handler, task: Task, applied: object) -> None:
+    if handler.after_commit is None:
+        return
+    try:
+        await handler.after_commit(task, applied)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Committed already: the outcome stands, and the sweep publishes what was missed.
+        logger.warning(
+            "outbox.after_commit_failed outbox=%s: %s", task.envelope.outbox_id, type(exc).__name__
+        )
+
+
 def refusal_for(handler: Handler, actor: TaskActor, roles: frozenset[str]) -> str | None:
     """Decide whether the actor may still cause this task, from live locked roles.
 
@@ -568,7 +600,7 @@ class Consumer:
         if handler is None:
             # Never run and never reported done: it fails until DEAD, for an admin to see.
             logger.warning("outbox.unknown_handler outbox=%s", task.envelope.outbox_id)
-            return await self._failed(task, grant, delivery)
+            return await self._failed(task, grant, delivery, None)
         lease = Lease(self._store, task, grant, self._timings.lease_ttl)
         try:
             async with self._store.transaction() as tx:
@@ -590,7 +622,7 @@ class Consumer:
             return "lease_lost"
         if prepare_failed:
             logger.warning("outbox.handler_failed stage=prepare outbox=%s", task.envelope.outbox_id)
-            return await self._failed(task, grant, delivery)
+            return await self._failed(task, grant, delivery, handler)
         try:
             async with self._store.transaction() as tx:
                 await self._authorize(tx, task, handler)
@@ -598,7 +630,7 @@ class Consumer:
                 if not await tx.fence(task, grant):
                     raise _FenceLostError
                 try:
-                    await handler.apply(task, prepared, tx)
+                    applied = await handler.apply(task, prepared, tx)
                 except HandlerFailedError as exc:
                     raise _CountedFailureError from exc
                 await tx.finish(task, None)
@@ -610,7 +642,8 @@ class Consumer:
             # Reaching here means the rollback completed: a failed rollback replaces this
             # exception, and that is retried without counting.
             logger.warning("outbox.handler_failed stage=apply outbox=%s", task.envelope.outbox_id)
-            return await self._failed(task, grant, delivery)
+            return await self._failed(task, grant, delivery, handler)
+        await _after_commit(handler, task, applied)
         await delivery.delete()
         return "done"
 
@@ -640,8 +673,13 @@ class Consumer:
         if row.failure_count >= MAX_FAILURES:
             # A crash between the last failure and DEAD: finish it, and acknowledge only
             # if this transaction made the row DEAD with its obligation.
+            lock, terminal = terminal_hooks(self._handlers.get(stored.event_type))
+            if lock is not None:
+                await lock(row.task, tx)  # business rows before the outbox row
             if not await tx.complete_dead(row.task):
                 return "retry", "keep"
+            if terminal is not None:
+                await terminal(row.task, tx)  # atomic with the DEAD transition
             await tx.audit(row.task, "outbox.dead", "FAILED", "failure_limit", after="DEAD")
             return "dead", "delete"
         return None
@@ -672,10 +710,19 @@ class Consumer:
         await delivery.delete()
         return "refused"
 
-    async def _failed(self, task: Task, grant: Grant, delivery: _Delivery) -> Outcome:
+    async def _failed(
+        self, task: Task, grant: Grant, delivery: _Delivery, handler: Handler | None
+    ) -> Outcome:
+        lock, terminal = terminal_hooks(handler)
         async with self._store.transaction() as tx:
+            if lock is not None:
+                # Business rows before the outbox row, in case this failure is the last.
+                await tx.use_service_context(task.envelope.tenant_id)
+                await lock(task, tx)
             count = await tx.record_failure(task, grant)
             if count is not None and count >= MAX_FAILURES:
+                if terminal is not None:
+                    await terminal(task, tx)  # atomic with the DEAD transition
                 await tx.audit(task, "outbox.dead", "FAILED", "failure_limit", after="DEAD")
         if count is None:
             return "lease_lost"

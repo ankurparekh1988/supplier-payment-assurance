@@ -85,4 +85,4 @@ def test_each_run_queues_one_smoke_event_that_no_handler_takes(seeded: Cluster) 
     )
     found = run(_read(cluster, sql, tenant=TEST_TENANT))
     assert [tuple(row) for row in found] == [(QUEUE_SMOKE, "SERVICE", "hosted_seed", "PENDING", 2)]
-    assert QUEUE_SMOKE not in jobs.HANDLERS  # it fails until DEAD, through the poison queue
+    assert QUEUE_SMOKE not in jobs.EVENT_TYPES  # it fails until DEAD, through the poison queue

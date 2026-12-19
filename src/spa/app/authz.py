@@ -63,7 +63,10 @@ MATRIX: Mapping[Role, frozenset[Permission]] = MappingProxyType(
         Role.ASSURANCE_ANALYST: frozenset(
             {P.CASE_READ, P.CASE_DECIDE, P.INVOICE_READ, P.INVESTIGATION_REQUEST}
         ),
-        Role.COMPLIANCE_REVIEWER: frozenset({P.CASE_READ, P.SCREENING_READ, P.SCREENING_DECIDE}),
+        # D4: compliance reviewers may request investigations, within case visibility.
+        Role.COMPLIANCE_REVIEWER: frozenset(
+            {P.CASE_READ, P.SCREENING_READ, P.SCREENING_DECIDE, P.INVESTIGATION_REQUEST}
+        ),
         # Read-only, within the engagement; an export is a read-derived artifact.
         Role.AUDITOR: frozenset({P.CASE_READ, P.INVOICE_READ, P.EVIDENCE_EXPORT}),
         # Tenant administration and the audit log; no business data (separation of duties).

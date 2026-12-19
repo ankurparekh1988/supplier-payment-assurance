@@ -22,7 +22,7 @@ from spa.app.lifecycle import Gate, RunMode, UnconfiguredWindow, WindowState
 from spa.app.tasks import Consumer, Grant, Lease, LeaseLostError, Task
 from spa.db import context
 from spa.db.outbox import PostgresWorkerStore, PostgresWorkerTransaction, bounded
-from spa.domain.envelope import seal
+from spa.domain.envelope import Envelope, seal
 from tests.integration.db.outbox_env import (
     ANALYST,
     CLERK,
@@ -747,3 +747,56 @@ async def test_only_a_handler_failure_counts_and_once(env: Env) -> None:
     consumer = env.consumer({EVENT: handler(Script(prepare_fails=True))})
     assert await consumer.handle(message) == "failed"
     assert (await env.row(task)).failure_count == 1
+
+
+# --- Terminal and post-commit hooks ---
+
+
+async def _terminals(env: Env, task: Envelope) -> int:
+    rows = await env.sql(
+        "SELECT count(*) FROM it_effects.terminal WHERE outbox_id = :o", o=task.outbox_id
+    )
+    return int(rows[0][0])
+
+
+async def test_on_terminal_runs_once_and_only_on_the_dead_transition(env: Env) -> None:
+    task = await env.insert()
+    script = Script(prepare_fails=True, terminal=True)
+    consumer = env.consumer({EVENT: handler(script)}, timings=RETRY_NOW)
+    await env.work.send(seal(task, env.key), timedelta(minutes=5))
+    for expected in ["failed"] * 4:
+        [message] = await env.received()
+        assert await consumer.handle(message) == expected
+        assert await _terminals(env, task) == 0  # a failure below the limit keeps the run
+    [message] = await env.received()
+    assert await consumer.handle(message) == "dead"
+    assert await _terminals(env, task) == 1
+    # Business rows are locked before the outbox row on every failure.
+    assert script.calls == ["lock_rows"] * 5 + ["on_terminal"]
+
+
+async def test_a_crash_gap_dead_runs_on_terminal_with_the_transition(env: Env) -> None:
+    task = await env.insert(actor=SERVICE)
+    await env.sql("UPDATE spa.outbox SET failure_count = 5 WHERE id = :id", id=task.outbox_id)
+    script = Script(terminal=True)
+    await env.work.send(seal(task, env.key), timedelta(minutes=5))
+    [message] = await env.received()
+    assert await env.consumer({EVENT: handler(script)}).handle(message) == "dead"
+    assert (await env.row(task)).status == "DEAD"
+    assert (await _terminals(env, task), script.calls) == (1, ["lock_rows", "on_terminal"])
+    await env.work.send(seal(task, env.key), timedelta(minutes=5))
+    assert await _one(env) == ["duplicate"]  # never a second terminal callback
+    assert await _terminals(env, task) == 1
+
+
+async def test_after_commit_gets_the_applied_value_and_its_failure_keeps_the_outcome(
+    env: Env,
+) -> None:
+    task = await env.insert()
+    script = Script(after_commit_fails=True)
+    await env.work.send(seal(task, env.key), timedelta(minutes=5))
+    [message] = await env.received()
+    assert await env.consumer({EVENT: handler(script)}).handle(message) == "done"
+    assert script.committed == [("applied", 1)]  # what apply returned, after the commit
+    assert ((await env.row(task)).status, await env.effects(task)) == ("DONE", 1)
+    assert await env.received() == []  # acknowledged despite the failed publication
