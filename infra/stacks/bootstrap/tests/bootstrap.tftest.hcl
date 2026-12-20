@@ -460,3 +460,62 @@ run "queue_worker_role_is_least_privilege" {
     error_message = "The role's ID is the one the queue transition derives (uuidv5 of https://spa/roles/queue-worker)."
   }
 }
+
+# The AI roles: Cognitive Services User and Cognitive Services OpenAI User.
+run "no_ai_delegation_by_default" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for a in azurerm_role_assignment.window_constrained_rbac_admin : (
+        !strcontains(a.condition, "a97b65f3-24c7-4388-baec-2e87135dc908")
+        && !strcontains(a.condition, "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd")
+      )
+    ])
+    error_message = "Without the AI control plane neither identity may grant or remove an AI role."
+  }
+}
+
+run "ai_delegation_when_enabled" {
+  command = apply
+
+  variables {
+    ai_control_plane = true
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["a97b65f3-24c7-4388-baec-2e87135dc908", "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd"] : (
+        strcontains(split("roleAssignments/delete", azurerm_role_assignment.window_constrained_rbac_admin["deploy"].condition)[0], role)
+        && alltrue([
+          for a in azurerm_role_assignment.window_constrained_rbac_admin :
+          strcontains(split("roleAssignments/delete", a.condition)[1], role)
+        ])
+      )
+    ])
+    error_message = "The deployer may grant and remove both AI roles; the reaper may remove them."
+  }
+
+  assert {
+    condition = (
+      !strcontains(azurerm_role_assignment.window_constrained_rbac_admin["reaper"].condition, "@Request[")
+      && alltrue([
+        for a in azurerm_role_assignment.window_constrained_rbac_admin : (
+          strcontains(a.condition, "'ServicePrincipal'")
+          && !strcontains(a.condition, "8e3af657-a8ff-443c-a75c-2fe8c4bcb635")
+          && !strcontains(a.condition, "b24988ac-6180-42a0-ab88-20f7382dd24c")
+          && !strcontains(a.condition, "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9")
+          # Cognitive Services Contributor and OpenAI Contributor stay out.
+          && !strcontains(a.condition, "25fbc0a9-bd7c-42a3-aa1a-3b75d497ee68")
+          && !strcontains(a.condition, "a001fd3d-188f-4b5d-821b-7da978bf7442")
+        )
+      ])
+    )
+    error_message = "The reaper still only removes, and nothing beyond the two AI roles is added."
+  }
+
+  assert {
+    condition     = length(regexall("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", split("roleAssignments/delete", azurerm_role_assignment.window_constrained_rbac_admin["deploy"].condition)[0])) == 8
+    error_message = "The deployer's grantable set gains exactly the two AI roles."
+  }
+}

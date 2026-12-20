@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -17,7 +18,16 @@ from spa.jobs import ledger_first
 from spa.main import ai_provider
 from spa.settings import AiSettings, LedgerSettings
 from tests.unit.ai.support import FakeCredential
-from tests.unit.ledger.support import INVESTIGATION, OUTBOX, TENANT, WORKER, World, opened
+from tests.unit.ledger.support import (
+    INVESTIGATION,
+    OUTBOX,
+    TENANT,
+    WORKER,
+    Clock,
+    World,
+    budget,
+    opened,
+)
 
 ACCOUNT = "https://spaledger1.table.core.windows.net"
 CONTAINER = "https://spaledger1.blob.core.windows.net/ledger-snapshots"
@@ -97,8 +107,18 @@ async def test_azure_without_ledger_keeps_noledger() -> None:
     assert refused == Refusal(RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT)
 
 
+async def opened_now() -> World:
+    """A month opened at the real time: the wired ledger reads the wall clock, not the world's."""
+    world = World(clock=Clock(datetime.now(UTC)))
+    month = f"{world.clock.now:%Y-%m}"
+    await world.owner().open_month(budget(month=month))
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().enable(month)
+    return world
+
+
 async def test_azure_with_ledger_uses_the_ledger_gate() -> None:
-    world = await opened()
+    world = await opened_now()
     statuses: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:

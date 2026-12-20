@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from spa.app.ai import GateRefusedError, TokenUsage
-from spa.app.prices import run_ceiling
+from spa.app.prices import PRICE_VERSION, run_ceiling
 from spa.app.spend import DirectScope, Refused, RunScope, spend_scope
 from spa.app.spend_runs import (
     Claimed,
@@ -31,7 +31,7 @@ from tests.unit.ledger.support import (
     running,
 )
 
-CEILING = run_ceiling("v1")
+CEILING = run_ceiling(PRICE_VERSION)
 
 
 def month(world: World) -> Month:

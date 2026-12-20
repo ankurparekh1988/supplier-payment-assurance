@@ -9,7 +9,7 @@ Short records of the decisions that shape the system. Status distinguishes **acc
 | [0003](0003-transactional-outbox-storage-queue-and-a-direct-python-worker.md) | Transactional outbox, Storage Queue and a direct Python worker | Accepted design (planned) |
 | [0004](0004-durable-spend-ledger-for-every-metered-call.md) | Durable spend ledger for every metered call | Accepted design (planned) |
 | [0005](0005-postgresql-hybrid-retrieval.md) | PostgreSQL hybrid retrieval | Accepted design (planned) |
-| [0006](0006-one-model-no-routing-a-limited-same-model-judge.md) | One model, no routing, a limited same-model judge | Accepted design (planned) |
+| [0006](0006-one-model-no-routing-a-limited-same-model-judge.md) | One model, no routing, a limited same-model judge | Accepted design (planned); processing location amended by 0016 |
 | [0007](0007-azure-container-apps-consumption-with-a-defined-fallback.md) | Azure Container Apps (Consumption) with a defined fallback | Accepted design (planned) |
 | [0008](0008-separate-clamav-scan-job.md) | Separate ClamAV scan job | Accepted design (planned) |
 | [0009](0009-fresh-authentication-for-sensitive-actions.md) | Fresh authentication for sensitive actions | **Pending:** strategy confirmed by the Entra token capability check in the identity work item |
@@ -19,3 +19,4 @@ Short records of the decisions that shape the system. Status distinguishes **acc
 | [0013](0013-generation-specific-blob-names.md) | Generation-specific blob names | Accepted design (planned) |
 | [0014](0014-ledger-conservation-and-evaluation-slots.md) | Ledger conservation and evaluation slots | Accepted design (planned) |
 | [0015](0015-trusted-evaluation-gate-and-attestation.md) | Trusted evaluation gate and attestation | Accepted design (planned) |
+| [0016](0016-global-standard-for-generated-demo-data-only.md) | Global Standard for generated demo data only | Accepted design; deployment defined, off by default |

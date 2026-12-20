@@ -69,7 +69,7 @@ The first run creates everything with local state, then moves that state into th
 | `gh-reaper` | `dev-reaper` | A custom role that only reads and deletes in the window group (never the group), and removes, never grants, the platform's role assignments; state, release manifests; reads checkpoints and proofs |
 | `gh-cost` | `dev-cost` | Reader and Cost Management Reader on the subscription; reads proofs and release manifests; reads the ledger table and writes its snapshots (never the table) |
 
-The role-assignment rights are limited to the platform's own roles and to service principals. The deployer may grant AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, the queue sender and the queue worker role. Removal also covers Message Processor, so a teardown can still remove the assignment made before the change, but nothing may grant it again. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type.
+The role-assignment rights are limited to the platform's own roles and to service principals. The deployer may grant AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, the queue sender and the queue worker role. Removal also covers Message Processor, so a teardown can still remove the assignment made before the change, but nothing may grant it again. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type. With `TF_VAR_ai_control_plane=true` in the bootstrap's `.env` (see [AI control plane](#ai-control-plane-spa-39-cp)), the deployer may also grant, and both may remove, Cognitive Services User and Cognitive Services OpenAI User; without it, neither role is delegable.
 
 ### Before anything is billed
 
@@ -129,7 +129,7 @@ The ledger is a bootstrap change to the retained platform, applied only with its
      - for the record, run `bash scripts/retire-queue-grants.sh <commit>` again: it removes nothing and repeats that check;
      - Clear Messages is never tried on the work queue.
 6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
-7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, SPA-39-CP, and the first provider call.
+7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
 
 If a step fails partway or a check fails or can't be completed, stop. Keep every operation workflow paused, record the state the script lists, and escalate. The retirement script stops the same way after a partial removal, and a repeat removes only what is left. Restoring any queue right needs the owner's specific authorization for a verified need; there's no standing fallback.
 
@@ -141,6 +141,34 @@ If a step fails partway or a check fails or can't be completed, stop. Keep every
 - list the scopes again: only the owner's and `gh-cost`'s grants remain.
 
 Nothing is left assigned to a principal that no longer exists.
+
+### AI control plane (SPA-39-CP)
+
+Off by default, and applied only with its own authorization. With `ai_control_plane` set, the platform adds, in UK South:
+
+- **A Content Safety and a Language account,** both F0: the free tier's monthly quota is a hard stop with no overage.
+- **An Azure OpenAI account** (S0, pay per token, no standing charge) with two deployments, each pinned with no automatic upgrade:
+  - `chat`: GPT-5.4 mini `2026-03-17` on **Global Standard**, 10K tokens a minute;
+  - `embeddings`: `text-embedding-3-large` version 1 on regional Standard, 10K tokens a minute.
+
+  The model, version, SKU and rate are fixed in `infra/stacks/platform/ai.tf`, not settings; changing any of them is a reviewed change.
+- **Three grants to the worker only,** each on its own account: Cognitive Services User on the two F0 accounts, and Cognitive Services OpenAI User (inference only) on the OpenAI account.
+
+Every account has local (key) authentication disabled and a custom subdomain for Entra tokens, so there are no usable keys and nothing reads them. The provider is set not to purge a deleted account (a purge needs subscription-wide rights the pipeline doesn't have); Azure purges it 48 hours after deletion.
+
+**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment only generated payment data and fixed demo questions ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md)). The check that enforces this before sending isn't built yet; until it is, no chat request is allowed, and the app stays in fake AI mode. Embeddings and both safety services are regional.
+
+**Rollout** (each step authorized separately; the guards are the ledger's):
+
+1. **Bootstrap:** with `TF_VAR_ai_control_plane=true` in `.env`, `bash scripts/bootstrap.sh --retained <commit>`. On its own, the plan updates only the deployer's and reaper's role-assignment conditions in place: check that the saved plan adds exactly the two role IDs above (`a97b65f3-…` and `5e0bd9bd-…`) to the deployer's grant and removal rules and to the reaper's removal rule, and nothing else.
+2. **Deploy:** add `TF_VAR_ai_control_plane=true` to `TERRAFORM_SETTINGS` and run `deploy`. Its plan only adds the three accounts, two deployments and three grants. Like every deploy, it also moves the apps to the current image, migrates the database to head if a migration is pending, and runs the smoke test. Run the bootstrap first, or Azure refuses the grants and the run stops partway.
+3. **Evidence,** read only: each account's kind, SKU, region, `disableLocalAuth`, identity and subdomain; both deployments' model, version, SKU, capacity and upgrade option; each F0 service's actual monthly limit and unit; every assignment reaching each account, inherited and through groups, showing the worker's three grants and no other data access; and the cost on the deploy day and 24 to 72 hours later. No keys are listed and no endpoint is called.
+
+Steps 1 and 2 may share the ledger's steps 2 and 3 only when both are authorized at the same reviewed commit.
+
+Once applied, keep `TF_VAR_ai_control_plane=true` in both places until teardown. Unsetting it in the platform plans deletes, which a deploy refuses; unsetting it in the bootstrap would leave the platform unable to remove the AI grants at teardown.
+
+If an F0 account can't be created (slot taken, region or SKU unavailable), or anything fails partway, stop: keep the workflows paused, record what exists and escalate. There is no automatic retry, no rollback that deletes, and no S0 fallback for the safety services.
 
 ## 2. GitHub configuration
 
@@ -161,7 +189,8 @@ Nothing is left assigned to a principal that no longer exists.
   - `ARM_SUBSCRIPTION_ID`, `ARM_TENANT_ID` and the three `TF_STATE_*` values;
   - `TF_VAR_environment`, `TF_VAR_resource_group_name`, `TF_VAR_deploy_principal_id` and `TF_VAR_deploy_principal_name`;
   - the sign-in settings `TF_VAR_entra_api_client_id`, `TF_VAR_entra_spa_client_id` and `TF_VAR_entra_allowed_tenants`;
-  - `SPA_WINDOW_RESOURCE_GROUP`.
+  - `SPA_WINDOW_RESOURCE_GROUP`;
+  - after their own authorizations, the ledger's `TF_VAR_queue_worker_role_id`, `TF_VAR_ledger` and `TF_VAR_message_processor_retired`, and `TF_VAR_ai_control_plane`.
 
 **Environment secrets:**
 
@@ -225,6 +254,8 @@ At the end of the project, after one approval: the state must name the platform'
 
 azurerm can report a Container Apps delete as failed although Azure completed it. Run `teardown` again: its refresh drops what is gone, and it destroys the rest.
 
+Deleted AI accounts stay soft-deleted for 48 hours before Azure purges them; until then their F0 slots stay taken.
+
 ## 7. Costs
 
 The bootstrap's monthly budget and anomaly alert email the owner. Scheduled jobs run a few minutes a day, and the API scales to zero, so the platform's standing cost is mostly the database server. `teardown` ends it.
@@ -235,4 +266,5 @@ The bootstrap's monthly budget and anomaly alert email the owner. Scheduled jobs
 - the database's network exposure as described in section 3, with the connection and refusal tests;
 - that the custom deployer role, the plan identity's secret listing and every data-plane grant cover what the workflows do, without widening;
 - the failed-sweep metric's name;
+- the AI accounts and deployments as pinned, F0 entitlements, and the worker as the only principal with data access to them;
 - the hosted performance and concurrency gate.

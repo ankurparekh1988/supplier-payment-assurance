@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 
 from spa.app.ai import TextRecords, TokenUsage
-from spa.app.prices import run_ceiling
+from spa.app.prices import PRICE_VERSION, run_ceiling
 from spa.app.spend import Refused, RunScope, spend_scope
 from spa.app.spend_owner import verify
 from spa.app.spend_runs import (
@@ -33,7 +33,7 @@ from tests.unit.ledger.support import (
     safety,
 )
 
-CEILING = run_ceiling("v1")
+CEILING = run_ceiling(PRICE_VERSION)
 
 
 def month(world: World) -> Month:
@@ -66,7 +66,7 @@ async def test_close_racing_recovery_transfers_once_and_keeps_the_exact_cap() ->
     async with spend_scope(scope):
         ticket = await gate.reserve(chat())
         assert await gate.mark_sent(ticket)
-        await gate.settle(ticket, TokenUsage(10, 0))  # 5 micro-USD
+        await gate.settle(ticket, TokenUsage(10, 0))  # 8 micro-USD (7.5, rounded up)
     paused, resume = asyncio.Event(), asyncio.Event()
     closer = Runs(world.ledger(), close_poll=0)
     scan = closer._children
@@ -90,12 +90,12 @@ async def test_close_racing_recovery_transfers_once_and_keeps_the_exact_cap() ->
     resume.set()
     a = await first
     dev = month(world).alloc[Allocation.DEV]
-    assert (dev.settled, dev.encumbered) == (5, 0)
+    assert (dev.settled, dev.encumbered) == (8, 0)
     assert min(dev.direct_open, dev.unknown, dev.settled, dev.encumbered) >= 0
     assert (a.done, a.outcome) == (True, "DRAFTED")  # the first recorded outcome, once
     assert len(audits(world, "run_closed")) == 1
     claimed = await Runs(world.ledger()).claim(TENANT, INVESTIGATION, 2, 0, OUTBOX, 1)
-    assert claimed == Deferred("budget")  # 40,651 left: a full run no longer fits
+    assert claimed == Deferred("budget")  # 71,992 left: a full run no longer fits
 
 
 async def test_a_zero_cost_f0_child_holds_close_until_it_resolves() -> None:

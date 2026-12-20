@@ -27,5 +27,11 @@ provider "azurerm" {
 
   # No Application Insights: Azure links its generated alert rule to a subscription-wide
   # action group outside the window group, and nothing here reads its telemetry.
-  features {}
+  features {
+    # A purge acts at subscription scope, where the window identities have no rights; Azure
+    # purges a deleted AI account itself after 48 hours.
+    cognitive_account {
+      purge_soft_delete_on_destroy = false
+    }
+  }
 }

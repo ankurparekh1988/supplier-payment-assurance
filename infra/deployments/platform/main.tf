@@ -23,4 +23,5 @@ module "platform" {
   ledger                    = var.ledger
   queue_worker_role_id      = var.queue_worker_role_id
   message_processor_retired = var.message_processor_retired
+  ai_control_plane          = var.ai_control_plane
 }

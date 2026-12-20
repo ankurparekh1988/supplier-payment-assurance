@@ -2,12 +2,16 @@
 
 import pytest
 
+import spa.app.spend
+import spa.app.spend_owner
+from spa.app.ai import TokenUsage
 from spa.app.ledger_store import Insert
+from spa.app.prices import PRICE_VERSION
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import NotOwnerError
-from spa.domain.ledger import Allocation, BudgetError, Month, MonthState, ResState
+from spa.domain.ledger import Allocation, BudgetError, Month, MonthState, Reservation, ResState
 from spa.testing.ledger_memory import MemoryLedgerStore
-from tests.unit.ledger.support import BUDGET, OWNER, World, budget, embed, opened
+from tests.unit.ledger.support import BUDGET, OWNER, World, budget, chat, embed, opened, running
 
 
 async def test_open_month_writes_marker_month_and_quotas_disabled() -> None:
@@ -137,12 +141,67 @@ async def test_enable_after_overrun_needs_new_price_version() -> None:
     world = await opened()
     doc = dict(world.docs()["month:2026-12"])
     world.store.tamper(
-        "month:2026-12", enabled=False, disabled_reason="overrun", overrun_price_version="v1"
+        "month:2026-12",
+        enabled=False,
+        disabled_reason="overrun",
+        overrun_price_version=PRICE_VERSION,
     )
     await world.snapshotter().run()
     with pytest.raises(Refused, match="overrun"):
         await world.owner().enable("2026-12")
-    assert doc["price_version"] == "v1"
+    assert doc["price_version"] == PRICE_VERSION
+
+
+async def test_a_budget_at_the_old_price_table_opens_nothing() -> None:
+    with pytest.raises(BudgetError, match="current price table"):
+        budget(price_version="v1")
+
+
+async def _opened_at_v1(monkeypatch: pytest.MonkeyPatch) -> World:
+    """A month opened while v1 was current, as before this price change."""
+    monkeypatch.setattr(spa.app.spend_owner, "PRICE_VERSION", "v1")
+    monkeypatch.setattr(spa.app.spend, "PRICE_VERSION", "v1")
+    world = await opened(file=budget(price_version="v1"))
+    monkeypatch.undo()
+    return world
+
+
+async def test_a_month_at_v1_refuses_new_reservations(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = await _opened_at_v1(monkeypatch)
+    with pytest.raises(Refused, match="price_version"):
+        async with spend_scope(DirectScope("query_embedding")):
+            await world.ledger().reserve(embed())
+
+
+async def test_a_v1_reservation_still_settles_at_v1(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spa.app.spend_owner, "PRICE_VERSION", "v1")
+    monkeypatch.setattr(spa.app.spend, "PRICE_VERSION", "v1")
+    world = await opened(file=budget(price_version="v1"))
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+        monkeypatch.undo()  # v2 becomes current with the reservation in flight
+        await gate.settle(ticket, TokenUsage(1_000, 0))
+    (res,) = [Reservation.from_doc(d) for k, d in world.docs().items() if k.startswith("res:")]
+    # 1,000 x 0.484, not 750 at v2.
+    assert (res.state, res.price_version, res.actual_cost) == (ResState.SETTLED, "v1", 484)
+
+
+async def test_an_overrun_at_v1_reenables_at_v2(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = await _opened_at_v1(monkeypatch)
+    world.store.tamper(
+        "month:2026-12", enabled=False, disabled_reason="overrun", overrun_price_version="v1"
+    )
+    await world.snapshotter().run()
+    await world.owner().enable("2026-12")
+    doc = world.docs()["month:2026-12"]
+    assert (doc["enabled"], doc["price_version"], doc["overrun_price_version"]) == (
+        True,
+        "v2",
+        None,
+    )
 
 
 async def test_budget_input_rejects_nonzero_inactive_cap() -> None:

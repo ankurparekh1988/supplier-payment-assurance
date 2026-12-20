@@ -158,3 +158,9 @@ variable "message_processor_retired" {
     error_message = "Message Processor is retired only after the queue worker role is granted."
   }
 }
+
+variable "ai_control_plane" {
+  description = "Create the AI accounts, the pinned deployments and the worker's grants; the bootstrap's setting of the same name must allow those grants first."
+  type        = bool
+  default     = false
+}
