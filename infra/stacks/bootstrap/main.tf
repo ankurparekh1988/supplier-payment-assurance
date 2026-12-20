@@ -25,13 +25,19 @@ locals {
 
   # Built-in role IDs, the same in every tenant. The platform may grant exactly these, and
   # only to service principals (its managed identities); never Owner, Contributor or a user.
-  grantable_roles = {
+  grantable_roles = merge({
     "AcrPull"                           = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
     "Key Vault Secrets Officer"         = "b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
     "Key Vault Secrets User"            = "4633458b-17de-408a-b874-0445c86b69e6"
     "Monitoring Metrics Publisher"      = "3913510d-42f4-4e42-8a64-420c390055eb"
     "Storage Queue Data Message Sender" = "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a"
     "Queue Worker"                      = local.queue_worker_role_guid
+  }, var.ai_control_plane ? local.ai_roles : {})
+  # The worker's data roles on the AI accounts: only once the owner has approved the AI control
+  # plane, so a bootstrap change without it delegates nothing more.
+  ai_roles = {
+    "Cognitive Services User"        = "a97b65f3-24c7-4388-baec-2e87135dc908"
+    "Cognitive Services OpenAI User" = "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd"
   }
   # Message Processor is never granted again: the queue worker role replaces it. A teardown may
   # still remove an assignment made before the change.

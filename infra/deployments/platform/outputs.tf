@@ -41,3 +41,7 @@ output "resource_group_name" {
 output "api_url" {
   value = module.platform.api_url
 }
+
+output "ai" {
+  value = module.platform.ai
+}

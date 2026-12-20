@@ -133,3 +133,9 @@ variable "message_processor_retired" {
   type        = bool
   default     = false
 }
+
+variable "ai_control_plane" {
+  description = "True only for the owner's authorized AI control-plane deploy (docs/deployment.md)."
+  type        = bool
+  default     = false
+}

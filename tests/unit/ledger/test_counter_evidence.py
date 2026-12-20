@@ -131,11 +131,11 @@ async def test_a_surviving_child_of_a_lost_run_is_a_mismatch() -> None:
     async with spend_scope(scope):
         ticket = await gate.reserve(chat())
         assert await gate.mark_sent(ticket)
-        await gate.settle(ticket, TokenUsage(16, 0))  # 8 micro-USD
+        await gate.settle(ticket, TokenUsage(16, 0))  # 12 micro-USD
     await RunOps(world.ledger(), close_poll=0).close(
         scope.run_id, "DRAFTED", None, outbox_id=scope.outbox_id, lease_gen=scope.lease_gen
     )
-    assert month(world).alloc[Allocation.DEV].settled == 8
+    assert month(world).alloc[Allocation.DEV].settled == 12
     world.store.delete(f"devrun:{scope.run_id}")
     world.store.tamper("month:2026-12", **with_dev(world, settled=0))
     verdict = await world.snapshotter().run()

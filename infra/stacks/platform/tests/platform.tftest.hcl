@@ -97,6 +97,28 @@ override_resource {
   target = azurerm_storage_queue.this["spa-poison"]
   values = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Storage/storageAccounts/stmock/queueServices/default/queues/spa-poison" }
 }
+# Each AI account its own ID, so a grant on the wrong account fails its assertion.
+override_resource {
+  target = azurerm_cognitive_account.ai["safety"]
+  values = {
+    id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.CognitiveServices/accounts/cs-mock"
+    endpoint = "https://cs-mock.cognitiveservices.azure.com/"
+  }
+}
+override_resource {
+  target = azurerm_cognitive_account.ai["language"]
+  values = {
+    id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.CognitiveServices/accounts/lang-mock"
+    endpoint = "https://lang-mock.cognitiveservices.azure.com/"
+  }
+}
+override_resource {
+  target = azurerm_cognitive_account.ai["openai"]
+  values = {
+    id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.CognitiveServices/accounts/oai-mock"
+    endpoint = "https://oai-mock.cognitiveservices.azure.com/"
+  }
+}
 mock_provider "random" {}
 
 override_resource {
@@ -537,4 +559,97 @@ run "a_ledger_outside_azure_storage_is_refused" {
   }
 
   expect_failures = [var.ledger]
+}
+
+run "no_ai_by_default" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = (
+      length(azurerm_cognitive_account.ai) == 0
+      && length(azurerm_cognitive_deployment.chat) == 0
+      && length(azurerm_cognitive_deployment.embeddings) == 0
+      && length(azurerm_role_assignment.worker_ai) == 0
+      && output.ai == null
+    )
+    error_message = "Without the AI control plane nothing AI is planned."
+  }
+}
+
+run "ai_control_plane" {
+  command = apply
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+  }
+
+  assert {
+    condition = (
+      { for k, a in azurerm_cognitive_account.ai : k => [a.kind, a.sku_name, a.location] } == {
+        safety   = ["ContentSafety", "F0", "uksouth"]
+        language = ["TextAnalytics", "F0", "uksouth"]
+        openai   = ["OpenAI", "S0", "uksouth"]
+      }
+    )
+    error_message = "Exactly the two F0 accounts and one OpenAI S0 account, all in UK South."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in azurerm_cognitive_account.ai : (
+        a.local_auth_enabled == false
+        && a.custom_subdomain_name == a.name
+        && a.identity[0].type == "SystemAssigned"
+        && a.tags["project"] == "spa"
+      )
+    ])
+    error_message = "Every account is Entra-only, with its own subdomain and identity, and tagged."
+  }
+
+  assert {
+    condition = (
+      azurerm_cognitive_deployment.chat[0].cognitive_account_id == azurerm_cognitive_account.ai["openai"].id
+      && [azurerm_cognitive_deployment.chat[0].model[0].format, azurerm_cognitive_deployment.chat[0].model[0].name, azurerm_cognitive_deployment.chat[0].model[0].version] == ["OpenAI", "gpt-5.4-mini", "2026-03-17"]
+      && [azurerm_cognitive_deployment.chat[0].sku[0].name, azurerm_cognitive_deployment.chat[0].sku[0].capacity] == ["GlobalStandard", 10]
+      && azurerm_cognitive_deployment.chat[0].version_upgrade_option == "NoAutoUpgrade"
+    )
+    error_message = "The chat deployment is exactly the approved model, version and SKU at 10K tokens a minute."
+  }
+
+  assert {
+    condition = (
+      azurerm_cognitive_deployment.embeddings[0].cognitive_account_id == azurerm_cognitive_account.ai["openai"].id
+      && [azurerm_cognitive_deployment.embeddings[0].model[0].format, azurerm_cognitive_deployment.embeddings[0].model[0].name, azurerm_cognitive_deployment.embeddings[0].model[0].version] == ["OpenAI", "text-embedding-3-large", "1"]
+      && [azurerm_cognitive_deployment.embeddings[0].sku[0].name, azurerm_cognitive_deployment.embeddings[0].sku[0].capacity] == ["Standard", 10]
+      && azurerm_cognitive_deployment.embeddings[0].version_upgrade_option == "NoAutoUpgrade"
+    )
+    error_message = "The embedding deployment stays regional, pinned, at 10K tokens a minute."
+  }
+
+  assert {
+    condition = (
+      { for k, g in azurerm_role_assignment.worker_ai : k => [g.scope, g.role_definition_name, g.principal_id, g.principal_type] } == {
+        safety   = [azurerm_cognitive_account.ai["safety"].id, "Cognitive Services User", azurerm_user_assigned_identity.runtime["worker"].principal_id, "ServicePrincipal"]
+        language = [azurerm_cognitive_account.ai["language"].id, "Cognitive Services User", azurerm_user_assigned_identity.runtime["worker"].principal_id, "ServicePrincipal"]
+        openai   = [azurerm_cognitive_account.ai["openai"].id, "Cognitive Services OpenAI User", azurerm_user_assigned_identity.runtime["worker"].principal_id, "ServicePrincipal"]
+      }
+    )
+    error_message = "Exactly three grants: each to the worker, with its own role, on its own account."
+  }
+
+  assert {
+    condition = (
+      output.ai.content_safety_endpoint == "https://cs-mock.cognitiveservices.azure.com/"
+      && output.ai.language_endpoint == "https://lang-mock.cognitiveservices.azure.com/"
+      && output.ai.openai_endpoint == "https://oai-mock.cognitiveservices.azure.com/"
+      && output.ai.chat_deployment == "chat"
+      && output.ai.embedding_deployment == "embeddings"
+    )
+    error_message = "The endpoints and deployment names are published for the first-call work."
+  }
 }

@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from spa.app.ai import AiOperation, Attempt
+from spa.app.prices import PRICE_VERSION
 from spa.app.spend import Ledger, LedgerGate, RunScope
 from spa.app.spend_owner import BudgetFile, OwnerOps, Snapshotter, parse_budget
 from spa.testing.ledger_memory import MemoryLedgerStore, MemorySnapshotStore
@@ -21,7 +22,7 @@ OUTBOX, OUTBOX_2 = UUID(int=100), UUID(int=200)
 
 BUDGET: dict[str, Any] = {
     "month": "2026-12",
-    "price_version": "v1",
+    "price_version": PRICE_VERSION,
     "cap_total_usd": "10.00",
     "allocations_usd": {"dev": "10.00", "eval": "0", "eval_partial": "0", "di_s0": "0"},
     "direct_purposes_usd": {"query_embedding": "0.05"},

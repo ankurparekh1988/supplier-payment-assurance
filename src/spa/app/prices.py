@@ -36,10 +36,18 @@ class Prices:
 PRICES: Final[dict[str, Prices]] = {
     # gpt-4.1-mini regional: $0.484 / $1.936 per 1M; text-embedding-3-large: $0.158 per 1M.
     "v1": Prices(Decimal("0.484"), Decimal("1.936"), Decimal("0.158")),
+    # gpt-5.4-mini Global Standard: $0.75 / $4.50 per 1M; the same regional embeddings.
+    # Standard rates only: priority processing is never requested.
+    "v2": Prices(Decimal("0.75"), Decimal("4.50"), Decimal("0.158")),
 }
 """Append-only. Never edit a published version; add the next one."""
-PRICE_VERSION: Final = "v1"
-"""The version new months are opened with."""
+CHAT_MODELS: Final[dict[str, tuple[str, str, str]]] = {
+    "v1": ("gpt-4.1-mini", "2025-04-14", "Standard"),
+    "v2": ("gpt-5.4-mini", "2026-03-17", "GlobalStandard"),
+}
+"""The chat model, version and deployment SKU each price version was priced for."""
+PRICE_VERSION: Final = "v2"
+"""The version new months are opened with: the deployed chat model's (infra/stacks/platform)."""
 
 
 def _body(attempt: Attempt) -> dict[str, Any]:

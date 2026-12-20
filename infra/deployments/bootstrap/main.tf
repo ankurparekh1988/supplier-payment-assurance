@@ -14,4 +14,5 @@ module "bootstrap" {
   state_retention_days       = var.state_retention_days
   checkpoint_retention_days  = var.checkpoint_retention_days
   ledger_worker_principal_id = var.ledger_worker_principal_id
+  ai_control_plane           = var.ai_control_plane
 }

@@ -68,3 +68,14 @@ output "api_url" {
   description = "The API's public URL, once the image exists: the smoke test's target."
   value       = local.with_image ? "https://${azurerm_container_app.api[0].ingress[0].fqdn}" : null
 }
+
+output "ai" {
+  description = "The AI endpoints and deployment names for the first-call work; null without the AI control plane. Nothing secret."
+  value = var.ai_control_plane ? {
+    content_safety_endpoint = azurerm_cognitive_account.ai["safety"].endpoint
+    language_endpoint       = azurerm_cognitive_account.ai["language"].endpoint
+    openai_endpoint         = azurerm_cognitive_account.ai["openai"].endpoint
+    chat_deployment         = azurerm_cognitive_deployment.chat[0].name
+    embedding_deployment    = azurerm_cognitive_deployment.embeddings[0].name
+  } : null
+}

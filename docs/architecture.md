@@ -107,6 +107,25 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   or credential.
 - **Logs carry counts, codes and timings,** never text.
 
+### Where model inference runs (designed; defined in Terraform, off)
+
+| Service | Deployment | Processing |
+| --- | --- | --- |
+| Chat (investigation agent, evaluation judge) | GPT-5.4 mini `2026-03-17`, Global Standard, 10K tokens a minute | May be processed in any Azure geography where the model is deployed |
+| Embeddings | `text-embedding-3-large` v1, regional Standard, 10K tokens a minute | Within the UK geography; Microsoft may process across regions in it |
+| Prompt Shields, personal-data detection | Content Safety and Language, F0 | Resources in UK South |
+
+The resource is in UK South, and Microsoft keeps covered data at rest in its designated
+geography, the UK. Global Standard is GPT-5.4 mini's only synchronous pay-per-token
+deployment type in UK South; its batch and provisioned-throughput types don't fit an
+interactive agent on a pay-per-use budget. Because chat may run outside the UK, the design limits it to generated
+payment data and fixed demo questions on every turn, with anything else refused before it
+is sent or reserved, local runs included ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md),
+[DPIA](dpia.md)). That check is planned for the first-call work and isn't built: no AI
+deployment exists, no model has been called, and payment-case quality is unmeasured. The
+regionally processed alternative, GPT-4.1 mini, is deprecated, and this subscription's
+eligibility to deploy it is unconfirmed.
+
 ## Spend ledger (implemented, tested offline)
 
 Every real AI call first reserves its estimated maximum cost in one durable ledger, an
@@ -126,7 +145,8 @@ so rebuilding the app or the database never resets what has been spent.
   request was sent keeps the attempt at its maximum for the month. Only a late reply to
   the same process can settle it.
 - **Amounts.** Integer micro-dollars, rounded up, priced from append-only price versions
-  in the code. Input is counted as UTF-8 bytes of exactly what is sent, plus fixed
+  in the code. New months open at `v2`, the pinned chat model's rates (US$0.75 and US$4.50
+  per million input and output tokens); a reservation always settles at its own version. Input is counted as UTF-8 bytes of exactly what is sent, plus fixed
   per-message and per-tool allowances: a conservative estimate until the first real calls
   calibrate it. Provider usage above the estimate switches spending off.
 - **Runs.** An investigation run claims a fixed money ceiling and one of the day's runs.

@@ -170,6 +170,24 @@ screenshots are from a local run on synthetic records, which the screen labels a
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
+| AI control plane: Content Safety and Language (F0), and an Azure OpenAI account with a pinned GPT-5.4 mini chat deployment (Global Standard) and regional embeddings, Entra only, data access for the worker alone ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Defined** in Terraform and tested offline; off by default, not deployed |
+
+### Where the planned agent's model runs
+
+The demo uses generated payment records in the Leeds format. For the planned
+investigation agent we chose GPT-5.4 mini on an Azure Global Standard deployment in a UK
+South resource, for its tool support and its service life (scheduled retirement
+21 September 2027). Global Standard is its only synchronous pay-per-token deployment type
+in UK South; batch and provisioned-throughput types exist but don't fit. Global Standard may process prompts and responses outside the UK;
+Microsoft keeps covered data at rest in the UK. The design sends that model only generated
+records and fixed demo questions, and refuses anything else before sending; that check is
+planned, not built. Embeddings use regional Standard in UK South, processed within the UK
+geography (Microsoft may process across regions in it); the two safety services are UK
+South resources. Nothing is deployed
+yet, no model has been called, and payment-case performance is unmeasured. Real council
+records stay outside this inference path
+([ADR 0016](docs/adr/0016-global-standard-for-generated-demo-data-only.md),
+[DPIA](docs/dpia.md)).
 
 ## Performance and scalability
 
@@ -484,6 +502,7 @@ maintenance.
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
 - [Security model: sign-in, tenants, sessions and permissions](docs/security-model.md)
+- [Data protection impact assessment](docs/dpia.md)
 - Local evidence on real data:
   [ingestion](docs/evidence/ingest-leeds-2026-09.md),
   [normalization](docs/evidence/normalize-leeds-2026-09.md),

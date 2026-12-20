@@ -3,6 +3,7 @@
 import pytest
 
 from spa.app.ai import TokenUsage
+from spa.app.prices import PRICE_VERSION
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import verify
 from spa.domain.ledger import Allocation, Month, Quota
@@ -31,12 +32,12 @@ async def test_an_open_runs_overrun_is_written_off_in_full() -> None:
     async with spend_scope(scope):
         ticket = await gate.reserve(chat())
         assert await gate.mark_sent(ticket)
-        await gate.settle(ticket, TokenUsage(25_000_000, 0))  # USD 12.10, run still open
+        await gate.settle(ticket, TokenUsage(16_000_000, 0))  # USD 12.00, run still open
     await world.owner().disable()
     await world.owner().write_off([budget()], topup(1, "blob-0"))
     after = month(world)
-    assert after.alloc[Allocation.DEV].written_off >= 12_100_000  # not the USD 10 approved
-    assert after.overrun_price_version == "v1"
+    assert after.alloc[Allocation.DEV].written_off >= 12_000_000  # not the USD 10 approved
+    assert after.overrun_price_version == PRICE_VERSION
     assert (await world.snapshotter().run()).status == "OK"
     with pytest.raises(Refused, match="overrun"):
         await world.owner().enable("2026-12")
@@ -68,7 +69,7 @@ async def test_the_price_lock_survives_losing_the_month_before_a_snapshot() -> N
     world.store.delete("month:2026-12")  # lost before any snapshot saw the stop
     assert (await world.snapshotter().run()).status == "MISMATCH"
     await world.owner().write_off([budget()], topup(1, "blob-0"))
-    assert month(world).overrun_price_version == "v1"
+    assert month(world).overrun_price_version == PRICE_VERSION
     assert (await world.snapshotter().run()).status == "OK"
     with pytest.raises(Refused, match="overrun"):
         await world.owner().enable("2026-12")  # same price table: still refused
@@ -170,15 +171,15 @@ async def test_a_snapshotted_open_run_overrun_is_written_off_once_after_loss() -
     async with spend_scope(scope):
         ticket = await gate.reserve(chat())
         assert await gate.mark_sent(ticket)
-        await gate.settle(ticket, TokenUsage(25_000_000, 0))  # USD 12.10 in an open run
+        await gate.settle(ticket, TokenUsage(16_000_000, 0))  # USD 12.00 in an open run
     assert (await world.snapshotter().run()).status == "OK"
     world.store.delete(f"devrun:{scope.run_id}")
     world.store.delete(f"res:{ticket.value}")
     assert (await verify(world.ledger())).status == "MISMATCH"
     await world.owner().write_off([budget()], topup(1, "blob-0"))
     after = month(world)
-    assert after.alloc[Allocation.DEV].written_off == 12_100_000  # once, not budget + excess
-    assert after.overrun_price_version == "v1"
+    assert after.alloc[Allocation.DEV].written_off == 12_000_000  # once, not budget + excess
+    assert after.overrun_price_version == PRICE_VERSION
     verdict = await world.snapshotter().run()
     assert verdict.status == "OK", verdict.reasons  # recovered without another top-up
     with pytest.raises(Refused, match="overrun"):
@@ -209,7 +210,7 @@ async def test_an_earlier_generation_estimator_overrun_stops_with_no_money_owed(
     assert (after.enabled, after.disabled_reason, after.overrun_price_version) == (
         False,
         "overrun",
-        "v1",
+        PRICE_VERSION,
     )
     assert after.alloc[Allocation.DEV] == before  # no extra dollar liability
     assert (await world.snapshotter().run()).status == "OK"
@@ -229,7 +230,7 @@ async def test_an_f0_loss_recovery_keeps_proven_day_use_and_the_stop() -> None:
     assert (await verify(world.ledger())).status == "MISMATCH"
     await world.owner().write_off([budget()], topup(1, "blob-0"))
     after = month(world)
-    assert (after.day_f0["language"], after.overrun_price_version) == (101, "v1")
+    assert (after.day_f0["language"], after.overrun_price_version) == (101, PRICE_VERSION)
     verdict = await world.snapshotter().run()
     assert verdict.status == "OK", verdict.reasons  # recovery accepts its own evidence
     for _ in range(2):
@@ -276,7 +277,7 @@ async def test_a_late_f0_excess_after_a_write_off_counts_on_its_pinned_day(
     assert (after.enabled, after.disabled_reason, after.overrun_price_version) == (
         False,
         "overrun",
-        "v1",
+        PRICE_VERSION,
     )
     assert after.day_f0.get("language", 0) == (0 if rollover else 101)  # never another day
     language = Quota.from_doc(world.docs()["quota:language:2026-12"])

@@ -84,3 +84,9 @@ variable "ledger_worker_principal_id" {
     error_message = "Use the worker identity's object ID: a lowercase GUID."
   }
 }
+
+variable "ai_control_plane" {
+  description = "Whether the platform may grant and remove the worker's AI data roles (docs/deployment.md)."
+  type        = bool
+  default     = false
+}
