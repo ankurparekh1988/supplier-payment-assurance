@@ -76,7 +76,7 @@ resource "azurerm_cognitive_deployment" "embeddings" {
   depends_on = [azurerm_cognitive_deployment.chat]
 }
 
-# One account-scoped data role each, to the worker only; OpenAI User is inference only.
+# One account-scoped data role each, to the worker only.
 resource "azurerm_role_assignment" "worker_ai" {
   for_each = local.ai_accounts
 

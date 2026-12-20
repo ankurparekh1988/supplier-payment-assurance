@@ -177,10 +177,13 @@ screenshots are from a local run on synthetic records, which the screen labels a
 The demo uses generated payment records in the Leeds format. For the planned
 investigation agent we chose GPT-5.4 mini on an Azure Global Standard deployment in a UK
 South resource, for its tool support and its service life (scheduled retirement
-21 September 2027). Global Standard may process prompts and responses outside the UK;
+21 September 2027). Global Standard is its only synchronous pay-per-token deployment type
+in UK South; batch and provisioned-throughput types exist but don't fit. Global Standard may process prompts and responses outside the UK;
 Microsoft keeps covered data at rest in the UK. The design sends that model only generated
 records and fixed demo questions, and refuses anything else before sending; that check is
-planned, not built. Embeddings and the safety checks stay in UK South. Nothing is deployed
+planned, not built. Embeddings use regional Standard in UK South, processed within the UK
+geography (Microsoft may process across regions in it); the two safety services are UK
+South resources. Nothing is deployed
 yet, no model has been called, and payment-case performance is unmeasured. Real council
 records stay outside this inference path
 ([ADR 0016](docs/adr/0016-global-standard-for-generated-demo-data-only.md),

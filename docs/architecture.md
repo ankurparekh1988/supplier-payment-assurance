@@ -112,11 +112,13 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
 | Service | Deployment | Processing |
 | --- | --- | --- |
 | Chat (investigation agent, evaluation judge) | GPT-5.4 mini `2026-03-17`, Global Standard, 10K tokens a minute | May be processed in any Azure geography where the model is deployed |
-| Embeddings | `text-embedding-3-large` v1, regional Standard, 10K tokens a minute | UK South |
-| Prompt Shields, personal-data detection | Content Safety and Language, F0 | UK South |
+| Embeddings | `text-embedding-3-large` v1, regional Standard, 10K tokens a minute | Within the UK geography; Microsoft may process across regions in it |
+| Prompt Shields, personal-data detection | Content Safety and Language, F0 | Resources in UK South |
 
 The resource is in UK South, and Microsoft keeps covered data at rest in its designated
-geography, the UK. Because chat may run outside the UK, the design limits it to generated
+geography, the UK. Global Standard is GPT-5.4 mini's only synchronous pay-per-token
+deployment type in UK South; its batch and provisioned-throughput types don't fit an
+interactive agent on a pay-per-use budget. Because chat may run outside the UK, the design limits it to generated
 payment data and fixed demo questions on every turn, with anything else refused before it
 is sent or reserved, local runs included ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md),
 [DPIA](dpia.md)). That check is planned for the first-call work and isn't built: no AI

@@ -152,11 +152,11 @@ Off by default, and applied only with its own authorization. With `ai_control_pl
   - `embeddings`: `text-embedding-3-large` version 1 on regional Standard, 10K tokens a minute.
 
   The model, version, SKU and rate are fixed in `infra/stacks/platform/ai.tf`, not settings; changing any of them is a reviewed change.
-- **Three grants to the worker only,** each on its own account: Cognitive Services User on the two F0 accounts, and Cognitive Services OpenAI User (inference only) on the OpenAI account.
+- **Three grants to the worker only,** each on its own account: Cognitive Services User on the two F0 accounts, and Cognitive Services OpenAI User on the OpenAI account.
 
 Every account has local (key) authentication disabled and a custom subdomain for Entra tokens, so there are no usable keys and nothing reads them. The provider is set not to purge a deleted account (a purge needs subscription-wide rights the pipeline doesn't have); Azure purges it 48 hours after deletion.
 
-**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment only generated payment data and fixed demo questions ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md)). The check that enforces this before sending isn't built yet; until it is, no chat request is allowed, and the app stays in fake AI mode. Embeddings and both safety services are regional.
+**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment only generated payment data and fixed demo questions ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md)). The check that enforces this before sending isn't built yet; until it is, no chat request is allowed, and the app stays in fake AI mode. Global Standard is GPT-5.4 mini's only synchronous pay-per-token deployment type in UK South. Embeddings use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography); both safety services are F0 resources in UK South.
 
 **Rollout** (each step authorized separately; the guards are the ledger's):
 

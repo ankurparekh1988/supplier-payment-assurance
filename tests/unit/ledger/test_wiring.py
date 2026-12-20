@@ -2,32 +2,24 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
+import spa.main
 from spa.app.ai import Refusal, RefusalReason, Stage
 from spa.app.ledger_store import LedgerStore, SnapshotStore
-from spa.app.spend import DirectScope, spend_scope
+from spa.app.spend import DirectScope, Ledger, spend_scope
 from spa.app.spend_runs import Claimed, Runs
 from spa.domain.ledger import Run, RunState
 from spa.jobs import ledger_first
 from spa.main import ai_provider
 from spa.settings import AiSettings, LedgerSettings
 from tests.unit.ai.support import FakeCredential
-from tests.unit.ledger.support import (
-    INVESTIGATION,
-    OUTBOX,
-    TENANT,
-    WORKER,
-    Clock,
-    World,
-    budget,
-    opened,
-)
+from tests.unit.ledger.support import INVESTIGATION, OUTBOX, TENANT, WORKER, World, opened
 
 ACCOUNT = "https://spaledger1.table.core.windows.net"
 CONTAINER = "https://spaledger1.blob.core.windows.net/ledger-snapshots"
@@ -107,18 +99,11 @@ async def test_azure_without_ledger_keeps_noledger() -> None:
     assert refused == Refusal(RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT)
 
 
-async def opened_now() -> World:
-    """A month opened at the real time: the wired ledger reads the wall clock, not the world's."""
-    world = World(clock=Clock(datetime.now(UTC)))
-    month = f"{world.clock.now:%Y-%m}"
-    await world.owner().open_month(budget(month=month))
-    assert (await world.snapshotter().run()).status == "OK"
-    await world.owner().enable(month)
-    return world
-
-
-async def test_azure_with_ledger_uses_the_ledger_gate() -> None:
-    world = await opened_now()
+async def test_azure_with_ledger_uses_the_ledger_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = await opened()
+    # The wired ledger reads the world's clock, not the wall clock, so no real date (a stale
+    # snapshot, the month-end blackout, a new month) changes the outcome.
+    monkeypatch.setattr(spa.main, "Ledger", partial(Ledger, clock=world.clock))
     statuses: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
