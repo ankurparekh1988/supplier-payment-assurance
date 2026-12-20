@@ -154,8 +154,8 @@ so rebuilding the app or the database never resets what has been spent.
   check succeeds. Recovery charges the month's whole approved allowance (or more, if more is
   known), opens a new generation so older records can't move the totals, and adds only
   a reviewed top-up. Its daily workflow and the identities' grants are
-  defined in Terraform and off until the ledger is applied; today it runs in tests and
-  from the command line.
+  defined in Terraform, with an owner-run rollout to the running environment, and off
+  until the ledger is applied; today it runs in tests and from the command line.
 - **Owner commands.** `python -m spa.ledger` opens a month from a budget file reviewed
   on `main`, switches spending on or off, closes a month and records billing. Opening a
   month never switches it on; a fresh healthy snapshot must include it first.

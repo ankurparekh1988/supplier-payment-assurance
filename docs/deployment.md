@@ -18,7 +18,7 @@ bootstrap's.
 
 - **The state lease.** Every plan, apply and state operation takes it. Nothing passes `-lock=false`, `force-unlock` or `state push`; CI fails the build if anything does. A stuck lease is escalated, never broken.
 - **One operation at a time.** `deploy` and `teardown` share the `spa-dev-operations` concurrency group with `queue: max`: queued runs wait in order and are never replaced.
-- **Where changes run.** The platform changes only in the pipeline, signed in with GitHub's OIDC token. The bootstrap changes only from the owner's workstation, while the platform's group is empty and both workflows are disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`).
+- **Where changes run.** The platform changes only in the pipeline, signed in with GitHub's OIDC token. The bootstrap changes only from the owner's workstation, while the platform's group is empty and every operation workflow is disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`). While the platform is retained, the owner's reviewed changes (`bootstrap.sh --retained`, `retire-queue-grants.sh`) take the same pause, at the reviewed commit, and make only the exact changes they check for.
 - **One approval per run.** Each run waits for one approval, in `dev-approve`, then runs unattended. Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values), encrypted, kept for a day and applied unchanged (its hash is checked).
 - **A deploy deletes nothing.** Any deploy plan that would delete, replace or forget a resource stops before its apply (`scripts/window/plan_guard.py`). Jobs have their real triggers from creation and the API has its ingress from creation, so a deploy only creates and updates in place. A failed deploy is fixed forward by deploying again.
 - **Every workflow step runs with `pipefail`** (`defaults: run: shell: bash`).
@@ -38,12 +38,12 @@ TF_VAR_monthly_budget=<the billing-currency equivalent of US$25, rounded down to
 SPA_WINDOW_RESOURCE_GROUP=rg-spa-dev-uks
 ```
 
-Before a bootstrap change, disable the deploy workflows (`gh workflow disable` for `deploy` and `teardown`) and let any run finish. Then run `scripts/bootstrap.sh`. Before changing anything, it checks:
+Before a bootstrap change, disable every operation workflow (`gh workflow disable` for `deploy`, `teardown`, `hosted-run` and `ledger-snapshot`) and let any run finish. Then run `scripts/bootstrap.sh`. Before changing anything, it checks:
 
 - the subscription;
 - that the repository issues immutable OIDC subjects;
 - that the window group holds no resources;
-- that `deploy` and `teardown` are disabled and no run is active or waiting.
+- that those four workflows are disabled and no run is active or waiting.
 
 The first run creates everything with local state, then moves that state into the new state account and records `TF_STATE_*` in `.env`. It prints the values for the GitHub configuration. Re-enable the workflows afterwards.
 
@@ -54,8 +54,8 @@ The first run creates everything with local state, then moves that state into th
   - `window-checkpoints`: archives and manifests, deleted 35 days after creation, with 1-day soft delete;
   - `checkpoint-status`: deletion proofs;
   - `reference-data`.
-- **Ledger account:** the spend ledger's `spendledger` table and its `ledger-snapshots` container. Entra only, versioned, with 7-day soft delete and a delete lock. The owner may write the table and read the snapshots; `gh-cost` reads the table and writes the snapshots. The worker's identity is rebuilt every window, so the platform grants it its two ledger roles (see the role-assignment rights below).
-- **The worker's queue role:** a custom role that reads a queue's properties and reads, publishes, renews, processes and deletes its messages, never deletes the queue or writes its metadata. It replaces Message Processor and the two roles granted by hand.
+- **Ledger account:** the spend ledger's `spendledger` table and its `ledger-snapshots` container. Entra only, versioned, with 7-day soft delete and a delete lock. The owner may write the table and read the snapshots; `gh-cost` reads the table and writes the snapshots. The retained platform's worker gets the table and reads the snapshots, granted here to the object ID the owner verified (`TF_VAR_ledger_worker_principal_id`). No workflow identity can grant or remove anything at the ledger, and the grants never enter the platform's state, so a platform teardown never meets the account's lock.
+- **The worker's queue role:** a custom role that reads a queue's properties and peeks, sends, updates (visibility), receives and deletes single messages by their receipt. It can't clear the queue (`messages/delete` is left out), delete it or write its metadata. It replaces Message Processor and the two roles granted by hand.
 - **The empty window group** and the rights scoped to it.
 - **A monthly budget for SPA's two resource groups only** (other projects in the subscription keep their own), alerting at 60, 90 and 100% of actual cost and 120% of forecast cost: US$15, 22.50, 25 and 30. Rounding the amount down makes every alert fire no later. **And a cost anomaly alert** on the whole subscription.
 - **Six workflow identities**, each trusting only its own GitHub environment:
@@ -63,13 +63,13 @@ The first run creates everything with local state, then moves that state into th
 | Identity | Environment | Rights |
 | --- | --- | --- |
 | `gh-plan` | `dev-plan` | Reader on both groups, plus listing container app and job secrets (Key Vault references) to refresh them; Blob Data Contributor on `tfstate` only (the lease); reads release manifests (a resumed open's records) |
-| `gh-deploy` | `dev-infra` | A custom Contributor without deleting the group, and constrained role-assignment rights on the window group and the ledger's table and snapshot container; state and release manifests; reads checkpoints and proofs (it restores); the database's Entra administrator |
+| `gh-deploy` | `dev-infra` | A custom Contributor without deleting the group, and constrained role-assignment rights on the window group; state and release manifests; reads checkpoints and proofs (it restores); the database's Entra administrator |
 | `gh-migrate` | `dev-migrate` | None in Azure; signs in to the database as `spa_migrator` |
 | `gh-checkpoint` | `dev-checkpoint` | Writes checkpoints and proofs; signs in as `spa_checkpoint` |
-| `gh-reaper` | `dev-reaper` | A custom role that only reads and deletes in the window group (never the group), and removes, never grants, the platform's role assignments, the worker's ledger roles included; state, release manifests; reads checkpoints and proofs |
+| `gh-reaper` | `dev-reaper` | A custom role that only reads and deletes in the window group (never the group), and removes, never grants, the platform's role assignments; state, release manifests; reads checkpoints and proofs |
 | `gh-cost` | `dev-cost` | Reader and Cost Management Reader on the subscription; reads proofs and release manifests; reads the ledger table and writes its snapshots (never the table) |
 
-The role-assignment rights are limited to the platform's own roles and to service principals: AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, the queue sender, and the queue worker role (Message Processor stays listed only so a deploy can remove an earlier window's assignment). At the ledger they are narrower still: Storage Table Data Contributor at the table and Storage Blob Data Reader at the snapshot container, one role at each scope. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type.
+The role-assignment rights are limited to the platform's own roles and to service principals. The deployer may grant AcrPull, Key Vault Secrets Officer and Secrets User, Monitoring Metrics Publisher, the queue sender and the queue worker role. Removal also covers Message Processor, so a teardown can still remove the assignment made before the change, but nothing may grant it again. They can't name the platform's principals in advance (those are created with each window), so which principal receives a delegable role remains a matter of the reviewed workflows; Azure enforces the role and principal type.
 
 ### Before anything is billed
 
@@ -82,15 +82,44 @@ In order, each with the owner's explicit authorization:
 
 ### Spend ledger (SPA-39)
 
-The ledger is a later bootstrap change, applied only with its own authorization: about US$0.01–0.02 a month, the removal of the two hand-granted queue roles, and the hosted checks below. Nothing here runs before that. Then, in order:
+The ledger is a bootstrap change to the retained platform, applied only with its own authorization: about US$0.01–0.02 a month, the queue transition and the hosted checks below. Nothing here runs before that, and nothing is torn down for it. Each owner step runs from a clean checkout of the reviewed `main` commit, with `deploy`, `teardown`, `hosted-run` and `ledger-snapshot` disabled and no run active or waiting; both scripts check that again before they change anything. In order:
 
-1. **Apply the bootstrap** (as above). Remove the hand-granted Storage Queue Data Reader and Storage Queue Data Contributor on `spa-work`; the next deploy gives the worker the queue worker role in their place.
-2. **Wire the platform:** add `TF_VAR_ledger` to `TERRAFORM_SETTINGS`, set to the bootstrap's `ledger` output (resource IDs, endpoints and the owner's object ID; nothing secret). The next deploy grants the worker its two ledger roles and gives the worker's jobs the ledger settings. Without it the worker has no ledger, and every investigation ends `FAILED(ledger_unavailable)`.
-3. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the same output, then `LEDGER_SNAPSHOTS=enabled`. The `ledger-snapshot` workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run.
-4. **Hosted checks (AC8),** before any month is opened:
-   - positive: the worker's trigger, message visibility updates and publication to `spa-work`; the worker reads and writes the table and reads the snapshots; `gh-cost` writes a snapshot;
-   - denials: the worker can't delete `spa-work`, write its metadata or touch another queue; `gh-cost` can't write the table; the worker and the owner can't write snapshots; the maintenance identity has no table access.
-5. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, SPA-39-CP, and the first provider call.
+1. **Verify the worker.** Read its object ID from the platform's state (`scripts/terraform.sh platform output -json`, `runtime_principal_ids.worker`). Check that it matches `az identity show -g rg-spa-dev-uks -n id-spa-worker`, and put it in `.env` as `TF_VAR_ledger_worker_principal_id`.
+2. **Apply the bootstrap change:** `scripts/bootstrap.sh --retained <commit>`. It plans against the existing bootstrap state, and applies the saved plan only if `plan_guard.py --retained-bootstrap` holds:
+   - the state is the bootstrap of this subscription's window group;
+   - it creates only the ledger account and its lock, the owner's, `gh-cost`'s and the worker's ledger grants, and the queue worker role;
+   - it updates in place only the deployer's and reaper's role-assignment conditions (the queue worker role becomes grantable, and Message Processor removable only);
+   - nothing else changes, and nothing is deleted, replaced or forgotten.
+
+   It asks for `apply` before applying.
+3. **Stage the queue role:** add `TF_VAR_queue_worker_role_id` (the bootstrap's `queue_worker_role_id` output) and `TF_VAR_ledger` (its `ledger` output: endpoints, table name and the owner's object ID, nothing secret) to `TERRAFORM_SETTINGS`. Re-enable `deploy` and deploy. The plan only adds: the worker's queue worker role on `spa-work` beside its current grants, and the ledger settings on the worker identity's jobs. Message Processor stays at its address, and the ordinary no-delete guard applies unchanged.
+4. **The queue transition** (separately authorized): disable the workflows again and set `TF_VAR_message_processor_retired=true` in `TERRAFORM_SETTINGS`. Then run `scripts/retire-queue-grants.sh <commit>`. It removes the worker's three old grants on `spa-work` (Message Processor and the hand-granted Storage Queue Data Reader and Contributor), and only those, once the queue worker role is granted there. It refuses if any other grant of the worker's reaches the queue, at any scope. It asks for `remove`, then checks that the queue worker role is the worker's only grant reaching the queue, so no fallback can hide a missing permission. Re-enable `deploy`. Its next plan changes nothing: Message Processor is gone from Azure and from the configuration.
+5. **Hosted checks (AC8),** before any month is opened, with no fallback grants left:
+   - **positive:**
+     - the worker's trigger starts on a message;
+     - a failed task's back-off (a visibility update);
+     - the worker's publication to `spa-work`, and its poison send to `spa-poison`, which it keeps through the queue sender role;
+     - the worker reads and writes the table and reads the snapshots;
+     - `gh-cost` writes a snapshot.
+   - **denials:**
+     - the worker can't delete `spa-work`, write its metadata, or reach any other queue (it can't read or receive from `spa-poison`, or send to any queue but these two);
+     - `gh-cost` can't write the table;
+     - the worker and the owner can't write snapshots;
+     - the maintenance identity has no table access.
+   - **No clear against live work:** that the worker can't clear `spa-work` is shown from the role (`az role definition list --name "spa Queue Worker"` has no `messages/delete`) and from step 4's check that nothing else reaches the queue. Clear Messages is never tried on the work queue.
+6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
+7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, SPA-39-CP, and the first provider call.
+
+If a positive check fails after step 4, grant the worker Storage Queue Data Contributor on `spa-work` by hand to keep work moving, and escalate.
+
+**Final cleanup.** Teardown leaves the ledger and its grants alone: they're the bootstrap's. Afterwards, with the owner's authorization for the persistent cleanup:
+- list the assignments at the two `ledger_scopes`: only the owner, `gh-cost` and the deleted worker's two grants;
+- remove `TF_VAR_ledger_worker_principal_id` from `.env`;
+- remove the ledger account's lock deliberately, delete exactly the worker's two grants by their IDs (`az role assignment delete --ids`), and nothing else;
+- run `scripts/bootstrap.sh` (the window group is empty by then). Its refresh finds the grants gone, and its plan only recreates the lock;
+- list the scopes again: only the owner's and `gh-cost`'s grants remain.
+
+Nothing is left assigned to a principal that no longer exists.
 
 ## 2. GitHub configuration
 
@@ -148,7 +177,7 @@ After one approval, for the commit given:
    Provisioning refuses a runtime login that is already enabled, so a first deploy that fails after its startup is torn down and deployed again.
 6. **Smoke test.** `/health` and `/ready` answer 200, and an unauthenticated `/api/v1/me` gets 401.
 
-The worker starts on its queue trigger, which counts visible messages by peeking, and each execution drains the queue (for up to 240 s) rather than taking one message. The trigger reads the queue's properties once 32 or more messages wait (a peek sees at most 32), and the worker updates a message's visibility to apply a failure's back-off and to renew it while a task runs (`messages/write`). Until the ledger's bootstrap change is applied, both come from roles granted by hand on `spa-work` (Storage Queue Data Reader and Storage Queue Data Contributor). That change gives the worker the queue worker role in Terraform instead, and the hand grants are removed.
+The worker starts on its queue trigger, which counts visible messages by peeking, and each execution drains the queue (for up to 240 s) rather than taking one message. The trigger reads the queue's properties once 32 or more messages wait (a peek sees at most 32), and the worker updates a message's visibility to apply a failure's back-off and to renew it while a task runs (`messages/write`). Until the ledger's queue transition, both come from roles granted by hand on `spa-work` (Storage Queue Data Reader and Storage Queue Data Contributor). After it, the queue worker role covers both and nothing else reaches the queue (see Spend ledger above).
 
 A sweep scheduled before the first start fails and runs again at its next schedule.
 

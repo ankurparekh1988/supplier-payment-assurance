@@ -79,3 +79,145 @@ def test_a_teardown_may_delete_only_inside_its_group(tmp_path: Path) -> None:
     assert _destroy(tmp_path, [*inside, the_group]) == 1  # never the group itself
     created = _deleting("azurerm_x.d", GROUP + "providers/x/y/z", ["create"])
     assert _destroy(tmp_path, [*inside, created]) == 1
+
+
+def test_a_teardown_of_the_retained_platform_stays_in_its_group(tmp_path: Path) -> None:
+    queue = (
+        GROUP + "providers/Microsoft.Storage/storageAccounts/stspadev/queueServices/default/queues/"
+    )
+    assignment = "/providers/Microsoft.Authorization/roleAssignments/"
+    populated = [
+        _deleting(
+            'azurerm_role_assignment.queue["worker-process-work"]', f"{queue}spa-work{assignment}1"
+        ),
+        _deleting(
+            'azurerm_role_assignment.queue["worker-send-poison"]', f"{queue}spa-poison{assignment}2"
+        ),
+        _deleting("azurerm_role_assignment.worker_queue[0]", f"{queue}spa-work{assignment}3"),
+        _deleting(
+            'azurerm_user_assigned_identity.runtime["worker"]', GROUP + "providers/x/id-spa-worker"
+        ),
+        _deleting("azurerm_storage_queue.this", f"{queue}spa-work"),
+    ]
+    assert _destroy(tmp_path, populated) == 0
+    # The ledger's grants live in the bootstrap's locked account; the platform never holds them.
+    ledger = (
+        "/subscriptions/s1/resourceGroups/rg-spa-bootstrap-uks/providers/Microsoft.Storage/"
+        f"storageAccounts/stspaldgabc123/tableServices/default/tables/spendledger{assignment}4"
+    )
+    assert (
+        _destroy(tmp_path, [*populated, _deleting("azurerm_role_assignment.ledger", ledger)]) == 1
+    )
+
+
+def test_a_deploy_after_the_owner_removed_message_processor_holds(tmp_path: Path) -> None:
+    # The transition removed the assignment outside Terraform and the setting dropped it from
+    # the configuration: the refresh forgets it, and no change remains.
+    plan = tmp_path / "plan.json"
+    drift = {
+        "address": 'azurerm_role_assignment.queue["worker-process-work"]',
+        "change": {"actions": ["delete"]},
+    }
+    plan.write_text(json.dumps({"resource_drift": [drift], "resource_changes": []}))
+    args = [sys.executable, str(SCRIPT), str(plan)]
+    assert subprocess.run(args, capture_output=True, check=False).returncode == 0  # noqa: S603
+    # Retired in the setting while the assignment still exists: the deploy would delete it.
+    deleting = _change('azurerm_role_assignment.queue["worker-process-work"]', ["delete"])
+    assert _run(tmp_path, [deleting]) == 1
+
+
+WINDOW_ID = "/subscriptions/s1/resourceGroups/rg-spa-dev-uks"
+CONDITION = 'module.bootstrap.azurerm_role_assignment.window_constrained_rbac_admin["deploy"]'
+
+
+def _bootstrap_plan(changes: list[dict[str, Any]], window_id: str = WINDOW_ID) -> dict[str, Any]:
+    window = {
+        "address": "module.bootstrap.azurerm_resource_group.window",
+        "values": {"id": window_id},
+    }
+    bootstrap = {"address": "module.bootstrap", "resources": [window]}
+    return {
+        "prior_state": {"values": {"root_module": {"child_modules": [bootstrap]}}},
+        "resource_changes": changes,
+    }
+
+
+def _retained(tmp_path: Path, plan: dict[str, Any], group: str = WINDOW_ID) -> tuple[int, str]:
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    args = [sys.executable, str(SCRIPT), str(path), "--retained-bootstrap", group]
+    done = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
+    return done.returncode, done.stderr
+
+
+def _condition_update(address: str = CONDITION, **extra: str) -> dict[str, Any]:
+    before = {"id": "a1", "condition": "old", "principal_id": "p1", **extra}
+    after = {"id": "a1", "condition": "new", "principal_id": "p1"}
+    return {"address": address, "change": {"actions": ["update"], "before": before, "after": after}}
+
+
+LEDGER_CHANGE = [
+    _change("module.bootstrap.azurerm_role_definition.queue_worker", ["create"]),
+    _change("module.bootstrap.module.ledger.azurerm_storage_account.this", ["create"]),
+    _change("module.bootstrap.module.ledger.azurerm_management_lock.this", ["create"]),
+    _change('module.bootstrap.module.ledger.azurerm_storage_table.this["spendledger"]', ["create"]),
+    _change('module.bootstrap.azurerm_role_assignment.owner_ledger["table"]', ["create"]),
+    _change('module.bootstrap.azurerm_role_assignment.cost_ledger["snapshots"]', ["create"]),
+    _change('module.bootstrap.azurerm_role_assignment.worker_ledger["table"]', ["create"]),
+    _change("module.bootstrap.azurerm_resource_group.window", ["no-op"]),
+    _condition_update(),
+    _condition_update(CONDITION.replace("deploy", "reaper")),
+]
+
+
+def test_the_ledger_change_applies_to_the_retained_platform(tmp_path: Path) -> None:
+    assert _retained(tmp_path, _bootstrap_plan(LEDGER_CHANGE)) == (0, "")
+
+
+def test_the_ledger_change_refuses_another_target(tmp_path: Path) -> None:
+    other = "/subscriptions/s2/resourceGroups/rg-spa-dev-uks"
+    code, err = _retained(tmp_path, _bootstrap_plan(LEDGER_CHANGE, other))
+    assert code == 1
+    assert "isn't the bootstrap of" in err
+    # No prior state at all: a first run, never the retained path.
+    assert _retained(tmp_path, {"resource_changes": LEDGER_CHANGE})[0] == 1
+
+
+@pytest.mark.parametrize(
+    "unexpected",
+    [
+        _change("module.bootstrap.azurerm_role_assignment.cost_ledger_extra", ["create"]),
+        _change("module.bootstrap.module.data.azurerm_storage_container.this", ["create"]),
+        _change("module.bootstrap.module.state.azurerm_storage_account.this", ["update"]),
+        _change(
+            "module.bootstrap.module.ledger.azurerm_storage_account.this", ["delete", "create"]
+        ),
+        _change('module.bootstrap.azurerm_role_assignment.worker_ledger["table"]', ["delete"]),
+        _change("module.bootstrap.azurerm_role_assignment.deploy_window", ["forget"]),
+        _change(
+            'module.bootstrap.azurerm_role_assignment.window_constrained_rbac_admin["deploy"]',
+            ["delete", "create"],
+        ),
+        _condition_update(principal_id="p0"),
+        _condition_update(
+            'module.bootstrap.azurerm_role_assignment.window_constrained_rbac_admin["cost"]'
+        ),
+    ],
+    ids=[
+        "unrelated grant",
+        "unrelated create",
+        "unrelated update",
+        "replacement",
+        "delete",
+        "forget",
+        "condition replaced",
+        "more than the condition",
+        "another identity's condition",
+    ],
+)
+def test_the_ledger_change_refuses_anything_else(
+    tmp_path: Path, unexpected: dict[str, Any]
+) -> None:
+    code, err = _retained(tmp_path, _bootstrap_plan([*LEDGER_CHANGE, unexpected]))
+    assert code == 1
+    assert unexpected["address"] in err

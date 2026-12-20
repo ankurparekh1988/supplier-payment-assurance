@@ -45,3 +45,11 @@ output "operator_state_container_name" {
 output "ledger" {
   value = module.bootstrap.ledger
 }
+
+output "ledger_scopes" {
+  value = module.bootstrap.ledger_scopes
+}
+
+output "queue_worker_role_id" {
+  value = module.bootstrap.queue_worker_role_id
+}

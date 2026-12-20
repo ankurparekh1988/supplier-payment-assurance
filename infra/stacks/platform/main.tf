@@ -88,13 +88,17 @@ resource "azurerm_storage_queue" "this" {
 }
 
 locals {
-  queue_grants = {
+  # Message Processor stays at its address until the owner's transition has removed it, so no
+  # deploy replaces or deletes it.
+  legacy_processor = var.message_processor_retired ? {} : {
+    worker-process-work = { identity = "worker", queue = var.queue_work, role = "Storage Queue Data Message Processor" }
+  }
+  queue_grants = merge(local.legacy_processor, {
     api-send-work        = { identity = "api", queue = var.queue_work, role = "Storage Queue Data Message Sender" }
-    worker-process-work  = { identity = "worker", queue = var.queue_work, role = "${var.name_prefix} Queue Worker" }
     worker-send-poison   = { identity = "worker", queue = var.queue_poison, role = "Storage Queue Data Message Sender" }
     dispatch-send-work   = { identity = "maintenance", queue = var.queue_work, role = "Storage Queue Data Message Sender" }
     dispatch-send-poison = { identity = "maintenance", queue = var.queue_poison, role = "Storage Queue Data Message Sender" }
-  }
+  })
 }
 
 # Per queue, per identity: the allow and deny are proven per identity in the window (A2).
@@ -107,21 +111,15 @@ resource "azurerm_role_assignment" "queue" {
   principal_type       = "ServicePrincipal"
 }
 
-# --- Spend ledger --------------------------------------------------------------------------------
+# The worker's scoped role on the work queue, added beside the old grants once the bootstrap has
+# created it; the owner's transition then removes those (docs/deployment.md).
+resource "azurerm_role_assignment" "worker_queue" {
+  count = var.queue_worker_role_id == null ? 0 : 1
 
-# The worker's two ledger roles, at the bootstrap's table and snapshot container (the only roles
-# the deployer may grant there). Without a ledger the worker has none, and every investigation
-# claim ends FAILED(ledger_unavailable): nothing is ever run unbudgeted.
-resource "azurerm_role_assignment" "ledger" {
-  for_each = var.ledger == null ? {} : {
-    table     = { scope = var.ledger.table_id, role = "Storage Table Data Contributor" }
-    snapshots = { scope = var.ledger.snapshot_container_id, role = "Storage Blob Data Reader" }
-  }
-
-  scope                = each.value.scope
-  role_definition_name = each.value.role
-  principal_id         = azurerm_user_assigned_identity.runtime["worker"].principal_id
-  principal_type       = "ServicePrincipal"
+  scope              = azurerm_storage_queue.this[var.queue_work].id
+  role_definition_id = var.queue_worker_role_id
+  principal_id       = azurerm_user_assigned_identity.runtime["worker"].principal_id
+  principal_type     = "ServicePrincipal"
 }
 
 # --- Images and secrets -------------------------------------------------------------------------
