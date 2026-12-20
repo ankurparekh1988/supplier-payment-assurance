@@ -169,3 +169,25 @@ may_change_retained_platform() {
   fi
   at_reviewed_commit "${1:-}" && operations_paused
 }
+
+# Succeeds when id-<prefix>-worker in the window group, read from Azure, is the worker the owner
+# verified (TF_VAR_ledger_worker_principal_id), and prints that object ID. A stale exported
+# value, a missing identity or an unreadable answer is refused before anything changes.
+verified_worker() {
+  local expected="${TF_VAR_ledger_worker_principal_id:-}" group="${SPA_WINDOW_RESOURCE_GROUP:-}"
+  local name="id-${TF_VAR_name_prefix:-spa}-worker" actual
+  if [[ -z "$expected" || -z "$group" ]]; then
+    echo "TF_VAR_ledger_worker_principal_id and SPA_WINDOW_RESOURCE_GROUP must be set. Nothing was changed." >&2
+    return 1
+  fi
+  if ! actual="$(az identity show -g "$group" -n "$name" --query principalId -o tsv 2>/dev/null)"; then
+    echo "Couldn't read $name in $group. Nothing was changed." >&2
+    return 1
+  fi
+  actual="${actual//[[:space:]]/}"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "$name in $group is '$actual', not the verified worker $expected. Nothing was changed." >&2
+    return 1
+  fi
+  echo "$actual"
+}

@@ -142,10 +142,16 @@ def _bootstrap_plan(changes: list[dict[str, Any]], window_id: str = WINDOW_ID) -
     }
 
 
-def _retained(tmp_path: Path, plan: dict[str, Any], group: str = WINDOW_ID) -> tuple[int, str]:
+WORKER = "00000000-0000-0000-0000-0000000000e2"
+MAINTENANCE = "00000000-0000-0000-0000-0000000000e3"
+
+
+def _retained(
+    tmp_path: Path, plan: dict[str, Any], group: str = WINDOW_ID, worker: str = WORKER
+) -> tuple[int, str]:
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(plan))
-    args = [sys.executable, str(SCRIPT), str(path), "--retained-bootstrap", group]
+    args = [sys.executable, str(SCRIPT), str(path), "--retained-bootstrap", group, worker]
     done = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
     return done.returncode, done.stderr
 
@@ -156,6 +162,15 @@ def _condition_update(address: str = CONDITION, **extra: str) -> dict[str, Any]:
     return {"address": address, "change": {"actions": ["update"], "before": before, "after": after}}
 
 
+def _worker_grant(scope: str, actions: list[str], principal: str = WORKER) -> dict[str, Any]:
+    values = {"principal_id": principal, "role_definition_name": "x"}
+    before = values if actions == ["no-op"] else None
+    return {
+        "address": f'module.bootstrap.azurerm_role_assignment.worker_ledger["{scope}"]',
+        "change": {"actions": actions, "before": before, "after": values},
+    }
+
+
 LEDGER_CHANGE = [
     _change("module.bootstrap.azurerm_role_definition.queue_worker", ["create"]),
     _change("module.bootstrap.module.ledger.azurerm_storage_account.this", ["create"]),
@@ -163,7 +178,8 @@ LEDGER_CHANGE = [
     _change('module.bootstrap.module.ledger.azurerm_storage_table.this["spendledger"]', ["create"]),
     _change('module.bootstrap.azurerm_role_assignment.owner_ledger["table"]', ["create"]),
     _change('module.bootstrap.azurerm_role_assignment.cost_ledger["snapshots"]', ["create"]),
-    _change('module.bootstrap.azurerm_role_assignment.worker_ledger["table"]', ["create"]),
+    _worker_grant("table", ["create"]),
+    _worker_grant("snapshots", ["create"]),
     _change("module.bootstrap.azurerm_resource_group.window", ["no-op"]),
     _condition_update(),
     _condition_update(CONDITION.replace("deploy", "reaper")),
@@ -221,3 +237,31 @@ def test_the_ledger_change_refuses_anything_else(
     code, err = _retained(tmp_path, _bootstrap_plan([*LEDGER_CHANGE, unexpected]))
     assert code == 1
     assert unexpected["address"] in err
+
+
+def test_the_worker_grants_must_name_the_verified_worker(tmp_path: Path) -> None:
+    # A stale exported ID planned the grants to another identity: refused before any apply.
+    stale = [c for c in LEDGER_CHANGE if "worker_ledger" not in c["address"]]
+    stale += [
+        _worker_grant("table", ["create"], MAINTENANCE),
+        _worker_grant("snapshots", ["create"], MAINTENANCE),
+    ]
+    code, err = _retained(tmp_path, _bootstrap_plan(stale))
+    assert code == 1
+    assert "isn't granted to the verified worker" in err
+    # The plan names the right worker, but the verified one is someone else.
+    assert _retained(tmp_path, _bootstrap_plan(LEDGER_CHANGE), worker=MAINTENANCE)[0] == 1
+
+
+def test_both_worker_grants_are_required(tmp_path: Path) -> None:
+    one = [c for c in LEDGER_CHANGE if not c["address"].endswith('["snapshots"]')]
+    code, err = _retained(tmp_path, _bootstrap_plan(one))
+    assert code == 1
+    assert "aren't both planned" in err
+
+
+def test_a_repeat_checks_the_unchanged_worker_grants(tmp_path: Path) -> None:
+    repeat = [_worker_grant("table", ["no-op"]), _worker_grant("snapshots", ["no-op"])]
+    assert _retained(tmp_path, _bootstrap_plan(repeat)) == (0, "")
+    wrong = [_worker_grant("table", ["no-op"], MAINTENANCE), _worker_grant("snapshots", ["no-op"])]
+    assert _retained(tmp_path, _bootstrap_plan(wrong))[0] == 1

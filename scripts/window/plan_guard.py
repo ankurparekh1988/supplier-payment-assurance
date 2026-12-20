@@ -3,14 +3,15 @@
 Usage:
     python scripts/window/plan_guard.py <plan.json>
     python scripts/window/plan_guard.py <plan.json> --destroy-within <group ID>/
-    python scripts/window/plan_guard.py <plan.json> --retained-bootstrap <group ID>
+    python scripts/window/plan_guard.py <plan.json> --retained-bootstrap <group ID> <worker>
 
 Any plan other than teardown's deletes, replaces or forgets nothing. Data lives in the
 database, queues and vault, so a delete could lose it. Teardown's plan only deletes, and only
 inside the platform's group (never the group itself), apart from state-only resources;
 the group ID is ``/subscriptions/<s>/resourceGroups/<g>``. The ledger's bootstrap change on
 the retained platform may only add the ledger and the queue role and update two conditions in
-place, against the bootstrap state of that window group.
+place, against the bootstrap state of that window group, and both worker ledger grants must
+name the worker the owner verified.
 Exit 0 when the plan holds, 1 when it doesn't, 2 on bad arguments.
 """
 
@@ -37,6 +38,8 @@ RETAINED_CONDITIONS = frozenset(
     for who in ("deploy", "reaper")
 )
 WINDOW_GROUP = "module.bootstrap.azurerm_resource_group.window"
+WORKER_LEDGER = "module.bootstrap.azurerm_role_assignment.worker_ledger["
+WORKER_GRANTS = frozenset(f'{WORKER_LEDGER}"{scope}"]' for scope in ("table", "snapshots"))
 
 
 def _read(plan_path: Path) -> dict[str, Any]:
@@ -100,17 +103,34 @@ def _allowed_create(address: str) -> bool:
     )
 
 
-def retained_bootstrap(plan_path: Path, group: str) -> list[str]:
+def _worker_grants(plan: dict[str, Any], worker: str) -> list[str]:
+    """Problems unless both worker ledger grants, new or unchanged, name ``worker``."""
+    found, seen = [], set()
+    for c in plan.get("resource_changes", []):
+        if not c["address"].startswith(WORKER_LEDGER):
+            continue
+        seen.add(c["address"])
+        values = c["change"].get("after") or c["change"].get("before") or {}
+        if str(values.get("principal_id", "")).lower() != worker.lower():
+            found.append(f"{c['address']} isn't granted to the verified worker {worker}")
+    if seen != WORKER_GRANTS:
+        found.append(f"the worker's two ledger grants aren't both planned: {sorted(seen)}")
+    return found
+
+
+def retained_bootstrap(plan_path: Path, group: str, worker: str) -> list[str]:
     """Problems with the ledger's bootstrap change on the retained platform.
 
     The plan must start from the bootstrap state whose window group is ``group``. It may only
     create the ledger, its grants and the queue role, and update the deployer's and reaper's
     role-assignment conditions in place; anything else, and any delete, replacement or forget,
-    is a problem.
+    is a problem. Both worker ledger grants, whether created now or already there, must name
+    ``worker``.
 
     Args:
         plan_path (Path): ``terraform show -json`` of the saved bootstrap plan.
         group (str): The window group's ID, ``/subscriptions/<s>/resourceGroups/<g>``, any case.
+        worker (str): The retained worker's object ID, as verified in Azure.
 
     Returns:
         list[str]: One line per problem; empty when the plan holds.
@@ -139,7 +159,7 @@ def retained_bootstrap(plan_path: Path, group: str) -> list[str]:
             )
             continue
         found.append(f"the change may not {'/'.join(actions)} {address}")
-    return found
+    return found + _worker_grants(plan, worker)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -154,8 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) == 3 and args[1] == "--destroy-within" and "/resourceGroups/" in args[2]:
         found = outside(Path(args[0]), args[2])
-    elif len(args) == 3 and args[1] == "--retained-bootstrap" and "/resourceGroups/" in args[2]:
-        found = retained_bootstrap(Path(args[0]), args[2])
+    elif len(args) == 4 and args[1] == "--retained-bootstrap" and "/resourceGroups/" in args[2]:
+        found = retained_bootstrap(Path(args[0]), args[2], args[3])
     elif len(args) == 1:
         found = problems(Path(args[0]))
     else:

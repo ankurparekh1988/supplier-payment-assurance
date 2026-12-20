@@ -84,16 +84,33 @@ In order, each with the owner's explicit authorization:
 
 The ledger is a bootstrap change to the retained platform, applied only with its own authorization: about US$0.01–0.02 a month, the queue transition and the hosted checks below. Nothing here runs before that, and nothing is torn down for it. Each owner step runs from a clean checkout of the reviewed `main` commit, with `deploy`, `teardown`, `hosted-run` and `ledger-snapshot` disabled and no run active or waiting; both scripts check that again before they change anything. In order:
 
-1. **Verify the worker.** Read its object ID from the platform's state (`scripts/terraform.sh platform output -json`, `runtime_principal_ids.worker`). Check that it matches `az identity show -g rg-spa-dev-uks -n id-spa-worker`, and put it in `.env` as `TF_VAR_ledger_worker_principal_id`.
-2. **Apply the bootstrap change:** `scripts/bootstrap.sh --retained <commit>`. It plans against the existing bootstrap state, and applies the saved plan only if `plan_guard.py --retained-bootstrap` holds:
+1. **Verify the worker.** Read its object ID from the platform's state (`scripts/terraform.sh platform output -json`, `runtime_principal_ids.worker`). Check that it matches `az identity show -g rg-spa-dev-uks -n id-spa-worker`, and put it in `.env` as `TF_VAR_ledger_worker_principal_id`. Both scripts read the live identity again and refuse to change anything unless it's that ID, so a stale exported value can't pass.
+2. **Apply the bootstrap change:** `bash scripts/bootstrap.sh --retained <commit>`. It plans against the existing bootstrap state, into a saved plan of its own that no other run can replace. It applies that plan only if `plan_guard.py --retained-bootstrap` holds:
    - the state is the bootstrap of this subscription's window group;
+   - both worker ledger grants, new or already there, name the verified worker;
    - it creates only the ledger account and its lock, the owner's, `gh-cost`'s and the worker's ledger grants, and the queue worker role;
    - it updates in place only the deployer's and reaper's role-assignment conditions (the queue worker role becomes grantable, and Message Processor removable only);
    - nothing else changes, and nothing is deleted, replaced or forgotten.
 
-   It asks for `apply` before applying.
+   It asks for `apply`, then checks the pause, the commit and the worker again before applying.
 3. **Stage the queue role:** add `TF_VAR_queue_worker_role_id` (the bootstrap's `queue_worker_role_id` output) and `TF_VAR_ledger` (its `ledger` output: endpoints, table name and the owner's object ID, nothing secret) to `TERRAFORM_SETTINGS`. Re-enable `deploy` and deploy. The plan only adds: the worker's queue worker role on `spa-work` beside its current grants, and the ledger settings on the worker identity's jobs. Message Processor stays at its address, and the ordinary no-delete guard applies unchanged.
-4. **The queue transition** (separately authorized): disable the workflows again and set `TF_VAR_message_processor_retired=true` in `TERRAFORM_SETTINGS`. Then run `scripts/retire-queue-grants.sh <commit>`. It removes the worker's three old grants on `spa-work` (Message Processor and the hand-granted Storage Queue Data Reader and Contributor), and only those, once the queue worker role is granted there. It refuses if any other grant of the worker's reaches the queue, at any scope. It asks for `remove`, then checks that the queue worker role is the worker's only grant reaching the queue, so no fallback can hide a missing permission. Re-enable `deploy`. Its next plan changes nothing: Message Processor is gone from Azure and from the configuration.
+4. **The queue transition** (separately authorized), at least 30 minutes after step 3's deploy so the new grant has taken effect: disable the workflows again and set `TF_VAR_message_processor_retired=true` in `TERRAFORM_SETTINGS`. Then run `bash scripts/retire-queue-grants.sh <commit>`.
+   - **What it removes:** the worker's three old grants assigned directly on `spa-work`: Message Processor, and the hand-granted Storage Queue Data Reader and Contributor. Nothing else.
+   - **What it reads first:**
+     - the role's definition: the expected ID, with exactly its reviewed permissions;
+     - every assignment Azure says reaches the queue, inherited ones included, for any principal;
+     - the worker's direct assignments, management groups included;
+     - the worker's transitive group memberships, from Microsoft Graph.
+   - **When it refuses:**
+     - the replacement isn't the worker's, directly on the queue, unconditioned and at least 30 minutes old;
+     - any other assignment reaches the queue for the worker or one of its groups;
+     - any of that evidence can't be read.
+
+     Where Graph can't be read, the owner may check in Entra that the worker belongs to no group and say so for this worker only (`SPA_OWNER_VERIFIED_NO_GROUPS=<its object ID>`).
+   - **Confirming:** it asks for `remove`, then reads everything again: the pause, the commit, the worker, the role, the replacement and the removal set. If anything changed, it removes nothing.
+   - **Removing:** it removes one grant at a time. Afterwards the replacement must be the worker's only access to the queue, so no fallback can hide a missing permission.
+
+   Re-enable `deploy`. Its next plan changes nothing: Message Processor is gone from Azure and from the configuration.
 5. **Hosted checks (AC8),** before any month is opened, with no fallback grants left:
    - **positive:**
      - the worker's trigger starts on a message;
@@ -106,11 +123,14 @@ The ledger is a bootstrap change to the retained platform, applied only with its
      - `gh-cost` can't write the table;
      - the worker and the owner can't write snapshots;
      - the maintenance identity has no table access.
-   - **No clear against live work:** that the worker can't clear `spa-work` is shown from the role (`az role definition list --name "spa Queue Worker"` has no `messages/delete`) and from step 4's check that nothing else reaches the queue. Clear Messages is never tried on the work queue.
+   - **Effective access, no clear against live work:**
+     - the worker can't clear `spa-work`: the role has no `messages/delete`, and step 4's final check found nothing else reaching the queue, directly, inherited or through a group;
+     - for the record, run `bash scripts/retire-queue-grants.sh <commit>` again: it removes nothing and repeats that check;
+     - Clear Messages is never tried on the work queue.
 6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
 7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, SPA-39-CP, and the first provider call.
 
-If a positive check fails after step 4, grant the worker Storage Queue Data Contributor on `spa-work` by hand to keep work moving, and escalate.
+If a step fails partway or a check fails or can't be completed, stop. Keep every operation workflow paused, record the state the script lists, and escalate. The retirement script stops the same way after a partial removal, and a repeat removes only what is left. Restoring any queue right needs the owner's specific authorization for a verified need; there's no standing fallback.
 
 **Final cleanup.** Teardown leaves the ledger and its grants alone: they're the bootstrap's. Afterwards, with the owner's authorization for the persistent cleanup:
 - list the assignments at the two `ledger_scopes`: only the owner, `gh-cost` and the deleted worker's two grants;

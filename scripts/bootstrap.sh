@@ -5,8 +5,9 @@
 # runs use that remote state. It refuses while a window is up (scripts/lib/deploy-guard.sh).
 #
 # --retained applies one reviewed change while the platform is retained: from the reviewed
-# commit, with every operation workflow paused, as a saved plan that plan_guard.py allows for
-# it (the ledger, its grants and the queue role; nothing deleted, replaced or forgotten).
+# commit, with every operation workflow paused, for the worker verified in Azure, as this run's
+# own saved plan that plan_guard.py allows for it (the ledger, its grants to that worker and
+# the queue role; nothing deleted, replaced or forgotten).
 #
 # Usage: scripts/bootstrap.sh          (reads configuration from .env in the repository root)
 #        scripts/bootstrap.sh --retained <reviewed commit SHA>
@@ -134,24 +135,32 @@ if [[ -n "$retained" ]]; then
     echo "state. Nothing was changed." >&2
     exit 1
   fi
-  # The saved plan stays beside the stack (relative, ignored by Git); its JSON goes elsewhere.
-  plan_dir="$(mktemp -d)"
-  trap 'rm -rf "$plan_dir" "$stack_dir/retained.tfplan"' EXIT
+  # The retained worker, read from Azure, must be the one the owner verified; the plan's worker
+  # grants are then checked against it.
+  worker="$(verified_worker)" || exit 1
+  # Each run's saved plan is its own: a private directory under the ignored .terraform/, by a
+  # relative path (Git Bash would rewrite an absolute one), removed only by this run.
   # shellcheck disable=SC2046
   terraform init -input=false -reconfigure $(backend_args)
-  terraform plan -input=false -out=retained.tfplan
-  terraform show -json retained.tfplan > "$plan_dir/plan.json"
+  plan_dir="$(mktemp -d .terraform/retained.XXXXXXXX)"
+  trap 'rm -rf "$stack_dir/$plan_dir"' EXIT
+  terraform plan -input=false -out="$plan_dir/tfplan"
+  terraform show -json "$plan_dir/tfplan" > "$plan_dir/plan.json"
   window_id="/subscriptions/$ARM_SUBSCRIPTION_ID/resourceGroups/$SPA_WINDOW_RESOURCE_GROUP"
   # Git Bash would rewrite the group ID, which starts with "/", into a Windows path.
-  if ! (cd "$repo_root" && MSYS2_ARG_CONV_EXCL="/subscriptions/" uv run --no-sync python           scripts/window/plan_guard.py "$plan_dir/plan.json" --retained-bootstrap "$window_id"); then
+  guard="$repo_root/scripts/window/plan_guard.py"
+  if ! MSYS2_ARG_CONV_EXCL="/subscriptions/" uv run --no-sync --project "$repo_root" python \
+         "$guard" "$plan_dir/plan.json" --retained-bootstrap "$window_id" "$worker"; then
     echo "The plan isn't the reviewed retained change. Nothing was changed." >&2
     exit 1
   fi
   read -r -p "Apply exactly this plan to $window_id's bootstrap? Type 'apply': " answer
   [[ "$answer" == "apply" ]] || { echo "Nothing was changed."; exit 1; }
-  # Nothing may have started, and the checkout may not have moved, while the plan was read.
+  # Nothing may have started, the checkout may not have moved and the worker may not have
+  # changed while the plan was read.
   (cd "$repo_root" && may_change_retained_platform "$retained") || exit 1
-  terraform apply -input=false retained.tfplan
+  [[ "$(verified_worker)" == "$worker" ]] || exit 1
+  terraform apply -input=false "$plan_dir/tfplan"
   exit 0
 fi
 

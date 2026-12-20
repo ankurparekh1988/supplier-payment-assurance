@@ -454,4 +454,9 @@ run "queue_worker_role_is_least_privilege" {
     condition     = !contains(azurerm_role_definition.queue_worker.permissions[0].data_actions, "Microsoft.Storage/storageAccounts/queueServices/queues/messages/delete")
     error_message = "The queue worker can't clear the queue (messages/delete)."
   }
+
+  assert {
+    condition     = azurerm_role_definition.queue_worker.role_definition_id == "fe6abb15-63df-5d37-9d98-dfdba6100c23"
+    error_message = "The role's ID is the one the queue transition derives (uuidv5 of https://spa/roles/queue-worker)."
+  }
 }
