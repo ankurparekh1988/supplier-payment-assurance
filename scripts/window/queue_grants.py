@@ -13,15 +13,20 @@ The evidence directory holds what ``scripts/retire-queue-grants.sh`` reads from 
 - ``groups.json``: the worker's transitive group memberships (Microsoft Graph
   ``transitiveMemberOf``).
 
-A missing or incomplete file leaves the access unverified, which is a problem.
+A missing or incomplete file leaves the access unverified, which is a problem. So does
+contradictory evidence: the two assignment listings must report the same grants assigned
+directly to the worker on the work queue, and every record of one assignment ID must agree on
+its principal, scope, role, condition and creation time.
 
-``retire`` prints the ID of each old grant to remove, one per line. These are only Message
-Processor and the two roles granted by hand, assigned directly to the worker on the work queue.
-It prints them only when the replacement is in place: the expected role, with exactly its
-permissions, granted directly to the worker on that queue, with no condition, and old enough
-to have taken effect. Nothing else may reach the queue for the worker or any of its groups.
+``retire`` prints ``keep <replacement ID>``, then ``remove <ID>`` for each old grant to remove.
+These are only Message Processor and the two roles granted by hand, assigned directly to the
+worker on the work queue. It prints them only when the replacement is in place: the expected
+role, with exactly its permissions, granted directly to the worker on that queue, with no
+condition, and old enough to have taken effect. Nothing else may reach the queue for the worker
+or any of its groups.
 
-``verify`` holds when the replacement is the worker's only access to the queue.
+``verify`` prints ``keep <replacement ID>`` when the replacement is the worker's only access to
+the queue.
 
 Exit 0 when it holds, 1 when it doesn't, 2 on bad arguments.
 """
@@ -102,11 +107,14 @@ def load(directory: Path) -> Evidence:
         raise UnverifiedError("the worker's group memberships couldn't be read")
     if groups.get("@odata.nextLink"):
         raise UnverifiedError("the worker's group memberships are only partly listed")
+    ids = [g.get("id") if isinstance(g, dict) else None for g in groups["value"]]
+    if not all(isinstance(i, str) and i.strip() for i in ids):
+        raise UnverifiedError("a group membership has no ID")
     return Evidence(
         role=_list(directory / "role.json"),
         direct=_list(directory / "direct.json"),
         effective=_list(directory / "effective.json"),
-        groups=frozenset(str(g.get("id", "")).lower() for g in groups["value"]),
+        groups=frozenset(str(i).strip().lower() for i in ids),
     )
 
 
@@ -127,6 +135,56 @@ def _principal(a: dict[str, Any]) -> str:
     return str(a.get("principalId", "")).lower()
 
 
+def _normal(assignment_id: str) -> str:
+    return assignment_id.lower().rstrip("/")
+
+
+def _id(a: dict[str, Any]) -> str:
+    return _normal(str(a.get("id") or ""))
+
+
+def _created(a: dict[str, Any]) -> datetime | None:
+    try:
+        created = datetime.fromisoformat(str(a.get("createdOn")))
+    except ValueError:
+        return None
+    return created if created.tzinfo is not None else None
+
+
+def _record(a: dict[str, Any]) -> tuple[str, ...]:
+    """What every listing must report alike for one assignment ID."""
+    created = _created(a)
+    return (
+        _principal(a),
+        _scope(a),
+        _guid(str(a.get("roleDefinitionId", ""))),
+        str(a.get("condition") or ""),
+        str(a.get("conditionVersion") or ""),
+        created.isoformat() if created else str(a.get("createdOn")),
+    )
+
+
+def _disagreements(ev: Evidence, worker: str, queue: str) -> list[str]:
+    """Where the worker's listing and the queue's listing contradict each other."""
+    problems = []
+    records: dict[str, set[tuple[str, ...]]] = {}
+    for a in [*ev.direct, *ev.effective]:
+        if not _id(a):
+            problems.append("an assignment is listed without an ID")
+        else:
+            records.setdefault(_id(a), set()).add(_record(a))
+    problems += [f"the listings disagree about {i}" for i, seen in records.items() if len(seen) > 1]
+
+    def on_queue(listing: list[dict[str, Any]]) -> set[str]:
+        return {_id(a) for a in listing if _principal(a) == worker and _scope(a) == queue}
+
+    problems += [
+        f"only one listing has the worker's queue grant {i}"
+        for i in sorted(on_queue(ev.direct) ^ on_queue(ev.effective))
+    ]
+    return problems
+
+
 def _role_problems(ev: Evidence, guid: str) -> list[str]:
     if len(ev.role) != 1 or str(ev.role[0].get("name", "")).lower() != guid:
         return [f"the queue worker role isn't the expected definition {guid}"]
@@ -144,11 +202,8 @@ def _role_problems(ev: Evidence, guid: str) -> list[str]:
 
 
 def _ready(a: dict[str, Any], now: datetime) -> bool:
-    try:
-        created = datetime.fromisoformat(str(a.get("createdOn")))
-    except ValueError:
-        return False
-    return created.tzinfo is not None and now - created >= READY_AFTER
+    created = _created(a)
+    return created is not None and now - created >= READY_AFTER
 
 
 def _replacement(
@@ -180,10 +235,10 @@ def _direct_reach(a: dict[str, Any], worker: str, queue: str) -> bool:
 
 def _assess(
     ev: Evidence, worker: str, queue: str, prefix: str, now: datetime
-) -> tuple[list[str], list[str]]:
+) -> tuple[str, list[str], list[str]]:
     worker, queue, guid = worker.lower(), queue.lower().rstrip("/"), queue_worker_guid(prefix)
     replacement, problems = _replacement(ev, worker, queue, guid, now)
-    problems = _role_problems(ev, guid) + problems
+    problems = _role_problems(ev, guid) + _disagreements(ev, worker, queue) + problems
     old = sorted(
         str(a["id"])
         for a in ev.direct
@@ -194,17 +249,19 @@ def _assess(
     principals = {worker} | ev.groups
     reaching = [a for a in ev.effective if _principal(a) in principals]
     reaching += [a for a in ev.direct if _direct_reach(a, worker, queue)]
-    allowed = set(old) | {str((replacement or {}).get("id"))}
+    keep = str((replacement or {}).get("id") or "")
+    # By ID: every record of an ID agrees, or _disagreements has already refused.
+    allowed = {_normal(i) for i in [*old, keep]}
     for a in reaching:
-        if str(a.get("id")) not in allowed:
+        if _id(a) not in allowed:
             problems.append(f"an unexpected grant reaches the work queue: {a.get('id')}")
-    return old, list(dict.fromkeys(problems))
+    return keep, old, list(dict.fromkeys(problems))
 
 
 def retire(
     ev: Evidence, worker: str, queue: str, prefix: str, now: datetime
-) -> tuple[list[str], list[str]]:
-    """The old grants to remove, or why none may be.
+) -> tuple[str, list[str], list[str]]:
+    """The replacement relied on and the old grants to remove, or why none may be.
 
     Args:
         ev (Evidence): What Azure reports about the worker's access.
@@ -214,15 +271,17 @@ def retire(
         now (datetime): The current time, timezone-aware.
 
     Returns:
-        tuple[list[str], list[str]]: The assignment IDs to remove, sorted, and the problems;
-        the IDs are empty whenever there is a problem.
+        tuple[str, list[str], list[str]]: The replacement's assignment ID, the assignment IDs to
+        remove, sorted, and the problems; both are empty whenever there is a problem.
     """
-    old, problems = _assess(ev, worker, queue, prefix, now)
-    return ([] if problems else old), problems
+    keep, old, problems = _assess(ev, worker, queue, prefix, now)
+    return ("", [], problems) if problems else (keep, old, problems)
 
 
-def verify(ev: Evidence, worker: str, queue: str, prefix: str, now: datetime) -> list[str]:
-    """Problems unless the replacement is the worker's only access to the queue.
+def verify(
+    ev: Evidence, worker: str, queue: str, prefix: str, now: datetime
+) -> tuple[str, list[str]]:
+    """The replacement, and problems unless it is the worker's only access to the queue.
 
     Args:
         ev (Evidence): What Azure reports about the worker's access.
@@ -232,10 +291,12 @@ def verify(ev: Evidence, worker: str, queue: str, prefix: str, now: datetime) ->
         now (datetime): The current time, timezone-aware.
 
     Returns:
-        list[str]: One line per problem; empty when it holds.
+        tuple[str, list[str]]: The replacement's assignment ID, empty unless it holds, and one
+        line per problem.
     """
-    old, problems = _assess(ev, worker, queue, prefix, now)
-    return problems + [f"an old grant still reaches the work queue: {i}" for i in old]
+    keep, old, problems = _assess(ev, worker, queue, prefix, now)
+    problems += [f"an old grant still reaches the work queue: {i}" for i in old]
+    return ("" if problems else keep), problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -259,10 +320,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{error}: access unverified", file=sys.stderr)
         return 1
     if command == "retire":
-        ids, problems = retire(ev, worker, queue, prefix, now)
-        print("\n".join(ids))
+        keep, ids, problems = retire(ev, worker, queue, prefix, now)
+        lines = [f"keep {keep}", *(f"remove {i}" for i in ids)] if keep else []
     else:
-        problems = verify(ev, worker, queue, prefix, now)
+        keep, problems = verify(ev, worker, queue, prefix, now)
+        lines = [f"keep {keep}"] if keep else []
+    if lines:
+        print("\n".join(lines))
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

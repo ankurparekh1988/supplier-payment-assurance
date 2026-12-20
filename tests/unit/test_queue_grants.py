@@ -87,7 +87,12 @@ def _evidence(
 
 
 def _retire(ev: Evidence) -> tuple[list[str], list[str]]:
-    return queue_grants.retire(ev, WORKER, WORK, "spa", NOW)
+    _, ids, problems = queue_grants.retire(ev, WORKER, WORK, "spa", NOW)
+    return ids, problems
+
+
+def _verify(ev: Evidence) -> list[str]:
+    return queue_grants.verify(ev, WORKER, WORK, "spa", NOW)[1]
 
 
 def test_retire_names_exactly_the_three_old_direct_grants() -> None:
@@ -96,8 +101,76 @@ def test_retire_names_exactly_the_three_old_direct_grants() -> None:
     assert [i.rsplit("/", 1)[-1] for i in ids] == ["hand-contributor", "hand-reader", "processor"]
 
 
+def test_retire_and_verify_name_the_replacement_they_relied_on() -> None:
+    keep, _, _ = queue_grants.retire(_evidence(), WORKER, WORK, "spa", NOW)
+    assert keep == SCOPED["id"]
+    final = _evidence([SCOPED, *ELSEWHERE])
+    assert queue_grants.verify(final, WORKER, WORK, "spa", NOW) == (SCOPED["id"], [])
+
+
+def test_the_listings_agree_despite_case_and_a_trailing_slash() -> None:
+    effective = [SCOPED | {"id": SCOPED["id"].upper() + "/", "scope": WORK.upper()}, *LEGACY]
+    assert _retire(_evidence(effective=effective))[1] == []
+
+
+CONDITION = "@Resource[x] StringEquals 'y'"
+
+
+@pytest.mark.parametrize(
+    ("direct", "effective"),
+    [
+        # The replacement only in the queue's listing, the worker's own listing has lost it.
+        ([*LEGACY, *ELSEWHERE], [SCOPED, *LEGACY]),
+        # Only in the worker's listing.
+        ([SCOPED, *LEGACY, *ELSEWHERE], [*LEGACY]),
+        # The same assignment, limited by a condition in one listing only.
+        ([SCOPED | {"condition": CONDITION}, *LEGACY], [SCOPED, *LEGACY]),
+        ([SCOPED, *LEGACY], [SCOPED | {"condition": CONDITION}, *LEGACY]),
+        # The same assignment, created at different times: only the worker's listing says it
+        # is too recent to rely on.
+        ([SCOPED | {"createdOn": NOW.isoformat()}, *LEGACY], [SCOPED, *LEGACY]),
+        # The same ID for another principal, role or scope.
+        ([SCOPED, *LEGACY], [SCOPED | {"principalId": MAINTENANCE}, *LEGACY]),
+        ([SCOPED, *LEGACY], [SCOPED, LEGACY[0] | {"roleDefinitionId": DEFINITIONS + SENDER}]),
+        ([SCOPED, *LEGACY], [SCOPED, *LEGACY, LEGACY[2] | {"scope": GROUP}]),
+        # An old grant only one listing has.
+        ([SCOPED, *LEGACY], [SCOPED, *LEGACY[:2]]),
+        ([SCOPED, *LEGACY[:2]], [SCOPED, *LEGACY]),
+        # An assignment without an ID.
+        ([SCOPED, *LEGACY], [SCOPED, *LEGACY, {"principalId": WORKER, "scope": WORK}]),
+    ],
+    ids=[
+        "replacement only on the queue",
+        "replacement only for the worker",
+        "condition only for the worker",
+        "condition only on the queue",
+        "different creation times",
+        "another principal",
+        "another role",
+        "another scope",
+        "old grant only for the worker",
+        "old grant only on the queue",
+        "no ID",
+    ],
+)
+def test_contradictory_listings_retire_and_verify_nothing(
+    direct: list[dict[str, Any]], effective: list[dict[str, Any]]
+) -> None:
+    ev = _evidence(direct, effective)
+    ids, problems = _retire(ev)
+    assert (ids, problems != []) == ([], True)
+    assert _verify(ev) != []
+
+
+def test_final_verification_needs_both_listings_to_hold_the_replacement() -> None:
+    assert _verify(_evidence([*ELSEWHERE], [SCOPED])) != []
+    assert _verify(_evidence([], [SCOPED])) != []
+    assert _verify(_evidence([SCOPED, *ELSEWHERE], [])) != []
+
+
 def test_a_repeat_or_partial_retirement_removes_only_what_is_left() -> None:
     assert _retire(_evidence([SCOPED, *ELSEWHERE])) == ([], [])
+    assert queue_grants.retire(_evidence([SCOPED, *ELSEWHERE]), WORKER, WORK, "spa", NOW)[0]
     ids, problems = _retire(_evidence([SCOPED, LEGACY[0], *ELSEWHERE]))
     assert (problems, [i.rsplit("/", 1)[-1] for i in ids]) == ([], ["processor"])
 
@@ -180,12 +253,10 @@ def test_a_group_grant_counts_only_for_the_workers_groups() -> None:
 
 
 def test_verify_holds_only_for_the_replacement_alone() -> None:
-    final = _evidence([SCOPED, *ELSEWHERE])
-    assert queue_grants.verify(final, WORKER, WORK, "spa", NOW) == []
-    staged = queue_grants.verify(_evidence(), WORKER, WORK, "spa", NOW)
-    assert any("old grant still reaches" in p for p in staged)
+    assert _verify(_evidence([SCOPED, *ELSEWHERE])) == []
+    assert any("old grant still reaches" in p for p in _verify(_evidence()))
     group = _evidence([SCOPED, *ELSEWHERE], [SCOPED, GROUP_CONTRIBUTOR], frozenset({GROUP_ID}))
-    assert queue_grants.verify(group, WORKER, WORK, "spa", NOW) != []
+    assert _verify(group) != []
 
 
 def _write(directory: Path, ev: Evidence, groups: Any = None) -> None:
@@ -202,11 +273,18 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
 
 
-def test_the_command_prints_the_ids_and_refuses_with_status_one(tmp_path: Path) -> None:
+def test_the_command_prints_the_plan_and_refuses_with_status_one(tmp_path: Path) -> None:
     _write(tmp_path / "ev", _evidence())
     done = _run("retire", str(tmp_path / "ev"), WORKER, WORK, "spa")
-    assert (done.returncode, len(done.stdout.split())) == (0, 3)
+    assert done.returncode == 0
+    assert done.stdout.splitlines() == [
+        f"keep {SCOPED['id']}",
+        *(f"remove {LEGACY[i]['id']}" for i in (2, 1, 0)),
+    ]
     assert _run("verify", str(tmp_path / "ev"), WORKER, WORK, "spa").returncode == 1
+    _write(tmp_path / "final", _evidence([SCOPED, *ELSEWHERE]))
+    done = _run("verify", str(tmp_path / "final"), WORKER, WORK, "spa")
+    assert (done.returncode, done.stdout.splitlines()) == (0, [f"keep {SCOPED['id']}"])
 
 
 @pytest.mark.parametrize(
@@ -215,8 +293,12 @@ def test_the_command_prints_the_ids_and_refuses_with_status_one(tmp_path: Path) 
         {"error": "Authorization_RequestDenied"},
         {"value": [], "@odata.nextLink": "https://next"},
         "missing",
+        {"value": [{}]},
+        {"value": [{"id": None}]},
+        {"value": [{"id": "  "}]},
+        {"value": ["00000000-0000-0000-0000-0000000000f9"]},
     ],
-    ids=["unreadable", "paged", "missing"],
+    ids=["unreadable", "paged", "missing", "no ID", "null ID", "blank ID", "not an object"],
 )
 def test_unavailable_group_evidence_blocks_retirement(tmp_path: Path, groups: Any) -> None:
     _write(tmp_path / "ev", _evidence(), groups)

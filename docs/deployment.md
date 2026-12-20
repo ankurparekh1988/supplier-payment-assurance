@@ -104,11 +104,12 @@ The ledger is a bootstrap change to the retained platform, applied only with its
    - **When it refuses:**
      - the replacement isn't the worker's, directly on the queue, unconditioned and at least 30 minutes old;
      - any other assignment reaches the queue for the worker or one of its groups;
-     - any of that evidence can't be read.
+     - the worker's listing and the queue's listing disagree: each must show the same grants assigned directly to the worker on the queue, the replacement included, and every record of one assignment must match on principal, scope, role, condition and creation time;
+     - any of that evidence can't be read or is incomplete, such as a group membership without a group ID.
 
      Where Graph can't be read, the owner may check in Entra that the worker belongs to no group and say so for this worker only (`SPA_OWNER_VERIFIED_NO_GROUPS=<its object ID>`).
-   - **Confirming:** it asks for `remove`, then reads everything again: the pause, the commit, the worker, the role, the replacement and the removal set. If anything changed, it removes nothing.
-   - **Removing:** it removes one grant at a time. Afterwards the replacement must be the worker's only access to the queue, so no fallback can hide a missing permission.
+   - **Confirming:** it shows the replacement it relies on and the grants to remove, and asks for `remove`. It then reads everything again: the pause, the commit, the worker, the role, the replacement and the removal set. If the replacement or the set isn't the same, it removes nothing.
+   - **Removing:** it removes one grant at a time. Afterwards that same replacement, in both listings, must be the worker's only access to the queue, so no fallback can hide a missing permission.
 
    Re-enable `deploy`. Its next plan changes nothing: Message Processor is gone from Azure and from the configuration.
 5. **Hosted checks (AC8),** before any month is opened, with no fallback grants left:

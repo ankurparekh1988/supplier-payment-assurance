@@ -138,14 +138,15 @@ old = {"processor": grant("processor", "8a0f0c08-91a1-4084-bc3d-661d67233fed"),
        "hand-contributor": grant("hand-contributor", "974c5e8b-45b9-4653-ba55-5f855dd0fb88")}
 poison = grant("poison-sender", "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a", f"{account}/queueServices/default/queues/spa-poison")
 
-def evidence(name, direct, extra_effective=(), groups=(), role_value=None):
+# The queue's listing follows the worker's unless a case sets it on its own (effective=...).
+def evidence(name, direct, extra_effective=(), groups=(), role_value=None, effective=None, group_listing=None):
     d = out / name
     d.mkdir()
     on_queue = [a for a in direct if a["scope"] == queue]
     (d / "role.json").write_text(json.dumps(role_value or role()))
     (d / "direct.json").write_text(json.dumps(direct))
-    (d / "effective.json").write_text(json.dumps([*on_queue, *extra_effective]))
-    (d / "groups.json").write_text(json.dumps({"value": [{"id": g} for g in groups]}))
+    (d / "effective.json").write_text(json.dumps([*on_queue, *extra_effective] if effective is None else effective))
+    (d / "groups.json").write_text(json.dumps(group_listing or {"value": [{"id": g} for g in groups]}))
 
 evidence("staged", [scoped, *old.values(), poison])
 evidence("final", [scoped, poison])
@@ -154,6 +155,20 @@ evidence("partial", [scoped, old["processor"], old["hand-reader"], poison])
 evidence("bad-role", [scoped, *old.values(), poison], role_value=role((f"{q}/messages/read",)))
 evidence("group", [scoped, *old.values(), poison],
          [grant("group-contributor", "974c5e8b-45b9-4653-ba55-5f855dd0fb88", queue, group_id)], [group_id])
+# Contradictory listings: the replacement lost from the worker's listing only, or limited by a
+# condition in one listing only.
+evidence("lost-for-worker", [*old.values(), poison], effective=[scoped, *old.values()])
+evidence("conditioned-for-worker", [scoped | {"condition": "@Resource[x] StringEquals 'y'"}, *old.values(), poison],
+         effective=[scoped, *old.values()])
+# Another valid, ready replacement in place of the one relied on, in both listings.
+replaced = grant("scoped-2", role_guid)
+evidence("replaced", [replaced, *old.values(), poison])
+evidence("final-replaced", [replaced, poison])
+# The worker's listing has lost the replacement the queue's still shows.
+evidence("final-lost-for-worker", [poison], effective=[scoped])
+evidence("unidentified-group", [scoped, *old.values(), poison],
+         [grant("group-contributor", "974c5e8b-45b9-4653-ba55-5f855dd0fb88", queue, group_id)],
+         group_listing={"value": [{}]})
 PY
 
 # Runs a script in the checkout with a clean environment; stdin is the answer to its prompt.
@@ -266,10 +281,20 @@ retire="scripts/retire-queue-grants.sh"
 expect 0 yes "Only the queue worker role reaches" "the transition removes the three old grants" "$retire" remove "$reviewed"
 removed="$(grep -oE '^az delete .*roleAssignments/[a-z-]+' "$work/tf.log" | sed 's|.*/||' | tr '\n' ' ')"
 [[ "$removed" == "hand-contributor hand-reader processor " ]] || fail "the transition removed '$removed'"
+grep -q $'\r' "$work/tf.log" && fail "an ID reached az with a carriage return"
 expect 0 no "Only the queue worker role reaches" "a repeat finds nothing left to remove" "$retire" remove "$reviewed" BEFORE="$fixtures/final"
 expect 1 no "changed while you confirmed" "the replacement lost during confirmation" "$retire" remove "$reviewed" CONFIRMED="$fixtures/unstaged"
 expect 1 no "changed while you confirmed" "the role changed during confirmation"     "$retire" remove "$reviewed" CONFIRMED="$fixtures/bad-role"
 expect 1 no "changed while you confirmed" "the removal set changed during confirmation" "$retire" remove "$reviewed" CONFIRMED="$fixtures/partial"
+expect 1 no "changed while you confirmed" "the replacement lost from one listing during confirmation" "$retire" remove "$reviewed" CONFIRMED="$fixtures/lost-for-worker"
+expect 1 no "changed while you confirmed" "a condition in one listing during confirmation" "$retire" remove "$reviewed" CONFIRMED="$fixtures/conditioned-for-worker"
+expect 1 no "changed while you confirmed" "another replacement during confirmation"  "$retire" remove "$reviewed" CONFIRMED="$fixtures/replaced"
+expect 1 no "only one listing has"          "the listings disagree about the replacement" "$retire" remove "$reviewed" BEFORE="$fixtures/lost-for-worker"
+expect 1 no "listings disagree about"       "the listings disagree about its condition" "$retire" remove "$reviewed" BEFORE="$fixtures/conditioned-for-worker"
+expect 1 no "unverified"                    "a membership without a group ID stops it" "$retire" remove "$reviewed" BEFORE="$fixtures/unidentified-group"
+expect 1 yes "Stop: the worker's queue access" "a final read the listings disagree on stops it" "$retire" remove "$reviewed" AFTER="$fixtures/final-lost-for-worker"
+expect 1 yes "isn't the one relied on"      "another replacement at the end stops it"  "$retire" remove "$reviewed" AFTER="$fixtures/final-replaced"
+expect 1 no "isn't the one relied on"       "a repeat checks the replacement it read"  "$retire" remove "$reviewed" BEFORE="$fixtures/final" CONFIRMED="$fixtures/final-replaced"
 expect 1 no "permissions aren't the reviewed ones" "a changed role is refused"        "$retire" remove "$reviewed" BEFORE="$fixtures/bad-role"
 expect 1 no "isn't assigned exactly once"   "nothing goes before the scoped role"     "$retire" remove "$reviewed" BEFORE="$fixtures/unstaged"
 expect 1 no "unexpected grant"              "a group's Contributor stops the transition" "$retire" remove "$reviewed" BEFORE="$fixtures/group"

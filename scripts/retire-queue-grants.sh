@@ -4,10 +4,12 @@
 # the worker's Message Processor assignment and the two roles granted by hand, all assigned
 # directly on the work queue, and nothing else (scripts/window/queue_grants.py).
 #
-# Before removing anything it reads the worker's effective access: the role's definition, every
-# assignment Azure says reaches the queue (inherited ones included) and the worker's group
-# memberships. It reads them again after the owner confirms, and removes nothing if they
-# changed or can't be read. Afterwards the replacement must be the worker's only access.
+# Before removing anything it reads the worker's effective access: the role's definition, the
+# worker's own assignments, every assignment Azure says reaches the queue (inherited ones
+# included) and the worker's group memberships. The two assignment listings must agree. It reads
+# them again after the owner confirms, and removes nothing if the replacement or the set
+# changed, or anything can't be read. Afterwards that same replacement must be the worker's
+# only access.
 # Set TF_VAR_message_processor_retired=true in TERRAFORM_SETTINGS before deploy is re-enabled,
 # or the next deploy would grant Message Processor again.
 #
@@ -90,9 +92,14 @@ collect() {
   echo "$dir"
 }
 
+# Python on Windows ends lines with "\r\n"; the carriage returns go, so IDs compare and reach az
+# exactly. The check's own status is kept.
 check() {
-  uv run --no-sync --project "$repo_root" python "$repo_root/scripts/window/queue_grants.py" \
-    "$1" "$2" "$worker" "$queue" "$prefix"
+  local out status=0
+  out="$(uv run --no-sync --project "$repo_root" python "$repo_root/scripts/window/queue_grants.py" \
+    "$1" "$2" "$worker" "$queue" "$prefix")" || status=$?
+  [[ -z "$out" ]] || printf '%s\n' "${out//$'\r'/}"
+  return "$status"
 }
 
 # Stops with the residual state listed by the last check, and nothing restored.
@@ -103,23 +110,28 @@ stop() {
   exit 1
 }
 
-if ! ids="$(check retire "$(collect)")"; then
+# The plan names the replacement it relies on ("keep <ID>"), then each old grant ("remove <ID>").
+if ! plan="$(check retire "$(collect)")" || [[ "$plan" != "keep "* ]]; then
   echo "Nothing was removed." >&2
   exit 1
 fi
-if [[ -n "$ids" ]]; then
-  echo "The queue worker role is in place on $queue. These old grants go:"
-  echo "$ids"
+mapfile -t lines <<< "$plan"
+keep="${lines[0]}"
+remove=("${lines[@]:1}")
+remove=("${remove[@]#remove }")
+if (( ${#remove[@]} )); then
+  echo "The queue worker role is in place on $queue (${keep#keep }). These old grants go:"
+  printf '%s\n' "${remove[@]}"
   read -r -p "Remove exactly these? Type 'remove': " answer
   [[ "$answer" == "remove" ]] || { echo "Nothing was removed."; exit 1; }
-  # Everything is read again: the pause, the commit, the worker, the replacement and the set.
+  # Everything is read again: the pause, the commit, the worker, the role, the same replacement
+  # and the same set.
   (cd "$repo_root" && may_change_retained_platform "$reviewed") || exit 1
   [[ "$(verified_worker)" == "$worker" ]] || exit 1
-  if ! again="$(check retire "$(collect)")" || [[ "$again" != "$ids" ]]; then
+  if ! again="$(check retire "$(collect)")" || [[ "$again" != "$plan" ]]; then
     echo "The worker's queue access changed while you confirmed. Nothing was removed." >&2
     exit 1
   fi
-  mapfile -t remove <<< "$ids"
   done_count=0
   for id in "${remove[@]}"; do
     if ! az role assignment delete --ids "$id"; then
@@ -130,8 +142,11 @@ if [[ -n "$ids" ]]; then
   done
 fi
 
-if ! check verify "$(collect)"; then
+if ! final="$(check verify "$(collect)")"; then
   stop "the worker's queue access isn't the queue worker role alone"
+fi
+if [[ "$final" != "$keep" ]]; then
+  stop "the queue worker role assignment isn't the one relied on (${final:-none})"
 fi
 echo "Only the queue worker role reaches $queue. Set TF_VAR_message_processor_retired=true in"
 echo "TERRAFORM_SETTINGS, re-enable the workflows, deploy, then run the hosted checks."
