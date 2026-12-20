@@ -6,6 +6,9 @@
 #   after the environment's approval.
 # - The bootstrap is the owner's, from a workstation, and only while the window's resource
 #   group holds no resources and every window workflow is disabled with nothing running.
+# - The exceptions are the owner's reviewed changes while the platform is retained
+#   (scripts/bootstrap.sh --retained, scripts/retire-queue-grants.sh): the same pause, at the
+#   reviewed commit, and only the exact changes each one checks for.
 # - Nothing ever skips or breaks the state lease.
 #
 # This guards against mistakes, not against an Owner determined to bypass it: Azure RBAC is
@@ -70,7 +73,7 @@ window_group_empty() {
 }
 
 # The workflows that sign in to Azure on a schedule or a dispatch.
-OPERATION_WORKFLOWS=(deploy.yml teardown.yml hosted-run.yml)
+OPERATION_WORKFLOWS=(deploy.yml teardown.yml hosted-run.yml ledger-snapshot.yml)
 
 # Succeeds when every window workflow is disabled and no run in the repository is active or
 # waiting, read from GitHub: an empty group alone doesn't stop a queued open from starting
@@ -129,4 +132,62 @@ may_change_environment() {
 
   echo "'terraform $*' for '$deployment' runs only in the deployment pipeline. Use 'plan' locally." >&2
   return 1
+}
+
+# Succeeds when this checkout is exactly the reviewed commit, with nothing changed or added
+# under infra/ or scripts/: the plan that is checked is the reviewed code's.
+# Usage: at_reviewed_commit <full commit SHA>
+at_reviewed_commit() {
+  local reviewed="${1:-}" head changed
+  if [[ ! "$reviewed" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Give the reviewed commit's full SHA. Nothing was changed." >&2
+    return 1
+  fi
+  if ! head="$(git rev-parse HEAD 2>/dev/null)" ||
+     ! changed="$(git status --porcelain --untracked-files=all -- infra scripts 2>/dev/null)"; then
+    echo "Couldn't read the checkout's commit. Nothing was changed." >&2
+    return 1
+  fi
+  if [[ "$head" != "$reviewed" ]]; then
+    echo "The checkout is at $head, not the reviewed $reviewed. Nothing was changed." >&2
+    return 1
+  fi
+  if [[ -n "$changed" ]]; then
+    echo "infra/ or scripts/ differ from the reviewed commit. Nothing was changed." >&2
+    return 1
+  fi
+}
+
+# Succeeds when the owner may make a reviewed change while the platform is retained: from a
+# workstation, at the reviewed commit, with every operation workflow disabled and nothing
+# running. The change itself is checked by its own script.
+# Usage: may_change_retained_platform <full commit SHA>
+may_change_retained_platform() {
+  if in_pipeline; then
+    echo "The bootstrap is applied by the owner, never by a pipeline. Nothing was changed." >&2
+    return 1
+  fi
+  at_reviewed_commit "${1:-}" && operations_paused
+}
+
+# Succeeds when id-<prefix>-worker in the window group, read from Azure, is the worker the owner
+# verified (TF_VAR_ledger_worker_principal_id), and prints that object ID. A stale exported
+# value, a missing identity or an unreadable answer is refused before anything changes.
+verified_worker() {
+  local expected="${TF_VAR_ledger_worker_principal_id:-}" group="${SPA_WINDOW_RESOURCE_GROUP:-}"
+  local name="id-${TF_VAR_name_prefix:-spa}-worker" actual
+  if [[ -z "$expected" || -z "$group" ]]; then
+    echo "TF_VAR_ledger_worker_principal_id and SPA_WINDOW_RESOURCE_GROUP must be set. Nothing was changed." >&2
+    return 1
+  fi
+  if ! actual="$(az identity show -g "$group" -n "$name" --query principalId -o tsv 2>/dev/null)"; then
+    echo "Couldn't read $name in $group. Nothing was changed." >&2
+    return 1
+  fi
+  actual="${actual//[[:space:]]/}"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "$name in $group is '$actual', not the verified worker $expected. Nothing was changed." >&2
+    return 1
+  fi
+  echo "$actual"
 }

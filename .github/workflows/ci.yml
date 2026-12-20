@@ -206,6 +206,8 @@ jobs:
         run: bash scripts/ci/lock_bypass_lint.sh
       - name: Deploy guard
         run: bash scripts/tests/deploy-guard-test.sh
+      - name: Owner changes on the retained platform
+        run: bash scripts/tests/retained-changes-test.sh
       - name: Window key continuity
         run: bash scripts/tests/vault-keys-test.sh
       - name: One revision per window open

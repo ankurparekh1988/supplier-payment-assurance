@@ -110,3 +110,26 @@ variable "alert_email" {
   type        = string
   sensitive   = true
 }
+
+variable "ledger" {
+  description = "The bootstrap's ledger output; null until the ledger is applied and the owner sets it."
+  type = object({
+    table_endpoint         = string
+    table_name             = string
+    snapshot_container_url = string
+    owner_object_id        = string
+  })
+  default = null
+}
+
+variable "queue_worker_role_id" {
+  description = "The bootstrap's queue_worker_role_id output; null until the bootstrap has created the role."
+  type        = string
+  default     = null
+}
+
+variable "message_processor_retired" {
+  description = "True only after the owner's queue transition (docs/deployment.md)."
+  type        = bool
+  default     = false
+}

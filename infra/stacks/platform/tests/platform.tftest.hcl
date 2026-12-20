@@ -62,6 +62,41 @@ mock_provider "azurerm" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Insights/actionGroups/ag-mock" }
   }
 }
+
+# Each runtime identity its own principal and each queue its own ID, so a grant to the wrong
+# identity or queue fails its assertion.
+override_resource {
+  target = azurerm_user_assigned_identity.runtime["api"]
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-spa-api"
+    principal_id = "00000000-0000-0000-0000-0000000000e1"
+    client_id    = "00000000-0000-0000-0000-0000000000f1"
+  }
+}
+override_resource {
+  target = azurerm_user_assigned_identity.runtime["worker"]
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-spa-worker"
+    principal_id = "00000000-0000-0000-0000-0000000000e2"
+    client_id    = "00000000-0000-0000-0000-0000000000f2"
+  }
+}
+override_resource {
+  target = azurerm_user_assigned_identity.runtime["maintenance"]
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-spa-maintenance"
+    principal_id = "00000000-0000-0000-0000-0000000000e3"
+    client_id    = "00000000-0000-0000-0000-0000000000f3"
+  }
+}
+override_resource {
+  target = azurerm_storage_queue.this["spa-work"]
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Storage/storageAccounts/stmock/queueServices/default/queues/spa-work" }
+}
+override_resource {
+  target = azurerm_storage_queue.this["spa-poison"]
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-spa-dev-uks/providers/Microsoft.Storage/storageAccounts/stmock/queueServices/default/queues/spa-poison" }
+}
 mock_provider "random" {}
 
 override_resource {
@@ -161,7 +196,7 @@ run "before_the_image" {
   }
 
   assert {
-    condition     = output.runtime_principals == { spa_app = "00000000-0000-0000-0000-0000000000a1", spa_worker = "00000000-0000-0000-0000-0000000000a1", spa_dispatcher = "00000000-0000-0000-0000-0000000000a1" }
+    condition     = output.runtime_principals == { spa_app = "00000000-0000-0000-0000-0000000000e1", spa_worker = "00000000-0000-0000-0000-0000000000e2", spa_dispatcher = "00000000-0000-0000-0000-0000000000e3" }
     error_message = "Each runtime identity maps to exactly its own database role."
   }
 }
@@ -345,4 +380,161 @@ run "campaign_job" {
     )
     error_message = "The hosted run is a fixed command, started by hand, as the worker, within an hour."
   }
+}
+
+run "queue_grants_bind_identity_queue_and_role" {
+  command = apply
+
+  assert {
+    condition = (
+      length(distinct([for i in azurerm_user_assigned_identity.runtime : i.principal_id])) == 3
+      && azurerm_storage_queue.this[var.queue_work].id != azurerm_storage_queue.this[var.queue_poison].id
+    )
+    error_message = "Fixture: every runtime identity and both queues are distinguishable."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, g in local.queue_grants : (
+        azurerm_role_assignment.queue[name].principal_id == azurerm_user_assigned_identity.runtime[g.identity].principal_id
+        && azurerm_role_assignment.queue[name].scope == azurerm_storage_queue.this[g.queue].id
+        && azurerm_role_assignment.queue[name].role_definition_name == g.role
+        && azurerm_role_assignment.queue[name].principal_type == "ServicePrincipal"
+      )
+    ])
+    error_message = "Each queue grant goes to its own identity, at its own queue, with its own role."
+  }
+}
+
+# Before the bootstrap change: exactly what the retained platform has, so a deploy changes nothing.
+run "queue_before_the_change" {
+  command = apply
+
+  assert {
+    condition = (
+      { for name, g in local.queue_grants : name => [g.queue, g.role] if g.identity == "worker" } == {
+        worker-process-work = [var.queue_work, "Storage Queue Data Message Processor"]
+        worker-send-poison  = [var.queue_poison, "Storage Queue Data Message Sender"]
+      }
+      && length(azurerm_role_assignment.worker_queue) == 0
+    )
+    error_message = "Until the role exists the worker keeps Message Processor at the same address, and nothing is added."
+  }
+}
+
+# Staged: the scoped role is added beside Message Processor, at a new address.
+run "queue_role_staged" {
+  command = apply
+
+  variables {
+    queue_worker_role_id = "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/6b1f5a52-1c87-5a3f-9b77-1d5a9b4b2f11"
+  }
+
+  assert {
+    condition = (
+      azurerm_role_assignment.worker_queue[0].principal_id == azurerm_user_assigned_identity.runtime["worker"].principal_id
+      && azurerm_role_assignment.worker_queue[0].scope == azurerm_storage_queue.this[var.queue_work].id
+      && azurerm_role_assignment.worker_queue[0].role_definition_id == var.queue_worker_role_id
+      && azurerm_role_assignment.worker_queue[0].principal_type == "ServicePrincipal"
+    )
+    error_message = "The worker, and only the worker, gets the queue worker role on the work queue only."
+  }
+
+  assert {
+    condition     = azurerm_role_assignment.queue["worker-process-work"].role_definition_name == "Storage Queue Data Message Processor"
+    error_message = "Message Processor stays until the owner's transition removes it."
+  }
+}
+
+# Final: after the owner's transition the worker has the scoped role and its poison sender only.
+run "queue_role_final" {
+  command = apply
+
+  variables {
+    queue_worker_role_id      = "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/6b1f5a52-1c87-5a3f-9b77-1d5a9b4b2f11"
+    message_processor_retired = true
+  }
+
+  assert {
+    condition = (
+      { for name, g in local.queue_grants : name => [g.queue, g.role] if g.identity == "worker" } == {
+        worker-send-poison = [var.queue_poison, "Storage Queue Data Message Sender"]
+      }
+      && azurerm_role_assignment.worker_queue[0].scope == azurerm_storage_queue.this[var.queue_work].id
+      && !contains([for g in values(local.queue_grants) : g.role], "Storage Queue Data Message Processor")
+    )
+    error_message = "After the transition the worker's work-queue right is the scoped role alone; it still sends to poison."
+  }
+}
+
+run "message_processor_is_not_retired_before_the_role" {
+  command = plan
+
+  variables {
+    message_processor_retired = true
+  }
+
+  expect_failures = [var.message_processor_retired]
+}
+
+run "no_ledger_by_default" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = alltrue([
+      for job in azurerm_container_app_job.this :
+      !contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT")
+    ])
+    error_message = "Without the ledger variable no job has ledger settings."
+  }
+}
+
+run "ledger_for_the_worker_only" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT") == (local.jobs[name].identity == "worker")
+    ])
+    error_message = "Only the worker identity's jobs carry the ledger settings; the maintenance identity has none."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this : (
+        [for e in job.template[0].container[0].env : e.value if e.name == "SPA_LEDGER_AZURE_CLIENT_ID"] == [azurerm_user_assigned_identity.runtime["worker"].client_id]
+      ) if local.jobs[name].identity == "worker"
+    ])
+    error_message = "The worker's jobs sign in to the ledger as the worker."
+  }
+}
+
+run "a_ledger_outside_azure_storage_is_refused" {
+  command = plan
+
+  variables {
+    ledger = {
+      table_endpoint         = "http://127.0.0.1:10002"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+  }
+
+  expect_failures = [var.ledger]
 }

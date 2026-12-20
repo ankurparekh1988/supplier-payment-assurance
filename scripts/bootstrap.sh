@@ -4,8 +4,23 @@
 # first run starts with local state, then moves it into the account it has just created; later
 # runs use that remote state. It refuses while a window is up (scripts/lib/deploy-guard.sh).
 #
+# --retained applies one reviewed change while the platform is retained: from the reviewed
+# commit, with every operation workflow paused, for the worker verified in Azure, as this run's
+# own saved plan that plan_guard.py allows for it (the ledger, its grants to that worker and
+# the queue role; nothing deleted, replaced or forgotten).
+#
 # Usage: scripts/bootstrap.sh          (reads configuration from .env in the repository root)
+#        scripts/bootstrap.sh --retained <reviewed commit SHA>
 set -euo pipefail
+
+retained=""
+if [[ "${1:-}" == "--retained" ]]; then
+  retained="${2:-}"
+  [[ -n "$retained" ]] || { echo "Usage: scripts/bootstrap.sh --retained <reviewed commit SHA>" >&2; exit 1; }
+elif (( $# )); then
+  echo "Usage: scripts/bootstrap.sh [--retained <reviewed commit SHA>]" >&2
+  exit 1
+fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stack_dir="$repo_root/infra/deployments/bootstrap"
@@ -51,7 +66,11 @@ fi
 
 # shellcheck source=scripts/lib/deploy-guard.sh
 source "$repo_root/scripts/lib/deploy-guard.sh"
-may_change_environment bootstrap apply || exit 1
+if [[ -n "$retained" ]]; then
+  (cd "$repo_root" && may_change_retained_platform "$retained") || exit 1
+else
+  may_change_environment bootstrap apply || exit 1
+fi
 
 # A federated credential with the wrong subject is created without error and only fails when a
 # workflow signs in, so check the subject prefix GitHub actually issues.
@@ -109,6 +128,41 @@ if [[ -z "${TF_VAR_operator_object_id:-}" ]]; then
 fi
 
 cd "$stack_dir"
+
+if [[ -n "$retained" ]]; then
+  if [[ -z "${TF_STATE_STORAGE_ACCOUNT:-}" || -s terraform.tfstate ]]; then
+    echo "--retained changes an existing bootstrap: .env must name its state storage, with no local" >&2
+    echo "state. Nothing was changed." >&2
+    exit 1
+  fi
+  # The retained worker, read from Azure, must be the one the owner verified; the plan's worker
+  # grants are then checked against it.
+  worker="$(verified_worker)" || exit 1
+  # Each run's saved plan is its own: a private directory under the ignored .terraform/, by a
+  # relative path (Git Bash would rewrite an absolute one), removed only by this run.
+  # shellcheck disable=SC2046
+  terraform init -input=false -reconfigure $(backend_args)
+  plan_dir="$(mktemp -d .terraform/retained.XXXXXXXX)"
+  trap 'rm -rf "$stack_dir/$plan_dir"' EXIT
+  terraform plan -input=false -out="$plan_dir/tfplan"
+  terraform show -json "$plan_dir/tfplan" > "$plan_dir/plan.json"
+  window_id="/subscriptions/$ARM_SUBSCRIPTION_ID/resourceGroups/$SPA_WINDOW_RESOURCE_GROUP"
+  # Git Bash would rewrite the group ID, which starts with "/", into a Windows path.
+  guard="$repo_root/scripts/window/plan_guard.py"
+  if ! MSYS2_ARG_CONV_EXCL="/subscriptions/" uv run --no-sync --project "$repo_root" python \
+         "$guard" "$plan_dir/plan.json" --retained-bootstrap "$window_id" "$worker"; then
+    echo "The plan isn't the reviewed retained change. Nothing was changed." >&2
+    exit 1
+  fi
+  read -r -p "Apply exactly this plan to $window_id's bootstrap? Type 'apply': " answer
+  [[ "$answer" == "apply" ]] || { echo "Nothing was changed."; exit 1; }
+  # Nothing may have started, the checkout may not have moved and the worker may not have
+  # changed while the plan was read.
+  (cd "$repo_root" && may_change_retained_platform "$retained") || exit 1
+  [[ "$(verified_worker)" == "$worker" ]] || exit 1
+  terraform apply -input=false "$plan_dir/tfplan"
+  exit 0
+fi
 
 if [[ -n "${TF_STATE_STORAGE_ACCOUNT:-}" ]]; then
   if [[ -s terraform.tfstate ]]; then

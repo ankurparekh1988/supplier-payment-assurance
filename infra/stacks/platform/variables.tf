@@ -116,3 +116,45 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "ledger" {
+  description = "The spend ledger's settings, from the bootstrap's ledger output; null (the default) gives the worker's jobs none."
+  type = object({
+    table_endpoint         = string
+    table_name             = string
+    snapshot_container_url = string
+    owner_object_id        = string
+  })
+  default = null
+
+  validation {
+    condition = var.ledger == null ? true : (
+      can(regex("^https://[a-z0-9]{3,24}[.]table[.]core[.]windows[.]net$", var.ledger.table_endpoint))
+      && can(regex("^https://[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net/ledger-snapshots$", var.ledger.snapshot_container_url))
+      && var.ledger.table_name == "spendledger"
+    )
+    error_message = "Use the bootstrap's ledger output: an Azure table endpoint, the spendledger table and the ledger-snapshots container."
+  }
+}
+
+variable "queue_worker_role_id" {
+  description = "The bootstrap's queue_worker_role_id output; null (the default) until the bootstrap has created the role."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.queue_worker_role_id == null ? true : can(regex("^/subscriptions/[0-9a-f-]{36}(/resourceGroups/[^/]+)?/providers/Microsoft[.]Authorization/roleDefinitions/[0-9a-f-]{36}$", var.queue_worker_role_id))
+    error_message = "Use the bootstrap's queue_worker_role_id output: a role definition resource ID."
+  }
+}
+
+variable "message_processor_retired" {
+  description = "Set only once the owner's transition has removed the worker's Message Processor assignment (docs/deployment.md)."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.message_processor_retired || var.queue_worker_role_id != null
+    error_message = "Message Processor is retired only after the queue worker role is granted."
+  }
+}

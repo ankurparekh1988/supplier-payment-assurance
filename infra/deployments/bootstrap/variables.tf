@@ -73,3 +73,14 @@ variable "checkpoint_retention_days" {
     error_message = "Checkpoint retention is 35 days; the deletion proof expires with it."
   }
 }
+
+variable "ledger_worker_principal_id" {
+  description = "Object ID of the retained platform's worker identity, verified by the owner; null grants the worker no ledger rights."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.ledger_worker_principal_id == null ? true : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.ledger_worker_principal_id))
+    error_message = "Use the worker identity's object ID: a lowercase GUID."
+  }
+}

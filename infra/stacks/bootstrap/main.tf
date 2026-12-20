@@ -23,17 +23,24 @@ locals {
     managed-by = "terraform"
   })
 
-  # Built-in role IDs, the same in every tenant. The platform may assign exactly these, and
+  # Built-in role IDs, the same in every tenant. The platform may grant exactly these, and
   # only to service principals (its managed identities); never Owner, Contributor or a user.
-  delegable_roles = {
-    "AcrPull"                              = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
-    "Key Vault Secrets Officer"            = "b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
-    "Key Vault Secrets User"               = "4633458b-17de-408a-b874-0445c86b69e6"
-    "Monitoring Metrics Publisher"         = "3913510d-42f4-4e42-8a64-420c390055eb"
-    "Storage Queue Data Message Processor" = "8a0f0c08-91a1-4084-bc3d-661d67233fed"
-    "Storage Queue Data Message Sender"    = "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a"
+  grantable_roles = {
+    "AcrPull"                           = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
+    "Key Vault Secrets Officer"         = "b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
+    "Key Vault Secrets User"            = "4633458b-17de-408a-b874-0445c86b69e6"
+    "Monitoring Metrics Publisher"      = "3913510d-42f4-4e42-8a64-420c390055eb"
+    "Storage Queue Data Message Sender" = "c6a89b2d-59bc-44d0-9896-0f6e12d7b80a"
+    "Queue Worker"                      = local.queue_worker_role_guid
   }
-  delegable_role_ids = join(", ", values(local.delegable_roles))
+  # Message Processor is never granted again: the queue worker role replaces it. A teardown may
+  # still remove an assignment made before the change.
+  removable_roles = merge(local.grantable_roles, {
+    "Storage Queue Data Message Processor" = "8a0f0c08-91a1-4084-bc3d-661d67233fed"
+  })
+  queue_worker_role_guid = uuidv5("url", "https://${var.name_prefix}/roles/queue-worker")
+  grantable_role_ids     = join(", ", values(local.grantable_roles))
+  removable_role_ids     = join(", ", values(local.removable_roles))
 
   # Each identity signs in only from its own GitHub environment, so the job that holds one
   # can't mint a token for another. Reviewers on those environments gate every change.
@@ -227,8 +234,8 @@ resource "azurerm_role_assignment" "reaper_window" {
 
 locals {
   # Only the allow-listed roles, only for service principals.
-  delegable_assignment = <<-EOT
-    @Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
+  removable_assignment = <<-EOT
+    @Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.removable_role_ids}}
     AND
     @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
   EOT
@@ -241,7 +248,7 @@ locals {
         )
         OR
         (
-          @Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_role_ids}}
+          @Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.grantable_role_ids}}
           AND
           @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}
         )
@@ -253,7 +260,7 @@ locals {
         )
         OR
         (
-          ${local.delegable_assignment}
+          ${local.removable_assignment}
         )
       )
     EOT
@@ -269,7 +276,7 @@ locals {
         )
         OR
         (
-          ${local.delegable_assignment}
+          ${local.removable_assignment}
         )
       )
     EOT
@@ -370,6 +377,91 @@ resource "azurerm_role_assignment" "cost_status_reader" {
   scope                = module.data.container_ids["checkpoint-status"]
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = module.identity["cost"].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
+# --- The worker's queue role -------------------------------------------------------------------
+
+# Least privilege on one queue: the trigger reads the queue's properties, and the worker peeks,
+# sends, updates (visibility), receives and deletes single messages by their receipt
+# (process). Never messages/delete, which also clears every message, nor deleting the queue or
+# writing its metadata. It replaces Message Processor and the two roles granted by hand.
+resource "azurerm_role_definition" "queue_worker" {
+  name               = "${var.name_prefix} Queue Worker"
+  role_definition_id = local.queue_worker_role_guid
+  scope              = azurerm_resource_group.window.id
+  description        = "Read a queue's properties; peek, send, update, receive and delete single messages."
+
+  permissions {
+    actions = ["Microsoft.Storage/storageAccounts/queueServices/queues/read"]
+    data_actions = [
+      "Microsoft.Storage/storageAccounts/queueServices/queues/messages/read",
+      "Microsoft.Storage/storageAccounts/queueServices/queues/messages/write",
+      "Microsoft.Storage/storageAccounts/queueServices/queues/messages/process/action",
+    ]
+  }
+
+  assignable_scopes = [azurerm_resource_group.window.id]
+}
+
+# --- Spend ledger --------------------------------------------------------------------------------
+
+# The durable AI spend ledger: one table, and the snapshots that check it. Keyless and locked
+# like the data account; it outlives every window and every rebuild of the app or database.
+module "ledger" {
+  source = "../../modules/persistent-storage"
+
+  name                = substr("st${var.name_prefix}ldg${random_string.suffix.result}", 0, 24)
+  resource_group_name = azurerm_resource_group.bootstrap.name
+  location            = var.location
+  table_names         = ["spendledger"]
+  container_names     = ["ledger-snapshots"]
+  soft_delete_days    = 7
+  tags                = local.tags
+}
+
+locals {
+  ledger_table     = module.ledger.table_ids["spendledger"]
+  ledger_snapshots = module.ledger.container_ids["ledger-snapshots"]
+}
+
+# The owner: ledger commands and local azure-mode sessions. Never writes snapshots.
+resource "azurerm_role_assignment" "owner_ledger" {
+  for_each = {
+    table     = { scope = local.ledger_table, role = "Storage Table Data Contributor" }
+    snapshots = { scope = local.ledger_snapshots, role = "Storage Blob Data Reader" }
+  }
+
+  scope                = each.value.scope
+  role_definition_name = each.value.role
+  principal_id         = var.operator_object_id
+}
+
+# gh-cost writes the snapshots and the health result; it reads the table and never writes it.
+resource "azurerm_role_assignment" "cost_ledger" {
+  for_each = {
+    table     = { scope = local.ledger_table, role = "Storage Table Data Reader" }
+    snapshots = { scope = local.ledger_snapshots, role = "Storage Blob Data Contributor" }
+  }
+
+  scope                = each.value.scope
+  role_definition_name = each.value.role
+  principal_id         = module.identity["cost"].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
+# The retained platform's worker, by the object ID the owner verified: the table, and reading
+# the snapshots. Granted here with the ledger, not by a deploy, so no workflow can grant ledger
+# rights and the account's lock never meets a platform destroy. Unset only at final cleanup.
+resource "azurerm_role_assignment" "worker_ledger" {
+  for_each = var.ledger_worker_principal_id == null ? {} : {
+    table     = { scope = local.ledger_table, role = "Storage Table Data Contributor" }
+    snapshots = { scope = local.ledger_snapshots, role = "Storage Blob Data Reader" }
+  }
+
+  scope                = each.value.scope
+  role_definition_name = each.value.role
+  principal_id         = var.ledger_worker_principal_id
   principal_type       = "ServicePrincipal"
 }
 
