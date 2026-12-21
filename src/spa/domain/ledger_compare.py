@@ -376,6 +376,7 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
             reasons.append(f"counters:devrun:{run.id}")
     reasons += _orphans(parsed)
     reasons += _limits(months, markers, current)
+    reasons += _marker_gaps(markers)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
@@ -435,6 +436,18 @@ def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -
             reasons.append(f"enable:month:{key}")
         reasons += _price_problems(key, month, expected.get("price_version"), current)
     return reasons
+
+
+def _marker_gaps(markers: list[Marker]) -> list[str]:
+    """Each month's markers run 0..n with none missing: the chain is the limits' source."""
+    numbers: dict[str, list[int]] = {}
+    for marker in markers:
+        numbers.setdefault(marker.month, []).append(marker.n)
+    return [
+        f"marker_gap:month:{key}"
+        for key, ns in sorted(numbers.items())
+        if sorted(ns) != list(range(len(ns)))
+    ]
 
 
 def _rank(version: object) -> int | None:

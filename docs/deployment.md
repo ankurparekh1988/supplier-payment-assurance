@@ -138,7 +138,7 @@ The ledger is a bootstrap change to the retained platform, applied only with its
 4. `spa-ledger reprice YYYY-MM`, then read the month row.
 5. Dispatch `ledger-snapshot`, then `enable` and `selftest`.
 
-A write-off rebuilds a lost month at the highest version the chain, audits, snapshot and reservations prove. It refuses if they contradict the surviving row.
+A write-off rebuilds a lost month at the highest version the chain, audits, snapshot and reservations prove. It refuses if any applied file's marker is missing, if any of that evidence names an unknown version, or if it contradicts the surviving row. It never restores lost audit records: their loss stays a snapshot mismatch, so the month stays off.
 
 If a step fails partway or a check fails or can't be completed, stop. Keep every operation workflow paused, record the state the script lists, and escalate. The retirement script stops the same way after a partial removal, and a repeat removes only what is left. Restoring any queue right needs the owner's specific authorization for a verified need; there's no standing fallback.
 

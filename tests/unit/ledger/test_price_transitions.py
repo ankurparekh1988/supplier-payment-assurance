@@ -289,16 +289,22 @@ async def test_loss_then_placeholder_recovers_the_repriced_version(
 
 
 # P11: audits lost as well; the snapshot alone proves the price, or nothing above the marker.
+# Recovery rebuilds the price and keeps the month off; it never restores lost audits, so
+# their loss stays a comparison mismatch and the month can't be enabled on this evidence.
 @pytest.mark.parametrize(("snapshot", "expected"), [(True, "v2"), (False, "v1")])
 async def test_loss_with_audits_gone_uses_the_snapshot(
     monkeypatch: pytest.MonkeyPatch, snapshot: bool, expected: str
 ) -> None:
     world = await _repriced_to_v2(monkeypatch, snapshot=snapshot)
     world.store.delete("month:2026-12")
-    for key in [k for k in world.docs() if k.startswith("audit:")]:
+    lost = [k for k in world.docs() if k.startswith("audit:")]
+    for key in lost:
         world.store.delete(key)
     await world.owner().write_off([budget(price_version="v1")], topup(1, "blob-0"))
     assert (month(world).price_version, month(world).enabled) == (expected, False)
+    verdict = await world.snapshotter().run()
+    assert verdict.status == "MISMATCH"
+    assert any(reason.startswith("vanished:audit:") for reason in verdict.reasons)
 
 
 # P12: contradictions refuse and change nothing.

@@ -889,8 +889,10 @@ class OwnerOps:
             topup (BudgetFile): The new reviewed top-up (n = len(chain)).
 
         Raises:
-            Refused: If the month is enabled, the chain is broken, or a different file
-                claims an applied number. Re-running the same file is a no-op.
+            Refused: If the month is enabled; the chain is broken or any applied file's
+                marker is missing (``chain``); a different file claims an applied number;
+                or a month row names an unpublished overrun version (``price_unknown``).
+                Re-running the same file is a no-op.
         """
         self._require_owner()
         now = self._ledger.clock()
@@ -905,8 +907,11 @@ class OwnerOps:
         for earlier, later in zip(chain, [*chain[1:], topup], strict=True):
             if later.predecessor != earlier.blob or later.month != key:
                 raise Refused("chain")
-        if topup.n != len(chain) or any(
-            n < len(chain) and markers[n]["blob"] != chain[n].blob for n in markers
+        # Every applied file 0..n-1 has its marker: a gap, or none at all, proves nothing.
+        if (
+            topup.n != len(chain)
+            or sorted(markers) != list(range(len(chain)))
+            or any(markers[n]["blob"] != chain[n].blob for n in markers)
         ):
             raise Refused("chain")
         found = (await self._store.get([month_row(key)])).get(month_row(key))
@@ -916,6 +921,12 @@ class OwnerOps:
         latest = await self._ledger.snapshots.latest()
         snap_doc = latest.entities.get(month_row(key)) if latest else None
         snapped = Month.from_doc(snap_doc) if snap_doc else None
+        for row in (current, snapped):
+            if row is not None and row.overrun_price_version is not None:
+                try:
+                    price_rank(row.overrun_price_version)
+                except KeyError:
+                    raise Refused("price_unknown") from None
         generation = 1 + max(
             [m.generation for m in (current, snapped) if m is not None]
             + [int(d.get("generation", 0)) for d in markers.values()]
