@@ -27,6 +27,33 @@ CLEANUP_GRACE: Final = timedelta(seconds=60 + 30)
 """After the dispatch cutoff: the longest attempt (60 s) plus a margin, for settle and close."""
 CLAIM_WINDOW: Final = timedelta(minutes=15)
 """A claim not started by then is closed by the reconciler."""
+PRICE_ORDER: Final = ("v1", "v2")
+"""Published price versions, oldest first: the app's append-only table in order (a test
+keeps them equal). A month's version only ever moves forward along it."""
+
+
+def price_rank(version: str) -> int:
+    """A published price version's place in :data:`PRICE_ORDER`.
+
+    Raises:
+        KeyError: For a blank or unknown version, which is never ranked.
+    """
+    if version not in PRICE_ORDER:
+        raise KeyError(version)
+    return PRICE_ORDER.index(version)
+
+
+def highest_price(*versions: str | None) -> str | None:
+    """The highest of the given overrun or price versions, ignoring None and blanks.
+
+    An unknown version counts as the highest, so it is never dropped and can't be
+    cleared by a known one: anything that needs its rank refuses instead.
+    """
+
+    def order(version: str) -> int:
+        return PRICE_ORDER.index(version) if version in PRICE_ORDER else len(PRICE_ORDER)
+
+    return max((v for v in versions if v), key=order, default=None)
 
 
 class BudgetError(ValueError):
@@ -278,7 +305,8 @@ class Month:
         Returns:
             bool: Whether the stop changed; a change is a switch the caller audits.
         """
-        stop = (False, "overrun", price_version)
+        # Only ever upward: a late overrun at an older version never replaces a newer one.
+        stop = (False, "overrun", highest_price(self.overrun_price_version, price_version))
         if (self.enabled, self.disabled_reason, self.overrun_price_version) == stop:
             return False
         self.enabled, self.disabled_reason, self.overrun_price_version = stop

@@ -30,7 +30,7 @@ from spa.app.ledger_store import (
     SnapshotStore,
     Versioned,
 )
-from spa.app.prices import PRICE_VERSION
+from spa.app.prices import PRICE_VERSION, PRICES
 from spa.app.spend import (
     SELFTEST_PURPOSE,
     DirectScope,
@@ -54,10 +54,13 @@ from spa.domain.ledger import (
     Reservation,
     ResState,
     Run,
+    RunState,
+    highest_price,
     month_end,
     month_key,
     month_limits,
     next_month_key,
+    price_rank,
     utc_day,
     validate_caps,
 )
@@ -143,8 +146,10 @@ def parse_budget(data: Mapping[str, Any], *, blob: str) -> BudgetFile:
         raise BudgetError("topup must be a non-negative integer")
     if n == 0:
         validate_caps(caps, cap_total=cap_total)
-        if data.get("price_version") != PRICE_VERSION:
-            raise BudgetError("price_version must be the current price table")
+        # Any published version parses, so a write-off can re-read its chain; only
+        # open_month insists on the current one.
+        if data.get("price_version") not in PRICES:
+            raise BudgetError("unknown price_version")
     else:
         for name, cap in caps.items():
             if Allocation(name) in INACTIVE and cap != 0:
@@ -473,13 +478,24 @@ def _furthest(*tips: str | None) -> str | None:
 
 
 def _snapshot_overrun(key: str, docs: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The price version of an overrun the snapshot already held, if any."""
-    for doc_key, doc in docs.items():
-        if doc_key.startswith("res:") and doc.get("month") == key:
-            res = Reservation.from_doc(doc)
-            if overran(res):
-                return res.price_version
-    return None
+    """The highest price version of an overrun the snapshot already held, if any."""
+    return highest_price(
+        *(
+            Reservation.from_doc(doc).price_version
+            for doc_key, doc in docs.items()
+            if doc_key.startswith("res:")
+            and doc.get("month") == key
+            and overran(Reservation.from_doc(doc))
+        )
+    )
+
+
+def _outranks(overrun: str, price: str) -> bool:
+    """Whether an overrun at ``overrun`` is at or above ``price``; unknown versions are."""
+    try:
+        return price_rank(overrun) >= price_rank(price)
+    except KeyError:
+        return True
 
 
 class OwnerOps:
@@ -530,6 +546,8 @@ class OwnerOps:
         key = file.month
         if file.n != 0 or key not in (month_key(now), next_month_key(month_key(now))):
             raise Refused("month")
+        if file.price_version != PRICE_VERSION:
+            raise BudgetError("price_version must be the current price table")
         existing = (await self._store.get([month_row(key)])).get(month_row(key))
         if existing is not None and existing.doc.get("state") != MonthState.PENDING_OPEN:
             raise Refused("trace")
@@ -626,21 +644,27 @@ class OwnerOps:
                 raise Refused(problem)
             latest = await self._ledger.snapshots.latest()
             snapped = latest.entities.get(month_row(key)) if latest else None
-            if snapped is None or (snapped.get("generation"), snapped.get("changed_at")) != (
-                month.generation,
-                month.changed_at,
+            now_held = (month.generation, month.changed_at, month.price_version)
+            if snapped is None or now_held != (
+                snapped.get("generation"),
+                snapped.get("changed_at"),
+                snapped.get("price_version"),
             ):
-                raise Refused("health_snapshot_older")  # it must include this open/write-off
+                # It must include this open, write-off or reprice, whatever the clock read.
+                raise Refused("health_snapshot_older")
             if month.mismatch_seq and int(snapped.get("switch_seq", 0)) < month.mismatch_seq:
                 # Only a snapshot taken since the mismatch stop proves it resolved, whatever
                 # switches came after it; the OK from before the failure never clears it.
                 raise Refused("health_snapshot_older")
             if problem := month.enable_problem():
                 raise Refused(problem)
+            # Enable never changes the version: a new one arrives only through reprice.
+            if month.price_version != PRICE_VERSION:
+                raise Refused("price_version")
             if month.overrun_price_version is not None:
-                if month.overrun_price_version == PRICE_VERSION:
+                if _outranks(month.overrun_price_version, month.price_version):
                     raise Refused("overrun_uncorrected")
-                month.price_version, month.overrun_price_version = PRICE_VERSION, None
+                month.overrun_price_version = None
             before = month.disabled_reason
             month.enabled, month.disabled_reason, month.mismatch_seq = True, None, 0
             month.switch_seq += 1
@@ -658,6 +682,60 @@ class OwnerOps:
                             price_version=month.price_version,
                             seq=month.switch_seq,
                             snapshot_id=latest.id if latest else None,
+                        ),
+                    ]
+                )
+                return
+            except LedgerConflictError:
+                continue
+        raise LedgerUnavailableError
+
+    async def reprice(self, key: str) -> None:
+        """Move a disabled month forward to this build's price version (design §6.6).
+
+        The only price change after opening: audited, a switch, and it moves
+        ``changed_at``, so ``enable`` needs a new snapshot holding the new version.
+        Outstanding reservations keep their own version; a run spans no version.
+
+        Raises:
+            Refused: Without an open, disabled month; while a run isn't closed; unless
+                the build's version outranks both the month's and any unresolved overrun.
+        """
+        self._require_owner()
+        for _ in range(5):
+            found = (await self._store.get([month_row(key)])).get(month_row(key))
+            if found is None:
+                raise Refused("no_month")
+            month = Month.from_doc(found.doc)
+            if month.state is not MonthState.OPEN:
+                raise Refused("month_state")
+            if month.enabled:
+                raise Refused("enabled")
+            try:
+                target, now_at = price_rank(PRICE_VERSION), price_rank(month.price_version)
+            except KeyError:
+                raise Refused("price_unknown") from None
+            if target <= now_at:
+                raise Refused("not_forward")
+            overrun = month.overrun_price_version
+            if overrun is not None and _outranks(overrun, PRICE_VERSION):
+                raise Refused("overrun_uncorrected")
+            async for versioned in self._store.scan("devrun:"):
+                run = Run.from_doc(versioned.doc)
+                if run.month == key and run.state is not RunState.CLOSED:
+                    raise Refused("runs_open")
+            before, now = month.price_version, self._ledger.clock()
+            month.price_version, month.overrun_price_version = PRICE_VERSION, None
+            month.changed_at = now.isoformat()
+            month.switch_seq += 1
+            detail = {"from": before, "to": PRICE_VERSION, "overrun": overrun}
+            try:
+                # Under the month row's ETag: a claim or another switch meanwhile retries.
+                await self._transact(
+                    [
+                        Replace(found.key, month.to_doc(), found.etag),
+                        audit_insert(
+                            now, self._ledger.caller, "reprice", key, seq=month.switch_seq, **detail
                         ),
                     ]
                 )
@@ -847,7 +925,7 @@ class OwnerOps:
         month = Month.empty(key)
         month.state, month.enabled, month.disabled_reason = MonthState.OPEN, False, "written_off"
         month.generation = generation
-        month.price_version = current.price_version if current else opening.price_version
+        month.price_version = await self._recovered_price(key, chain, markers, current, latest)
         month.direct_purposes = dict(opening.direct_purposes)
         month.day_agent_max = opening.agent_runs_per_day
         month.day_f0_max = {s: spec.records_per_day for s, spec in opening.f0.items()}
@@ -878,9 +956,10 @@ class OwnerOps:
         # same floor the comparison uses to accept this write-off's coverage.
         snapshot_floor = snapshot_liability(snap_doc, snapshot_docs)
         # A stop for an overrun survives the loss of the row that recorded it.
-        overrun = next(
-            (m.overrun_price_version for m in (current, snapped) if m and m.overrun_price_version),
-            entity_overrun or _snapshot_overrun(key, snapshot_docs),
+        overrun = highest_price(
+            *(m.overrun_price_version for m in (current, snapped) if m is not None),
+            entity_overrun,
+            _snapshot_overrun(key, snapshot_docs),
         )
         covered = 0
         for allocation in Allocation:
@@ -890,8 +969,9 @@ class OwnerOps:
                 [m.counters(allocation).used() for m in (current, snapped) if m is not None]
                 + ([from_entities, snapshot_floor] if dev else [0])
             )
-            if known > cum and overrun is None:
-                overrun = month.price_version  # a known overrun stays one after write-off
+            if known > cum:
+                # A known overrun stays one after write-off, at the highest proven version.
+                overrun = highest_price(overrun, month.price_version)
             written = max(cum, known)
             month.alloc[allocation] = Counters(
                 cap=cum + topup.caps.get(allocation.value, 0), written_off=written
@@ -936,6 +1016,56 @@ class OwnerOps:
         )
         await self._transact(ops)
 
+    async def _recovered_price(
+        self,
+        key: str,
+        chain: list[BudgetFile],
+        markers: Mapping[int, Mapping[str, Any]],
+        current: Month | None,
+        latest: Snapshot | None,
+    ) -> str:
+        """The highest price version provable for a month being written off (design §6.6).
+
+        Versions only move forward, so the highest proven one is the latest authorized.
+        Proof is the committed chain and its markers, ``reprice`` audits, the latest
+        snapshot's priced month row and reservations, and surviving reservations. An
+        unpriced placeholder proves nothing, and a missing row never lowers the result.
+
+        Raises:
+            Refused: ``price_unknown`` for an unpublished version anywhere;
+                ``price_unproven`` when a surviving priced row is above every proof.
+        """
+        proofs = [chain[0].price_version]
+        proofs += [
+            str(doc.get("limits", {}).get("price_version") or "") for doc in markers.values()
+        ]
+        async for versioned in self._store.scan("audit:"):
+            doc = versioned.doc
+            if doc.get("month") == key and doc.get("action") == "reprice":
+                proofs.append(str(doc.get("detail", {}).get("to") or ""))
+        docs = latest.entities if latest else {}
+        snap_doc = docs.get(month_row(key))
+        if snap_doc and snap_doc.get("state") != MonthState.PENDING_OPEN:
+            proofs.append(str(snap_doc.get("price_version") or ""))
+        reservations = [d for k, d in docs.items() if k.startswith("res:")]
+        reservations += [v.doc async for v in self._store.scan("res:")]
+        proofs += [str(d.get("price_version") or "") for d in reservations if d.get("month") == key]
+        try:
+            ranks = {version: price_rank(version) for version in proofs if version}
+        except KeyError:
+            raise Refused("price_unknown") from None
+        if not ranks:
+            raise Refused("price_unproven")
+        price = max(ranks, key=ranks.__getitem__)
+        if current is not None and current.state is not MonthState.PENDING_OPEN:
+            try:
+                surviving = price_rank(current.price_version)
+            except KeyError:
+                raise Refused("price_unknown") from None
+            if surviving > ranks[price]:
+                raise Refused("price_unproven")  # a row no evidence supports
+        return price
+
     async def _entity_total(
         self, key: str, markers: Mapping[int, Mapping[str, Any]]
     ) -> tuple[int, str | None]:
@@ -965,7 +1095,7 @@ class OwnerOps:
             if res.month != key:
                 continue
             if overran(res):
-                overrun = overrun or res.price_version
+                overrun = highest_price(overrun, res.price_version)
             if res.generation < since:
                 unfolded = (res.excess_generation or 0) >= since
                 if res.excess_recorded and res.actual_cost is not None and unfolded:
