@@ -13,6 +13,7 @@ from enum import StrEnum
 from typing import Final
 from uuid import UUID
 
+from spa.agent.ports import AgentRefusal, RunningRun
 from spa.app.ledger_store import (
     Insert,
     LedgerConflictError,
@@ -270,6 +271,36 @@ class Runs:
                 continue
             return Takeover(kind, run.generation)
         raise LedgerUnavailableError
+
+    async def running(
+        self, run_id: UUID, tenant_id: UUID, outbox_id: UUID, lease_gen: int
+    ) -> RunningRun | AgentRefusal:
+        """The agent's run authority: the run row, read and never written.
+
+        Args:
+            run_id (UUID): The ledger run id.
+            tenant_id (UUID): The task's tenant.
+            outbox_id (UUID): The task's outbox row.
+            lease_gen (int): The runner's own lease generation.
+
+        Returns:
+            RunningRun | AgentRefusal: Its generation and original deadline when it is
+            ``RUNNING`` for exactly this tenant, outbox row and lease; ``run_not_owned``
+            if any of those differ; ``run_not_started`` if missing or not running.
+        """
+        found = (await self._store.get([run_row(str(run_id))])).get(run_row(str(run_id)))
+        if found is None:
+            return AgentRefusal.RUN_NOT_STARTED
+        run = Run.from_doc(found.doc)
+        if (run.tenant, run.outbox_id, run.lease_gen) != (
+            str(tenant_id),
+            str(outbox_id),
+            lease_gen,
+        ):
+            return AgentRefusal.RUN_NOT_OWNED
+        if run.state is not RunState.RUNNING or run.dispatch_deadline is None:
+            return AgentRefusal.RUN_NOT_STARTED
+        return RunningRun(run.generation, datetime.fromisoformat(run.dispatch_deadline))
 
     async def close(
         self,

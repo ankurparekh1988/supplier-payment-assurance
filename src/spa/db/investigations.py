@@ -46,6 +46,9 @@ _LOCK_SLOT = text("SELECT pg_advisory_xact_lock(hashtextextended('spa.investigat
 _LOCK = text(
     f"SELECT {_COLUMNS} FROM spa.investigation WHERE tenant_id = :t AND id = :id FOR UPDATE"
 )
+_SHARE = text(
+    f"SELECT {_COLUMNS} FROM spa.investigation WHERE tenant_id = :t AND id = :id FOR SHARE"
+)
 _BY_CASE = text(f"SELECT {_COLUMNS} FROM spa.investigation WHERE case_id = :c")
 _BY_KEY = text(
     "SELECT case_id, investigation_id, run_no FROM spa.investigation_request "
@@ -141,6 +144,12 @@ class PostgresInvestigations:
     async def lock(self, tenant_id: UUID, investigation_id: UUID) -> Investigation | None:
         """The investigation, locked."""
         found = await self._connection.execute(_LOCK, {"t": tenant_id, "id": investigation_id})
+        row = found.one_or_none()
+        return _row(row) if row is not None else None
+
+    async def share(self, tenant_id: UUID, investigation_id: UUID) -> Investigation | None:
+        """The investigation, share-locked: a reader's lock that the worker's waits for."""
+        found = await self._connection.execute(_SHARE, {"t": tenant_id, "id": investigation_id})
         row = found.one_or_none()
         return _row(row) if row is not None else None
 

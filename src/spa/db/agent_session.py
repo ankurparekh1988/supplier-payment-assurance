@@ -7,27 +7,45 @@ it safe: a revocation either commits before the lock (refused) or waits until th
 ends (caught by the next check). Every row read is from the pinned revision's
 insert-only rows, so a later head change can't alter what this call returns.
 
+Binding a run uses the same transaction with no template: the investigation row is
+share-locked and checked as the worker's own stale guard checks it, the head is
+captured, and the whole case's provenance is read under the agent role.
+
 Any timeout, database error, failed assertion or failed reset closes the connection
-rather than returning it to the pool.
+rather than returning it to the pool. The ledger is asked before any transaction opens.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import TextClause, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-from spa.agent.ports import OPEN_STATUSES, AgentRefusal, Rows, Scope
+from spa.agent.ports import (
+    OPEN_STATUSES,
+    AgentRefusal,
+    Rows,
+    RunAuthority,
+    RunBinding,
+    Scope,
+)
 from spa.app.authz import MATRIX, Permission, Role
+from spa.app.investigations import owns
 from spa.app.lifecycle import WindowClosedError
+from spa.app.spend_runs import Takeover, TakeoverKind
+from spa.app.tasks import HumanActor, Task
 from spa.db import context
 from spa.db.agent_sql import HEAD
 from spa.db.auth import DatabaseTarget
+from spa.db.investigations import PostgresInvestigations
 from spa.db.window_state import ADMISSION_OPTION, Admission, admit
+from spa.domain.ledger import run_id
+from spa.domain.states import InvestigationState
 
 AGENT_ROLE = "spa_agent_ro"
 STATEMENT_MS = 2000
@@ -36,8 +54,11 @@ POOL_SECONDS = 1.0
 SCREENING = "SCREENING"
 SYNTHETIC = "SYNTHETIC"
 
+Clock = Callable[[], datetime]
+
 _LOCK = text("SELECT role FROM auth.lock_my_membership()")
 _HEAD = text(HEAD)
+_SCREENING_ON = text("SELECT set_config('app.perm_screening', 'on', true)")
 _READ_ONLY = text("SET TRANSACTION READ ONLY")
 _ROLE = text(f"SET LOCAL ROLE {AGENT_ROLE}")
 _AGENT_SETTINGS = text(
@@ -61,8 +82,46 @@ _PROVENANCE = text("SELECT provenance, restricted_class FROM spa.agent_case")
 _DISCARD = text("DISCARD ALL")
 
 
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
 class _UnverifiedError(Exception):
     """The agent transaction isn't in the state it was put in."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Who:
+    """The requester whose memberships the worker locks, in their tenant."""
+
+    tenant_id: UUID
+    oid: UUID
+    directory: UUID
+    perm_screening: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    """What the agent phase is pinned to, as checked by the worker."""
+
+    case_id: UUID
+    revision_no: int
+    status: str
+    restricted_class: str
+    perm_screening: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """What one transaction read, before the private checks."""
+
+    pin: _Pin
+    provenance: list[Any]
+    rows: list[Mapping[str, Any]]
+
+
+Prelude = Callable[[AsyncConnection, frozenset[str]], Awaitable[_Pin | AgentRefusal]]
+"""The worker's checks after the membership lock: rights, rows, head; the pin or why not."""
 
 
 def agent_engine(target: DatabaseTarget, *, admission: Admission | None = None) -> AsyncEngine:
@@ -93,12 +152,131 @@ def agent_engine(target: DatabaseTarget, *, admission: Admission | None = None) 
     )
 
 
+class PostgresAgentReads:
+    """:class:`spa.agent.ports.AgentReads` over the agent engine and the ledger."""
+
+    def __init__(
+        self, engine: AsyncEngine, authority: RunAuthority, *, clock: Clock = _utcnow
+    ) -> None:
+        """Wire the reads.
+
+        Args:
+            engine (AsyncEngine): From :func:`agent_engine`.
+            authority (RunAuthority): The ledger's run authority.
+            clock (Clock): The time every deadline is measured with.
+        """
+        self._engine = engine
+        self._authority = authority
+        self._clock = clock
+
+    async def bind_run(
+        self, task: Task, rid: UUID, lease_gen: int, takeover: Takeover
+    ) -> RunBinding | AgentRefusal:
+        """Bind a started run to its investigation, case and requester, or refuse.
+
+        Args:
+            task (Task): The verified run task.
+            rid (UUID): The run id the runner computed and took over.
+            lease_gen (int): The lease generation the runner passed to that takeover.
+            takeover (Takeover): Exactly what that takeover returned.
+
+        Returns:
+            RunBinding | AgentRefusal: The binding, or the first check that failed.
+        """
+        actor, envelope, subject_id = task.actor, task.envelope, task.subject_id
+        if not isinstance(actor, HumanActor) or subject_id is None:
+            return AgentRefusal.RUN_NOT_OWNED
+        if takeover.kind is not TakeoverKind.STARTED:
+            return AgentRefusal.RUN_NOT_STARTED
+        running = await self._authority.running(
+            rid, envelope.tenant_id, envelope.outbox_id, lease_gen
+        )
+        if isinstance(running, AgentRefusal):
+            return running
+        if running.generation != takeover.generation:
+            return AgentRefusal.RUN_NOT_STARTED
+        deadline = running.dispatch_deadline
+        captured: dict[str, Any] = {}
+
+        async def prelude(
+            connection: AsyncConnection, roles: frozenset[str]
+        ) -> _Pin | AgentRefusal:
+            permissions = _permissions(roles)
+            if not _may_request(roles, permissions):
+                return AgentRefusal.ACTOR_REVOKED
+            screening = Permission.SCREENING_READ in permissions
+            if screening:  # the requester's own right, to see the run's rows if SCREENING
+                await connection.execute(_SCREENING_ON)
+            row = await PostgresInvestigations(connection).share(envelope.tenant_id, subject_id)
+            if self._clock() >= deadline:
+                return AgentRefusal.RUN_DEADLINE  # after the row lock's wait
+            if (
+                row is None
+                or not owns(row, task, InvestigationState.RUNNING)
+                or (row.requester_directory, row.requester_oid) != (actor.tid, actor.oid)
+                or run_id(row.tenant_id, row.id, row.run_no, row.attempt) != rid
+            ):
+                return AgentRefusal.RUN_NOT_OWNED
+            head = (await connection.execute(_HEAD, _case(envelope.tenant_id, row.case_id))).first()
+            if head is None:
+                return AgentRefusal.CASE_NOT_VISIBLE
+            if head.status not in OPEN_STATUSES:
+                return AgentRefusal.CASE_CLOSED
+            if not head.current or head.build_id is None:
+                return AgentRefusal.EVIDENCE_NOT_CURRENT
+            captured.update(row=row, head=head)
+            return _Pin(
+                case_id=row.case_id,
+                revision_no=head.revision_no,
+                status=head.status,
+                restricted_class=head.restricted_class,
+                perm_screening=head.restricted_class == SCREENING and screening,
+            )
+
+        who = _Who(envelope.tenant_id, actor.oid, actor.tid, perm_screening=False)
+        read = await _session(self._engine, deadline, self._clock, who, prelude, None, {}, 0)
+        if isinstance(read, AgentRefusal):
+            return read
+        released = _released(read, 0)
+        if isinstance(released, AgentRefusal):
+            return released
+        row, head = captured["row"], captured["head"]
+        return RunBinding(
+            tenant_id=envelope.tenant_id,
+            requester_directory=actor.tid,
+            requester_oid=actor.oid,
+            investigation_id=row.id,
+            run_no=row.run_no,
+            attempt=row.attempt,
+            run_id=rid,
+            outbox_id=envelope.outbox_id,
+            lease_gen=lease_gen,
+            ledger_generation=running.generation,
+            dispatch_deadline=deadline,
+            case_id=row.case_id,
+            status=head.status,
+            revision_no=head.revision_no,
+            build_id=head.build_id,
+            build_generation=head.build_generation,
+            restricted_class=head.restricted_class,
+            perm_screening=read.pin.perm_screening,
+        )
+
+    async def read(
+        self, scope: Scope, template: TextClause | None, args: Mapping[str, Any], cap: int
+    ) -> Rows | AgentRefusal:
+        """As :func:`read`, with this instance's engine and clock."""
+        return await read(self._engine, scope, template, args, cap, clock=self._clock)
+
+
 async def read(
     engine: AsyncEngine,
     scope: Scope,
     template: TextClause | None,
     args: Mapping[str, Any],
     cap: int,
+    *,
+    clock: Clock = _utcnow,
 ) -> Rows | AgentRefusal:
     """Run one agent read for ``scope``, or refuse it.
 
@@ -109,34 +287,76 @@ async def read(
             run every check and read nothing.
         args (Mapping[str, Any]): The template's bound parameters, already validated.
         cap (int): The most rows the read may release.
+        clock (Clock): The time the scope's deadline is measured with.
 
     Returns:
         Rows | AgentRefusal: The rows and the checked case status, or why not.
     """
-    remaining = _remaining(scope)
+
+    async def prelude(connection: AsyncConnection, roles: frozenset[str]) -> _Pin | AgentRefusal:
+        refused = rights_refusal(roles, scope)
+        if refused is not None:
+            return refused
+        head = (await connection.execute(_HEAD, _case(scope.tenant_id, scope.case_id))).first()
+        if head is None:
+            return AgentRefusal.CASE_NOT_VISIBLE
+        refused = head_refusal(head, scope)
+        if refused is not None:
+            return refused
+        return _Pin(
+            scope.case_id, scope.revision_no, head.status, scope.restricted_class,
+            scope.perm_screening,
+        )  # fmt: skip
+
+    who = _Who(
+        scope.tenant_id, scope.requester_oid, scope.requester_directory, scope.perm_screening
+    )
+    outcome = await _session(engine, scope.deadline, clock, who, prelude, template, args, cap)
+    return outcome if isinstance(outcome, AgentRefusal) else _released(outcome, cap)
+
+
+def _case(tenant_id: UUID, case_id: UUID) -> dict[str, UUID]:
+    return {"tenant": tenant_id, "case_id": case_id}
+
+
+async def _session(
+    engine: AsyncEngine,
+    deadline: datetime,
+    clock: Clock,
+    who: _Who,
+    prelude: Prelude,
+    template: TextClause | None,
+    args: Mapping[str, Any],
+    cap: int,
+) -> _Read | AgentRefusal:
+    remaining = (deadline - clock()).total_seconds()
     if remaining <= 0:
         return AgentRefusal.RUN_DEADLINE
     try:
         async with asyncio.timeout(remaining):
-            return await _call(engine, scope, template, args, cap)
+            outcome = await _call(engine, deadline, clock, who, prelude, template, args, cap)
     except TimeoutError:
         return AgentRefusal.RUN_DEADLINE
-
-
-def _remaining(scope: Scope) -> float:
-    return (scope.deadline - datetime.now(UTC)).total_seconds()
+    if not isinstance(outcome, AgentRefusal) and clock() >= deadline:
+        return AgentRefusal.RUN_DEADLINE  # before anything is released
+    return outcome
 
 
 async def _call(
     engine: AsyncEngine,
-    scope: Scope,
+    deadline: datetime,
+    clock: Clock,
+    who: _Who,
+    prelude: Prelude,
     template: TextClause | None,
     args: Mapping[str, Any],
     cap: int,
-) -> Rows | AgentRefusal:
+) -> _Read | AgentRefusal:
     async with engine.connect() as connection:
         try:
-            outcome = await _transaction(connection, scope, template, args, cap)
+            outcome = await _transaction(
+                connection, deadline, clock, who, prelude, template, args, cap
+            )
             await connection.rollback()
             await connection.execution_options(isolation_level="AUTOCOMMIT")
             await connection.execute(_DISCARD)  # outside any transaction
@@ -146,69 +366,66 @@ async def _call(
         except BaseException:
             await connection.invalidate()
             raise
-    return outcome if isinstance(outcome, AgentRefusal) else _released(outcome, scope, cap)
+    return outcome
 
 
 async def _transaction(
     connection: AsyncConnection,
-    scope: Scope,
+    deadline: datetime,
+    clock: Clock,
+    who: _Who,
+    prelude: Prelude,
     template: TextClause | None,
     args: Mapping[str, Any],
     cap: int,
-) -> "_Read | AgentRefusal":
+) -> _Read | AgentRefusal:
     await connection.begin()
-    milliseconds = int(_remaining(scope) * 1000)
-    await connection.execute(
-        text(f"SET LOCAL statement_timeout = {max(1, min(STATEMENT_MS, milliseconds))}")
-    )
-    await connection.execute(text(f"SET LOCAL lock_timeout = {max(1, min(LOCK_MS, milliseconds))}"))
+    ms = max(1, int((deadline - clock()).total_seconds() * 1000))
+    await connection.execute(text(f"SET LOCAL statement_timeout = {min(STATEMENT_MS, ms)}"))
+    await connection.execute(text(f"SET LOCAL lock_timeout = {min(LOCK_MS, ms)}"))
     await admit(connection)
-    subject = context.IdentityContext(scope.requester_oid, scope.requester_directory)
+    subject = context.IdentityContext(who.oid, who.directory)
     await context.apply(
         connection,
         context.TenantContext(
-            scope.tenant_id,
-            context.AuthMode.MEMBER,
-            perm_screening=scope.perm_screening,
+            who.tenant_id, context.AuthMode.MEMBER, perm_screening=who.perm_screening,
             subject=subject,
         ),
-    )
+    )  # fmt: skip
     roles = frozenset(role for (role,) in (await connection.execute(_LOCK)).all())
-    refused = rights_refusal(roles, scope)
-    if refused is not None:
-        return refused
-    head = (
-        await connection.execute(_HEAD, {"tenant": scope.tenant_id, "case_id": scope.case_id})
-    ).first()
-    if head is None:
-        return AgentRefusal.CASE_NOT_VISIBLE
-    refused = head_refusal(head, scope)
-    if refused is not None:
-        return refused
+    if clock() >= deadline:
+        return AgentRefusal.RUN_DEADLINE  # after the membership lock's wait
+    pin = await prelude(connection, roles)
+    if isinstance(pin, AgentRefusal):
+        return pin
+    if clock() >= deadline:
+        return AgentRefusal.RUN_DEADLINE
     settings = {
-        "tenant": str(scope.tenant_id),
-        "screening": "on" if scope.perm_screening else "off",
-        "case_id": str(scope.case_id),
-        "revision": str(scope.revision_no),
+        "tenant": str(who.tenant_id),
+        "screening": "on" if pin.perm_screening else "off",
+        "case_id": str(pin.case_id),
+        "revision": str(pin.revision_no),
     }
     await connection.execute(_READ_ONLY)
     await connection.execute(_ROLE)
     await connection.execute(_AGENT_SETTINGS, settings)
-    await _verify(connection, settings, milliseconds)
+    await _verify(connection, settings, min(STATEMENT_MS, ms))
     provenance = list((await connection.execute(_PROVENANCE)).all())
     rows: list[Mapping[str, Any]] = []
     if template is not None:
         result = await connection.execute(template, dict(args))
         rows = [dict(row) for row in result.mappings().fetchmany(cap + 1)]
-    return _Read(status=head.status, provenance=provenance, rows=rows)
+    return _Read(pin, provenance, rows)
 
 
-async def _verify(connection: AsyncConnection, settings: Mapping[str, str], ms: int) -> None:
+async def _verify(
+    connection: AsyncConnection, settings: Mapping[str, str], statement_ms: int
+) -> None:
     found = (await connection.execute(_ASSERT)).one()
     expected = {
         "who": AGENT_ROLE,
         "read_only": "on",
-        "statement_ms": str(max(1, min(STATEMENT_MS, ms))),
+        "statement_ms": str(statement_ms),
         "tenant": settings["tenant"],
         "mode": "member",
         "screening": settings["screening"],
@@ -217,6 +434,15 @@ async def _verify(connection: AsyncConnection, settings: Mapping[str, str], ms: 
     }
     if found._asdict() != expected:
         raise _UnverifiedError
+
+
+def _permissions(roles: frozenset[str]) -> frozenset[Permission]:
+    known = [r for r in Role if r.value in roles]
+    return frozenset().union(*(MATRIX[r] for r in known))
+
+
+def _may_request(roles: frozenset[str], permissions: frozenset[Permission]) -> bool:
+    return Permission.INVESTIGATION_REQUEST in permissions and Role.AUDITOR.value not in roles
 
 
 def rights_refusal(roles: frozenset[str], scope: Scope) -> AgentRefusal | None:
@@ -231,9 +457,8 @@ def rights_refusal(roles: frozenset[str], scope: Scope) -> AgentRefusal | None:
         auditor role; ``case_not_visible`` when the screening right this case needs is
         gone, or no longer matches; else None.
     """
-    known = {r for r in Role if r.value in roles}
-    permissions = frozenset().union(*(MATRIX[r] for r in known))
-    if Permission.INVESTIGATION_REQUEST not in permissions or Role.AUDITOR in known:
+    permissions = _permissions(roles)
+    if not _may_request(roles, permissions):
         return AgentRefusal.ACTOR_REVOKED
     screening = scope.restricted_class == SCREENING and Permission.SCREENING_READ in permissions
     if screening != scope.perm_screening:
@@ -263,26 +488,18 @@ def head_refusal(head: Any, scope: Scope) -> AgentRefusal | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class _Read:
-    """What one transaction read, before the private checks."""
-
-    status: str
-    provenance: list[Any]
-    rows: list[Mapping[str, Any]]
-
-
-def _released(read: _Read, scope: Scope, cap: int) -> Rows | AgentRefusal:
+def _released(read: _Read, cap: int) -> Rows | AgentRefusal:
     # After rollback and reset: the whole case, then every row, before any is released.
+    pinned = read.pin.restricted_class
     if len(read.provenance) != 1:
         return AgentRefusal.CASE_NOT_VISIBLE
     [(provenance, case_class)] = read.provenance
-    if case_class != scope.restricted_class:
+    if case_class != pinned:
         return AgentRefusal.CLASS_MISMATCH
     if provenance != SYNTHETIC:
         return AgentRefusal.PROVENANCE
     if len(read.rows) > cap:
         return AgentRefusal.ROW_LIMIT
-    if any(row.get("restricted_class") != scope.restricted_class for row in read.rows):
+    if any(row.get("restricted_class") != pinned for row in read.rows):
         return AgentRefusal.CLASS_MISMATCH
-    return Rows(rows=tuple(read.rows), status=read.status)
+    return Rows(rows=tuple(read.rows), status=read.pin.status)

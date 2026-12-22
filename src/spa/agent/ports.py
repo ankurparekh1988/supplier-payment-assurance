@@ -10,7 +10,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
+
+if TYPE_CHECKING:  # the ledger and task types import this module
+    from spa.app.spend_runs import Takeover
+    from spa.app.tasks import Task
 
 OPEN_STATUSES = frozenset({"REVIEW_REQUIRED", "INCOMPLETE"})
 """Case statuses an agent may read; any other is ``case_closed``."""
@@ -135,3 +140,53 @@ class Rows:
 
     rows: tuple[Mapping[str, object], ...]
     status: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunningRun:
+    """The ledger's running run, as the run authority reports it.
+
+    Attributes:
+        generation (int): The ledger run row's generation.
+        dispatch_deadline (datetime): Set once at the STARTED takeover, never restarted.
+    """
+
+    generation: int
+    dispatch_deadline: datetime
+
+
+class RunAuthority(Protocol):
+    """The ledger's word on whether a run is running for this delivery."""
+
+    async def running(
+        self, run_id: UUID, tenant_id: UUID, outbox_id: UUID, lease_gen: int
+    ) -> RunningRun | AgentRefusal:
+        """Return the running run bound to this tenant, outbox row and lease, or why not.
+
+        Args:
+            run_id (UUID): The ledger run id.
+            tenant_id (UUID): The task's tenant.
+            outbox_id (UUID): The task's outbox row.
+            lease_gen (int): The runner's own lease generation.
+
+        Returns:
+            RunningRun | AgentRefusal: The run, ``run_not_owned`` for another tenant,
+            outbox row or lease, or ``run_not_started`` when it isn't running.
+        """
+        ...
+
+
+class AgentReads(Protocol):
+    """The agent's only way to read: bind a run once, then read within it."""
+
+    async def bind_run(
+        self, task: "Task", rid: UUID, lease_gen: int, takeover: "Takeover"
+    ) -> RunBinding | AgentRefusal:
+        """Bind a started run to its investigation, case and requester, or refuse."""
+        ...
+
+    async def read(
+        self, scope: Scope, template: Any, args: Mapping[str, Any], cap: int
+    ) -> Rows | AgentRefusal:
+        """Run one fixed template within the scope, or refuse."""
+        ...
