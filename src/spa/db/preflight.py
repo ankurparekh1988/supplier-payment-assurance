@@ -171,13 +171,15 @@ def _check_memberships(connection: Connection) -> None:
 
 
 def _check_ownership(connection: Connection) -> None:
-    # Relations belong to the migrator; functions to it or to a designated NOLOGIN owner.
+    # Relations belong to the migrator, except the agent's views, which belong to the view
+    # owner; functions belong to the migrator or to a designated NOLOGIN owner.
     wrong = connection.execute(
         text(
             "SELECT n.nspname || '.' || c.relname FROM pg_catalog.pg_class AS c "
             "JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace "
             "WHERE n.nspname = ANY(:schemas) AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') "
             "AND c.relowner <> 'spa_migrator'::regrole "
+            "AND NOT (c.relkind = 'v' AND c.relowner = 'spa_view_owner'::regrole) "
             "UNION ALL "
             "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc AS p "
             "JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace "

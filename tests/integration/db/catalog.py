@@ -372,14 +372,22 @@ async def check(
 
     # A view runs with its owner's rights unless it is security_invoker, which would let
     # it read past the caller's row-level security; every view must be registered as one.
+    # The one exception is a registered ``barrier`` view: it runs as its NOLOGIN owner,
+    # whose own row-level security applies, and must keep its security barrier.
     options = await view_options(connection, schemas)
     for name in sorted(options):
-        if name in tables and tables[name].kind != "view":
+        kind = tables[name].kind if name in tables else None
+        if kind is not None and kind not in ("view", "barrier"):
             problems.append(f"{name}: a view must be registered as a view")
-        if "security_invoker=true" not in options[name]:
+        if kind == "barrier":
+            if "security_barrier=true" not in options[name]:
+                problems.append(f"{name}: barrier view must be security_barrier")
+            if "security_invoker=true" in options[name]:
+                problems.append(f"{name}: barrier view must not be security_invoker")
+        elif "security_invoker=true" not in options[name]:
             problems.append(f"{name}: view must be security_invoker")
     for name in sorted(set(found) & set(tables)):
-        if tables[name].kind == "view" and found[name] != "v":
+        if tables[name].kind in ("view", "barrier") and found[name] != "v":
             problems.append(f"{name}: registered as a view but isn't one")
 
     rls = await _rls(connection, schemas)

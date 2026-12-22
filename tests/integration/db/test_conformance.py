@@ -157,6 +157,8 @@ async def test_database_schema_and_default_privileges(cluster: Cluster) -> None:
                 "spa_case_currency",
                 "spa_window_owner",
                 "spa_checkpoint",
+                "spa_view_owner",
+                "spa_agent_ro",
             )
         },
         *{("auth", g, "USAGE") for g in ("spa_app", "spa_worker", "spa_checkpoint")},
@@ -282,6 +284,10 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"SELECT id FROM {BAD}.no_tenant",
         f"CREATE VIEW {BAD}.not_a_view_spec WITH (security_invoker = true) AS "
         f"SELECT id FROM {BAD}.no_tenant",
+        # Owner-rights views: one without the barrier, one that is an invoker view.
+        f"CREATE VIEW {BAD}.no_barrier AS SELECT id FROM {BAD}.no_tenant",
+        f"CREATE VIEW {BAD}.invoker_barrier WITH (security_barrier = true, "
+        f"security_invoker = true) AS SELECT id FROM {BAD}.no_tenant",
     ]
     async with connect(cluster, "spa_migrator") as migrator, migrator.begin():
         for statement in statements:
@@ -318,6 +324,8 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
                 f"{BAD}.wide_view": Table("view"),
                 f"{BAD}.not_a_view_spec": _GOOD_TENANT,
                 f"{BAD}.stray": Table("view"),
+                f"{BAD}.no_barrier": Table("barrier"),
+                f"{BAD}.invoker_barrier": Table("barrier"),
             },
             function_registry={
                 f"{BAD}.leaky()": Function(owner="spa_auth_owner", security_definer=True),
@@ -355,6 +363,8 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"{BAD}.wide_view: table grants differ from the registry",
         f"{BAD}.not_a_view_spec: a view must be registered as a view",
         f"{BAD}.stray: registered as a view but isn't one",
+        f"{BAD}.no_barrier: barrier view must be security_barrier",
+        f"{BAD}.invoker_barrier: barrier view must not be security_invoker",
         f"{BAD}.missing: registered but missing",
         f"{BAD}.leaky(): PUBLIC may execute it",
         f"{BAD}.leaky(): search_path is not pinned as registered",

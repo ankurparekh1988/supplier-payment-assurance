@@ -33,14 +33,16 @@ class Table:
     """Expected shape of one relation.
 
     ``kind``: ``tenant`` (tenant_id, forced RLS), ``shared`` (configuration read through
-    column grants), ``system`` (no runtime access at all) or ``view`` (a
-    ``security_invoker`` view: its readers' own row-level security applies underneath).
+    column grants), ``system`` (no runtime access at all), ``view`` (a
+    ``security_invoker`` view: its readers' own row-level security applies underneath) or
+    ``barrier`` (a ``security_barrier`` view that runs as its NOLOGIN owner, whose own
+    policies apply underneath; only the agent's views, migration 0014).
     A classified table is either an approved ``root``, which sets its own class, or a
     ``dependent`` that must inherit its class from ``class_parent`` through a composite
     key.
     """
 
-    kind: Literal["tenant", "shared", "system", "view"]
+    kind: Literal["tenant", "shared", "system", "view", "barrier"]
     policies: frozenset[Policy] = frozenset()
     grants: frozenset[tuple[str, str]] = frozenset()
     column_grants: frozenset[tuple[str, str, str]] = frozenset()
@@ -1033,6 +1035,40 @@ FUNCTIONS.update(
         ),
     }
 )
+
+# The agent's views (migration 0014): owned by their NOLOGIN owner, read by the agent role
+# alone. The owner reads only these source columns, through SELECT-only tenant policies.
+AGENT_VIEW_POLICY: Policy = (
+    "agent_view_read", "PERMISSIVE", ("spa_view_owner",), "SELECT", TENANT_EXPR, None,
+)  # fmt: skip
+AGENT_VIEW_READS = {
+    "spa.case_revision": (
+        "tenant_id, case_id, revision_no, family, severity, amount, n, m, exposure, reasons, "
+        "restricted_class"
+    ),
+    "spa.case_payment": (
+        "tenant_id, case_id, revision_no, payment_id, role, gross, reversal_status, "
+        "reversal_source, credit_payment_id, restricted_class"
+    ),
+    "spa.case_flag": (
+        "tenant_id, case_id, revision_no, pair_key, rule, disposition, earlier_payment_id, "
+        "later_payment_id, reversal_status, credit_payment_id, severity, restricted_class"
+    ),
+    "spa.payment": (
+        "tenant_id, id, manifest_id, payment_date, period, record_number, source, supplier_name"
+    ),
+    "spa.source_manifest": "tenant_id, id, licence, licence_evidence_url",
+}
+for _name, _cols in AGENT_VIEW_READS.items():
+    TABLES[_name] = replace(
+        TABLES[_name],
+        policies=TABLES[_name].policies | {AGENT_VIEW_POLICY},
+        column_grants=TABLES[_name].column_grants | _columns(_cols, ("spa_view_owner",), "SELECT"),
+    )
+for _name in ("spa.agent_case", "spa.agent_member", "spa.agent_flag"):
+    TABLES[_name] = Table(
+        "barrier", grants=frozenset({("spa_agent_ro", "SELECT")}), owner="spa_view_owner"
+    )
 
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
