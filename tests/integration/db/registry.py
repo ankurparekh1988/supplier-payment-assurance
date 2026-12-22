@@ -39,7 +39,7 @@ class Table:
     policies apply underneath; only the agent's views, migration 0014).
     A classified table is either an approved ``root``, which sets its own class, or a
     ``dependent`` that must inherit its class from ``class_parent`` through a composite
-    key.
+    key. A barrier view projecting ``restricted_class`` reads it from ``class_source``.
     """
 
     kind: Literal["tenant", "shared", "system", "view", "barrier"]
@@ -49,6 +49,7 @@ class Table:
     foreign_keys: frozenset[ForeignKey] = frozenset()
     classification: Literal["root", "dependent"] | None = None
     class_parent: str | None = None
+    class_source: str | None = None
     owner: str = "spa_migrator"
 
 
@@ -1065,9 +1066,16 @@ for _name, _cols in AGENT_VIEW_READS.items():
         policies=TABLES[_name].policies | {AGENT_VIEW_POLICY},
         column_grants=TABLES[_name].column_grants | _columns(_cols, ("spa_view_owner",), "SELECT"),
     )
-for _name in ("spa.agent_case", "spa.agent_member", "spa.agent_flag"):
+for _name, _source in (
+    ("spa.agent_case", "spa.case_revision"),
+    ("spa.agent_member", "spa.case_payment"),
+    ("spa.agent_flag", "spa.case_flag"),
+):
     TABLES[_name] = Table(
-        "barrier", grants=frozenset({("spa_agent_ro", "SELECT")}), owner="spa_view_owner"
+        "barrier",
+        grants=frozenset({("spa_agent_ro", "SELECT")}),
+        class_source=_source,
+        owner="spa_view_owner",
     )
 
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.

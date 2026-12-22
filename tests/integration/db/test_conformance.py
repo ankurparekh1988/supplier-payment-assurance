@@ -288,6 +288,11 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"CREATE VIEW {BAD}.no_barrier AS SELECT id FROM {BAD}.no_tenant",
         f"CREATE VIEW {BAD}.invoker_barrier WITH (security_barrier = true, "
         f"security_invoker = true) AS SELECT id FROM {BAD}.no_tenant",
+        # Owner-rights views projecting a class: a constant, and one with no registered source.
+        f"CREATE VIEW {BAD}.constant_class WITH (security_barrier = true) AS "
+        f"SELECT id, 'STANDARD'::text AS restricted_class FROM {BAD}.approved_root",
+        f"CREATE VIEW {BAD}.unsourced_class WITH (security_barrier = true) AS "
+        f"SELECT id, restricted_class FROM {BAD}.approved_root",
     ]
     async with connect(cluster, "spa_migrator") as migrator, migrator.begin():
         for statement in statements:
@@ -326,6 +331,8 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
                 f"{BAD}.stray": Table("view"),
                 f"{BAD}.no_barrier": Table("barrier"),
                 f"{BAD}.invoker_barrier": Table("barrier"),
+                f"{BAD}.constant_class": Table("barrier", class_source=f"{BAD}.approved_root"),
+                f"{BAD}.unsourced_class": Table("barrier"),
             },
             function_registry={
                 f"{BAD}.leaky()": Function(owner="spa_auth_owner", security_definer=True),
@@ -365,6 +372,8 @@ async def bad_schema(cluster: Cluster) -> AsyncIterator[list[str]]:
         f"{BAD}.stray: registered as a view but isn't one",
         f"{BAD}.no_barrier: barrier view must be security_barrier",
         f"{BAD}.invoker_barrier: barrier view must not be security_invoker",
+        f"{BAD}.constant_class: projected restricted_class must come from {BAD}.approved_root",
+        f"{BAD}.unsourced_class: barrier view projects restricted_class without a class source",
         f"{BAD}.missing: registered but missing",
         f"{BAD}.leaky(): PUBLIC may execute it",
         f"{BAD}.leaky(): search_path is not pinned as registered",

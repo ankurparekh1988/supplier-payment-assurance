@@ -52,6 +52,38 @@ async def view_options(connection: AsyncConnection, schemas: list[str]) -> dict[
     return {name: list(options) for name, options in found}
 
 
+async def view_classes(
+    connection: AsyncConnection, schemas: list[str]
+) -> dict[str, tuple[bool, set[str]]]:
+    """Per view: whether it projects ``restricted_class``, and whose class it reads."""
+    projects = await _fetch(
+        connection,
+        "SELECT n.nspname || '.' || c.relname FROM pg_attribute AS a "
+        "JOIN pg_class AS c ON c.oid = a.attrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY(:s) AND c.relkind = 'v' AND a.attname = 'restricted_class' "
+        "AND NOT a.attisdropped",
+        s=schemas,
+    )
+    # The view's rewrite rule depends on every column it reads.
+    reads = await _fetch(
+        connection,
+        "SELECT DISTINCT vn.nspname || '.' || v.relname, tn.nspname || '.' || t.relname "
+        "FROM pg_rewrite AS r JOIN pg_class AS v ON v.oid = r.ev_class "
+        "JOIN pg_namespace AS vn ON vn.oid = v.relnamespace "
+        "JOIN pg_depend AS d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid "
+        "AND d.refclassid = 'pg_class'::regclass "
+        "JOIN pg_class AS t ON t.oid = d.refobjid AND t.oid <> v.oid "
+        "JOIN pg_namespace AS tn ON tn.oid = t.relnamespace "
+        "JOIN pg_attribute AS ta ON ta.attrelid = t.oid AND ta.attnum = d.refobjsubid "
+        "WHERE v.relkind = 'v' AND vn.nspname = ANY(:s) AND ta.attname = 'restricted_class'",
+        s=schemas,
+    )
+    result: dict[str, tuple[bool, set[str]]] = {name: (True, set()) for (name,) in projects}
+    for view, source in reads:
+        result.setdefault(view, (False, set()))[1].add(source)
+    return result
+
+
 async def _rls(connection: AsyncConnection, schemas: list[str]) -> dict[str, tuple[bool, bool]]:
     found = await _fetch(
         connection,
@@ -389,6 +421,21 @@ async def check(
     for name in sorted(set(found) & set(tables)):
         if tables[name].kind in ("view", "barrier") and found[name] != "v":
             problems.append(f"{name}: registered as a view but isn't one")
+    # A barrier view's projected class is its protected source's own: a view has no CHECK
+    # or class key, so the class must be read from the one registered, classified source.
+    for name, (projects, reads) in sorted((await view_classes(connection, schemas)).items()):
+        spec = tables.get(name)
+        if spec is None or spec.kind != "barrier" or not projects:
+            continue
+        source = spec.class_source
+        if source is None:
+            problems.append(
+                f"{name}: barrier view projects restricted_class without a class source"
+            )
+        elif source not in tables or tables[source].classification is None:
+            problems.append(f"{name}: class source {source} is not a classified table")
+        elif reads != {source}:
+            problems.append(f"{name}: projected restricted_class must come from {source}")
 
     rls = await _rls(connection, schemas)
     actual_policies = await policies(connection, schemas)

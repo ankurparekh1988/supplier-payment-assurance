@@ -6,6 +6,7 @@ something unsafe, the migration stops here with a message saying what to fix.
 
 from sqlalchemy import Connection, text
 
+from spa.db.agent_sql import VIEWS as AGENT_VIEWS
 from spa.db.roles import FUNCTION_OWNERS, MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
 
 _HINT = "run `python -m spa.db.provision` as the database administrator"
@@ -171,22 +172,42 @@ def _check_memberships(connection: Connection) -> None:
 
 
 def _check_ownership(connection: Connection) -> None:
-    # Relations belong to the migrator, except the agent's views, which belong to the view
-    # owner; functions belong to the migrator or to a designated NOLOGIN owner.
+    # Relations belong to the migrator, except exactly the agent's three views, which must be
+    # owner-rights barrier views of the view owner; functions belong to the migrator or to
+    # a designated NOLOGIN owner.
+    barrier = connection.execute(
+        text(
+            "SELECT 'spa.' || c.relname FROM pg_catalog.pg_class AS c "
+            "WHERE c.relnamespace = 'spa'::regnamespace AND c.relname = ANY(:views) "
+            "AND NOT (c.relkind = 'v' AND c.relowner = 'spa_view_owner'::regrole "
+            "AND 'security_barrier=true' = ANY(coalesce(c.reloptions, '{}')) "
+            "AND NOT 'security_invoker=true' = ANY(coalesce(c.reloptions, '{}'))) "
+            "ORDER BY 1 LIMIT 1"
+        ),
+        {"views": list(AGENT_VIEWS)},
+    ).scalar()
+    if barrier is not None:
+        raise PreflightError(
+            f"{barrier} must be a security_barrier view owned by spa_view_owner; {_HINT}"
+        )
     wrong = connection.execute(
         text(
             "SELECT n.nspname || '.' || c.relname FROM pg_catalog.pg_class AS c "
             "JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace "
             "WHERE n.nspname = ANY(:schemas) AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') "
             "AND c.relowner <> 'spa_migrator'::regrole "
-            "AND NOT (c.relkind = 'v' AND c.relowner = 'spa_view_owner'::regrole) "
+            "AND NOT (n.nspname = 'spa' AND c.relname = ANY(:views)) "
             "UNION ALL "
             "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc AS p "
             "JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace "
             "WHERE n.nspname = ANY(:schemas) AND pg_catalog.pg_get_userbyid(p.proowner) "
             "<> ALL(:owners) ORDER BY 1 LIMIT 1"
         ),
-        {"schemas": list(SCHEMAS), "owners": ["spa_migrator", *FUNCTION_OWNERS]},
+        {
+            "schemas": list(SCHEMAS),
+            "owners": ["spa_migrator", *FUNCTION_OWNERS],
+            "views": list(AGENT_VIEWS),
+        },
     ).scalar()
     if wrong is not None:
         raise PreflightError(f"{wrong} has an unexpected owner; {_HINT}")

@@ -191,3 +191,43 @@ async def test_production_case_constraints_unchanged(schema: Cluster) -> None:
         )
         constrained = {r.tbl for r in result}
     assert {*CLASSED, "review_case"} <= constrained
+
+
+async def test_projected_class_matches_its_protected_source(schema: Cluster) -> None:
+    # Each view's restricted_class is its own protected source row's, never another's or a
+    # constant: a SCREENING case with one STANDARD member and a STANDARD flag shows each.
+    case_id = await _case(schema, "SCREENING", ["SCREENING", "STANDARD"], "STANDARD")
+    _, rows = await _read(schema, case_id, "SCREENING", screening=True)
+    async with connect(schema, "admin", database=DATABASE) as admin:
+        sources = {
+            (row[0], str(row[1])): row[2]
+            for row in await admin.execute(
+                text(
+                    f"SELECT 'case', case_id::text, restricted_class FROM {SCHEMA}.case_revision "
+                    f"UNION ALL SELECT 'member', payment_id::text, restricted_class "
+                    f"FROM {SCHEMA}.case_payment "
+                    f"UNION ALL SELECT 'flag', pair_key, restricted_class FROM {SCHEMA}.case_flag"
+                )
+            )
+        }
+    seen = {
+        ("member", str(r["payment_id"])) if "payment_id" in r else ("flag", r["pair_key"]): r[
+            "restricted_class"
+        ]
+        for r in rows
+    }
+    async with connect(schema, "spa_worker", database=DATABASE) as worker, worker.begin():
+        await worker.execute(agent_session._READ_ONLY)
+        await worker.execute(agent_session._ROLE)
+        await worker.execute(
+            agent_session._AGENT_SETTINGS,
+            {"tenant": str(TENANT_A), "screening": "on", "case_id": str(case_id), "revision": "1"},
+        )
+        [(case_class,)] = await worker.execute(
+            text(f"SELECT restricted_class FROM {SCHEMA}.agent_case")
+        )
+        await worker.rollback()
+    seen[("case", str(case_id))] = case_class
+    assert len(seen) == 4  # the case, two members and the flag
+    assert {k: sources[k] for k in seen} == seen
+    assert sorted(seen.values()) == ["SCREENING", "SCREENING", "STANDARD", "STANDARD"]

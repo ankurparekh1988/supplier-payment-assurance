@@ -15,7 +15,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from spa.db import agent_sql, context
+from spa.db import agent_sql, context, preflight
+from spa.db.qualify import qualify
+from tests.integration.db import catalog
 from tests.integration.db.case_env import THREE, TWO_CASES, builder, cases, covered_world
 from tests.integration.db.ingest_env import (
     DATABASE,
@@ -25,11 +27,14 @@ from tests.integration.db.ingest_env import (
     ingest_db,  # noqa: F401
     ingest_env,  # noqa: F401
 )
+from tests.integration.db.registry import SCHEMAS
 from tests.integration.db.support import connect, migrate, require_database, sqlstate
 
 require_database()
 pytestmark = pytest.mark.integration
 
+LOGINS = frozenset({"spa_app", "spa_worker", "spa_dispatcher", "spa_scanner"})
+"""The logins a provisioned local database lets in (as test_qualify)."""
 PROVENANCE_0012 = import_module("spa.db.migrations.versions.0012_case_provenance")
 VIEWS = ("spa.agent_case", "spa.agent_member", "spa.agent_flag")
 FUNCTIONS = (
@@ -116,14 +121,29 @@ def test_view_payment_class_equals_migration_0012() -> None:
     assert agent_sql.PAYMENT_CLASS == PROVENANCE_0012._CLASS
 
 
-async def test_up_down_up_on_a_populated_database_keeps_preflight_clean(env: Env) -> None:
+async def _admitted(env: Env) -> None:
+    """A fresh preflight, qualification and catalog conformance all pass."""
+    async with connect(env.cluster, "spa_migrator", database=DATABASE) as migrator:
+        await migrator.run_sync(preflight.check_catalog)  # raises on any problem
+        assert await catalog.check(migrator, SCHEMAS) == []
+    async with connect(env.cluster, "admin", database=DATABASE) as admin:
+        assert await qualify(admin, LOGINS) == []
+
+
+async def test_0014_on_a_populated_0013_keeps_preflight_qualification_and_a_second_upgrade_clean(
+    env: Env,
+) -> None:
     [case] = await _built(env, THREE)
     expected = (1, 3, await _flags(env, case))
     assert expected[2] > 0
+    _ok(env, "downgrade", "0013")  # preflight runs first, on the populated 0014 database
+    _ok(env, "upgrade", "head")  # 0014 on a populated 0013
+    await _admitted(env)
+    _ok(env, "upgrade", "head")  # the second upgrade: preflight at head admits the views
     async with as_agent(env, TENANT_A, case.id, case.revision_no) as agent:
         assert await _counts(agent) == expected
 
-    _ok(env, "downgrade", "0013")  # preflight runs first, on the populated 0014 database
+    _ok(env, "downgrade", "0013")
     gone = await env.sql(
         "SELECT count(*) FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
         "AND relname LIKE 'agent\\_%'"
@@ -138,6 +158,7 @@ async def test_up_down_up_on_a_populated_database_keeps_preflight_clean(env: Env
     _ok(env, "downgrade", "0013")  # a no-op: preflight clean at 0013
     _ok(env, "upgrade", "head")
     _ok(env, "upgrade", "head")  # a no-op: preflight clean at head
+    await _admitted(env)
 
     assert [c.id for c in await cases(env)] == [case.id]  # the case survived both ways
     async with as_agent(env, TENANT_A, case.id, case.revision_no) as agent:
@@ -269,6 +290,51 @@ async def test_auditor_mode_and_second_tenant_see_nothing(env: Env) -> None:
         env, TENANT_A, case_a.id, case_a.revision_no, mode=context.AuthMode.AUDITOR
     ) as agent:
         assert await _counts(agent) == (0, 0, 0)
+
+
+_ADMISSION = "must be a security_barrier view owned by spa_view_owner"
+_BROKEN = {
+    # Another view handed to the view owner runs with its owner-rights reads.
+    "extra-owner-view": (
+        [
+            "CREATE VIEW spa.agent_extra AS SELECT 1 AS x",
+            "ALTER VIEW spa.agent_extra OWNER TO spa_view_owner",
+        ],
+        ["DROP VIEW spa.agent_extra"],
+        "spa.agent_extra has an unexpected owner",
+    ),
+    # An agent view owned by the migrator would read past the owner's policies.
+    "wrong-owner": (
+        ["ALTER VIEW spa.agent_flag OWNER TO spa_migrator"],
+        ["ALTER VIEW spa.agent_flag OWNER TO spa_view_owner"],
+        f"spa.agent_flag {_ADMISSION}",
+    ),
+    "missing-barrier": (
+        ["ALTER VIEW spa.agent_member RESET (security_barrier)"],
+        ["ALTER VIEW spa.agent_member SET (security_barrier = true)"],
+        f"spa.agent_member {_ADMISSION}",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_BROKEN), ids=list(_BROKEN))
+async def test_preflight_refuses_an_extra_owner_view_a_wrong_owner_or_a_missing_barrier(
+    env: Env, case: str
+) -> None:
+    breaks, repairs, expected = _BROKEN[case]
+    for statement in breaks:
+        await env.sql(statement)
+    try:
+        result = migrate(env.cluster, "upgrade", "head", database=DATABASE)
+        async with connect(env.cluster, "admin", database=DATABASE) as admin:
+            problems = await qualify(admin, LOGINS)  # qualification reuses the same check
+    finally:
+        for statement in repairs:
+            await env.sql(statement)
+    assert result.returncode == 1
+    assert expected in result.stderr
+    assert any(expected in p for p in problems), problems
+    _ok(env, "upgrade", "head")  # repaired: admitted again
 
 
 async def test_preflight_refuses_a_table_owned_by_the_view_owner(env: Env) -> None:

@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from spa.db import context
+from spa.db import agent_sql, context
 from spa.domain.duplicates import EXPECTED_FINGERPRINT as DUP_FINGERPRINT
 from spa.domain.supplier_names import EXPECTED_FINGERPRINT
 from tests.integration.db import catalog
@@ -380,7 +380,7 @@ async def test_a_populated_supplier_schema_never_downgrades(
 async def test_the_migration_ran_as_the_migrator(cluster: Cluster, fresh: str) -> None:
     _ok(cluster, "upgrade", "head")
     snapshot = await _take(cluster)
-    agent_views = {"agent_case", "agent_flag", "agent_member"}
+    agent_views = set(agent_sql.VIEWS)
     owners = {owner for name, owner in snapshot["owners"] if name not in agent_views}
     assert owners == {"spa_migrator"}
     # The agent's views alone belong to their NOLOGIN owner.
