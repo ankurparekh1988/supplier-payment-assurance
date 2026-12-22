@@ -923,7 +923,9 @@ async def _audit(
 # --- The API role's case reads and decisions (spa_app, member context) ---------------------
 
 _RANK = "CASE v.severity WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END"
-_CURRENT = (
+# The current build holds this case at its head revision (``e`` is the evidence state);
+# the agent's head check uses the same rule.
+CURRENT_RULE = (
     "EXISTS (SELECT 1 FROM spa.case_build_case p WHERE p.tenant_id = c.tenant_id "
     "AND p.build_id = (SELECT build_id FROM e) AND p.case_id = c.id "
     "AND p.revision_no = c.revision_no)"
@@ -942,7 +944,7 @@ PROVENANCE_COMBINE = (
 )
 _CASE_COLUMNS = (
     "c.id, c.family, c.status, v.severity, v.amount, v.n, v.exposure, v.reasons, c.version, "
-    f"c.revision_no, {_CURRENT} AS current, "
+    f"c.revision_no, {CURRENT_RULE} AS current, "
     f"ARRAY(SELECT DISTINCT x.source {_HEAD_PAYMENTS} ORDER BY 1) AS sources, "
     f"ARRAY(SELECT DISTINCT x.supplier_name {_HEAD_PAYMENTS} "
     " AND x.supplier_name IS NOT NULL ORDER BY 1 LIMIT 3) AS suppliers, "
