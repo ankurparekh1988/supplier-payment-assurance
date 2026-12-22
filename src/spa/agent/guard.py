@@ -18,7 +18,7 @@ from uuid import UUID
 
 from spa.agent.pack import MAX_NAMES, Refs, TextSlot
 from spa.agent.ports import AgentReads, AgentRefusal, RunBinding
-from spa.agent.tools import TOOLS, Draft, draft, parse
+from spa.agent.tools import TOOLS, Draft, draft, parse, scoped_args
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.evidence import Evidence, EvidenceKind, canonical_json, sealed
 from spa.domain.states import InvestigationState
@@ -195,12 +195,9 @@ class ToolGuard:
         request = parse(name, raw_args)
         if request is None:
             return _Decision(ToolRefusal(AgentRefusal.ARGS_INVALID))
-        args: dict[str, UUID] = {}
-        if request.payment_ref is not None:
-            payment = self._payments.get(request.payment_ref)
-            if payment is None:
-                return _Decision(ToolRefusal(AgentRefusal.OUT_OF_SCOPE))
-            args["payment_id"] = payment
+        args = scoped_args(request, self._payments)
+        if isinstance(args, AgentRefusal):
+            return _Decision(ToolRefusal(args))
         template = request.template
         read = await self._reads.read(self._binding, template.name, args, template.cap)
         if isinstance(read, AgentRefusal):

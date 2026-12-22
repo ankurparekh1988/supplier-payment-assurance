@@ -35,7 +35,7 @@ from spa.agent.ports import (
     Scope,
 )
 from spa.app.authz import MATRIX, Permission, Role
-from spa.app.investigations import owns
+from spa.app.investigations import Investigation, owns
 from spa.app.lifecycle import WindowClosedError
 from spa.app.spend_runs import Takeover, TakeoverKind
 from spa.app.tasks import HumanActor, Task
@@ -203,51 +203,21 @@ class PostgresAgentReads:
         if running.generation != takeover.generation:
             return AgentRefusal.RUN_NOT_STARTED
         deadline = running.dispatch_deadline
-        captured: dict[str, Any] = {}
 
-        async def prelude(
-            connection: AsyncConnection, roles: frozenset[str]
-        ) -> _Pin | AgentRefusal:
-            permissions = _permissions(roles)
-            if not _may_request(roles, permissions):
-                return AgentRefusal.ACTOR_REVOKED
-            screening = Permission.SCREENING_READ in permissions
-            if screening:  # the requester's own right, to see the run's rows if SCREENING
-                await connection.execute(_SCREENING_ON)
-            row = await PostgresInvestigations(connection).share(envelope.tenant_id, subject_id)
-            if self._clock() >= deadline:
-                return AgentRefusal.RUN_DEADLINE  # after the row lock's wait
-            if (
-                row is None
-                or not owns(row, task, InvestigationState.RUNNING)
-                or (row.requester_directory, row.requester_oid) != (actor.tid, actor.oid)
-                or run_id(row.tenant_id, row.id, row.run_no, row.attempt) != rid
+        def row_check(row: Investigation) -> AgentRefusal | None:
+            if not owns(row, task, InvestigationState.RUNNING) or (
+                run_id(row.tenant_id, row.id, row.run_no, row.attempt) != rid
             ):
                 return AgentRefusal.RUN_NOT_OWNED
-            head = (await connection.execute(_HEAD, _case(envelope.tenant_id, row.case_id))).first()
-            if head is None:
-                return AgentRefusal.CASE_NOT_VISIBLE
-            if head.status not in OPEN_STATUSES:
-                return AgentRefusal.CASE_CLOSED
-            if not head.current or head.build_id is None:
-                return AgentRefusal.EVIDENCE_NOT_CURRENT
-            captured.update(row=row, head=head)
-            return _Pin(
-                case_id=row.case_id,
-                revision_no=head.revision_no,
-                status=head.status,
-                restricted_class=head.restricted_class,
-                perm_screening=head.restricted_class == SCREENING and screening,
-            )
+            return None
 
-        who = _Who(envelope.tenant_id, actor.oid, actor.tid, perm_screening=False)
-        read = await _session(self._engine, deadline, self._clock, who, prelude, None, {}, 0)
-        if isinstance(read, AgentRefusal):
-            return read
-        released = _released(read, 0)
-        if isinstance(released, AgentRefusal):
-            return released
-        row, head = captured["row"], captured["head"]
+        found = await bind_subject(
+            self._engine, envelope.tenant_id, subject_id, (actor.tid, actor.oid), deadline,
+            row_check, clock=self._clock,
+        )  # fmt: skip
+        if isinstance(found, AgentRefusal):
+            return found
+        row, head, perm_screening = found
         return RunBinding(
             tenant_id=envelope.tenant_id,
             requester_directory=actor.tid,
@@ -266,7 +236,7 @@ class PostgresAgentReads:
             build_id=head.build_id,
             build_generation=head.build_generation,
             restricted_class=head.restricted_class,
-            perm_screening=read.pin.perm_screening,
+            perm_screening=perm_screening,
         )
 
     async def recheck(self, binding: RunBinding) -> AgentRefusal | None:
@@ -291,6 +261,80 @@ class PostgresAgentReads:
         """
         statement = None if template is None else self._templates[template]
         return await read(self._engine, scope, statement, args, cap, clock=self._clock)
+
+
+RowCheck = Callable[[Investigation], AgentRefusal | None]
+
+
+async def bind_subject(
+    engine: AsyncEngine,
+    tenant_id: UUID,
+    investigation_id: UUID,
+    requester: tuple[UUID, UUID],
+    deadline: datetime,
+    row_check: RowCheck,
+    *,
+    clock: Clock = _utcnow,
+) -> tuple[Investigation, Any, bool] | AgentRefusal:
+    """Steps 1-12 with no template, binding an investigation, its requester and its case.
+
+    Shared by :meth:`PostgresAgentReads.bind_run` (a running, owned run) and the
+    qualification scope (a terminal one): only ``row_check`` differs.
+
+    Args:
+        engine (AsyncEngine): From :func:`agent_engine`.
+        tenant_id (UUID): The tenant.
+        investigation_id (UUID): The investigation.
+        requester (tuple[UUID, UUID]): Its requester's directory and object id.
+        deadline (datetime): When the read must have finished.
+        row_check (RowCheck): The caller's own test of the share-locked investigation row.
+        clock (Clock): The time the deadline is measured with.
+
+    Returns:
+        tuple[Investigation, Any, bool] | AgentRefusal: The row, the checked head and the
+        screening setting the case pins, or the first check that failed.
+    """
+    captured: dict[str, Any] = {}
+
+    async def prelude(connection: AsyncConnection, roles: frozenset[str]) -> _Pin | AgentRefusal:
+        permissions = _permissions(roles)
+        if not _may_request(roles, permissions):
+            return AgentRefusal.ACTOR_REVOKED
+        screening = Permission.SCREENING_READ in permissions
+        if screening:  # the requester's own right, to see the case's rows if SCREENING
+            await connection.execute(_SCREENING_ON)
+        row = await PostgresInvestigations(connection).share(tenant_id, investigation_id)
+        if clock() >= deadline:
+            return AgentRefusal.RUN_DEADLINE  # after the row lock's wait
+        if row is None or (row.requester_directory, row.requester_oid) != requester:
+            return AgentRefusal.RUN_NOT_OWNED
+        refused = row_check(row)
+        if refused is not None:
+            return refused
+        head = (await connection.execute(_HEAD, _case(tenant_id, row.case_id))).first()
+        if head is None:
+            return AgentRefusal.CASE_NOT_VISIBLE
+        if head.status not in OPEN_STATUSES:
+            return AgentRefusal.CASE_CLOSED
+        if not head.current or head.build_id is None:
+            return AgentRefusal.EVIDENCE_NOT_CURRENT
+        captured.update(row=row, head=head)
+        return _Pin(
+            case_id=row.case_id,
+            revision_no=head.revision_no,
+            status=head.status,
+            restricted_class=head.restricted_class,
+            perm_screening=head.restricted_class == SCREENING and screening,
+        )
+
+    who = _Who(tenant_id, requester[1], requester[0], perm_screening=False)
+    read = await _session(engine, deadline, clock, who, prelude, None, {}, 0)
+    if isinstance(read, AgentRefusal):
+        return read
+    released = _released(read, 0)
+    if isinstance(released, AgentRefusal):
+        return released
+    return captured["row"], captured["head"], read.pin.perm_screening
 
 
 async def read(

@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from spa.agent.ports import AgentRefusal
 from spa.domain.evidence import EvidenceKind, to_minor
 
 ARGS_BYTES = 1024
@@ -103,6 +104,23 @@ def parse(tool: str, raw_args: str) -> Request | None:
     if args.keys() != {"template", "payment_ref"} or not isinstance(ref, str):
         return None
     return Request(template, ref)
+
+
+def scoped_args(request: Request, payments: Mapping[str, UUID]) -> dict[str, UUID] | AgentRefusal:
+    """The template's arguments, with the payment ref resolved within the run's own refs.
+
+    Args:
+        request (Request): A validated call.
+        payments (Mapping[str, UUID]): The payment refs issued so far, to payment ids.
+
+    Returns:
+        dict[str, UUID] | AgentRefusal: The arguments, or ``out_of_scope`` for a ref this
+        run never issued (another case's, another tenant's, or made up).
+    """
+    if request.payment_ref is None:
+        return {}
+    payment = payments.get(request.payment_ref)
+    return AgentRefusal.OUT_OF_SCOPE if payment is None else {"payment_id": payment}
 
 
 def _minor(value: Any) -> int:

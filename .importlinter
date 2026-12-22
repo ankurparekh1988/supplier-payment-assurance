@@ -87,3 +87,11 @@ source_modules =
 forbidden_modules =
     spa.db
     sqlalchemy
+
+[importlinter:contract:qualify-jobs-only]
+name = Only the jobs entry point imports the qualification scope (ADR 0017)
+type = protected
+protected_modules =
+    spa.db.agent_qualify
+allowed_importers =
+    spa.jobs
