@@ -68,6 +68,9 @@ async def test_worked_example_permitted_citations_pass() -> None:
         CiteRelation("f1", "later", "p2"),
         CiteRelation("f1", "earlier", "p1"),
         Cite("t1", "text", "[PERSON] Joinery", w.a.evidence_id, "text"),
+        # Each member's own slot: the same supplier is citable for P-b, not only P-a.
+        Cite("p1", "supplier_text", "t1", w.a.evidence_id, "ref"),
+        Cite("p2", "supplier_text", "t1", w.b.evidence_id, "ref"),
     ]
     assert all(_ok(c, shown, registered) for c in permitted)
 

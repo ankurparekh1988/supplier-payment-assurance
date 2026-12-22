@@ -95,3 +95,13 @@ protected_modules =
     spa.db.agent_qualify
 allowed_importers =
     spa.jobs
+
+[importlinter:contract:scope-seal]
+name = Only the binding code builds a run binding or qualification scope (ADR 0017)
+type = protected
+protected_modules =
+    spa.agent.seal
+allowed_importers =
+    spa.agent.ports
+    spa.db.agent_session
+    spa.db.agent_qualify

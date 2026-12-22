@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from spa.agent.ports import AgentRefusal, Rows, RunBinding, Scope
+from spa.agent.seal import SEAL
 from tests.unit.agent.example import CASE, MANIFEST, P_A, P_B, REVISION, RUN, TENANT
 
 SYNTHETIC = "SYNTHETIC"
@@ -25,7 +26,7 @@ def binding(seconds: float = 60, **changes: Any) -> RunBinding:
         "build_generation": 1, "restricted_class": "STANDARD", "perm_screening": False,
     }  # fmt: skip
     values.update(changes)
-    return RunBinding(**values)
+    return RunBinding(**values, seal=SEAL)
 
 
 def case_row(**changes: Any) -> dict[str, Any]:
@@ -84,6 +85,8 @@ class MemoryReads:
     status: str = "REVIEW_REQUIRED"
     provenance: str = SYNTHETIC
     reads: list[tuple[str | None, dict[str, Any]]] = field(default_factory=list)
+    at_once: int = 0
+    most_at_once: int = 0
 
     async def bind_run(self, *_: Any) -> RunBinding | AgentRefusal:
         raise NotImplementedError
@@ -95,7 +98,12 @@ class MemoryReads:
         self, scope: Scope, template: str | None, args: Mapping[str, Any], cap: int
     ) -> Rows | AgentRefusal:
         self.reads.append((template, dict(args)))
-        await asyncio.sleep(self.delay)
+        self.at_once += 1
+        self.most_at_once = max(self.most_at_once, self.at_once)
+        try:
+            await asyncio.sleep(self.delay)
+        finally:
+            self.at_once -= 1
         if self.refusal is not None:
             return self.refusal
         found = self.rows.get(template or "", [])

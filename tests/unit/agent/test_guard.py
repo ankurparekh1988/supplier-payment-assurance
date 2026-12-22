@@ -1,5 +1,6 @@
 """The tool guard (design §9): order, bounds, release and logging, over a memory port."""
 
+import asyncio
 import json
 import logging
 import re
@@ -13,7 +14,9 @@ import pytest
 
 from spa.agent.guard import ToolGuard, ToolLimits, ToolRefusal, ToolResult
 from spa.agent.pack import TextSlot
-from spa.agent.ports import AgentRefusal, QualificationScope
+from spa.agent.ports import AgentRefusal, QualificationScope, RunBinding
+from spa.agent.seal import SEAL
+from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
 from tests.unit.agent.example import P_A, P_B, RUN, world
 from tests.unit.agent.memory import MemoryReads, binding, case_row, member_row
@@ -168,10 +171,14 @@ async def test_rows_and_bytes_never_truncate() -> None:
     assert dict(guard.registered) == held  # nothing partial, nothing more
 
 
+_SCOPE_FIELDS = {f.name for f in fields(QualificationScope) if f.init} - {"deadline", "seal"}
+
+
 def test_guard_refuses_a_qualification_scope() -> None:
     b = binding()
-    names = {f.name for f in fields(QualificationScope)} - {"deadline"}
-    scope = QualificationScope(**{n: getattr(b, n) for n in names}, deadline=b.dispatch_deadline)
+    scope = QualificationScope(
+        **{n: getattr(b, n) for n in _SCOPE_FIELDS}, deadline=b.dispatch_deadline, seal=SEAL
+    )
     with pytest.raises(TypeError):
         ToolGuard(scope, MemoryReads(), ToolLimits())  # type: ignore[arg-type]
 
@@ -215,3 +222,61 @@ async def test_logs_carry_no_text(caplog: pytest.LogCaptureFixture) -> None:
     for secret in (canary, str(P_A), str(P_B), "ev1:", "p1", "t1", "Joinery", "2026-11"):
         assert secret not in text, secret
     assert date(2026, 11, 3).isoformat() not in text
+
+
+async def test_screening_is_checked_but_left_for_the_runner_to_admit() -> None:
+    # The guard only checks that the run's names could be screened; every request screens
+    # its slots again, so the runner admits each screen_untrusted call itself, once.
+    names = [f"Supplier {i}" for i in range(3)]
+    rows = [member_row(uuid4(), i, supplier_name=n) for i, n in enumerate(names)]
+    guard = _guard(MemoryReads().with_rows("case_members", rows))
+    assert isinstance(await guard.call("query_payments", MEMBERS), ToolResult)
+    assert not hasattr(guard, "admission")
+    runner = ScreeningAdmission()
+    plan = screening_plan("", names)
+    assert [runner.admit(plan) for _ in range(4)] == [True, True, True, False]  # 3 calls
+    # Names across calls are checked together: 6,000 then 4,001 UTF-16 units refuse.
+    first = [member_row(P_A, 1, supplier_name="a" * 6_000)]
+    second = [member_row(P_B, 2, supplier_name="b" * 4_001)]
+    reads = MemoryReads().with_rows("case_members", first).with_rows("list_case_flags", [])
+    split = _guard(reads.with_rows("member_detail", second))
+    assert isinstance(await split.call("query_payments", MEMBERS), ToolResult)
+    split._payments["p9"] = P_B  # a second member reached by ref
+    assert _code(await split.call("query_payments", _detail("p9"))) is R.UNTRUSTED_LIMIT
+
+
+async def test_failures_inside_a_call_are_tool_failed_and_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Broken(MemoryReads):
+        async def read(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("driver gone")
+
+    with caplog.at_level(logging.INFO, logger="spa.agent"):
+        assert _code(await _guard(Broken()).call("get_case", "{}")) is R.TOOL_FAILED
+        floats = [member_row(P_A, 1, gross=1250.0)]  # not a Decimal: no sealed form
+        assert _code(await _members(floats)) is R.TOOL_FAILED
+        lone = '{"template":"case_members","x":"\ud800"}'  # a lone surrogate
+        assert _code(await _guard().call("query_payments", lone)) is R.ARGS_INVALID
+    codes = re.findall(r"code=(\w+)", caplog.text)
+    assert codes == ["tool_failed", "tool_failed", "args_invalid"]
+    assert "driver gone" not in caplog.text
+
+
+async def test_calls_on_one_run_are_serialized() -> None:
+    reads = MemoryReads(delay=0.05)
+    guard = _guard(reads)
+    results = await asyncio.gather(*(guard.call("get_case", "{}") for _ in range(3)))
+    assert all(isinstance(r, ToolResult) for r in results)
+    assert reads.most_at_once == 1  # one connection per worker: never two reads at once
+
+
+def test_bindings_are_built_only_by_the_binding_code() -> None:
+    values = {f.name: getattr(binding(), f.name) for f in fields(RunBinding) if f.init}
+    values.pop("seal")
+    with pytest.raises(TypeError):
+        RunBinding(**values)
+    with pytest.raises(TypeError):
+        QualificationScope(
+            **{n: values[n] for n in _SCOPE_FIELDS}, deadline=values["dispatch_deadline"]
+        )

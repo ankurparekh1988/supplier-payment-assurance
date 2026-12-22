@@ -18,6 +18,7 @@ from sqlalchemy import TextClause, text
 from spa.adapters.councils.leeds import SPEC as LEEDS
 from spa.adapters.councils.synthetic import SPEC as SYNTHETIC
 from spa.agent.ports import AgentRefusal, Rows, RunBinding, RunningRun
+from spa.agent.seal import SEAL
 from spa.app.spend_runs import Runs, Takeover, TakeoverKind
 from spa.app.tasks import HumanActor, ServiceActor, Task
 from spa.db import agent_session
@@ -171,6 +172,7 @@ async def test_same_lease_started_takeover_binds(inv: Inv) -> None:
         build_generation=head.generation,
         restricted_class="STANDARD",
         perm_screening=False,
+        seal=SEAL,
     )
     # A repeated same-lease takeover is STARTED again and keeps the original deadline.
     inv.ledger.clock.advance(seconds=30)

@@ -580,7 +580,11 @@ SCREENING_BOUNDS: Final = (3, 25, 15, 10_000)
 
 
 class ScreeningAdmission:
-    """A run's screening totals: each turn's plan is admitted whole, or not at all."""
+    """A run's screening totals: each turn's plan is admitted whole, or not at all.
+
+    The runner admits exactly once per :func:`screen_untrusted` call, before it sends:
+    every model request screens its own slots again, so nothing else admits for it.
+    """
 
     def __init__(self) -> None:
         """Start a run with nothing screened."""
@@ -591,6 +595,26 @@ class ScreeningAdmission:
         """Calls, Safety records, Language records and UTF-16 units admitted so far."""
         return self._totals
 
+    def _after(self, plan: ScreeningPlan) -> tuple[int, int, int, int]:
+        calls, safety, language, utf16 = self._totals
+        return (
+            calls + plan.shield_calls,
+            safety + plan.safety_records,
+            language + plan.language_records,
+            utf16 + plan.utf16,
+        )
+
+    def fits(self, plan: ScreeningPlan) -> bool:
+        """Whether ``plan`` would be admitted now; changes nothing.
+
+        Args:
+            plan (ScreeningPlan): A plan, counted cold.
+
+        Returns:
+            bool: True if every bound would still hold after it.
+        """
+        return all(n <= bound for n, bound in zip(self._after(plan), SCREENING_BOUNDS, strict=True))
+
     def admit(self, plan: ScreeningPlan) -> bool:
         """Add a turn's plan to the run's totals if every bound still holds.
 
@@ -600,17 +624,9 @@ class ScreeningAdmission:
         Returns:
             bool: Whether it was admitted; a refused plan adds nothing.
         """
-        after = tuple(
-            a + b
-            for a, b in zip(
-                self._totals,
-                (plan.shield_calls, plan.safety_records, plan.language_records, plan.utf16),
-                strict=True,
-            )
-        )
-        if any(n > bound for n, bound in zip(after, SCREENING_BOUNDS, strict=True)):
+        if not self.fits(plan):
             return False
-        self._totals = (after[0], after[1], after[2], after[3])
+        self._totals = self._after(plan)
         return True
 
 

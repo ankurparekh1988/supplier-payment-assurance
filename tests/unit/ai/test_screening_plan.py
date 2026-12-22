@@ -125,7 +125,10 @@ def test_cumulative_admission_across_turns_refuses_the_crossing_turn() -> None:
     assert admission.admit(second)
     before = admission.totals
     assert before[:3] == (3, 16, 13)
-    assert not admission.admit(screening_plan("", _fields(3)))  # a fourth call
+    crossing = screening_plan("", _fields(3))
+    assert not admission.fits(crossing) and admission.totals == before  # a check adds nothing
+    assert admission.fits(screening_plan("", [])) is False  # still a fourth call
+    assert not admission.admit(crossing)  # a fourth call
     assert admission.totals == before  # a refused turn adds nothing
     fresh = ScreeningAdmission()
     assert not fresh.admit(screening_plan("", ["x" * 10_001]))  # untrusted text over 10,000

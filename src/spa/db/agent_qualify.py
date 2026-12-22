@@ -13,6 +13,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.agent.ports import AgentRefusal, QualificationScope
+from spa.agent.seal import SEAL
 from spa.app.investigations import Investigation
 from spa.db.agent_session import Clock, bind_subject
 from spa.domain.states import InvestigationState
@@ -75,4 +76,5 @@ async def qualify(
         restricted_class=head.restricted_class,
         perm_screening=perm_screening,
         deadline=deadline,
+        seal=SEAL,
     )

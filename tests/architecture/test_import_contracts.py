@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_CONTRACTS = 6
+EXPECTED_CONTRACTS = 7
 LINT_IMPORTS = shutil.which("lint-imports")
 
 
@@ -97,3 +97,9 @@ def test_only_jobs_import_agent_qualify(tmp_path: Path, importer: str) -> None:
     assert re.search(r"Only the jobs entry point imports.*BROKEN", broken.stdout), broken.stdout
     kept = _planted(tmp_path / "kept", {"spa/jobs.py": "\nimport spa.db.agent_qualify\n"})
     assert kept.returncode == 0, kept.stdout
+
+
+def test_only_the_binding_code_imports_the_scope_seal(tmp_path: Path) -> None:
+    # The guard, or any other module, can't build a scope by hand.
+    broken = _planted(tmp_path / "broken", {"spa/agent/guard.py": "\nimport spa.agent.seal\n"})
+    assert re.search(r"Only the binding code builds.*BROKEN", broken.stdout), broken.stdout

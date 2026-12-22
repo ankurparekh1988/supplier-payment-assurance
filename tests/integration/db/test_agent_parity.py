@@ -21,6 +21,7 @@ from spa.adapters.councils.leeds import SPEC as LEEDS
 from spa.adapters.councils.synthetic import SPEC as SYNTHETIC
 from spa.agent.guard import ToolGuard, ToolLimits, ToolRefusal, ToolResult
 from spa.agent.ports import AgentRefusal, RunBinding
+from spa.agent.seal import SEAL
 from spa.db.agent_session import PostgresAgentReads
 from spa.domain.evidence import Evidence, to_minor
 from tests.integration.db.agent_env import agent
@@ -290,7 +291,7 @@ async def _unchecked(inv: Inv, s: Started) -> RunBinding:
         ledger_generation=running.generation, dispatch_deadline=running.dispatch_deadline,
         case_id=s.case_id, status=case.status, revision_no=head.revision_no,
         build_id=head.build_id, build_generation=head.generation,
-        restricted_class="STANDARD", perm_screening=False,
+        restricted_class="STANDARD", perm_screening=False, seal=SEAL,
     )  # fmt: skip
 
 

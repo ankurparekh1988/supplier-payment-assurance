@@ -136,8 +136,7 @@ class ToolGuard:
         self._clock = clock
         self.refs = Refs()
         """The run's refs, shared with the pack."""
-        self.admission = ScreeningAdmission()
-        """The run's screening totals, shared with the runner's later turns."""
+        self._serial = asyncio.Lock()
         self._registered: dict[str, Evidence] = {}
         self._payments: dict[str, UUID] = {}
         self._slots: dict[str, TextSlot] = {}
@@ -160,7 +159,8 @@ class ToolGuard:
             ToolResult | ToolRefusal: The released evidence, or why nothing was.
         """
         started = time.monotonic()
-        decision = await self._decide(name, raw_args)
+        async with self._serial:  # one connection per worker: a run's calls take turns
+            decision = await self._decide(name, raw_args)
         outcome = decision.outcome
         # Counts and codes only: never arguments, refs, values or text.
         logger.info(
@@ -188,6 +188,11 @@ class ToolGuard:
                 return await self._checked(name, raw_args)
         except TimeoutError:
             return _Decision(ToolRefusal(AgentRefusal.RUN_DEADLINE))
+        except Exception as error:  # fail closed; the type name carries no data
+            logger.warning(
+                "agent.tool_error run_id=%s error=%s", self._binding.run_id, type(error).__name__
+            )
+            return _Decision(ToolRefusal(AgentRefusal.TOOL_FAILED))
 
     async def _checked(self, name: str, raw_args: str) -> _Decision:
         if name not in TOOLS:
@@ -231,11 +236,12 @@ class ToolGuard:
         new = [n for n in _names(drafts) if n not in self._slots]
         if len(self._slots) + len(new) > MAX_NAMES:
             return AgentRefusal.UNTRUSTED_LIMIT
-        if new:
-            plan = screening_plan("", new)
-            decided.planned = plan.safety_records + plan.language_records
-            if not self.admission.admit(plan):
-                return AgentRefusal.UNTRUSTED_LIMIT
+        # Checked, never admitted: each request screens its slots again, and the runner
+        # admits each of those sends. Here, all the run's names must fit one fresh run.
+        plan = screening_plan("", [*self._slots, *new])
+        decided.planned = plan.safety_records + plan.language_records
+        if new and not ScreeningAdmission().fits(plan):
+            return AgentRefusal.UNTRUSTED_LIMIT
         return None
 
     def _release(self, kind: EvidenceKind, drafts: list[Draft], size: int) -> ToolResult:

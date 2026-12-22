@@ -23,17 +23,19 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import TextClause, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from spa.agent.ports import (
     OPEN_STATUSES,
     AgentRefusal,
+    QualificationScope,
     Rows,
     RunAuthority,
     RunBinding,
     Scope,
 )
+from spa.agent.seal import SEAL
 from spa.app.authz import MATRIX, Permission, Role
 from spa.app.investigations import Investigation, owns
 from spa.app.lifecycle import WindowClosedError
@@ -237,6 +239,7 @@ class PostgresAgentReads:
             build_generation=head.build_generation,
             restricted_class=head.restricted_class,
             perm_screening=perm_screening,
+            seal=SEAL,
         )
 
     async def recheck(self, binding: RunBinding) -> AgentRefusal | None:
@@ -359,7 +362,12 @@ async def read(
 
     Returns:
         Rows | AgentRefusal: The rows and the checked case status, or why not.
+
+    Raises:
+        TypeError: For anything but a sealed :class:`RunBinding` or :class:`QualificationScope`.
     """
+    if not isinstance(scope, RunBinding | QualificationScope):
+        raise TypeError("an agent read needs a scope from the binding code")
 
     async def prelude(connection: AsyncConnection, roles: frozenset[str]) -> _Pin | AgentRefusal:
         refused = rights_refusal(roles, scope)
@@ -420,20 +428,25 @@ async def _call(
     args: Mapping[str, Any],
     cap: int,
 ) -> _Read | AgentRefusal:
-    async with engine.connect() as connection:
-        try:
-            outcome = await _transaction(
-                connection, deadline, clock, who, prelude, template, args, cap
-            )
-            await connection.rollback()
-            await connection.execution_options(isolation_level="AUTOCOMMIT")
-            await connection.execute(_DISCARD)  # outside any transaction
-        except (DBAPIError, WindowClosedError, _UnverifiedError):
-            await connection.invalidate()
-            return AgentRefusal.TOOL_FAILED
-        except BaseException:
-            await connection.invalidate()
-            raise
+    try:
+        async with engine.connect() as connection:
+            try:
+                outcome = await _transaction(
+                    connection, deadline, clock, who, prelude, template, args, cap
+                )
+                await connection.rollback()
+                await connection.execution_options(isolation_level="AUTOCOMMIT")
+                await connection.execute(_DISCARD)  # outside any transaction
+            except (DBAPIError, WindowClosedError, _UnverifiedError):
+                await connection.invalidate()
+                return AgentRefusal.TOOL_FAILED
+            except BaseException:
+                await connection.invalidate()
+                raise
+    # A full pool or a failed connect, before any statement ran. The driver's own
+    # TimeoutError is an OSError; the run's deadline arrives as cancellation instead.
+    except (SQLAlchemyError, OSError):
+        return AgentRefusal.TOOL_FAILED
     return outcome
 
 

@@ -303,9 +303,12 @@ def pack(
                 "period": b.show(p, "period", member, "period", period.strftime("%Y-%m")),
                 "record": b.show(p, "record", member, "int", m["record_number"]),
                 "reversal": b.show(p, "reversal", member, "code", m["reversal_status"]),
+                # Each member's own slot is a shown value, so it can be cited for that member.
                 "supplier_text": None
                 if name is None
-                else names[unicodedata.normalize("NFC", name)].ref,
+                else b.show(
+                    p, "supplier_text", member, "ref", names[unicodedata.normalize("NFC", name)].ref
+                ),
             }
         )
     relations: list[Relation] = []

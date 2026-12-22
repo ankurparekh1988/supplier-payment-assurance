@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from spa.agent.guard import ToolGuard, ToolLimits
 from spa.agent.ports import AgentRefusal, QualificationScope, Rows
+from spa.agent.seal import SEAL
 from spa.agent.tools import parse, scoped_args
 from spa.app.spend_runs import Runs, TakeoverKind
 from spa.app.tasks import HumanActor, Task
@@ -94,7 +95,7 @@ async def test_terminal_ac8_fixture_qualifies_and_production_binding_refuses(inv
         tenant_id=TENANT_A, requester_directory=DIRECTORY, requester_oid=ANALYST,
         case_id=row.case_id, status="REVIEW_REQUIRED", revision_no=head.revision_no,
         build_id=head.build_id, build_generation=head.generation, restricted_class="STANDARD",
-        perm_screening=False, deadline=scope.deadline,
+        perm_screening=False, deadline=scope.deadline, seal=SEAL,
     )  # fmt: skip
     assert timedelta(seconds=25) < scope.deadline - datetime.now(UTC) <= timedelta(seconds=30)
     # The production binding refuses the same investigation: its run is over.

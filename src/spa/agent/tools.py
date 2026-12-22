@@ -82,11 +82,11 @@ def parse(tool: str, raw_args: str) -> Request | None:
     Returns:
         Request | None: The call, or None for anything outside the schema.
     """
-    if len(raw_args.encode("utf-8")) > ARGS_BYTES:
-        return None
     try:
+        if len(raw_args.encode("utf-8")) > ARGS_BYTES:
+            return None
         args = _strict(raw_args)
-    except ValueError:
+    except ValueError:  # including UnicodeError: a lone surrogate has no UTF-8 form
         return None
     if not isinstance(args, dict):
         return None

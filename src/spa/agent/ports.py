@@ -7,11 +7,13 @@ with no run, and the tool guard refuses it.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
+
+from spa.agent.seal import SEAL
 
 if TYPE_CHECKING:  # the ledger and task types import this module
     from spa.app.spend_runs import Takeover
@@ -87,6 +89,16 @@ class RunBinding:
     build_generation: int
     restricted_class: str
     perm_screening: bool
+    seal: object = field(default=None, repr=False, compare=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Refuse a scope built anywhere but the binding code.
+
+        Raises:
+            TypeError: Without the binding code's seal.
+        """
+        if self.seal is not SEAL:
+            raise TypeError("a scope is built only by the binding code")
 
     @property
     def deadline(self) -> datetime:
@@ -123,6 +135,16 @@ class QualificationScope:
     restricted_class: str
     perm_screening: bool
     deadline: datetime
+    seal: object = field(default=None, repr=False, compare=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Refuse a scope built anywhere but the binding code.
+
+        Raises:
+            TypeError: Without the binding code's seal.
+        """
+        if self.seal is not SEAL:
+            raise TypeError("a scope is built only by the binding code")
 
 
 Scope = RunBinding | QualificationScope

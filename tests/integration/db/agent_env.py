@@ -11,6 +11,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.agent.ports import QualificationScope
+from spa.agent.seal import SEAL
 from spa.db.agent_session import agent_engine
 from spa.db.auth import password_target
 from spa.db.window_state import Admission
@@ -83,6 +84,7 @@ async def scope_for(
         restricted_class=head.restricted_class,
         perm_screening=False,
         deadline=datetime.now(UTC) + timedelta(seconds=seconds),
+        seal=SEAL,
     )
 
 
