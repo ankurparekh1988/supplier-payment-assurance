@@ -1,0 +1,23 @@
+# December 2026 opening file: read by `python -m spa.ledger open-month 2026-12` from origin/main.
+# Fixed for the month once applied; never edit it after opening (write-off checks its blob).
+month: "2026-12"
+price_version: v2
+cap_total_usd: 1.00
+allocations_usd:
+  dev: 1.00
+  eval: 0
+  eval_partial: 0
+  di_s0: 0
+# One fake-AI investigation plus the planned bounded integration runs; 4 run ceilings a day.
+agent_runs_per_day: 4
+# Per-attempt maxima. safety_smoke admits only F0 calls (they reserve no money).
+direct_purposes_usd:
+  embedding_smoke: 0.002
+  safety_smoke: 0
+f0:
+  content_safety:
+    records_per_month: 300
+    records_per_day: 150
+  language:
+    records_per_month: 200
+    records_per_day: 100
