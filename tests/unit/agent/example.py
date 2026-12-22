@@ -19,7 +19,7 @@ REVISION = 2
 
 def case(n: int = 2) -> Evidence:
     """Case C at revision 2."""
-    fields = {"family": "SAME_SUPPLIER", "severity": "HIGH", "amount": 125000, "n": n, "m": 0,
+    fields = {"family": "SAME_SUPPLIER", "severity": "HIGH", "amount": 125000, "n": n,
               "exposure": 125000 * (n - 1), "reasons": []}  # fmt: skip
     binding = {"case_id": CASE, "revision_no": REVISION}
     return sealed(EvidenceKind.CASE, TENANT, CASE, REVISION, binding, fields, "SYNTHETIC",

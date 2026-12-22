@@ -269,7 +269,7 @@ def pack(
         if name not in names:
             if len(names) == MAX_NAMES:
                 return AgentRefusal.UNTRUSTED_LIMIT
-            ref = refs.issue("t", f"{member.evidence_id}#supplier_name")
+            ref = refs.issue("t", name)  # one slot per distinct name, across the run
             names[name] = TextSlot(ref, member.evidence_id, "supplier_name")
             texts.append(name)
     b = _Builder(refs)

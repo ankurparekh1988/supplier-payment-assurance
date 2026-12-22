@@ -40,7 +40,7 @@ from spa.app.lifecycle import WindowClosedError
 from spa.app.spend_runs import Takeover, TakeoverKind
 from spa.app.tasks import HumanActor, Task
 from spa.db import context
-from spa.db.agent_sql import HEAD
+from spa.db.agent_sql import HEAD, TEMPLATES
 from spa.db.auth import DatabaseTarget
 from spa.db.investigations import PostgresInvestigations
 from spa.db.window_state import ADMISSION_OPTION, Admission, admit
@@ -156,7 +156,12 @@ class PostgresAgentReads:
     """:class:`spa.agent.ports.AgentReads` over the agent engine and the ledger."""
 
     def __init__(
-        self, engine: AsyncEngine, authority: RunAuthority, *, clock: Clock = _utcnow
+        self,
+        engine: AsyncEngine,
+        authority: RunAuthority,
+        *,
+        clock: Clock = _utcnow,
+        templates: Mapping[str, str] = TEMPLATES,
     ) -> None:
         """Wire the reads.
 
@@ -164,10 +169,12 @@ class PostgresAgentReads:
             engine (AsyncEngine): From :func:`agent_engine`.
             authority (RunAuthority): The ledger's run authority.
             clock (Clock): The time every deadline is measured with.
+            templates (Mapping[str, str]): The fixed statements, by name.
         """
         self._engine = engine
         self._authority = authority
         self._clock = clock
+        self._templates = {name: text(sql) for name, sql in templates.items()}
 
     async def bind_run(
         self, task: Task, rid: UUID, lease_gen: int, takeover: Takeover
@@ -275,10 +282,15 @@ class PostgresAgentReads:
         return outcome if isinstance(outcome, AgentRefusal) else None
 
     async def read(
-        self, scope: Scope, template: TextClause | None, args: Mapping[str, Any], cap: int
+        self, scope: Scope, template: str | None, args: Mapping[str, Any], cap: int
     ) -> Rows | AgentRefusal:
-        """As :func:`read`, with this instance's engine and clock."""
-        return await read(self._engine, scope, template, args, cap, clock=self._clock)
+        """As :func:`read`, with this instance's engine and clock and a template by name.
+
+        Raises:
+            KeyError: For a template name this instance doesn't hold.
+        """
+        statement = None if template is None else self._templates[template]
+        return await read(self._engine, scope, statement, args, cap, clock=self._clock)
 
 
 async def read(
@@ -514,4 +526,4 @@ def _released(read: _Read, cap: int) -> Rows | AgentRefusal:
         return AgentRefusal.ROW_LIMIT
     if any(row.get("restricted_class") != pinned for row in read.rows):
         return AgentRefusal.CLASS_MISMATCH
-    return Rows(rows=tuple(read.rows), status=read.pin.status)
+    return Rows(rows=tuple(read.rows), status=read.pin.status, provenance=provenance)

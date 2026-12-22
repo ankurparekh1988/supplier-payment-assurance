@@ -98,8 +98,10 @@ async def _read(
     inv: Inv, s: Started, scope: RunBinding, template: TextClause = MEMBERS
 ) -> Rows | AgentRefusal:
     async with agent(inv.data) as (engine, _):
-        reads = PostgresAgentReads(engine, s.runs, clock=inv.ledger.clock)
-        return await reads.read(scope, template, {}, 10)
+        reads = PostgresAgentReads(
+            engine, s.runs, clock=inv.ledger.clock, templates={"t": str(template)}
+        )
+        return await reads.read(scope, "t", {}, 10)
 
 
 async def _recheck(inv: Inv, s: Started, scope: RunBinding) -> AgentRefusal | None:

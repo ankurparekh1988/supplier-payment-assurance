@@ -136,3 +136,30 @@ HEAD = (
 )
 """The worker's one head statement: the case header and its current build, as the API
 judges currency (``cases.CURRENT_RULE``)."""
+
+# The API's member order (cases._MEMBER_KEY): the original first, then copies by date,
+# source and record; the payment ID makes it unique.
+_MEMBER_KEY = (
+    "(CASE role WHEN 'ORIGINAL' THEN '0' ELSE '1' END) || to_char(payment_date, 'YYYYMMDD') "
+    "|| rpad(source, 32) || lpad(record_number::text, 6, '0') || payment_id::text"
+)
+_MEMBER = (
+    "SELECT tenant_id, case_id, revision_no, payment_id, role, gross, reversal_status, "
+    "reversal_source, credit_payment_id, payment_date, period, record_number, source, "
+    "manifest_id, supplier_name, provenance, credit_provenance, restricted_class "
+    "FROM spa.agent_member"
+)
+TEMPLATES = {
+    "get_case": (
+        "SELECT tenant_id, case_id, family, revision_no, severity, amount, n, exposure, "
+        "reasons, restricted_class, provenance FROM spa.agent_case"
+    ),
+    "list_case_flags": (
+        "SELECT tenant_id, case_id, revision_no, pair_key, rule, disposition, "
+        "earlier_payment_id, later_payment_id, reversal_status, credit_payment_id, severity, "
+        'restricted_class FROM spa.agent_flag ORDER BY pair_key COLLATE "C"'
+    ),
+    "case_members": f'{_MEMBER} ORDER BY ({_MEMBER_KEY}) COLLATE "C"',
+    "member_detail": f"{_MEMBER} WHERE payment_id = :payment_id",
+}
+"""The agent's fixed statements, by the name the guard passes; none takes a tenant or case."""

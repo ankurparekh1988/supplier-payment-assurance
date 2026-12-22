@@ -136,10 +136,12 @@ class Rows:
     Attributes:
         rows (tuple[Mapping[str, object], ...]): At most the read's cap, in template order.
         status (str): The case status checked before the rows were read.
+        provenance (str): The whole pinned case's provenance, read in the same transaction.
     """
 
     rows: tuple[Mapping[str, object], ...]
     status: str
+    provenance: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +192,7 @@ class AgentReads(Protocol):
         ...
 
     async def read(
-        self, scope: Scope, template: Any, args: Mapping[str, Any], cap: int
+        self, scope: Scope, template: str | None, args: Mapping[str, Any], cap: int
     ) -> Rows | AgentRefusal:
-        """Run one fixed template within the scope, or refuse."""
+        """Run one fixed template, by name, within the scope, or refuse."""
         ...
