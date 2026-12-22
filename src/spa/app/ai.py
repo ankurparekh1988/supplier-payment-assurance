@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 from uuid import UUID
 
 from spa.app.ai_text import (
@@ -27,6 +27,7 @@ from spa.app.ai_text import (
     redact,
     shield_batches,
     shield_pieces,
+    text_records,
     utf16_length,
 )
 
@@ -53,6 +54,8 @@ __all__ = [
     "Refusal",
     "RefusalReason",
     "ScreenedContext",
+    "ScreeningAdmission",
+    "ScreeningPlan",
     "ShieldResult",
     "SpendGate",
     "Stage",
@@ -64,6 +67,7 @@ __all__ = [
     "Verdict",
     "log_call",
     "screen_untrusted",
+    "screening_plan",
 ]
 
 logger = logging.getLogger("spa.ai")
@@ -513,6 +517,103 @@ def log_call(record: CallRecord) -> None:
     )  # fmt: skip
 
 
+@dataclass(frozen=True, slots=True)
+class ScreeningPlan:
+    """Exactly what screening some text will send, counted before anything is sent.
+
+    Attributes:
+        shield_calls (int): Prompt Shields calls; each carries the task again.
+        safety_records (int): Content Safety text records over all those calls.
+        language_records (int): Language text records over every PII piece.
+        utf16 (int): UTF-16 units of untrusted text, the task included.
+        batches (tuple[tuple[str, ...], ...]): The Shield documents of each call.
+        pii_jobs (tuple[tuple[int, int, str], ...]): Each PII piece: which text, its
+            offset, the piece; sent five to a call.
+    """
+
+    shield_calls: int
+    safety_records: int
+    language_records: int
+    utf16: int
+    batches: tuple[tuple[str, ...], ...] = field(repr=False)
+    pii_jobs: tuple[tuple[int, int, str], ...] = field(repr=False)
+
+    @property
+    def pii_calls(self) -> tuple[tuple[str, ...], ...]:
+        """The PII pieces of each call, in order."""
+        jobs = self.pii_jobs
+        return tuple(
+            tuple(piece for _, _, piece in jobs[i : i + PII_DOCS_PER_CALL])
+            for i in range(0, len(jobs), PII_DOCS_PER_CALL)
+        )
+
+
+def screening_plan(task: str, items: Sequence[str]) -> ScreeningPlan:
+    """Plan screening as :func:`screen_untrusted` sends it, assuming no cache hit.
+
+    Args:
+        task (str): The untrusted question; may be empty (it is still sent).
+        items (Sequence[str]): Untrusted evidence texts.
+
+    Returns:
+        ScreeningPlan: The calls, the records they bill and the pieces they carry.
+    """
+    # Each distinct piece once; a task-only request still makes one call.
+    pieces = list(dict.fromkeys(p for item in items for p in shield_pieces(item)))
+    batches = tuple(tuple(b) for b in shield_batches(pieces) or [[]])
+    texts = (task, *items)
+    jobs = tuple(
+        (i, start, piece) for i, text in enumerate(texts) for start, piece in pii_pieces(text)
+    )
+    return ScreeningPlan(
+        shield_calls=len(batches),
+        safety_records=sum(text_records(task) + sum(map(text_records, b)) for b in batches),
+        language_records=sum(text_records(piece) for _, _, piece in jobs),
+        utf16=sum(utf16_length(t) for t in texts),
+        batches=batches,
+        pii_jobs=jobs,
+    )
+
+
+SCREENING_BOUNDS: Final = (3, 25, 15, 10_000)
+"""Per run: Shield calls, Content Safety records, Language records, UTF-16 units."""
+
+
+class ScreeningAdmission:
+    """A run's screening totals: each turn's plan is admitted whole, or not at all."""
+
+    def __init__(self) -> None:
+        """Start a run with nothing screened."""
+        self._totals = (0, 0, 0, 0)
+
+    @property
+    def totals(self) -> tuple[int, int, int, int]:
+        """Calls, Safety records, Language records and UTF-16 units admitted so far."""
+        return self._totals
+
+    def admit(self, plan: ScreeningPlan) -> bool:
+        """Add a turn's plan to the run's totals if every bound still holds.
+
+        Args:
+            plan (ScreeningPlan): The turn's plan, counted cold.
+
+        Returns:
+            bool: Whether it was admitted; a refused plan adds nothing.
+        """
+        after = tuple(
+            a + b
+            for a, b in zip(
+                self._totals,
+                (plan.shield_calls, plan.safety_records, plan.language_records, plan.utf16),
+                strict=True,
+            )
+        )
+        if any(n > bound for n, bound in zip(after, SCREENING_BOUNDS, strict=True)):
+            return False
+        self._totals = (after[0], after[1], after[2], after[3])
+        return True
+
+
 async def screen_untrusted(
     shield: PromptShield,
     pii: PiiDetector,
@@ -539,10 +640,11 @@ async def screen_untrusted(
     evidence = tuple(items)
     if utf16_length(task) > TASK_LIMIT:
         return Refusal(RefusalReason.TOO_LONG)
-    refusal = await _shield_all(shield, task, evidence)
+    plan = screening_plan(task, evidence)
+    refusal = await _shield_all(shield, task, plan)
     if refusal is not None:
         return refusal
-    redacted = await _redact_all(pii, tenant_id, [task, *evidence])
+    redacted = await _redact_all(pii, tenant_id, [task, *evidence], plan)
     if isinstance(redacted, Refusal):
         return redacted
     question, *wrapped = (escape(text) for text in redacted)
@@ -556,11 +658,9 @@ async def screen_untrusted(
     )
 
 
-async def _shield_all(shield: PromptShield, task: str, items: Sequence[str]) -> Refusal | None:
-    # Each distinct piece once; a task-only request still makes one call.
-    pieces = list(dict.fromkeys(p for item in items for p in shield_pieces(item)))
-    for batch in shield_batches(pieces) or [[]]:
-        result = await shield.screen(task, batch)
+async def _shield_all(shield: PromptShield, task: str, plan: ScreeningPlan) -> Refusal | None:
+    for batch in plan.batches:
+        result = await shield.screen(task, list(batch))
         if isinstance(result, Refusal):
             return result
         verdicts = (result.prompt, *result.documents)
@@ -573,9 +673,9 @@ async def _shield_all(shield: PromptShield, task: str, items: Sequence[str]) -> 
 
 
 async def _redact_all(
-    pii: PiiDetector, tenant_id: UUID, texts: Sequence[str]
+    pii: PiiDetector, tenant_id: UUID, texts: Sequence[str], plan: ScreeningPlan
 ) -> list[str] | Refusal:
-    jobs = [(i, start, piece) for i, text in enumerate(texts) for start, piece in pii_pieces(text)]
+    jobs = plan.pii_jobs
     found: list[list[Span]] = [[] for _ in texts]
     for first in range(0, len(jobs), PII_DOCS_PER_CALL):
         chunk = jobs[first : first + PII_DOCS_PER_CALL]
