@@ -112,9 +112,8 @@ def _ok(env: Env, *args: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_view_provenance_texts_equal_migration_0012() -> None:
+def test_view_payment_class_equals_migration_0012() -> None:
     assert agent_sql.PAYMENT_CLASS == PROVENANCE_0012._CLASS
-    assert agent_sql.PROVENANCE_COMBINE == PROVENANCE_0012.COMBINE
 
 
 async def test_up_down_up_on_a_populated_database_keeps_preflight_clean(env: Env) -> None:

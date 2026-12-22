@@ -10,7 +10,7 @@ the tenant, member or service mode, the case and the revision. No view reads the
 # SQL here is assembled from module constants and the caller's schema name only.
 # ruff: noqa: S608
 
-from spa.db.cases import CURRENT_RULE
+from spa.db.cases import CURRENT_RULE, PROVENANCE_COMBINE
 from spa.db.rls import CURRENT_TENANT
 
 AGENT_CASE = "NULLIF(current_setting('app.agent_case', true), '')::uuid"
@@ -18,19 +18,14 @@ AGENT_CASE = "NULLIF(current_setting('app.agent_case', true), '')::uuid"
 AGENT_REVISION = "NULLIF(current_setting('app.agent_revision', true), '')::integer"
 """The pinned revision, or NULL when unset."""
 
-# Migration 0012's rules, kept textually equal by a test: one payment's class from its
-# manifest (alias ``m``), and many classes as one.
+# Migration 0012's rule for one payment's class from its manifest (alias ``m``), kept
+# textually equal by a test; many classes combine by cases.PROVENANCE_COMBINE.
 PAYMENT_CLASS = (
     "CASE WHEN m.id IS NULL THEN 'UNKNOWN' "
     "WHEN m.licence = 'synthetic' THEN 'SYNTHETIC' "
     "WHEN m.licence IN ('OGL-UK-3.0') AND m.licence_evidence_url LIKE 'https://%' "
     "THEN 'PUBLISHED' "
     "ELSE 'UNKNOWN' END"
-)
-PROVENANCE_COMBINE = (
-    "CASE WHEN count(*) = 0 OR bool_or(provenance = 'UNKNOWN') THEN 'UNKNOWN' "
-    "WHEN bool_and(provenance = 'SYNTHETIC') THEN 'SYNTHETIC' "
-    "WHEN bool_and(provenance = 'PUBLISHED') THEN 'PUBLISHED' ELSE 'MIXED' END"
 )
 
 OWNER_READS = {

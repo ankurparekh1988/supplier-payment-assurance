@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from spa.agent.ports import QualificationScope
 from spa.agent.seal import SEAL
 from spa.db.agent_session import agent_engine
-from spa.db.auth import password_target
 from spa.db.window_state import Admission
 from tests.integration.db.case_env import builder, covered_world
+from tests.integration.db.checkpoint_env import target
 from tests.integration.db.ingest_env import DATABASE, TENANT_A, Env
 from tests.integration.db.support import connect
 
@@ -106,9 +106,7 @@ async def agent(
     env: Env, admission: Admission | None = None
 ) -> AsyncIterator[tuple[AsyncEngine, Pool]]:
     """The agent engine on the worker login, with its pool events counted."""
-    url = env.cluster.url("spa_worker", DATABASE)
-    target = password_target(url.set(password=None).render_as_string(), url.password)
-    engine = agent_engine(target, admission=admission)
+    engine = agent_engine(target(env.cluster, "spa_worker", DATABASE), admission=admission)
     pool = Pool()
 
     def _connected(*_: object) -> None:

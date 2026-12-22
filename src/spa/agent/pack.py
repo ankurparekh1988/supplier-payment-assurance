@@ -232,9 +232,14 @@ def _money(minor: int) -> dict[str, int]:
     return {"gbp_minor": minor}
 
 
+def supplier_name(fields: Mapping[str, Any]) -> str | None:
+    """A row's supplier name in NFC, the form slots are keyed by, or None."""
+    name = fields.get("supplier_name")
+    return None if name is None else unicodedata.normalize("NFC", name)
+
+
 class _Builder:
-    def __init__(self, refs: Refs) -> None:
-        self.refs = refs
+    def __init__(self) -> None:
         self.entries: list[Entry] = []
 
     def show(self, ref: str, path: str, evidence: Evidence, kind: str, value: Any) -> Any:
@@ -262,17 +267,16 @@ def pack(
     names: dict[str, TextSlot] = {}
     texts: list[str] = []
     for member in members:
-        name = member.fields.get("supplier_name")
+        name = supplier_name(member.fields)
         if name is None:
             continue
-        name = unicodedata.normalize("NFC", name)
         if name not in names:
             if len(names) == MAX_NAMES:
                 return AgentRefusal.UNTRUSTED_LIMIT
             ref = refs.issue("t", name)  # one slot per distinct name, across the run
             names[name] = TextSlot(ref, member.evidence_id, "supplier_name")
             texts.append(name)
-    b = _Builder(refs)
+    b = _Builder()
     c = refs.issue("c", case.evidence_id)
     f = case.fields
     case_facts = {
@@ -291,7 +295,7 @@ def pack(
         p = refs.issue("p", member.evidence_id)
         member_refs[member.source_binding["payment_id"]] = p
         m = member.fields
-        name = m.get("supplier_name")
+        name = supplier_name(m)
         period: date = m["period"]
         member_facts.append(
             {
@@ -306,9 +310,7 @@ def pack(
                 # Each member's own slot is a shown value, so it can be cited for that member.
                 "supplier_text": None
                 if name is None
-                else b.show(
-                    p, "supplier_text", member, "ref", names[unicodedata.normalize("NFC", name)].ref
-                ),
+                else b.show(p, "supplier_text", member, "ref", names[name].ref),
             }
         )
     relations: list[Relation] = []

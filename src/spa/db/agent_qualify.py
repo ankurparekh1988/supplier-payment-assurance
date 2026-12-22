@@ -7,12 +7,12 @@ requires a terminal ``INCOMPLETE(agent_not_available)`` investigation where a bi
 requires a running run, and it carries its own short deadline and no run or ledger state.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from spa.agent.ports import AgentRefusal, QualificationScope
+from spa.agent.ports import AgentRefusal, QualificationScope, utcnow
 from spa.agent.seal import SEAL
 from spa.app.investigations import Investigation
 from spa.db.agent_session import Clock, bind_subject
@@ -20,10 +20,6 @@ from spa.domain.states import InvestigationState
 
 QUALIFY_SECONDS = 30
 NOT_AVAILABLE = "agent_not_available"
-
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
 
 
 def _terminal(row: Investigation) -> AgentRefusal | None:
@@ -40,7 +36,7 @@ async def qualify(
     investigation_id: UUID,
     requester: tuple[UUID, UUID],
     *,
-    clock: Clock = _utcnow,
+    clock: Clock = utcnow,
 ) -> QualificationScope | AgentRefusal:
     """Scope a read to a terminal ``INCOMPLETE(agent_not_available)`` investigation's case.
 

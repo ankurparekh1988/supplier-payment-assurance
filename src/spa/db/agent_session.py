@@ -19,7 +19,7 @@ later calls and ``recheck`` don't, as SPA-24's ledger gate fences dispatch and p
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -29,12 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 
 from spa.agent.ports import (
     OPEN_STATUSES,
+    SYNTHETIC,
     AgentRefusal,
     QualificationScope,
     Rows,
     RunAuthority,
     RunBinding,
     Scope,
+    utcnow,
 )
 from spa.agent.seal import SEAL
 from spa.app.authz import MATRIX, Permission, Role
@@ -55,13 +57,17 @@ STATEMENT_MS = 2000
 LOCK_MS = 1000
 POOL_SECONDS = 1.0
 SCREENING = "SCREENING"
-SYNTHETIC = "SYNTHETIC"
 
 Clock = Callable[[], datetime]
 
 _LOCK = text("SELECT role FROM auth.lock_my_membership()")
 _HEAD = text(HEAD)
 _SCREENING_ON = text("SELECT set_config('app.perm_screening', 'on', true)")
+# Bounds every wait and statement by the deadline; values are milliseconds.
+_TIMEOUTS = text(
+    "SELECT set_config('statement_timeout', :statement, true), "
+    "set_config('lock_timeout', :lock, true)"
+)
 _READ_ONLY = text("SET TRANSACTION READ ONLY")
 _ROLE = text(f"SET LOCAL ROLE {AGENT_ROLE}")
 _AGENT_SETTINGS = text(
@@ -83,10 +89,6 @@ _ASSERT = text(
 )
 _PROVENANCE = text("SELECT provenance, restricted_class FROM spa.agent_case")
 _DISCARD = text("DISCARD ALL")
-
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
 
 
 class _UnverifiedError(Exception):
@@ -163,7 +165,7 @@ class PostgresAgentReads:
         engine: AsyncEngine,
         authority: RunAuthority,
         *,
-        clock: Clock = _utcnow,
+        clock: Clock = utcnow,
         templates: Mapping[str, str] = TEMPLATES,
     ) -> None:
         """Wire the reads.
@@ -278,7 +280,7 @@ async def bind_subject(
     deadline: datetime,
     row_check: RowCheck,
     *,
-    clock: Clock = _utcnow,
+    clock: Clock = utcnow,
 ) -> tuple[Investigation, Any, bool] | AgentRefusal:
     """Steps 1-12 with no template, binding an investigation, its requester and its case.
 
@@ -348,7 +350,7 @@ async def read(
     args: Mapping[str, Any],
     cap: int,
     *,
-    clock: Clock = _utcnow,
+    clock: Clock = utcnow,
 ) -> Rows | AgentRefusal:
     """Run one agent read for ``scope``, or refuse it.
 
@@ -463,8 +465,8 @@ async def _transaction(
 ) -> _Read | AgentRefusal:
     await connection.begin()
     ms = max(1, int((deadline - clock()).total_seconds() * 1000))
-    await connection.execute(text(f"SET LOCAL statement_timeout = {min(STATEMENT_MS, ms)}"))
-    await connection.execute(text(f"SET LOCAL lock_timeout = {min(LOCK_MS, ms)}"))
+    timeouts = {"statement": str(min(STATEMENT_MS, ms)), "lock": str(min(LOCK_MS, ms))}
+    await connection.execute(_TIMEOUTS, timeouts)
     await admit(connection)
     subject = context.IdentityContext(who.oid, who.directory)
     await context.apply(

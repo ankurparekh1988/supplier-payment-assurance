@@ -8,11 +8,9 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from spa.agent.ports import AgentRefusal, Rows, RunBinding, Scope
+from spa.agent.ports import SYNTHETIC, AgentRefusal, Rows, RunBinding, Scope
 from spa.agent.seal import SEAL
 from tests.unit.agent.example import CASE, MANIFEST, P_A, P_B, REVISION, RUN, TENANT
-
-SYNTHETIC = "SYNTHETIC"
 
 
 def binding(seconds: float = 60, **changes: Any) -> RunBinding:

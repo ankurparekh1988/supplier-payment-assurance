@@ -8,7 +8,7 @@ with no run, and the tool guard refuses it.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
@@ -20,6 +20,15 @@ if TYPE_CHECKING:  # the ledger and task types import this module
     from spa.app.tasks import Task
 
 OPEN_STATUSES = frozenset({"REVIEW_REQUIRED", "INCOMPLETE"})
+SYNTHETIC = "SYNTHETIC"
+"""The only provenance class whose rows the agent may read (D1-A)."""
+
+
+def utcnow() -> datetime:
+    """The default clock for agent deadlines."""
+    return datetime.now(UTC)
+
+
 """Case statuses an agent may read; any other is ``case_closed``."""
 
 

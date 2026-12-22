@@ -9,15 +9,14 @@ registered or released. A refused call releases nothing and registers nothing.
 import asyncio
 import logging
 import time
-import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from types import MappingProxyType
 from uuid import UUID
 
-from spa.agent.pack import MAX_NAMES, Refs, TextSlot
-from spa.agent.ports import AgentReads, AgentRefusal, RunBinding
+from spa.agent.pack import MAX_NAMES, Refs, TextSlot, supplier_name
+from spa.agent.ports import SYNTHETIC, AgentReads, AgentRefusal, RunBinding, utcnow
 from spa.agent.tools import TOOLS, Draft, draft, parse, scoped_args
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.evidence import Evidence, EvidenceKind, canonical_json, sealed
@@ -25,12 +24,7 @@ from spa.domain.states import InvestigationState
 
 logger = logging.getLogger("spa.agent")
 
-SYNTHETIC = "SYNTHETIC"
 _LETTERS = {EvidenceKind.CASE: "c", EvidenceKind.MEMBER: "p", EvidenceKind.FLAG: "f"}
-
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +96,8 @@ class _Decision:
 
 
 def _names(drafts: list[Draft]) -> list[str]:
-    seen = (d.fields.get("supplier_name") for d in drafts)
-    return list(dict.fromkeys(unicodedata.normalize("NFC", n) for n in seen if n is not None))
+    seen = (supplier_name(d.fields) for d in drafts)
+    return list(dict.fromkeys(n for n in seen if n is not None))
 
 
 class ToolGuard:
@@ -115,7 +109,7 @@ class ToolGuard:
         reads: AgentReads,
         limits: ToolLimits,
         *,
-        clock: Callable[[], datetime] = _utcnow,
+        clock: Callable[[], datetime] = utcnow,
     ) -> None:
         """Guard a bound run's tools.
 
@@ -264,12 +258,10 @@ class ToolGuard:
             ref = self.refs.issue(_LETTERS[kind], e.evidence_id)
             if kind is EvidenceKind.MEMBER:
                 self._payments[ref] = e.source_binding["payment_id"]
-            name = e.fields.get("supplier_name")
-            if name is not None:
-                name = unicodedata.normalize("NFC", name)
-                if name not in self._slots:
-                    slot = TextSlot(self.refs.issue("t", name), e.evidence_id, "supplier_name")
-                    self._slots[name] = slot
+            name = supplier_name(e.fields)
+            if name is not None and name not in self._slots:
+                slot = TextSlot(self.refs.issue("t", name), e.evidence_id, "supplier_name")
+                self._slots[name] = slot
         self._bytes += size
         return ToolResult(evidence, tuple(self._slots[n] for n in _names(drafts)), size)
 
