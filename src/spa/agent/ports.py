@@ -185,6 +185,10 @@ class AgentReads(Protocol):
         """Bind a started run to its investigation, case and requester, or refuse."""
         ...
 
+    async def recheck(self, binding: RunBinding) -> AgentRefusal | None:
+        """Check the binding again before a protected use; None if it still holds."""
+        ...
+
     async def read(
         self, scope: Scope, template: Any, args: Mapping[str, Any], cap: int
     ) -> Rows | AgentRefusal:

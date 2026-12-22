@@ -262,6 +262,18 @@ class PostgresAgentReads:
             perm_screening=read.pin.perm_screening,
         )
 
+    async def recheck(self, binding: RunBinding) -> AgentRefusal | None:
+        """The lock, rights and head checks again, with no template: before every protected use.
+
+        Args:
+            binding (RunBinding): The run's binding.
+
+        Returns:
+            AgentRefusal | None: Why the binding no longer holds, or None if it does.
+        """
+        outcome = await read(self._engine, binding, None, {}, 0, clock=self._clock)
+        return outcome if isinstance(outcome, AgentRefusal) else None
+
     async def read(
         self, scope: Scope, template: TextClause | None, args: Mapping[str, Any], cap: int
     ) -> Rows | AgentRefusal:

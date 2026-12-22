@@ -13,7 +13,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 
 from spa.adapters.councils.leeds import SPEC as LEEDS
 from spa.adapters.councils.synthetic import SPEC as SYNTHETIC
@@ -26,7 +26,7 @@ from spa.domain.ledger import RUN_WALL_CLOCK, run_id
 from tests.integration.db.agent_env import agent
 from tests.integration.db.case_env import builder, covered_world, line, published, redetect
 from tests.integration.db.ingest_env import DATABASE, TENANT_A, ingest_db, open_env  # noqa: F401
-from tests.integration.db.people import ANALYST, ANALYST_2, seed_people
+from tests.integration.db.people import ANALYST, ANALYST_2, REVIEWER, seed_people
 from tests.integration.db.support import Cluster, connect, require_database, run
 from tests.integration.db.test_investigations import (
     THREE_CASES,
@@ -69,13 +69,13 @@ class Started:
     case_id: UUID
 
 
-async def _started(inv: Inv, case_id: UUID | None = None) -> Started:
+async def _started(inv: Inv, case_id: UUID | None = None, oid: UUID = ANALYST) -> Started:
     case_id = case_id or inv.cases_a[0].id
-    assert (await inv.request(ANALYST, case_id)).status_code == 202
+    assert (await inv.request(oid, case_id)).status_code == 202
     assert await inv.deliver(await inv.selected(case_id)) == ["done"]  # claimed, RUNNING
     event = await inv.selected(case_id)
     row = await inv.row(case_id)
-    task = Task(event, row.id, HumanActor(ANALYST, DIRECTORY))
+    task = Task(event, row.id, HumanActor(oid, DIRECTORY))
     rid = run_id(event.tenant_id, row.id, row.run_no, row.attempt)
     runs = Runs(inv.ledger.ledger())
     takeover = await runs.take_over(rid, event.tenant_id, event.outbox_id, LEASE)
@@ -94,10 +94,22 @@ async def _bind(inv: Inv, s: Started, **changes: Any) -> RunBinding | AgentRefus
         )
 
 
-async def _read(inv: Inv, s: Started, scope: RunBinding) -> Rows | AgentRefusal:
+async def _read(
+    inv: Inv, s: Started, scope: RunBinding, template: TextClause = MEMBERS
+) -> Rows | AgentRefusal:
     async with agent(inv.data) as (engine, _):
         reads = PostgresAgentReads(engine, s.runs, clock=inv.ledger.clock)
-        return await reads.read(scope, MEMBERS, {}, 10)
+        return await reads.read(scope, template, {}, 10)
+
+
+async def _recheck(inv: Inv, s: Started, scope: RunBinding) -> AgentRefusal | None:
+    async with agent(inv.data) as (engine, _):
+        return await PostgresAgentReads(engine, s.runs, clock=inv.ledger.clock).recheck(scope)
+
+
+_REVOKE = text(
+    "UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :o AND revoked_at IS NULL"
+)
 
 
 def _bound(result: object) -> RunBinding:
@@ -325,3 +337,93 @@ async def _mixed(inv: Inv) -> UUID:
     assert (await builder(inv.data).run(TENANT_A)).outcome.value == "SEALED"
     [case] = await inv.sql("SELECT id FROM spa.review_case WHERE tenant_id = :t", t=TENANT_A)
     return UUID(str(case.id))
+
+
+# --- Revocation and recheck (design §7.3) --------------------------------------------------
+
+FAILS_IF_RUN = text("SELECT restricted_class, 1 / 0 AS never FROM spa.agent_case")
+"""A template that fails if it runs at all: a refusal proves it never did."""
+PAUSE = text("SELECT payment_id, restricted_class, pg_sleep(0.6) AS s FROM spa.agent_member")
+
+
+async def test_revocation_committed_first_refuses_before_any_template(inv: Inv) -> None:
+    s = await _started(inv)
+    binding = _bound(await _bind(inv, s))
+    assert await _recheck(inv, s, binding) is None  # the control
+    await inv.sql(_REVOKE.text, o=ANALYST)
+    assert await _read(inv, s, binding, FAILS_IF_RUN) is AgentRefusal.ACTOR_REVOKED
+    assert await _recheck(inv, s, binding) is AgentRefusal.ACTOR_REVOKED
+
+
+async def test_revocation_waiting_on_the_lock_then_committing_reads_as_revoked(inv: Inv) -> None:
+    s = await _started(inv)
+    binding = _bound(await _bind(inv, s))
+    async with connect(inv.cluster, "admin", database=DATABASE) as admin:
+        await admin.begin()
+        await admin.execute(_REVOKE, {"o": ANALYST})  # holds the row lock, uncommitted
+        reading = asyncio.create_task(_read(inv, s, binding, FAILS_IF_RUN))
+        await asyncio.sleep(0.3)  # the share lock waits, within the one-second timeout
+        assert not reading.done()
+        await admin.commit()
+    # READ COMMITTED re-checks the row after the wait: no live row, and no serialization error.
+    assert await reading is AgentRefusal.ACTOR_REVOKED
+
+
+async def test_lock_wins_then_the_next_recheck_refuses(inv: Inv) -> None:
+    s = await _started(inv)
+    binding = _bound(await _bind(inv, s))
+
+    async def revoke() -> None:
+        async with connect(inv.cluster, "admin", database=DATABASE) as admin, admin.begin():
+            await admin.execute(_REVOKE, {"o": ANALYST})
+
+    reading = asyncio.create_task(_read(inv, s, binding, PAUSE))
+    await asyncio.sleep(0.25)  # the read holds its share lock, inside the template
+    revoking = asyncio.create_task(revoke())
+    await asyncio.sleep(0.15)
+    assert not revoking.done()  # the revocation waits for the read's transaction to end
+    assert isinstance(await reading, Rows)  # the tool returns
+    await revoking
+    assert await _recheck(inv, s, binding) is AgentRefusal.ACTOR_REVOKED
+
+
+async def test_screening_lost_while_request_kept(inv: Inv) -> None:
+    # A compliance reviewer requests a STANDARD case: no screening right is pinned.
+    s = await _started(inv, oid=REVIEWER)
+    binding = _bound(await _bind(inv, s))
+    assert (binding.restricted_class, binding.perm_screening) == ("STANDARD", False)
+    # A SCREENING scope for the same case, as if the case were classified.
+    screening = replace(binding, restricted_class="SCREENING", perm_screening=True)
+    assert await _recheck(inv, s, screening) is AgentRefusal.CASE_CHANGED  # right held
+    async with connect(inv.cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(
+            text(
+                "UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :o "
+                "AND role = 'compliance_reviewer'"
+            ),
+            {"o": REVIEWER},
+        )
+        await admin.execute(
+            text(
+                "INSERT INTO spa.membership (id, tenant_id, subject_oid, directory_tid, kind, "
+                "role) VALUES (:id, :t, :o, :d, 'MEMBER', 'assurance_analyst')"
+            ),
+            {"id": ANALYST_ROLE_FOR_REVIEWER, "t": TENANT_A, "o": REVIEWER, "d": DIRECTORY},
+        )
+    try:
+        # Still allowed to request: the STANDARD case reads unchanged ...
+        assert await _recheck(inv, s, binding) is None
+        assert isinstance(await _read(inv, s, binding), Rows)
+        # ... and a SCREENING case is no longer visible at the next lock.
+        assert await _recheck(inv, s, screening) is AgentRefusal.CASE_NOT_VISIBLE
+    finally:
+        async with connect(inv.cluster, "admin", database=DATABASE) as admin, admin.begin():
+            await admin.execute(text("SET LOCAL session_replication_role = replica"))
+            await admin.execute(
+                text("DELETE FROM spa.membership WHERE id = :id"),
+                {"id": ANALYST_ROLE_FOR_REVIEWER},
+            )
+
+
+ANALYST_ROLE_FOR_REVIEWER = UUID("22000000-0000-4000-8000-0000000000f3")
+"""The analyst role the reviewer is moved to, removed again after the test."""
