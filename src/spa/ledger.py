@@ -128,7 +128,7 @@ def describe(month: Month) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m spa.ledger", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("open-month", "enable", "status", "close-month", "selftest"):
+    for name in ("open-month", "enable", "reprice", "status", "close-month", "selftest"):
         commands.add_parser(name).add_argument("month")
     for name in ("disable", "reconcile", "snapshot"):
         commands.add_parser(name)
@@ -156,6 +156,8 @@ async def run(args: argparse.Namespace, settings: LedgerSettings) -> tuple[str, 
             await owner.open_month(budget_file(args.month, 0, reviewed_revision()))
         elif args.command == "enable":
             await owner.enable(args.month)
+        elif args.command == "reprice":
+            await owner.reprice(args.month)
         elif args.command == "disable":
             totals = await owner.disable()
             sent, unknown = _usd(totals["sent"]), _usd(totals["unknown"])

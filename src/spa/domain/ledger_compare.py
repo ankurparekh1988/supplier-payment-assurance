@@ -21,6 +21,7 @@ from spa.domain.ledger import (
     Run,
     month_limits,
     month_reachable,
+    price_rank,
     quota_generation_problem,
     reachable,
     run_reachable,
@@ -251,6 +252,15 @@ def _month_regressed(old: Month, new: Month) -> str | None:
         getattr(old, name) != getattr(new, name) for name in _SWITCHED
     ):
         return "switch"  # turned back on, or a stop cleared, without an audited switch
+    if old.price_version and new.price_version != old.price_version:
+        was, now = _rank(old.price_version), _rank(new.price_version)
+        if was is None or now is None or now < was:
+            return "price_downgrade"
+    if old.overrun_price_version and new.overrun_price_version:
+        # A newer unresolved overrun is never replaced by an older one.
+        was, now = _rank(old.overrun_price_version), _rank(new.overrun_price_version)
+        if was is not None and (now is None or now < was):
+            return "overrun_downgrade"
     if new.day < old.day:
         return "day"
     if new.day == old.day and new.day_agent_runs < old.day_agent_runs:
@@ -366,6 +376,7 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
             reasons.append(f"counters:devrun:{run.id}")
     reasons += _orphans(parsed)
     reasons += _limits(months, markers, current)
+    reasons += _marker_gaps(markers)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
@@ -378,10 +389,12 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
                 continue
             if problem := _regressed(key, pdoc, cdoc):
                 reasons.append(f"{problem}:{key}")
+            elif key.startswith("month:") and not _price_change_audited(pdoc, cdoc, current):
+                reasons.append(f"price_unaudited:{key}")
     return Comparison("MISMATCH" if reasons else "OK", tuple(reasons))
 
 
-_SWITCHES = ("open_month", "disable", "write_off", "enable", "close_month")
+_SWITCHES = ("open_month", "disable", "write_off", "enable", "close_month", "reprice")
 
 
 def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -> list[str]:
@@ -389,6 +402,9 @@ def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -
     reasons: list[str] = []
     for key, month in months.items():
         if month.state is MonthState.PENDING_OPEN:
+            continue  # an unpriced placeholder is never ranked
+        if _rank(month.price_version) is None:
+            reasons.append(f"price_unknown:month:{key}")  # from its first observation
             continue
         chain = sorted((m for m in markers if m.month == key), key=lambda m: m.n)
         if not chain or not chain[-1].limits:
@@ -418,10 +434,66 @@ def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -
         last_enable = latest[0] if len(latest) == 1 and latest[0]["action"] == "enable" else None
         if month.enabled and last_enable is None:
             reasons.append(f"enable:month:{key}")
-        enabled_version = (last_enable or {}).get("detail", {}).get("price_version")
-        if month.price_version not in (expected.get("price_version"), enabled_version):
-            reasons.append(f"price_version:month:{key}")
+        reasons += _price_problems(key, month, expected.get("price_version"), current)
     return reasons
+
+
+def _marker_gaps(markers: list[Marker]) -> list[str]:
+    """Each month's markers run 0..n with none missing: the chain is the limits' source."""
+    numbers: dict[str, list[int]] = {}
+    for marker in markers:
+        numbers.setdefault(marker.month, []).append(marker.n)
+    return [
+        f"marker_gap:month:{key}"
+        for key, ns in sorted(numbers.items())
+        if sorted(ns) != list(range(len(ns)))
+    ]
+
+
+def _rank(version: object) -> int | None:
+    try:
+        return price_rank(str(version))
+    except KeyError:
+        return None
+
+
+def _price_problems(key: str, month: Month, opened: object, current: Docs) -> list[str]:
+    """A priced month names a known version: its chain's, or its latest ``reprice``.
+
+    Versions only move forward, so the highest of the marker chain's version and every
+    ``reprice`` target is the one the month must hold, whatever switches came later.
+    """
+    targets = [opened] + [
+        d.get("detail", {}).get("to")
+        for k, d in current.items()
+        if k.startswith("audit:") and d.get("month") == key and d.get("action") == "reprice"
+    ]
+    if any(_rank(v) is None for v in targets):
+        return [f"price_unknown:month:{key}"]
+    if month.overrun_price_version is not None and _rank(month.overrun_price_version) is None:
+        return [f"price_unknown:month:{key}"]
+    expected = max(targets, key=lambda v: _rank(v) or 0)
+    return [] if month.price_version == expected else [f"price_version:month:{key}"]
+
+
+def _price_change_audited(old: Mapping[str, Any], new: Mapping[str, Any], current: Docs) -> bool:
+    """A priced month's version changed only through a ``reprice`` of exactly that step.
+
+    An unpriced placeholder becoming priced is an opening or a write-off, which the
+    marker chain checks; a write-off may also carry a recovered version forward.
+    """
+    before, after = old.get("price_version") or "", new.get("price_version") or ""
+    if not before or before == after or new.get("generation", 0) != old.get("generation", 0):
+        return True
+    low, high = int(old.get("switch_seq", 0)), int(new.get("switch_seq", 0))
+    return any(
+        k.startswith("audit:")
+        and d.get("month") == new.get("key")
+        and d.get("action") == "reprice"
+        and (d.get("detail", {}).get("from"), d.get("detail", {}).get("to")) == (before, after)
+        and low < int(d.get("detail", {}).get("seq", 0)) <= high
+        for k, d in current.items()
+    )
 
 
 def _regressed(key: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> str | None:

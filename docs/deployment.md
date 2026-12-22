@@ -131,6 +131,15 @@ The ledger is a bootstrap change to the retained platform, applied only with its
 6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
 7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
 
+**A new price version.** Price versions are append-only, and a month's version only ever moves forward. `enable` never changes it, and a refused `reprice` leaves the month as it was. To move an open month to a newly published version:
+1. `spa-ledger disable`, then check that both months are off.
+2. Let every run finish, with nothing left `SENT`.
+3. Deploy the build that carries the version, and run the owner commands from that same commit.
+4. `spa-ledger reprice YYYY-MM`, then read the month row.
+5. Dispatch `ledger-snapshot`, then `enable` and `selftest`.
+
+A write-off rebuilds a lost month at the highest version the chain, audits, snapshot and reservations prove. It refuses if any applied file's marker is missing, if any of that evidence names an unknown version, or if it contradicts the surviving row. It never restores lost audit records: their loss stays a snapshot mismatch, so the month stays off.
+
 If a step fails partway or a check fails or can't be completed, stop. Keep every operation workflow paused, record the state the script lists, and escalate. The retirement script stops the same way after a partial removal, and a repeat removes only what is left. Restoring any queue right needs the owner's specific authorization for a verified need; there's no standing fallback.
 
 **Final cleanup.** Teardown leaves the ledger and its grants alone: they're the bootstrap's. Afterwards, with the owner's authorization for the persistent cleanup:

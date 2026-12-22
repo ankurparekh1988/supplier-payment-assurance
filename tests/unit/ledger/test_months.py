@@ -153,8 +153,10 @@ async def test_enable_after_overrun_needs_new_price_version() -> None:
 
 
 async def test_a_budget_at_the_old_price_table_opens_nothing() -> None:
+    world = World()
     with pytest.raises(BudgetError, match="current price table"):
-        budget(price_version="v1")
+        await world.owner().open_month(budget(price_version="v1"))
+    assert world.store.row_keys() == []
 
 
 async def _opened_at_v1(monkeypatch: pytest.MonkeyPatch) -> World:
@@ -189,11 +191,17 @@ async def test_a_v1_reservation_still_settles_at_v1(monkeypatch: pytest.MonkeyPa
     assert (res.state, res.price_version, res.actual_cost) == (ResState.SETTLED, "v1", 484)
 
 
-async def test_an_overrun_at_v1_reenables_at_v2(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_overrun_at_v1_reprices_then_reenables_at_v2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     world = await _opened_at_v1(monkeypatch)
     world.store.tamper(
         "month:2026-12", enabled=False, disabled_reason="overrun", overrun_price_version="v1"
     )
+    await world.snapshotter().run()
+    with pytest.raises(Refused, match="price_version"):
+        await world.owner().enable("2026-12")  # enable never switches the version
+    await world.owner().reprice("2026-12")
     await world.snapshotter().run()
     await world.owner().enable("2026-12")
     doc = world.docs()["month:2026-12"]
