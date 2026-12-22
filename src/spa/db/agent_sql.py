@@ -10,6 +10,7 @@ the tenant, member or service mode, the case and the revision. No view reads the
 # SQL here is assembled from module constants and the caller's schema name only.
 # ruff: noqa: S608
 
+from spa.db.cases import CURRENT_RULE
 from spa.db.rls import CURRENT_TENANT
 
 AGENT_CASE = "NULLIF(current_setting('app.agent_case', true), '')::uuid"
@@ -125,3 +126,13 @@ def views(schema: str = "spa") -> list[str]:
               FROM {schema}.case_flag f
              WHERE f.case_id = {AGENT_CASE} AND f.revision_no = {AGENT_REVISION}""",
     ]
+
+
+HEAD = (
+    "WITH e AS (SELECT generation, build_id FROM spa.case_evidence_state()) "
+    "SELECT c.status, c.revision_no, c.restricted_class, (SELECT build_id FROM e) AS build_id, "
+    f"(SELECT generation FROM e) AS build_generation, {CURRENT_RULE} AS current "
+    "FROM spa.review_case c WHERE c.tenant_id = :tenant AND c.id = :case_id"
+)
+"""The worker's one head statement: the case header and its current build, as the API
+judges currency (``cases.CURRENT_RULE``)."""

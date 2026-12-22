@@ -78,3 +78,12 @@ forbidden_modules =
     spa.main
     sqlalchemy
     asyncpg
+
+[importlinter:contract:agent-no-database]
+name = The agent package never reaches the database directly (ADR 0017)
+type = forbidden
+source_modules =
+    spa.agent
+forbidden_modules =
+    spa.db
+    sqlalchemy
