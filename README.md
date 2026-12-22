@@ -69,11 +69,11 @@ flowchart LR
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger (built, not yet in Azure)"]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(deployed, not yet called)"]
   W --> CH["Companies House<br/>(planned)"]
   W --> UKSL["UK Sanctions List<br/>(planned)"]
   classDef planned stroke-dasharray: 5 5
-  class MCP,AI,CH,UKSL planned
+  class MCP,CH,UKSL planned
 ```
 
 Components marked planned (drawn dashed) don't exist yet; everything else is
@@ -165,13 +165,13 @@ screenshots are from a local run on synthetic records, which the screen labels a
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
 | Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen runs locally and isn't deployed yet |
 | AI safety boundary: Prompt Shields, personal-data redaction and wrapping of untrusted text, keyless Azure AI adapters behind a spend gate ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented** and tested with deterministic fakes; no AI service has been called |
-| Durable AI spend ledger: atomic reservations, send-at-most-once, unknown outcomes held, run budgets, snapshots with fail-closed checks, owner controls ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and tested offline, in memory and on the local storage emulator; its Azure resources and grants are defined, not yet applied |
-| Investigation requests: one at a time per tenant in priority order, budget claimed from the spend ledger, deferrals and failures visible, never shown as investigated ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and tested offline; ends `INCOMPLETE` until the agent exists |
+| Durable AI spend ledger: atomic reservations, send-at-most-once, unknown outcomes held, run budgets, snapshots with fail-closed checks, owner controls ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented**; tested offline, in memory and on the local storage emulator. Its Azure table, snapshot store and grants are deployed, and the daily snapshot runs in Azure |
+| Investigation requests: one at a time per tenant in priority order, budget claimed from the spend ledger, deferrals and failures visible, never shown as investigated ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and deployed with the API and worker; tested offline. Ends `INCOMPLETE` until the agent exists |
 | Agent read path for the planned investigation agent: read-only views under the requester's live, locked rights, pinned to one case revision; a tool guard with fixed bounds; sealed evidence and a per-request model input manifest ([ADR 0017](docs/adr/0017-delegated-agent-reads.md), [ADR 0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md)) | **Implemented** and tested offline on PostgreSQL 16; nothing calls it yet, so investigations still end `INCOMPLETE` |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
-| AI control plane: Content Safety and Language (F0), and an Azure OpenAI account with a pinned GPT-5.4 mini chat deployment (Global Standard) and regional embeddings, Entra only, data access for the worker alone ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Defined** in Terraform and tested offline; off by default, not deployed |
+| AI control plane: Content Safety and Language (F0), and an Azure OpenAI account with a pinned GPT-5.4 mini chat deployment (Global Standard) and regional embeddings, Entra only, data access granted to the worker only ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed** to Azure (UK South). The app still runs with fake AI services: no model or safety service has been called |
 
 ### Where the planned agent's model runs
 
@@ -184,8 +184,9 @@ Microsoft keeps covered data at rest in the UK. The design sends that model only
 records and fixed demo questions, and refuses anything else before sending; that check is
 planned, not built. Embeddings use regional Standard in UK South, processed within the UK
 geography (Microsoft may process across regions in it); the two safety services are UK
-South resources. Nothing is deployed
-yet, no model has been called, and payment-case performance is unmeasured. Real council
+South resources. The accounts and
+deployments exist in Azure, but the app still runs with fake AI services: no model has been
+called, and payment-case performance is unmeasured. Real council
 records stay outside this inference path
 ([ADR 0016](docs/adr/0016-global-standard-for-generated-demo-data-only.md),
 [DPIA](docs/dpia.md)).

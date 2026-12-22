@@ -4,7 +4,7 @@ How the platform is set up, deployed and torn down on Azure: Terraform creates t
 infrastructure, and the app runs as a container image on Azure Container Apps.
 
 One workflow deploys a tested commit of `main` (`deploy`), and one destroys everything at the
-end of the project (`teardown`). Disaster recovery is out of scope for this portfolio
+end of the project (`teardown`). Disaster recovery is out of scope for this
 deployment: the checkpoint, restore and state-recovery tooling is implemented and tested
 locally, not rehearsed hosted. What outlives the platform (state and the identities) is the
 bootstrap's.
@@ -153,7 +153,7 @@ Nothing is left assigned to a principal that no longer exists.
 
 ### AI control plane (SPA-39-CP)
 
-Off by default, and applied only with its own authorization. With `ai_control_plane` set, the platform adds, in UK South:
+Off by default, and applied only with its own authorization; it is applied in the current deployment, where the app still runs with fake AI services. With `ai_control_plane` set, the platform adds, in UK South:
 
 - **A Content Safety and a Language account,** both F0: the free tier's monthly quota is a hard stop with no overage.
 - **An Azure OpenAI account** (S0, pay per token, no standing charge) with two deployments, each pinned with no automatic upgrade:
@@ -161,7 +161,7 @@ Off by default, and applied only with its own authorization. With `ai_control_pl
   - `embeddings`: `text-embedding-3-large` version 1 on regional Standard, 10K tokens a minute.
 
   The model, version, SKU and rate are fixed in `infra/stacks/platform/ai.tf`, not settings; changing any of them is a reviewed change.
-- **Three grants to the worker only,** each on its own account: Cognitive Services User on the two F0 accounts, and Cognitive Services OpenAI User on the OpenAI account.
+- **Three grants, all to the worker,** each on its own account: Cognitive Services User on the two F0 accounts, and Cognitive Services OpenAI User on the OpenAI account. The worker is the only application identity granted data access; anyone holding Owner on the subscription could still change that through the control plane.
 
 Every account has local (key) authentication disabled and a custom subdomain for Entra tokens, so there are no usable keys and nothing reads them. The provider is set not to purge a deleted account (a purge needs subscription-wide rights the pipeline doesn't have); Azure purges it 48 hours after deletion.
 
