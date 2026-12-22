@@ -12,7 +12,8 @@ share-locked and checked as the worker's own stale guard checks it, the head is
 captured, and the whole case's provenance is read under the agent role.
 
 Any timeout, database error, failed assertion or failed reset closes the connection
-rather than returning it to the pool. The ledger is asked before any transaction opens.
+rather than returning it to the pool. Binding asks the ledger before its transaction opens;
+later calls and ``recheck`` don't, as SPA-24's ledger gate fences dispatch and publication.
 """
 
 import asyncio
