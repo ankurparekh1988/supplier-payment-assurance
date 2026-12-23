@@ -70,6 +70,12 @@ const LABELS = {
     admin: 'IT administrator',
   },
   state: { CURRENT: 'Current', REBUILDING: 'Rebuilding', STALE: 'Stale', NONE: 'None' },
+  assessment: {
+    possible_duplicate: 'Possible duplicate',
+    likely_legitimate: 'Likely legitimate',
+    undetermined: 'Undetermined',
+  },
+  stance: { supports: 'Supports a duplicate', challenges: 'Challenges a duplicate', context: 'Context' },
   coverage: { COMPLETE: 'complete', PARTIAL: 'partial', NO_TARGETS: 'no months to cover' },
 } satisfies Record<string, Record<string, string>>
 

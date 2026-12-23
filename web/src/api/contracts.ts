@@ -182,5 +182,57 @@ export function isRowsPage<T>(x: unknown, row: Guard<T>): x is RowsPage<T> {
   return isObj(x) && list(row)(x.items) && nullable(str)(x.next_cursor)
 }
 
+export type DraftClaim = {
+  id: string
+  predicate: string
+  stance: string
+  /** What the claim is about: the case's own facts, a flag, or its payments. */
+  target: 'case' | 'flag' | 'members'
+  /** The server's sentence, filled from checked values; never the model's text. */
+  sentence: string
+  payments: string[]
+}
+export type DraftReason = { code: string; sentence: string; claims: string[] }
+export type DraftItem = { code: string; label: string; payment: string | null }
+export type Draft = {
+  assessment: string
+  claims: DraftClaim[]
+  reasoning: DraftReason[]
+  missing: DraftItem[]
+  next_steps: DraftItem[]
+  limitations: { code: string; label: string }[]
+  model: string
+  prompt_version: string
+  generated_at: string
+  revision_no: number
+}
+const oneOf = <T extends string>(...values: readonly T[]) => (x: unknown): x is T => (values as readonly unknown[]).includes(x)
+const isDraftItem = shape<DraftItem>({ code: str, label: str, payment: nullable(str) })
+const isDraft = shape<Draft>({
+  assessment: str,
+  claims: list(shape<DraftClaim>({
+    id: str, predicate: str, stance: str, target: oneOf('case', 'flag', 'members'), sentence: str, payments: list(str),
+  })),
+  reasoning: list(shape<DraftReason>({ code: str, sentence: str, claims: list(str) })),
+  missing: list(isDraftItem), next_steps: list(isDraftItem),
+  limitations: list(shape<{ code: string; label: string }>({ code: str, label: str })),
+  model: str, prompt_version: str, generated_at: str, revision_no: num,
+})
+
+/** An investigation's state, as a request for one answers. */
+export type InvestigationState = { case_id: string; state: string; run_no: number; reason_code: string | null; replayed: boolean }
+const STATE = { case_id: str, state: str, run_no: num, reason_code: nullable(str), replayed: bool }
+export const isInvestigationState = shape<InvestigationState>(STATE)
+
+/** The state, and for its requester the draft; otherwise why the draft is withheld. */
+export type Investigation = InvestigationState & {
+  content: 'available' | 'requester_only' | 'out_of_date' | null
+  current: boolean | null
+  draft: Draft | null
+}
+export const isInvestigation = shape<Investigation>({
+  ...STATE, content: nullable(oneOf('available', 'requester_only', 'out_of_date')), current: nullable(bool), draft: nullable(isDraft),
+})
+
 export type Problem = { status: number; code: string }
 export const isProblem = shape<Problem>({ status: num, code: str })

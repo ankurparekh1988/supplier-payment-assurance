@@ -1,0 +1,217 @@
+// The AI investigation tab: its state, the requester's draft with links to the evidence it
+// cites, and the button that asks for one. The server decides who may read or request; this
+// shows what it answered. It never posts by itself, and never touches the decision form.
+import { useEffect, useReducer, useState } from 'react'
+import { ApiError, type ApiClient } from '../api/client'
+import type { CaseDetail, Draft, DraftClaim, Investigation } from '../api/contracts'
+import { formatMoment, label, shortId } from '../format'
+import { Loader } from '../Loader'
+import { token } from '../tokens'
+import { isWaiting, reduceAsk, sentenceParts, statusText } from './investigation'
+import type { Place } from './located'
+import Alert from '@mui/material/Alert'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Chip from '@mui/material/Chip'
+import Link from '@mui/material/Link'
+import Typography from '@mui/material/Typography'
+
+const REFUSED: Record<string, string> = {
+  conflict_version: 'An investigation of this case is already queued or running.',
+  forbidden: 'Your role no longer allows this.',
+  not_found: 'This case is no longer available.',
+}
+
+type Props = {
+  client: ApiClient
+  /** The loaded case; a new one (after a decision, say) reads the investigation again. */
+  detail: CaseDetail
+  mayRequest: boolean
+  onShow: (place: Place) => void
+}
+
+type Read = { kind: 'loading' } | { kind: 'ready'; view: Investigation } | { kind: 'error'; code: string }
+
+export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props) {
+  const caseId = detail.case.id
+  const [read, setRead] = useState<Read>({ kind: 'loading' })
+  const [ask, dispatch] = useReducer(reduceAsk, { kind: 'idle' })
+  const [reads, setReads] = useState(0)
+
+  useEffect(() => {
+    // Only the latest read is shown, and nothing from before it stays on screen.
+    let current = true
+    setRead({ kind: 'loading' })
+    client.investigation(caseId).then(
+      (view) => current && setRead({ kind: 'ready', view }),
+      (error: unknown) => {
+        const code = error instanceof ApiError ? error.code : 'unexpected'
+        if (current && code !== 'stale') setRead({ kind: 'error', code })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [client, caseId, detail, reads])
+
+  const refresh = (): void => setReads((n) => n + 1)
+  const send = (key: string): void => {
+    client.requestInvestigation(caseId, key).then(
+      () => {
+        dispatch({ type: 'done' })
+        refresh()
+      },
+      (error: unknown) => {
+        const { code, status } = error instanceof ApiError ? error : { code: 'unexpected', status: 0 }
+        if (code === 'stale' || code === 'scope_changed') return
+        dispatch({ type: 'error', code, status })
+        if (code === 'conflict_version') refresh()
+      },
+    )
+  }
+  const request = (): void => {
+    const key = crypto.randomUUID()
+    dispatch({ type: 'ask', key })
+    send(key)
+  }
+  const retry = (): void => {
+    if (ask.kind !== 'unknown') return
+    dispatch({ type: 'retry' })
+    send(ask.key)
+  }
+
+  const view = read.kind === 'ready' ? read.view : null
+  return (
+    <Box component="section" className="investigation" aria-labelledby="investigation-heading" sx={{ py: 1 }}>
+      <Typography id="investigation-heading" component="h2" variant="h2" sx={{ mt: 0, mb: 1 }}>
+        AI investigation
+      </Typography>
+      {read.kind === 'loading' && <Loader label="Loading the investigation" />}
+      {read.kind === 'error' && (
+        <p className="problem">
+          {read.code === 'forbidden' ? "Your role can't read AI investigations." : "The investigation couldn't be loaded."}{' '}
+          {read.code !== 'forbidden' && (
+            <Button variant="outlined" size="small" onClick={refresh}>
+              Try again
+            </Button>
+          )}
+        </p>
+      )}
+      {view !== null && <Shown view={view} onShow={onShow} />}
+      {view !== null && isWaiting(view.state) && (
+        <Button variant="outlined" size="small" onClick={refresh}>
+          Check for the draft
+        </Button>
+      )}
+      {ask.kind === 'refused' && <p className="problem">{REFUSED[ask.code] ?? "The investigation couldn't be requested."}</p>}
+      {ask.kind === 'unknown' ? (
+        <p className="problem">
+          We couldn't confirm the request was received. Trying again is safe: the same request is never made twice.{' '}
+          <Button variant="outlined" size="small" onClick={retry}>
+            Try again
+          </Button>
+        </p>
+      ) : (
+        mayRequest && view !== null && !isWaiting(view.state) && (
+          <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={ask.kind === 'sending'} onClick={request}>
+            {view.state === 'NOT_REQUESTED' ? 'Request investigation' : 'Request a new investigation'}
+          </Button>
+        )
+      )}
+    </Box>
+  )
+}
+
+/** The draft, or why there is none to show. */
+function Shown({ view, onShow }: { view: Investigation; onShow: (place: Place) => void }) {
+  if (view.content === 'available' && view.draft !== null) return <DraftView draft={view.draft} runNo={view.run_no} onShow={onShow} />
+  if (view.content === 'requester_only')
+    return <p>An AI draft exists for this case. Only the person who requested it can read the draft.</p>
+  if (view.content === 'out_of_date')
+    return <Alert severity="warning">This draft is out of date: the case or its evidence has changed since it was written, so it isn't shown.</Alert>
+  return <p>{statusText(view.state, view.reason_code)}</p>
+}
+
+function DraftView({ draft, runNo, onShow }: { draft: Draft; runNo: number; onShow: (place: Place) => void }) {
+  const items = (rows: { code: string; label: string; payment?: string | null }[]) => (
+    <ul>
+      {rows.map((r) => (
+        <li key={`${r.code}-${r.payment ?? ''}`}>
+          <Sentence text={r.label} payments={r.payment == null ? [] : [r.payment]} onShow={onShow} />
+        </li>
+      ))}
+    </ul>
+  )
+  const lists = [
+    ['Missing', draft.missing],
+    ['Next steps', draft.next_steps],
+    ['Limitations', draft.limitations],
+  ] as const
+  return (
+    <>
+      <Chip size="small" label="AI-generated draft. Not a decision." sx={{ bgcolor: token('info-bg'), color: token('info'), fontWeight: 400, fontSize: '12px', mb: 1 }} />
+      <p>
+        <strong>Assessment: {label('assessment', draft.assessment)}</strong>
+      </p>
+      {draft.reasoning.length > 0 && (
+        <>
+          <h3>Reasoning</h3>
+          <ul>
+            {draft.reasoning.map((r) => (
+              <li key={r.code}>{r.sentence}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <h3>Evidence cited</h3>
+      <ul>
+        {draft.claims.map((c) => (
+          <li key={c.id}>
+            <Sentence text={c.sentence} payments={c.payments} onShow={onShow} />{' '}
+            <span className="effect">{label('stance', c.stance)}</span> <PlaceLink claim={c} onShow={onShow} />
+          </li>
+        ))}
+      </ul>
+      {lists.map(
+        ([title, rows]) =>
+          rows.length > 0 && (
+            <div key={title}>
+              <h3>{title}</h3>
+              {items(rows)}
+            </div>
+          ),
+      )}
+      <p className="effect">
+        Run {runNo}, case revision {draft.revision_no}. Generated {formatMoment(draft.generated_at)} by {draft.model} ({draft.prompt_version}).
+      </p>
+    </>
+  )
+}
+
+/** The server's sentence, each payment in it a link to that payment's row. */
+function Sentence({ text, payments, onShow }: { text: string; payments: string[]; onShow: (place: Place) => void }) {
+  return sentenceParts(text, payments).map((part, i) =>
+    typeof part === 'string' ? (
+      part
+    ) : (
+      <Jump key={i} title={part.payment} name={`Show payment ${part.payment}`} onClick={() => onShow({ kind: 'payment', id: part.payment })}>
+        {shortId(part.payment)}
+      </Jump>
+    ),
+  )
+}
+
+/** Where a claim leads besides its payments: its flag, or the case's own facts. */
+function PlaceLink({ claim, onShow }: { claim: DraftClaim; onShow: (place: Place) => void }) {
+  if (claim.target === 'flag') return <Jump onClick={() => onShow({ kind: 'flag', payments: claim.payments })}>Show flag</Jump>
+  if (claim.target === 'case') return <Jump onClick={() => onShow({ kind: 'case' })}>Show case facts</Jump>
+  return null
+}
+
+function Jump({ children, name, title, onClick }: { children: string; name?: string; title?: string; onClick: () => void }) {
+  return (
+    <Link component="button" type="button" aria-label={name} title={title} onClick={onClick} sx={{ verticalAlign: 'baseline' }}>
+      {children}
+    </Link>
+  )
+}

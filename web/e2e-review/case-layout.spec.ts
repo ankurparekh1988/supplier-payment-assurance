@@ -35,7 +35,7 @@ for (const { width, height } of SCREENS) {
     expect(share).toBeGreaterThan(0.24)
     expect(share).toBeLessThan(0.36)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    // Every evidence tab, the planned AI tab last, shows in full without scrolling the tab row.
+    // Every evidence tab, the AI investigation last, shows in full without scrolling the tab row.
     const tabs = evidence.getByRole('tab')
     await expect(tabs).toHaveCount(5)
     const last = (await tabs.last().boundingBox())!

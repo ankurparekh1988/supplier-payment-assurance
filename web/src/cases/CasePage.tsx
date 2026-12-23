@@ -1,9 +1,9 @@
 // One case: a full-width summary, then the evidence tabs (member payments, flags, decision
-// history, linked cases and the planned AI investigation) beside the decision, so the
+// history, linked cases and the AI investigation) beside the decision, so the
 // analyst reads the evidence and decides without scrolling past either.
 import { Loader } from '../Loader'
 import { MembersPanel } from './MembersPanel'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { CaseDetail, DecisionRow, FlagRow, LinkRow, Me, RowsPage } from '../api/contracts'
 import { loadHistory, newestFirst } from './history'
@@ -12,7 +12,8 @@ import { token } from '../tokens'
 import { CASES, PageContainer } from '../PageContainer'
 import { caseHref } from '../routes'
 import { EvidenceTable, Id } from './EvidenceTable'
-import { PlannedInvestigation } from './PlannedInvestigation'
+import { InvestigationPanel } from './InvestigationPanel'
+import { type Place, useLocated } from './located'
 import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 import Box from '@mui/material/Box'
@@ -156,6 +157,28 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     void reload()
   }, [reload])
 
+  // The evidence loads again when the case does, and only then: a page render mustn't send an
+  // open table back to its first page.
+  const load = useMemo(
+    () => ({
+      members: (cursor?: string) => client.rows(id, 'members', cursor),
+      flags: (cursor?: string) => client.rows(id, 'flags', cursor),
+      links: (cursor?: string) => client.rows(id, 'links', cursor),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, id, state],
+  )
+
+  const [tab, setTab] = useState('members')
+  // The place the last followed citation leads to.
+  const [place, setPlace] = useState<Place | null>(null)
+  const facts = useRef<HTMLElement>(null)
+  useLocated(place?.kind === 'case' ? place : null, facts)
+  const show = (next: Place): void => {
+    setPlace(next)
+    if (next.kind !== 'case') setTab(next.kind === 'flag' ? 'flags' : 'members')
+  }
+
   const settle = (message: string, tone: 'success' | 'warning'): void => {
     setToast({ message, tone })
     void reload()
@@ -191,7 +214,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
     <>
       <PageContainer title={`Case ${shortId(c.id)}`} trail={CASES} focus={focus} />
       {/* Every fact once, across the full width; long values take two columns. */}
-      <Paper component="section" variant="outlined" aria-label="Case facts" className="facts summary" sx={{ p: 2 }}>
+      <Paper component="section" ref={facts} tabIndex={-1} variant="outlined" aria-label="Case facts" className="facts summary" sx={{ p: 2 }}>
         <dl>
           <div className="wide">
             <dt>{c.suppliers.length > 1 ? 'Suppliers' : 'Supplier'}</dt>
@@ -264,13 +287,16 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
         <Paper component="section" variant="outlined" aria-label="Case evidence" sx={{ px: 2, pb: 1, minWidth: 0 }}>
           <Tabs
             label="Case evidence"
+            selected={tab}
+            onSelect={setTab}
             tabs={[
               {
                 id: 'members',
                 label: `Member payments (${c.members})`,
                 panel: () => (
                   <MembersPanel
-                    load={(cursor) => client.rows(c.id, 'members', cursor)}
+                    load={load.members}
+                    locate={place?.kind === 'payment' ? place : null}
                     showSupplier={c.family !== 'SAME_SUPPLIER' || c.suppliers.length > 1}
                     // A mixed case shows each payment's own provenance, even from one source.
                     showSource={c.sources.length > 1 || c.provenance === 'MIXED'}
@@ -283,7 +309,12 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                 panel: () => (
                   <EvidenceTable<FlagRow>
                     caption="Duplicate flags that formed this case"
-                    load={(cursor) => client.rows(c.id, 'flags', cursor)}
+                    load={load.flags}
+                    locate={
+                      place?.kind === 'flag'
+                        ? { place, match: (r) => r.earlier_payment_id === place.payments[0] && r.later_payment_id === place.payments[1] }
+                        : null
+                    }
                     rowKey={(r) => r.pair_key}
                     empty="No flags."
                     columns={[
@@ -316,7 +347,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                 panel: () => (
                   <EvidenceTable<LinkRow>
                     caption="Cases linked to this one"
-                    load={(cursor) => client.rows(c.id, 'links', cursor)}
+                    load={load.links}
                     rowKey={(r) => r.related_case_id}
                     empty="No linked cases."
                     columns={[
@@ -335,8 +366,10 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
               },
               {
                 id: 'ai',
-                label: 'AI investigation (planned)',
-                panel: () => <PlannedInvestigation />,
+                label: 'AI investigation',
+                panel: () => (
+                  <InvestigationPanel client={client} detail={detail} mayRequest={me.permissions.includes('investigation.request')} onShow={show} />
+                ),
               },
             ]}
           />

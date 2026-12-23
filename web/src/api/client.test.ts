@@ -246,3 +246,32 @@ test('a not-found that the pinned tenant itself no longer answers ends the scope
   await new Promise((r) => setTimeout(r, 0))
   expect(ended).toEqual(['scope'])
 })
+
+const queued = { case_id: 'c1', state: 'QUEUED', run_no: 1, reason_code: null, replayed: false }
+
+test('an investigation request carries its key; reading one never posts', async () => {
+  const seen: { url: string; init: RequestInit }[] = []
+  const client = createClient(new Session(), source, async (url, init) => {
+    seen.push({ url: String(url), init: init ?? {} })
+    return Response.json(init?.method === 'POST' ? queued : { ...queued, content: null, current: null, draft: null })
+  })
+  await client.requestInvestigation('c1', 'k1')
+  await client.investigation('c1')
+  expect(seen.map((r) => [r.init.method, r.url])).toEqual([
+    ['POST', '/api/v1/cases/c1/investigation'],
+    ['GET', '/api/v1/cases/c1/investigation'],
+  ])
+  expect((seen[0].init.headers as Record<string, string>)['Idempotency-Key']).toBe('k1')
+  expect((seen[1].init.headers as Record<string, string>)['Idempotency-Key']).toBeUndefined()
+})
+
+test('an investigation request refused for an ended session ends it, and is not sent again', async () => {
+  const ended: string[] = []
+  let sent = 0
+  const client = createClient(new Session(), source, async () => {
+    sent += 1
+    return problem(401, 'reauth_required')
+  }, (why) => ended.push(why))
+  expect((await failure(client.requestInvestigation('c1', 'k1'))).code).toBe('reauth_required')
+  expect([ended, sent]).toEqual([['ended'], 1])
+})

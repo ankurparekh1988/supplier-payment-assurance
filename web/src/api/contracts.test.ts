@@ -106,3 +106,21 @@ test('the member guard matches the shared column list exactly', async () => {
   const { MEMBER_COLUMNS } = await import('./contracts')
   expect(MEMBER_COLUMNS).not.toContain('key')
 })
+
+test('an investigation: a full draft, or none, and never half a draft', async () => {
+  const { isInvestigation } = await import('./contracts')
+  const draft = {
+    assessment: 'possible_duplicate',
+    claims: [{ id: 'k1', predicate: 'same_gross', stance: 'supports', target: 'members', sentence: 'Same.', payments: ['a', 'b'] }],
+    reasoning: [{ code: 'flagged_by_rule', sentence: 'Flagged.', claims: ['k1'] }],
+    missing: [{ code: 'invoice_reference', label: 'Invoice reference', payment: 'b' }],
+    next_steps: [{ code: 'request_invoice', label: 'Request the invoice', payment: null }],
+    limitations: [{ code: 'no_invoice_data', label: 'No invoice data' }],
+    model: 'm', prompt_version: 'p', generated_at: '2026-12-23T12:00:00Z', revision_no: 1,
+  }
+  const read = { case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft }
+  expect(isInvestigation(read)).toBe(true)
+  expect(isInvestigation({ ...read, content: 'requester_only', current: null, draft: null })).toBe(true)
+  expect(isInvestigation({ ...read, content: 'something_else' })).toBe(false)
+  expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ id: 'k1' }] } })).toBe(false)
+})

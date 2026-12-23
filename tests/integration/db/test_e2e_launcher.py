@@ -109,3 +109,45 @@ async def test_session_states_reach_the_real_freshness_and_idle_rules(
 async def test_the_other_tenants_case_is_built_on_request(launcher: httpx.AsyncClient) -> None:
     built = await launcher.post("/__e2e/reset", json={"world": "none", "other_tenant": True})
     assert [c["tenant"] for c in built.json()["cases"]] == ["b"]
+
+
+async def _requested(launcher: httpx.AsyncClient, case_id: str) -> dict[str, str]:
+    headers = await _signed_in(launcher, "analyst")
+    asked = await launcher.post(
+        f"/api/v1/cases/{case_id}/investigation",
+        headers={**headers, "Idempotency-Key": "00000000-0000-4000-8000-0000000000a1"},
+    )
+    assert (asked.status_code, asked.json()["state"]) == (202, "QUEUED"), asked.text
+    return headers
+
+
+async def test_the_offline_worker_publishes_a_validated_draft(
+    launcher: httpx.AsyncClient,
+) -> None:
+    [case, _] = (await launcher.post("/__e2e/reset", json={"world": "two-cases"})).json()["cases"]
+    headers = await _requested(launcher, case["id"])
+    worked = await launcher.post("/__e2e/work", json={})
+    assert worked.json() == {"handled": ["done", "done"]}, worked.text  # claimed, then run
+    url = f"/api/v1/cases/{case['id']}"
+    read = (await launcher.get(f"{url}/investigation", headers=headers)).json()
+    assert (read["state"], read["content"]) == ("DRAFTED", "available"), read
+    draft = read["draft"]
+    assert (draft["assessment"], draft["model"]) == ("possible_duplicate", "offline-fixture")
+    # The flag claim names a real flag of the case, the last one listed.
+    flags = (await launcher.get(f"{url}/flags", headers=headers)).json()["items"]
+    [flagged] = [c for c in draft["claims"] if c["target"] == "flag"]
+    ends = [flags[-1]["earlier_payment_id"], flags[-1]["later_payment_id"]]
+    assert flagged["payments"] == ends
+    after = (await launcher.get(url, headers=headers)).json()["case"]
+    assert (after["status"], after["version"]) == ("REVIEW_REQUIRED", case["version"])
+
+
+async def test_without_an_agent_the_worker_ends_the_run_incomplete(
+    launcher: httpx.AsyncClient,
+) -> None:
+    [case, _] = (await launcher.post("/__e2e/reset", json={"world": "two-cases"})).json()["cases"]
+    headers = await _requested(launcher, case["id"])
+    await launcher.post("/__e2e/work", json={"agent": False})
+    read = await launcher.get(f"/api/v1/cases/{case['id']}/investigation", headers=headers)
+    body = read.json()
+    assert (body["state"], body["reason_code"]) == ("INCOMPLETE", "agent_not_available")
