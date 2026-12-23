@@ -58,6 +58,10 @@ class Refs:
             self._issued[(letter, key)] = found
         return found
 
+    def issued(self, ref: str) -> bool:
+        """Whether ``ref`` was issued in this run."""
+        return ref in self._issued.values()
+
 
 @dataclass(frozen=True, slots=True)
 class TextSlot:

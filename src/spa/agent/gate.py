@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from spa.agent.ports import AgentReads, RunBinding, utcnow
+from spa.agent.ports import AgentReads, AgentRefusal, RunBinding, utcnow
 from spa.app.ai import (
     AiOperation,
     Attempt,
@@ -138,6 +138,14 @@ class RunGate:
             self.used_output += cap
             self.chat_ticket = ticket
         return ticket
+
+    async def recheck(self) -> AgentRefusal | None:
+        """Recheck the run's authority and binding now (before screening is admitted).
+
+        Returns:
+            AgentRefusal | None: Why the run may not go on, or None.
+        """
+        return await self._reads.recheck(self._binding)
 
     async def mark_sent(self, ticket: Ticket) -> bool:
         """Recheck authority, binding and deadline at the send boundary, then dispatch.
