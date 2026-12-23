@@ -22,3 +22,4 @@ Short records of the decisions that shape the system. Status distinguishes **acc
 | [0016](0016-global-standard-for-generated-demo-data-only.md) | Global Standard for generated demo data only | Accepted design; deployment defined, off by default |
 | [0017](0017-delegated-agent-reads.md) | Delegated agent reads | Accepted design; read path tested offline, no model reads it yet |
 | [0018](0018-sealed-evidence-and-model-visible-citations.md) | Sealed evidence and model-visible citations | Accepted design; seal and manifest tested offline, validator not built |
+| [0019](0019-typed-case-file-draft.md) | A typed case-file draft, rendered by the server | Accepted design; being built offline, fake by default |

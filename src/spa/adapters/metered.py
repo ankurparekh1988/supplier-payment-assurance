@@ -740,6 +740,9 @@ class AzureChat:
             ChatResult | Refusal: An accepted completion, or why it was refused.
         """
         user = request.context.render()
+        if request.facts is not None:
+            facts = json.dumps(request.facts.as_json(), separators=(",", ":"))
+            user = f"<facts>{facts}</facts>\n{user}"
         payload: dict[str, Any] = {
             "model": self._deployment,
             "messages": [
@@ -750,6 +753,13 @@ class AzureChat:
         }
         if request.tools:
             payload["tools"] = [dict(t) for t in request.tools]
+            if request.tool_choice is not None:
+                payload["tool_choice"] = {
+                    "type": "function",
+                    "function": {"name": request.tool_choice},
+                }
+            if request.parallel_tool_calls is not None:
+                payload["parallel_tool_calls"] = request.parallel_tool_calls
         if request.response_format is not None:
             payload["response_format"] = dict(request.response_format)
         call = Call(
@@ -777,7 +787,11 @@ def _chat_usage(usage: object) -> TokenUsage | None:
     prompt, completion = _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens"))
     if prompt is None or completion is None:
         return None
-    return TokenUsage(prompt, completion)
+    details = usage.get("completion_tokens_details")
+    reasoning = _count(details.get("reasoning_tokens")) if isinstance(details, dict) else None
+    if reasoning is not None and reasoning > completion:
+        reasoning = None  # inside completion by definition; anything else isn't trusted
+    return TokenUsage(prompt, completion, reasoning)
 
 
 def _chat_result(

@@ -125,7 +125,7 @@ def views(schema: str = "spa") -> list[str]:
 
 HEAD = (
     "WITH e AS (SELECT generation, build_id FROM spa.case_evidence_state()) "
-    "SELECT c.status, c.revision_no, c.restricted_class, (SELECT build_id FROM e) AS build_id, "
+    "SELECT c.status, c.version, c.revision_no, c.restricted_class, (SELECT build_id FROM e) AS build_id, "
     f"(SELECT generation FROM e) AS build_generation, {CURRENT_RULE} AS current "
     "FROM spa.review_case c WHERE c.tenant_id = :tenant AND c.id = :case_id"
 )

@@ -283,13 +283,14 @@ async def _unchecked(inv: Inv, s: Started) -> RunBinding:
     head = await _head(inv, s.case_id)
     running = await s.runs.running(s.rid, TENANT_A, s.task.envelope.outbox_id, LEASE)
     assert not isinstance(running, AgentRefusal)
-    [case] = await inv.sql("SELECT status FROM spa.review_case WHERE id = :c", c=s.case_id)
+    [case] = await inv.sql("SELECT status, version FROM spa.review_case WHERE id = :c", c=s.case_id)
     return RunBinding(
         tenant_id=TENANT_A, requester_directory=DIRECTORY, requester_oid=ANALYST,
         investigation_id=row.id, run_no=row.run_no, attempt=row.attempt, run_id=s.rid,
         outbox_id=s.task.envelope.outbox_id, lease_gen=LEASE,
         ledger_generation=running.generation, dispatch_deadline=running.dispatch_deadline,
-        case_id=s.case_id, status=case.status, revision_no=head.revision_no,
+        case_id=s.case_id, status=case.status, case_version=case.version,
+        revision_no=head.revision_no,
         build_id=head.build_id, build_generation=head.generation,
         restricted_class="STANDARD", perm_screening=False, seal=SEAL,
     )  # fmt: skip
