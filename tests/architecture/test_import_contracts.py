@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_CONTRACTS = 7
+EXPECTED_CONTRACTS = 8
 LINT_IMPORTS = shutil.which("lint-imports")
 
 
@@ -61,6 +61,12 @@ def test_all_contracts_load_and_pass_on_real_code() -> None:
         # ADR 0017: the agent reads only through its ports.
         ({"spa/agent/x.py": "import spa.db.y\n", "spa/db/y.py": ""}, "The agent package never"),
         ({"spa/agent/x.py": "import sqlalchemy\n"}, "The agent package never"),
+        # ADR 0019: the use cases reach the runner only through their own port.
+        (
+            {"spa/app/x.py": "import spa.agent.runner\n", "spa/agent/runner.py": ""},
+            "The application layer never imports the agent",
+        ),
+        ({"spa/domain/x.py": "import spa.agent.pack\n"}, "Domain is pure"),
     ],
 )
 def test_contract_fails_on_planted_violation(

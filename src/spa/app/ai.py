@@ -13,6 +13,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final, Literal, Protocol
 from uuid import UUID
@@ -30,6 +31,7 @@ from spa.app.ai_text import (
     text_records,
     utf16_length,
 )
+from spa.domain.facts import TypedFacts
 
 __all__ = [
     "EMBEDDING_DIMENSIONS",
@@ -59,6 +61,7 @@ __all__ = [
     "ShieldResult",
     "SpendGate",
     "Stage",
+    "StopGate",
     "TextRecords",
     "Ticket",
     "TokenUsage",
@@ -95,6 +98,8 @@ class RefusalReason(StrEnum):
     THROTTLED = "THROTTLED"
     CONTENT_FILTERED = "CONTENT_FILTERED"
     MALFORMED = "MALFORMED"
+    MODEL_MISMATCH = "MODEL_MISMATCH"
+    """The response named another model, or none: the month must stop (no settlement)."""
 
 
 class Stage(StrEnum):
@@ -133,10 +138,13 @@ class TokenUsage:
     Attributes:
         prompt_tokens (int): Input tokens.
         completion_tokens (int): Output tokens; 0 for embeddings.
+        reasoning_tokens (int | None): Chat only: the part of ``completion_tokens`` spent
+            reasoning, when reported. Stored, never priced on its own.
     """
 
     prompt_tokens: int
     completion_tokens: int = 0
+    reasoning_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +216,22 @@ class SpendGate(Protocol):
 
     async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Hold the attempt at its maximum: the outcome after SENT isn't known."""
+        ...
+
+
+class StopGate(SpendGate, Protocol):
+    """A spend gate that can also stop the month after a model-identity mismatch."""
+
+    async def confirm_stop(self, ticket: Ticket, *, until: datetime) -> bool:
+        """Hold the attempt UNKNOWN and disable its month, confirmed by readback.
+
+        Args:
+            ticket (Ticket): The mismatched attempt's reservation.
+            until (datetime): No retry starts at or after this time.
+
+        Returns:
+            bool: True only when the reservation reads UNKNOWN and the month reads disabled.
+        """
         ...
 
 
@@ -384,6 +408,10 @@ class ChatRequest:
         max_completion_tokens (int): Output cap, 1 to 16,384.
         tools (tuple[Mapping[str, Any], ...]): Tool definitions, if any.
         response_format (Mapping[str, Any] | None): A structured-output format.
+        facts (TypedFacts | None): Trusted typed facts, sent before the screened blocks.
+        tool_choice (str | None): A tool the model must call; sent only with tools.
+        parallel_tool_calls (bool | None): Whether several calls may come back at once;
+            sent only with tools.
     """
 
     instructions: Instructions
@@ -391,6 +419,9 @@ class ChatRequest:
     max_completion_tokens: int
     tools: tuple[Mapping[str, Any], ...] = ()
     response_format: Mapping[str, Any] | None = None
+    facts: TypedFacts | None = None
+    tool_choice: str | None = None
+    parallel_tool_calls: bool | None = None
 
     def __post_init__(self) -> None:
         """Check the types that keep trusted and untrusted text apart.
@@ -403,6 +434,8 @@ class ChatRequest:
             self.context, ScreenedContext
         ):
             raise TypeError("ChatRequest takes Instructions and a ScreenedContext")
+        if self.facts is not None and not isinstance(self.facts, TypedFacts):
+            raise TypeError("ChatRequest facts must be TypedFacts")
         if not 1 <= self.max_completion_tokens <= 16_384:
             raise ValueError("max_completion_tokens must be 1 to 16384")
 

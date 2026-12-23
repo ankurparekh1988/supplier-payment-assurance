@@ -1078,6 +1078,84 @@ for _name, _source in (
         owner="spa_view_owner",
     )
 
+# The case file (migration 0015): the worker writes it; the app reads only a published draft,
+# as its requester; the agent role reads nothing.
+_RUN_KEY = ("tenant_id", "run_id", "investigation_id", "case_id", "revision_no", "restricted_class")
+_RUN_FK: ForeignKey = (_RUN_KEY, "spa.agent_run", _RUN_KEY, "a")
+_W_RUN_READ = (
+    "tenant_id, run_id, investigation_id, case_id, revision_no, restricted_class, run_no, "
+    "attempt, requester_directory, requester_oid, case_status, case_version, build_id, "
+    "build_generation, approval_digest, runner_outcome"
+)
+_W_RUN_OUTCOME = (
+    "runner_outcome, outcome_code, failure_codes, model, model_calls, tool_calls, "
+    "prompt_tokens, completion_tokens, reasoning_tokens, reserved_micro, settled_micro, "
+    "latency_ms, generated_at"
+)
+_W_DRAFT_READ = "tenant_id, run_id, status, revision_no, case_version, build_id, candidate_digest"
+_A_DRAFT_READ = (
+    "tenant_id, run_id, status, requester_directory, requester_oid, assessment, claims, "
+    "reasoning, missing, next_steps, limitations, model, prompt_version, generated_at, "
+    "revision_no, build_id, case_version"
+)
+DRAFT_REQUESTER_POLICY: Policy = (
+    "draft_requester_only",
+    "RESTRICTIVE",
+    ("spa_app",),
+    "SELECT",
+    "((status = 'PUBLISHED'::text) AND (requester_directory = (NULLIF(current_setting("
+    "'app.auth_tid'::text, true), ''::text))::uuid) AND (requester_oid = (NULLIF("
+    "current_setting('app.auth_oid'::text, true), ''::text))::uuid))",
+    None,
+)
+_WORKER_INSERT = frozenset({("spa_worker", "INSERT")})
+TABLES["spa.agent_run"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES,
+    grants=_WORKER_INSERT,
+    column_grants=frozenset(
+        _columns(_W_RUN_READ, ("spa_worker",), "SELECT")
+        | _columns(_W_RUN_OUTCOME, ("spa_worker",), "UPDATE")
+    ),
+    foreign_keys=frozenset(
+        {
+            TENANT_FK,
+            (
+                ("tenant_id", "investigation_id", "case_id", "restricted_class"),
+                "spa.investigation",
+                ("tenant_id", "id", "case_id", "restricted_class"),
+                "a",
+            ),
+        }
+    ),
+    classification="dependent",
+    class_parent="spa.investigation",
+)
+TABLES["spa.evidence_registration"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES,
+    grants=_WORKER_INSERT,
+    column_grants=frozenset(_columns("tenant_id, run_id, evidence_id", ("spa_worker",), "SELECT")),
+    foreign_keys=frozenset({TENANT_FK, _RUN_FK}),
+    classification="dependent",
+    class_parent="spa.agent_run",
+)
+TABLES["spa.case_file_draft"] = Table(
+    "tenant",
+    policies=_CLASSIFIED_POLICIES | {DRAFT_REQUESTER_POLICY},
+    grants=_WORKER_INSERT,
+    column_grants=frozenset(
+        _columns(_W_DRAFT_READ, ("spa_worker",), "SELECT")
+        | _columns("status, published_at", ("spa_worker",), "UPDATE")
+        | _columns(_A_DRAFT_READ, ("spa_app",), "SELECT")
+    ),
+    foreign_keys=frozenset({TENANT_FK, _RUN_FK}),
+    classification="dependent",
+    class_parent="spa.agent_run",
+)
+for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_once()"):
+    FUNCTIONS[_function] = Function(owner="spa_migrator", security_definer=False)
+
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})

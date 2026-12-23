@@ -105,3 +105,14 @@ allowed_importers =
     spa.agent.ports
     spa.db.agent_session
     spa.db.agent_qualify
+
+[importlinter:contract:app-no-agent]
+name = The application layer never imports the agent (ADR 0019)
+type = forbidden
+source_modules =
+    spa.app
+forbidden_modules =
+    spa.agent
+# The ledger's run authority answers in the agent's refusal codes (ADR 0017).
+ignore_imports =
+    spa.app.spend_runs -> spa.agent.ports

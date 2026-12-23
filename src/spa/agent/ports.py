@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from spa.agent.seal import SEAL
+from spa.domain.facts import OPEN_STATUSES as OPEN_STATUSES
 
 if TYPE_CHECKING:  # the ledger and task types import this module
     from spa.app.spend_runs import Takeover
     from spa.app.tasks import Task
 
-OPEN_STATUSES = frozenset({"REVIEW_REQUIRED", "INCOMPLETE"})
 SYNTHETIC = "SYNTHETIC"
 """The only provenance class whose rows the agent may read (D1-A)."""
 
@@ -27,9 +27,6 @@ SYNTHETIC = "SYNTHETIC"
 def utcnow() -> datetime:
     """The default clock for agent deadlines."""
     return datetime.now(UTC)
-
-
-"""Case statuses an agent may read; any other is ``case_closed``."""
 
 
 class AgentRefusal(StrEnum):
@@ -73,6 +70,8 @@ class RunBinding:
         dispatch_deadline (datetime): The run's original deadline; never restarted.
         case_id (UUID): The case.
         status (str): The case status checked at binding, the only one the model sees.
+        case_version (int): The case header's version, read with the status: any
+            decision, final or not, advances it.
         revision_no (int): The head revision checked at binding.
         build_id (UUID): The current build holding that revision.
         build_generation (int): That build's generation.
@@ -93,6 +92,7 @@ class RunBinding:
     dispatch_deadline: datetime
     case_id: UUID
     status: str
+    case_version: int
     revision_no: int
     build_id: UUID
     build_generation: int

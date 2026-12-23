@@ -20,7 +20,8 @@ def binding(seconds: float = 60, **changes: Any) -> RunBinding:
         "investigation_id": UUID(int=9), "run_no": 1, "attempt": 1, "run_id": RUN,
         "outbox_id": UUID(int=10), "lease_gen": 1, "ledger_generation": 1,
         "dispatch_deadline": datetime.now(UTC) + timedelta(seconds=seconds), "case_id": CASE,
-        "status": "REVIEW_REQUIRED", "revision_no": REVISION, "build_id": UUID(int=11),
+        "status": "REVIEW_REQUIRED", "case_version": 1, "revision_no": REVISION,
+        "build_id": UUID(int=11),
         "build_generation": 1, "restricted_class": "STANDARD", "perm_screening": False,
     }  # fmt: skip
     values.update(changes)
@@ -85,11 +86,13 @@ class MemoryReads:
     reads: list[tuple[str | None, dict[str, Any]]] = field(default_factory=list)
     at_once: int = 0
     most_at_once: int = 0
+    rechecks: int = 0
 
     async def bind_run(self, *_: Any) -> RunBinding | AgentRefusal:
         raise NotImplementedError
 
     async def recheck(self, scope: RunBinding) -> AgentRefusal | None:
+        self.rechecks += 1
         return self.refusal
 
     async def read(

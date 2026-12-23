@@ -46,6 +46,24 @@ CHAT_MODELS: Final[dict[str, tuple[str, str, str]]] = {
     "v2": ("gpt-5.4-mini", "2026-03-17", "GlobalStandard"),
 }
 """The chat model, version and deployment SKU each price version was priced for."""
+
+
+def chat_identity(version: str) -> str:
+    """The model identity a response priced at ``version`` must report: model-version.
+
+    Args:
+        version (str): A price version.
+
+    Returns:
+        str: For example ``gpt-5.4-mini-2026-03-17``.
+
+    Raises:
+        KeyError: For an unknown price version.
+    """
+    model, release, _ = CHAT_MODELS[version]
+    return f"{model}-{release}"
+
+
 PRICE_VERSION: Final = "v2"
 """The version new months are opened with: the deployed chat model's (infra/stacks/platform)."""
 

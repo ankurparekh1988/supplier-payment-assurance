@@ -21,9 +21,11 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from spa.app.case_file import CaseFileSteps
 from spa.app.investigations import (
     REQUESTED,
     SEVERITY_RANK,
+    AgentRunner,
     CasePriority,
     Investigation,
     InvestigationHandlers,
@@ -34,6 +36,7 @@ from spa.app.investigations import (
 )
 from spa.app.tasks import EffectScope, Handler
 from spa.db import context
+from spa.db.case_file import PostgresCaseFiles
 from spa.db.outbox import PostgresWorkerStore
 from spa.domain.envelope import Envelope
 from spa.domain.states import InvestigationState
@@ -266,6 +269,8 @@ def investigation_handlers(
     store: PostgresWorkerStore | None = None,
     open_runs: OpenRuns | None = None,
     publish: Publish | None = None,
+    *,
+    runner: AgentRunner | None = None,
 ) -> dict[str, Handler]:
     """Both investigation handlers on PostgreSQL.
 
@@ -274,9 +279,13 @@ def investigation_handlers(
             None for admin recovery, which runs only the lock and DEAD callbacks.
         open_runs (OpenRuns | None): The ledger's runs; None without ledger settings.
         publish (Publish | None): The post-commit fast path, if a queue is configured.
+        runner (AgentRunner | None): The agent for started runs; None is the fake close.
 
     Returns:
         dict[str, Handler]: Handlers by event type.
     """
     reads = worker_reads(store) if store is not None else None
-    return InvestigationHandlers(PostgresInvestigations.of, reads, open_runs, publish).handlers()
+    publisher = CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of)
+    return InvestigationHandlers(
+        PostgresInvestigations.of, reads, open_runs, publish, runner, publisher
+    ).handlers()

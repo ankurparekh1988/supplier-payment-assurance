@@ -131,7 +131,7 @@ async def _set_status(inv: Inv, case_id: UUID, status: str) -> None:
 
 async def _head(inv: Inv, case_id: UUID) -> Any:
     [head] = await inv.sql(
-        "SELECT c.revision_no, b.id AS build_id, b.generation FROM spa.review_case c "
+        "SELECT c.revision_no, c.version, b.id AS build_id, b.generation FROM spa.review_case c "
         "JOIN spa.case_build_case p ON p.case_id = c.id AND p.revision_no = c.revision_no "
         "JOIN spa.case_build b ON b.id = p.build_id WHERE c.id = :c "
         "ORDER BY b.generation DESC LIMIT 1",
@@ -146,6 +146,14 @@ async def _rebuilt(inv: Inv, october: list[list[str]]) -> None:
     await published(inv.data, [quiet, *october], OCTOBER)
     await redetect(inv.data)
     assert (await builder(inv.data).run(TENANT_A)).outcome.value == "SEALED"
+
+
+async def test_head_statement_returns_case_version_and_binding_holds_it(inv: Inv) -> None:
+    # The version is read with the status in the one head statement (a non-final decision
+    # advances it with status, revision and build unchanged).
+    s = await _started(inv)
+    head = await _head(inv, s.case_id)
+    assert _bound(await _bind(inv, s)).case_version == head.version
 
 
 async def test_same_lease_started_takeover_binds(inv: Inv) -> None:
@@ -167,6 +175,7 @@ async def test_same_lease_started_takeover_binds(inv: Inv) -> None:
         dispatch_deadline=binding.dispatch_deadline,
         case_id=s.case_id,
         status="REVIEW_REQUIRED",
+        case_version=head.version,
         revision_no=head.revision_no,
         build_id=head.build_id,
         build_generation=head.generation,

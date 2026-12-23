@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypeVar
 from uuid import UUID
 
 from spa.app.authz import MATRIX, Permission, Role
@@ -279,6 +279,22 @@ class HandlerFailedError(Exception):
     """
 
 
+T = TypeVar("T")
+
+
+class StepRefusedError(Exception):
+    """The actor's authority was refused at a fenced step; nothing was written."""
+
+    def __init__(self, refusal: str) -> None:
+        """Keep the refusal code.
+
+        Args:
+            refusal (str): ``actor_revoked`` or ``unauthorized``.
+        """
+        super().__init__(refusal)
+        self.refusal = refusal
+
+
 class Lease:
     """A held lease: renew it, and fence external calls with it (contract 13).
 
@@ -288,19 +304,29 @@ class Lease:
     reservation must carry.
     """
 
-    def __init__(self, store: WorkerStore, task: Task, grant: Grant, ttl: timedelta) -> None:
-        """Keep what renewal needs.
+    def __init__(
+        self,
+        store: WorkerStore,
+        task: Task,
+        grant: Grant,
+        ttl: timedelta,
+        handler: Handler | None = None,
+    ) -> None:
+        """Keep what renewal and fenced steps need.
 
         Args:
-            store (WorkerStore): Opens renewal transactions.
+            store (WorkerStore): Opens renewal and step transactions.
             task (Task): The leased task.
             grant (Grant): Owner and generation.
             ttl (timedelta): Lease length.
+            handler (Handler | None): The task's handler, whose authorization and locks a
+                fenced step takes; None where no step runs.
         """
         self._store = store
         self._task = task
         self._grant = grant
         self._ttl = ttl
+        self._handler = handler
         self._lost = False
         self._sending = False
 
@@ -335,6 +361,39 @@ class Lease:
         if not renewed:
             self._lost = True
             raise LeaseLostError("lease lost")
+
+    async def fenced_step(self, step: Callable[[EffectScope], Awaitable[T]]) -> T:
+        """Run one database step in its own transaction, under the final transaction's checks.
+
+        The order is the consumer's: the actor's authorization, the handler's row locks,
+        then the fence, then the step. It never finishes the task and makes no outside
+        call: the step gets only the transaction.
+
+        Args:
+            step (Callable[[EffectScope], Awaitable[T]]): The writes, given the transaction.
+
+        Returns:
+            T: What the step returned, once committed.
+
+        Raises:
+            LeaseLostError: If the lease is lost, now or earlier.
+            StepRefusedError: If the actor's authority is refused.
+            RuntimeError: If the lease has no handler.
+        """
+        if self._lost:
+            raise LeaseLostError("lease lost")
+        if self._handler is None:
+            raise RuntimeError("a fenced step needs the task's handler")
+        async with self._store.transaction() as tx:
+            refusal = await authorize(tx, self._task, self._handler)
+            if refusal is not None:
+                raise StepRefusedError(refusal)
+            if self._handler.lock_rows is not None:
+                await self._handler.lock_rows(self._task, tx)
+            if not await tx.fence(self._task, self._grant):
+                self._lost = True
+                raise LeaseLostError("lease lost")
+            return await step(tx)
 
     @asynccontextmanager
     async def external_send(self) -> AsyncIterator[int]:
@@ -464,6 +523,25 @@ async def _after_commit(handler: Handler, task: Task, applied: object) -> None:
         logger.warning(
             "outbox.after_commit_failed outbox=%s: %s", task.envelope.outbox_id, type(exc).__name__
         )
+
+
+async def authorize(tx: WorkerTransaction, task: Task, handler: Handler) -> str | None:
+    """Lock a human actor's memberships (or select the service context) and judge them.
+
+    Args:
+        tx (WorkerTransaction): The transaction.
+        task (Task): The task.
+        handler (Handler): Its handler.
+
+    Returns:
+        str | None: The refusal, or None if the actor may still cause the task.
+    """
+    if isinstance(task.actor, HumanActor):
+        roles = await tx.lock_actor(task)
+    else:
+        await tx.use_service_context(task.envelope.tenant_id)
+        roles = frozenset()
+    return refusal_for(handler, task.actor, roles)
 
 
 def refusal_for(handler: Handler, actor: TaskActor, roles: frozenset[str]) -> str | None:
@@ -601,7 +679,7 @@ class Consumer:
             # Never run and never reported done: it fails until DEAD, for an admin to see.
             logger.warning("outbox.unknown_handler outbox=%s", task.envelope.outbox_id)
             return await self._failed(task, grant, delivery, None)
-        lease = Lease(self._store, task, grant, self._timings.lease_ttl)
+        lease = Lease(self._store, task, grant, self._timings.lease_ttl, handler)
         try:
             async with self._store.transaction() as tx:
                 await self._authorize(tx, task, handler)
@@ -685,12 +763,7 @@ class Consumer:
         return None
 
     async def _authorize(self, tx: WorkerTransaction, task: Task, handler: Handler) -> None:
-        if isinstance(task.actor, HumanActor):
-            roles = await tx.lock_actor(task)
-        else:
-            await tx.use_service_context(task.envelope.tenant_id)
-            roles = frozenset()
-        refusal = refusal_for(handler, task.actor, roles)
+        refusal = await authorize(tx, task, handler)
         if refusal is not None:
             raise _RefusedError(refusal)
 

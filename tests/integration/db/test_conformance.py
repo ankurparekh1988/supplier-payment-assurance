@@ -38,7 +38,7 @@ async def test_registry_is_not_vacuous(cluster: Cluster) -> None:
     async with connect(cluster, "spa_migrator") as connection:
         found = await catalog.relations(connection, SCHEMAS)
     tenant_tables = {n for n, t in TABLES.items() if t.kind == "tenant"}
-    assert len(tenant_tables) == 40 and tenant_tables <= set(found)
+    assert len(tenant_tables) == 43 and tenant_tables <= set(found)
     views = {n for n, t in TABLES.items() if t.kind == "view"}
     assert len(views) == 8 and views <= set(found)
     assert not set(FUTURE) & set(found), "a planned table exists: register it"

@@ -237,6 +237,7 @@ class PostgresAgentReads:
             dispatch_deadline=deadline,
             case_id=row.case_id,
             status=head.status,
+            case_version=head.version,
             revision_no=head.revision_no,
             build_id=head.build_id,
             build_generation=head.build_generation,

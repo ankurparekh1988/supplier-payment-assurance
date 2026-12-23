@@ -313,6 +313,20 @@ class Month:
         self.switch_seq += 1
         return True
 
+    def disable_for_mismatch(self) -> bool:
+        """Stop spending: a response named another model than the one priced.
+
+        A month already off keeps its reason, so an owner or overrun stop isn't relabelled.
+
+        Returns:
+            bool: Whether the stop changed; a change is a switch the caller audits.
+        """
+        if not self.enabled:
+            return False
+        self.enabled, self.disabled_reason = False, "model_mismatch"
+        self.switch_seq += 1
+        return True
+
     def enable_problem(self) -> str | None:
         """Why the month can't be enabled on headroom grounds, or None (R161-01).
 
