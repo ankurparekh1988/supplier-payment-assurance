@@ -777,3 +777,14 @@ async def test_run_ended_outside_the_runner_leaves_outcome_and_usage_null(cf: In
     await drive(cf, r, start(r, []))  # started, then today's close: agent_not_available
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     await _unwritten(cf, r)
+
+
+async def test_fake_mode_closes_agent_not_available(cf: Inv) -> None:
+    # The worker's composition: no runner, so a started run spends nothing and drafts nothing.
+    assert cf.runner is None
+    r = await requested(cf)
+    await cf.drain()
+    assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
+    assert await cf.sql("SELECT run_id FROM spa.agent_run") == []
+    assert await cf.sql("SELECT run_id FROM spa.case_file_draft") == []
+    assert [k for k in cf.ledger.docs() if k.startswith("res:")] == []  # zero reservations
