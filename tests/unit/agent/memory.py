@@ -86,11 +86,13 @@ class MemoryReads:
     reads: list[tuple[str | None, dict[str, Any]]] = field(default_factory=list)
     at_once: int = 0
     most_at_once: int = 0
+    rechecks: int = 0
 
     async def bind_run(self, *_: Any) -> RunBinding | AgentRefusal:
         raise NotImplementedError
 
     async def recheck(self, scope: RunBinding) -> AgentRefusal | None:
+        self.rechecks += 1
         return self.refusal
 
     async def read(
