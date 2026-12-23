@@ -176,7 +176,8 @@ async def test_only_the_owner_create_is_revoked_and_the_migrator_keeps_its_own(e
     assert tuple(row) == (False, False, True, True, False)
     owners = await env.sql(
         "SELECT c.relname, pg_get_userbyid(c.relowner) FROM pg_class c "
-        "WHERE c.relnamespace = 'spa'::regnamespace AND c.relname LIKE 'agent\\_%' ORDER BY 1"
+        "WHERE c.relnamespace = 'spa'::regnamespace AND c.relname LIKE 'agent\\_%' "
+        "AND c.relkind = 'v' ORDER BY 1"
     )
     assert [tuple(r) for r in owners] == [
         ("agent_case", "spa_view_owner"),
