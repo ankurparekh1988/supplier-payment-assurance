@@ -8,6 +8,7 @@ import { formatDate, formatMoney, formatMonth, provenanceText } from '../format'
 import { todayIso } from '../today'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
+import { type Place, useLocated } from './located'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Table from '@mui/material/Table'
@@ -31,15 +32,18 @@ type Props = {
   showSupplier: boolean
   /** Show the data source on each row: only when the case spans several sources. */
   showSource: boolean
+  /** The payment a citation leads to; following it clears any filter that would hide it. */
+  locate: Extract<Place, { kind: 'payment' }> | null
 }
 
-export function MembersPanel({ load, showSupplier, showSource }: Props) {
+export function MembersPanel({ load, showSupplier, showSource, locate }: Props) {
   const [rows, setRows] = useState<MemberRow[] | null>(null)
   const [truncated, setTruncated] = useState(false)
   const [error, setError] = useState(false)
   const [sort, setSort] = useState<Sort>(null)
   const [range, setRange] = useState<Range>(ANY)
   const live = useRef(true)
+  const target = useRef<HTMLTableRowElement>(null)
 
   const fetchAll = useCallback(async () => {
     setError(false)
@@ -67,6 +71,11 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
       live.current = false
     }
   }, [fetchAll])
+
+  useEffect(() => {
+    if (locate !== null) setRange(ANY)
+  }, [locate])
+  useLocated(locate, target)
 
   const limits = useMemo(() => bounds(rows ?? [], todayIso()), [rows])
   const issues = useMemo(() => problems(range, limits), [range, limits])
@@ -147,7 +156,11 @@ export function MembersPanel({ load, showSupplier, showSource }: Props) {
           </TableHead>
           <TableBody>
             {shown.map((r) => (
-              <TableRow key={r.payment_id} className={r.role === 'ORIGINAL' ? 'original' : undefined}>
+              <TableRow
+                key={r.payment_id}
+                className={[r.role === 'ORIGINAL' && 'original', r.payment_id === locate?.id && 'located'].filter(Boolean).join(' ') || undefined}
+                {...(r.payment_id === locate?.id ? { ref: target, tabIndex: -1 } : {})}
+              >
                 <TableCell component="th" scope="row">
                   <Id value={r.payment_id} />
                 </TableCell>

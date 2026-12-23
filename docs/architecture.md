@@ -75,10 +75,10 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
 - **What they show.** The signed-in organisation's recovery queue (exposure, evidence
   status and months checked; search by case ID or supplier across all of its cases;
   status, family and severity filters; numbered pages), and each case: a summary, its
-  member payments, flags, decision history and linked cases, the decision form, and a
-  planned AI investigation tab that calls nothing. Every value comes from the API; the
-  data source and whether its records are published or synthetic come from each
-  payment's import record.
+  member payments, flags, decision history and linked cases, the decision form, and an
+  AI investigation tab (request, state, and the requester's draft with links to its
+  evidence). Every value comes from the API; the data source and whether its records are
+  published or synthetic come from each payment's import record.
 - **What they decide.** Nothing on their own. The navigation and the decision form follow
   the permissions `/me` reports from the server's table, and the server checks again. A
   decision sends the version the person saw and an idempotency key; a step-up opens
@@ -164,7 +164,7 @@ so rebuilding the app or the database never resets what has been spent.
   a deferral for budget or the switch, a revoked requester, a task that goes dead in the
   worker or by an administrator's failure) frees the slot and picks the next in the same
   transaction. Ledger calls happen outside database transactions, and the next event is
-  sent after commit or by the existing sweep. Until the agent exists, a run is claimed
+  sent after commit or by the existing sweep. Until the worker is given a runner, a run is claimed
   and closed with nothing spent and ends `INCOMPLETE`; no case is ever shown as
   investigated.
 - **Health and loss.** A read-only job copies the ledger into append-only, chained

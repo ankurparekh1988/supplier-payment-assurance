@@ -12,7 +12,7 @@ from datetime import date
 from typing import Any
 
 from spa.agent.citations import Valid, pairs
-from spa.agent.draft import LIMITATIONS, MISSING, NEXT_STEPS, REASONS, Claim, Item
+from spa.agent.draft import LIMITATIONS, MISSING, NEXT_STEPS, REASONS, STANCE, Claim, Item
 
 LABEL = "AI-generated draft. Not a decision."
 
@@ -23,7 +23,8 @@ class Rendered:
 
     Attributes:
         assessment (str): The assessment code.
-        claims (list[dict[str, Any]]): Each claim's id, predicate, sentence and payments.
+        claims (list[dict[str, Any]]): Each claim's id, predicate, stance, sentence,
+            payments and target: the ``case`` header, the ``flag`` or the ``members``.
         reasoning (list[dict[str, Any]]): Each item's code, sentence and claim ids.
         missing (list[dict[str, Any]]): Each code, label and payment.
         next_steps (list[dict[str, Any]]): Each code, label and payment.
@@ -122,7 +123,11 @@ def _claim(c: Claim, x: _Context) -> dict[str, Any]:
         sentence = f"The case severity is {_label(x.value(c.subject, 'severity'))}."
     else:
         sentence = f"The case exposure is {_money(x.value(c.subject, 'exposure'))}."
-    return {"id": c.id, "predicate": c.predicate, "sentence": sentence, "payments": payments}
+    target = "flag" if c.predicate == "flagged_pair" else "members" if payments else "case"
+    return {
+        "id": c.id, "predicate": c.predicate, "stance": STANCE[c.predicate], "target": target,
+        "sentence": sentence, "payments": payments,
+    }  # fmt: skip
 
 
 def _items(items: Sequence[Item], labels: Mapping[str, str], x: _Context) -> list[dict[str, Any]]:

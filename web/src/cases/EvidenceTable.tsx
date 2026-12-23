@@ -2,6 +2,7 @@
 // The first page loads when the table first mounts, which is when its tab first opens.
 import { Loader } from '../Loader'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type Place, useLocated } from './located'
 import { ApiError } from '../api/client'
 import type { RowsPage } from '../api/contracts'
 import Button from '@mui/material/Button'
@@ -19,13 +20,16 @@ type Props<Row> = {
   load: (cursor?: string) => Promise<RowsPage<Row>>
   empty: string
   rowKey: (row: Row) => string
+  /** The place a citation leads to, and whether a row is it; pages load until it is found. */
+  locate?: { place: Place; match: (row: Row) => boolean } | null
 }
 
-export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Props<Row>) {
+export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, locate = null }: Props<Row>) {
   const [rows, setRows] = useState<Row[] | null>(null)
   const [next, setNext] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const live = useRef(true)
+  const target = useRef<HTMLTableRowElement>(null)
 
   const fetchPage = useCallback(
     async (cursor?: string) => {
@@ -50,6 +54,12 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
       live.current = false
     }
   }, [fetchPage])
+
+  const missing = locate !== null && rows !== null && !rows.some(locate.match)
+  useEffect(() => {
+    if (missing && next !== null) void fetchPage(next)
+  }, [missing, next, fetchPage])
+  useLocated(locate?.place ?? null, target)
 
   if (error !== null)
     return (
@@ -77,7 +87,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey }: Pr
         </TableHead>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={rowKey(row)}>
+            <TableRow key={rowKey(row)} {...(locate?.match(row) ? { ref: target, tabIndex: -1, className: 'located' } : {})}>
               {columns.map((c) => (
                 <TableCell
                   key={c.header}

@@ -45,8 +45,10 @@ from spa.adapters.entra import (
 from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
+from spa.app.investigations import InvestigationService
 from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
+from tests.e2e.worker import work
 from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
 from tests.integration.db.case_env import published as publish
 from tests.integration.db.ingest_env import (
@@ -109,6 +111,12 @@ class SessionRequest(BaseModel):
 
     person: str
     state: Literal["fresh", "stale", "expired"] = "fresh"
+
+
+class WorkRequest(BaseModel):
+    """Run the worker once; without ``agent`` it has none, as the deployed worker does."""
+
+    agent: bool = True
 
 
 class QueriesRequest(BaseModel):
@@ -337,12 +345,17 @@ def build_app(
             await client.aclose()
             await engine.dispose()
 
+    @asynccontextmanager
+    async def investigations(service: IdentityService) -> AsyncIterator[InvestigationService]:
+        yield InvestigationService(service, GATE)
+
     inner = create_app(
         probe,
         readiness_timeout_seconds=1,
         web_dist_dir=dist,
         identity_provider=identity,
         case_provider=lambda service: CaseService(service, GATE),
+        investigation_provider=investigations,
     )
     state: dict[str, Env] = {}
 
@@ -375,6 +388,11 @@ def build_app(
         await publish(env, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))
         result = await builder(env).run(TENANT_A)
         return {"generation": result.generation}
+
+    @router.post("/work")
+    async def run_worker(body: WorkRequest) -> dict[str, list[str]]:
+        # The real consumer over a scripted model: nothing leaves this machine.
+        return {"handled": await work(state["env"], agent=body.agent)}
 
     @router.get("/token")
     async def token(person: str) -> dict[str, str]:

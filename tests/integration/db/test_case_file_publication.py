@@ -491,13 +491,14 @@ class Drafting:
 
     r: Running
     calls: int = 0
+    draft: Candidate | None = None
 
     async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
         self.calls += 1
         rec = record(self.r)
         started = await lease.fenced_step(lambda s: STEPS.start(task, s, rec))
         assert started is StepOutcome.STARTED
-        draft = candidate(self.r)
+        draft = self.draft or candidate(self.r)
         done = await lease.fenced_step(lambda s: STEPS.candidate(task, s, rid, draft, USAGE))
         if done is StepOutcome.DRAFTED:
             return RunResult("DRAFTED", None)

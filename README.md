@@ -136,7 +136,7 @@ screenshots are from a local run on synthetic records, which the screen labels a
 
 ![Recovery queue for a representative demo organisation: potential exposure, cases to review, months checked and evidence status, a search and filters on one line, and the case list](docs/media/review-queue.png)
 
-![A case: a full-width summary, the member payments with their filters beside the decision form, and tabs for flags, decision history, linked cases and the planned AI investigation](docs/media/review-case.png)
+![A case: a full-width summary, the member payments with their filters beside the decision form, and tabs for flags, decision history, linked cases and the AI investigation](docs/media/review-case.png)
 
 - **Queue:** search by case ID or supplier across all the organisation's cases, filter by
   status, family and severity, and page through them. The potential exposure card shows
@@ -148,9 +148,13 @@ screenshots are from a local run on synthetic records, which the screen labels a
   that never arrived and a retry are each handled without recording twice. Outcomes
   appear in a pop-up at the top right. A repeated budget-holder query shows when the
   latest was and how many there have been.
-- **Planned:** the AI investigation tab says what is coming and calls nothing. Invoice
-  controls, supplier screening and audit evidence appear in the navigation as planned,
-  each only to the roles whose permissions cover it.
+- **AI investigation:** an analyst can request one and follow its state. A finished draft
+  is labelled as AI-generated and not a decision, and is shown only to the person who
+  requested it, while the case is unchanged. Each payment, flag or case fact it cites
+  links to that evidence. No model runs yet, so a request ends without a draft; drafts
+  have only been produced in tests with a scripted model.
+- **Planned:** invoice controls, supplier screening and audit evidence appear in the
+  navigation as planned, each only to the roles whose permissions cover it.
 
 ## Implementation status
 
@@ -168,7 +172,7 @@ screenshots are from a local run on synthetic records, which the screen labels a
 | Durable AI spend ledger: atomic reservations, send-at-most-once, unknown outcomes held, run budgets, snapshots with fail-closed checks, owner controls ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented**; tested offline, in memory and on the local storage emulator. Its Azure table, snapshot store and grants are deployed, and the daily snapshot runs in Azure |
 | Investigation requests: one at a time per tenant in priority order, budget claimed from the spend ledger, deferrals and failures visible, never shown as investigated ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and deployed with the API and worker; tested offline. Ends `INCOMPLETE` until the agent exists |
 | Agent read path for the planned investigation agent: read-only views under the requester's live, locked rights, pinned to one case revision; a tool guard with fixed bounds; sealed evidence and a per-request model input manifest ([ADR 0017](docs/adr/0017-delegated-agent-reads.md), [ADR 0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md)) | **Implemented** and tested offline on PostgreSQL 16; nothing calls it yet, so investigations still end `INCOMPLETE` |
-| Investigation runner and cited case-file draft: one bounded run per request, typed claims the server checks against the values the model was shown, server-written sentences, per-run spend and authority checks at every send, and the case's head and version checked again before a draft is published ([ADR 0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented** and tested offline with fakes; the worker doesn't run it yet, so investigations still end `INCOMPLETE` |
+| Investigation runner and cited case-file draft: one bounded run per request, typed claims the server checks against the values the model was shown, server-written sentences, per-run spend and authority checks at every send, the case's head and version checked again before a draft is published, and the draft shown on the case page to its requester only, with links to the evidence it cites ([ADR 0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented** and tested offline with fakes; the worker doesn't run it yet, so investigations still end `INCOMPLETE` |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |

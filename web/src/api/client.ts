@@ -8,6 +8,7 @@ import {
   type TenantSummary, isCaseDetail, isCasePage, isChallenge, isDecisionResponse, isDecisionRow,
   isFlagRow, isLinkRow, isMe, isMemberRow, isProblem, isRowsPage, isTenantSummary,
   type DecisionRow, type FlagRow, type LinkRow, type MemberRow,
+  type Investigation, type InvestigationState, isInvestigation, isInvestigationState,
 } from './contracts'
 
 export class ApiError extends Error {
@@ -51,6 +52,9 @@ export type ApiClient = {
   cases(q: CaseQuery): Promise<CasePage>
   detail(id: string): Promise<CaseDetail>
   rows<K extends RowKind>(id: string, kind: K, cursor?: string): Promise<RowsPage<RowOf[K]>>
+  investigation(id: string): Promise<Investigation>
+  /** Queue an investigation; repeating a key returns the one it already made. */
+  requestInvestigation(id: string, key: string): Promise<InvestigationState>
   /** Sent only while the session is still the scope the decision was made in. */
   decide(id: string, body: DecisionBody, key: string, scope: Scope): Promise<DecisionResponse>
   challenge(): Promise<Challenge>
@@ -67,7 +71,7 @@ const ME = '/api/v1/me'
 /**
  * Build the client over one session and token source.
  *
- * onSessionEnded('ended') runs when a read of cases, or a keep-alive, is refused because the
+ * onSessionEnded('ended') runs when a read of cases, an investigation request or a keep-alive is refused because the
  * server session ended; the sign-in check (me, challenge, complete) and decisions handle that
  * answer themselves. onSessionEnded('scope') runs when the signed-in account changed, or the
  * pinned tenant no longer answers: the page must not carry on as someone or somewhere else.
@@ -181,6 +185,12 @@ export function createClient(
         (x: unknown): x is RowsPage<RowOf[typeof kind]> => isRowsPage(x, ROW_GUARDS[kind] as never),
         { read: true },
       ),
+    investigation: (caseId) => call(`/api/v1/cases/${id(caseId)}/investigation`, isInvestigation, { read: true }),
+    // An ended session ends the page as it does for a read: nothing is sent after signing in.
+    requestInvestigation: (caseId, key) =>
+      call(`/api/v1/cases/${id(caseId)}/investigation`, isInvestigationState, {
+        method: 'POST', headers: { 'Idempotency-Key': key }, read: true,
+      }),
     decide: (caseId, body, key, s) =>
       call(`/api/v1/cases/${id(caseId)}/decisions`, isDecisionResponse, {
         method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,

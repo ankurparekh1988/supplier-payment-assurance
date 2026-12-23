@@ -199,6 +199,12 @@ table.data tr.original td {
   background: var(--warning-bg);
 }
 
+/* The row a citation led to. */
+table.data tr.located th,
+table.data tr.located td {
+  background: var(--info-bg);
+}
+
 /* Each reason code is a compact full-width radio row, its effect beneath the name. */
 .decision fieldset {
   border: none;

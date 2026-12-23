@@ -33,7 +33,7 @@ test('arrow keys move between the evidence tabs', async ({ page }) => {
   await expect(page.getByRole('tab', { name: /Flags/ })).toBeFocused()
   await expect(page.getByRole('tab', { name: /Flags/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('End')
-  await expect(page.getByRole('tab', { name: 'AI investigation (planned)' })).toBeFocused()
+  await expect(page.getByRole('tab', { name: 'AI investigation' })).toBeFocused()
   await page.keyboard.press('Home')
   await expect(membersTab).toBeFocused()
 })
