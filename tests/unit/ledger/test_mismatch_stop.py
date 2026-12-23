@@ -59,3 +59,34 @@ async def test_only_the_owner_enable_path_restores_the_month() -> None:
     await world.owner().enable("2026-12")
     month = _month(world.docs())
     assert (month.enabled, month.disabled_reason) == (True, None)
+
+
+async def test_stop_on_a_sent_reservation_is_one_transaction_with_one_switch() -> None:
+    # The transport's best-effort UNKNOWN write failed, so the reservation is still SENT.
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    ledger = world.ledger()
+    transact = ledger.store.transact
+    transactions: list[object] = []
+
+    async def counted(ops: Any) -> Any:
+        transactions.append(ops)
+        return await transact(ops)
+
+    ledger.store.transact = counted  # type: ignore[method-assign]
+    seq = _month(world.docs()).switch_seq
+    assert await ledger.stop_for_mismatch(ticket.value, until=world.clock() + timedelta(seconds=90))
+    docs = world.docs()
+    assert Reservation.from_doc(docs[f"res:{ticket.value}"]).state is ResState.UNKNOWN
+    month = _month(docs)
+    # One transaction moves the liability and turns the month off, with exactly one switch.
+    assert len(transactions) == 1
+    assert (month.enabled, month.disabled_reason, month.switch_seq) == (
+        False, "model_mismatch", seq + 1,
+    )  # fmt: skip
+    disables = [k for k, d in docs.items() if k.startswith("audit:") and d["action"] == "disable"]
+    assert len(disables) == 1

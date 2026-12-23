@@ -788,13 +788,15 @@ class Ledger:
             # An estimator overrun stops the month even when no extra money is owed: the
             # price table is what was wrong (L10, L27). Settlement is terminal, so once.
         stopped = overrun and month.disable_for_overrun(res.price_version)
+        # Switch before the month is copied into the transaction, so it's written off.
+        mismatched = stop and month.disable_for_mismatch()
         ops: list[Op] = [
             Replace(found.key, res.to_doc(), found.etag),
             Replace(month_row(res.month), month.to_doc(), rows[month_row(res.month)].etag),
         ]
         if stopped:
             ops.append(overrun_audit(self.clock(), self.caller, month))
-        if stop and month.disable_for_mismatch():
+        if mismatched:
             ops.append(mismatch_audit(self.clock(), self.caller, month))
         if run is not None and run_found is not None:
             ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
