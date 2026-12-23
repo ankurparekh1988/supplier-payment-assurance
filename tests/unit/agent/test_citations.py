@@ -108,7 +108,7 @@ def failed(result: Valid | Invalid, *codes: str) -> None:
     assert result.codes == codes, result.codes
 
 
-# --- R206: the two sentences, the self-pair, the third member, a valid explanation --------
+# --- The two sentences, the self-pair, the third member, a valid explanation --------
 
 
 async def test_free_text_sentences_are_refused_by_the_schema() -> None:
