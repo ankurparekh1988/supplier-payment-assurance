@@ -1,15 +1,17 @@
 """The e2e launcher's offline worker: the real consumer and publication, a scripted model.
 
-Test code only, reached through the launcher's ``/__e2e/work`` route. Each investigation
-event goes through the real consumer, handlers, fenced steps, evidence binding, runner,
-validator and renderer, on the disposable database and an in-memory ledger. Only the model
-is scripted: it answers with one fixed draft about the last flag it was shown, and the
-result is stamped ``offline-fixture`` so nobody can take it for a model's.
+Test code only, reached through the launcher's ``/__e2e/work`` route and composed by the
+database integration tests. Each investigation event goes through the real consumer,
+handlers, fenced steps, evidence binding, runner, validator and renderer, on the
+disposable database and an in-memory ledger. Only the model is scripted: by default it
+answers with one fixed draft about the last flag it was shown, and the result is stamped
+``offline-fixture`` so nobody can take it for a model's. A run that ends without a draft
+records its outcome through the same fenced, write-once step a live run would use.
 """
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
@@ -87,22 +89,36 @@ def _draft(facts: Any) -> dict[str, Any]:
     }  # fmt: skip
 
 
-class _FixtureChat:
-    """Answers every request with the fixed draft."""
+Answer = Callable[[Any], dict[str, Any] | str]
+"""What the scripted model answers for a request's facts: a draft, or raw text."""
+
+
+class FixtureChat:
+    """Answers every request from ``answer`` (the fixed draft by default); counts the calls."""
 
     synthetic: ClassVar[bool] = True
 
+    def __init__(self, answer: Answer = _draft) -> None:
+        self._answer = answer
+        self.calls = 0
+
     async def complete(self, request: ChatRequest) -> ChatResult:
         assert request.facts is not None
-        return ChatResult(json.dumps(_draft(request.facts.value)), (), TokenUsage(900, 300, 120))
+        self.calls += 1
+        found = self._answer(request.facts.value)
+        content = found if isinstance(found, str) else json.dumps(found)
+        return ChatResult(content, (), TokenUsage(900, 300, 120))
 
 
-class _FixtureRunner:
+class FixtureRunner:
     """Runs the real runner over the scripted model, through the real fenced steps."""
 
-    def __init__(self, world: World, reads: PostgresAgentReads) -> None:
+    def __init__(
+        self, world: World, reads: PostgresAgentReads, chat: FixtureChat | None = None
+    ) -> None:
         self._world = world
         self._reads = reads
+        self.chat = chat or FixtureChat()
 
     async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
         binding = await self._reads.bind_run(task, rid, lease.gen, takeover)
@@ -115,12 +131,21 @@ class _FixtureRunner:
         limits = limits_for(DIRECT)
         gate = RunGate(self._world.gate(), limits, binding, self._reads, clock=self._world.clock)
         guard = ToolGuard(binding, self._reads, ToolLimits(), clock=self._world.clock)
-        ports = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), _FixtureChat())
+        ports = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
         scope = RunScope(binding.tenant_id, rid, binding.outbox_id, lease.gen,
                          takeover.generation, lease.renew)  # fmt: skip
         async with spend_scope(scope):
             out = await run_investigation(binding, guard, ports, gate, lease, limits, DIRECT)
         if out.candidate is None:
+            assert out.code is not None
+            usage = replace(out.usage, model=MODEL if out.usage.model else None)
+            closed = await lease.fenced_step(
+                lambda s: _STEPS.close(
+                    task, s, rid, out.state, out.code or "", usage, out.failure_codes
+                )
+            )
+            if closed is StepOutcome.NOT_OWNED:
+                return RunResult("INCOMPLETE", closed.value)
             return RunResult(out.state.value, out.code)
         drafted = replace(out.candidate, model=MODEL)
         usage = replace(out.usage, model=MODEL)
@@ -184,7 +209,7 @@ async def work(env: Env, *, agent: bool) -> list[str]:
     try:
         async with ledger() as runs:
             reads = PostgresAgentReads(engine, runs, clock=world.clock)
-            runner = _FixtureRunner(world, reads) if agent else None
+            runner = FixtureRunner(world, reads) if agent else None
             handlers = investigation_handlers(store, ledger, None, runner=runner)
             consumer = Consumer(store, _NoQueue(), _KEY, handlers, GATE, Timings())
             # Claiming a request selects its run event, so look again after each round.

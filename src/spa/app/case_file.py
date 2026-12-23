@@ -1,10 +1,11 @@
-"""The case file's fenced steps: a run's binding at its start, its candidate draft at the end.
+"""The case file's fenced steps: a run's binding at its start, then its draft or its outcome.
 
 Each step runs through :meth:`spa.app.tasks.Lease.fenced_step`, so it holds the
 requester's memberships, the tenant slot, the investigation and the outbox row, in the
 consumer's order. It first proves the event still owns the running attempt. The
 candidate step then takes the case locks and compares the head with the binding the start
-step persisted, version included, so a draft is never written over a changed case.
+step persisted, version included, so a draft is never written over a changed case. A run
+that ends without a draft records its outcome, code and validator codes instead, once.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -201,6 +202,10 @@ class StepOutcome(StrEnum):
     NOT_OWNED = "run_not_owned"
     APPROVAL_USED = "agent_not_available"
     """The approval already started a run: refused as no agent is available for it."""
+    INCOMPLETE = "incomplete"
+    """The runner closed the run without a draft (its code says why)."""
+    FAILED = "failed"
+    """The runner failed the run (its requester's authority went)."""
 
 
 class CaseFileRows(Protocol):
@@ -226,9 +231,16 @@ class CaseFileRows(Protocol):
         """Insert the registrations and the ``PENDING`` draft."""
 
     async def record_outcome(
-        self, tenant_id: UUID, rid: UUID, outcome: StepOutcome, usage: RunUsage | None
+        self,
+        tenant_id: UUID,
+        rid: UUID,
+        outcome: StepOutcome,
+        usage: RunUsage | None,
+        *,
+        code: str | None = None,
+        failure_codes: tuple[str, ...] = (),
     ) -> None:
-        """Write the runner's outcome, once."""
+        """Write the runner's outcome, its code and the validator's codes, once."""
 
     async def publish(self, tenant_id: UUID, rid: UUID) -> bool:
         """Publish the run's ``PENDING`` candidate; False if there was none."""
@@ -309,6 +321,50 @@ class CaseFileSteps:
         await files.insert_candidate(record, candidate)
         await files.record_outcome(record.tenant_id, rid, StepOutcome.DRAFTED, usage)
         return StepOutcome.DRAFTED
+
+    async def close(
+        self,
+        task: Task,
+        scope: EffectScope,
+        rid: UUID,
+        state: InvestigationState,
+        code: str,
+        usage: RunUsage,
+        failure_codes: tuple[str, ...] = (),
+    ) -> StepOutcome:
+        """Record a run that ended without a draft: its state, code and validator codes.
+
+        No case lock is taken: nothing is written that a reader shows. The write is
+        once only, so a second record for the run is a counted failure.
+
+        Args:
+            task (Task): The run event.
+            scope (EffectScope): The fenced step's transaction.
+            rid (UUID): The run.
+            state (InvestigationState): ``INCOMPLETE`` or ``FAILED``.
+            code (str): The closing code.
+            usage (RunUsage): What the run used.
+            failure_codes (tuple[str, ...]): The validator's codes, if it refused the draft.
+
+        Returns:
+            StepOutcome: ``INCOMPLETE``, ``FAILED`` or ``NOT_OWNED``.
+
+        Raises:
+            ValueError: For any other state.
+        """
+        if state not in (InvestigationState.INCOMPLETE, InvestigationState.FAILED):
+            raise ValueError("only a run that ended without a draft is closed here")
+        if not await self._owned(task, scope, rid):
+            return StepOutcome.NOT_OWNED
+        files = self._files_for(scope)
+        record = await files.run(task.envelope.tenant_id, rid)
+        if record is None:
+            return StepOutcome.NOT_OWNED
+        outcome = StepOutcome(state.value.lower())
+        await files.record_outcome(
+            record.tenant_id, rid, outcome, usage, code=code, failure_codes=failure_codes
+        )
+        return outcome
 
     async def publish(
         self, scope: EffectScope, row: Investigation, rid: UUID
