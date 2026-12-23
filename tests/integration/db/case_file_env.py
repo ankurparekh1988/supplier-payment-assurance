@@ -50,10 +50,12 @@ async def requested(inv: Inv, case_id: UUID | None = None, oid: UUID = ANALYST) 
     assert (await inv.request(oid, case_id)).status_code == 202
     row = await inv.row(case_id)
     [head] = await inv.sql(
-        "SELECT c.revision_no, c.version, c.status, r.build_id, b.generation "
-        "FROM spa.review_case c JOIN spa.case_revision r "
-        "ON r.case_id = c.id AND r.revision_no = c.revision_no "
-        "JOIN spa.case_build b ON b.id = r.build_id WHERE c.id = :c",
+        # The current build holding the head revision, as the binding reads it.
+        "SELECT c.revision_no, c.version, c.status, b.id AS build_id, b.generation "
+        "FROM spa.review_case c JOIN spa.case_build_case p "
+        "ON p.case_id = c.id AND p.revision_no = c.revision_no "
+        "JOIN spa.case_build b ON b.id = p.build_id WHERE c.id = :c "
+        "ORDER BY b.generation DESC LIMIT 1",
         c=case_id,
     )
     return Running(row, run_id(row.tenant_id, row.id, row.run_no, row.attempt), head)

@@ -36,7 +36,14 @@ from spa.app.errors import (
 from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.app.spend import Refused
-from spa.app.spend_runs import Claimed, ClaimUnavailableError, Deferred, Runs, TakeoverKind
+from spa.app.spend_runs import (
+    Claimed,
+    ClaimUnavailableError,
+    Deferred,
+    Runs,
+    Takeover,
+    TakeoverKind,
+)
 from spa.app.tasks import EffectScope, Handler, HandlerFailedError, Lease, Task
 from spa.domain.envelope import Envelope
 from spa.domain.ledger import run_id
@@ -189,6 +196,35 @@ OpenRuns = Callable[[], AbstractAsyncContextManager[Runs]]
 """The ledger's run operations, for one delivery."""
 Publish = Callable[[Envelope], Awaitable[object]]
 """Best-effort send of a committed row's wake-up (the fast path)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    """What the agent runner decided for a started run, before the ledger close.
+
+    Attributes:
+        outcome (str): ``DRAFTED`` (its candidate is written), ``INCOMPLETE`` or ``FAILED``.
+        reason (str | None): The safe reason code; None for ``DRAFTED``.
+    """
+
+    outcome: str
+    reason: str | None
+
+
+class AgentRunner(Protocol):
+    """Runs the agent for one started run, in ``prepare``. Implemented in ``spa.agent``."""
+
+    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+        """Run the investigation; its candidate, if any, is written by a fenced step."""
+
+
+class Publisher(Protocol):
+    """Publishes a run's candidate inside apply. Implemented over the case file."""
+
+    async def publish(
+        self, scope: EffectScope, row: Investigation, rid: UUID
+    ) -> tuple[InvestigationState, str | None]:
+        """Check the persisted binding and the head, then publish; the outcome to finish."""
 
 
 def dedup_key(event_type: str, row: Investigation) -> str:
@@ -401,13 +437,19 @@ TRANSIENT: Final = _Transient()
 INTERRUPTED: Final = _Outcome(_V.FAILED, "run_interrupted")
 
 
+@dataclass(frozen=True, slots=True)
+class PublishDraft:
+    """A run closed ``DRAFTED``: apply publishes its candidate, or finds none (``Publish(rid)``)."""
+
+    rid: UUID
+
+
 def _outcome(outcome: str | None, reason: str | None) -> _Outcome:
     """The investigation's outcome for a run's recorded one (§6.5).
 
     Only this handler's own close records ``INCOMPLETE``. Anything else (failed,
     interrupted, closed by the reconciler, or missing) is ``FAILED(run_interrupted)``;
-    the ledger keeps its own reason. ``DRAFTED`` needs a stored draft, which can't exist
-    before SPA-24, so it is interrupted too.
+    the ledger keeps its own reason. ``DRAFTED`` is learned only through :class:`PublishDraft`.
     """
     if outcome == _V.INCOMPLETE.value:
         return _Outcome(_V.INCOMPLETE, reason or "agent_not_available")
@@ -423,6 +465,8 @@ class InvestigationHandlers:
         read_rows: ReadRows | None = None,
         open_runs: OpenRuns | None = None,
         publish: Publish | None = None,
+        runner: AgentRunner | None = None,
+        publisher: Publisher | None = None,
     ) -> None:
         """Wire the ports.
 
@@ -433,11 +477,17 @@ class InvestigationHandlers:
             open_runs (OpenRuns | None): The ledger's runs; None without ledger
                 settings, which makes every claim transient (and finally FAILED).
             publish (Publish | None): The post-commit fast path, if a queue is set.
+            runner (AgentRunner | None): The agent for started runs; None closes them
+                ``INCOMPLETE(agent_not_available)`` with nothing spent.
+            publisher (Publisher | None): Publishes a ``DRAFTED`` run's candidate; without
+                one a ``DRAFTED`` record ends ``FAILED(run_interrupted)``.
         """
         self._rows_for = rows_for
         self._read_rows = read_rows
         self._open_runs = open_runs
         self._publish = publish
+        self._runner = runner
+        self._publisher = publisher
 
     def handlers(self) -> dict[str, Handler]:
         """Both handlers, by event type.
@@ -563,21 +613,40 @@ class InvestigationHandlers:
             # ends DEAD, which frees the slot. A lost fence leaves the successor alone.
             raise HandlerFailedError(f"takeover refused: {refused.reason}") from None
         if taken.kind is TakeoverKind.CLOSED:
-            return _outcome(taken.outcome, taken.reason)  # replay the recorded outcome
+            return self._recorded(rid, taken.outcome, taken.reason)  # replay, never the agent
         if taken.kind is TakeoverKind.MISSING:
             return INTERRUPTED
-        # No agent before SPA-24: close with nothing spent, so the whole encumbrance
-        # returns. An interrupted run keeps the outcome already recorded.
-        closed = await runs.close(
-            rid, "INCOMPLETE", "agent_not_available", outbox_id=outbox_id, lease_gen=lease.gen
-        )
+        if taken.kind is TakeoverKind.STARTED and self._runner is not None:
+            result = await self._runner.run(task, rid, lease, taken)
+            outcome, reason = result.outcome, result.reason
+        elif taken.kind is TakeoverKind.STARTED:
+            # No agent composed: close with nothing spent, so the whole encumbrance returns.
+            outcome, reason = _V.INCOMPLETE.value, "agent_not_available"
+        else:
+            # Interrupted or closing: finish the close; the first recorded outcome wins.
+            outcome, reason = _V.FAILED.value, "run_interrupted"
+        closed = await runs.close(rid, outcome, reason, outbox_id=outbox_id, lease_gen=lease.gen)
         if not closed.done:
             raise LedgerUnavailableError("sent work still open")
-        return _outcome(closed.outcome, closed.reason)
+        return self._recorded(rid, closed.outcome, closed.reason)
+
+    @staticmethod
+    def _recorded(rid: UUID, outcome: str | None, reason: str | None) -> object:
+        if outcome == _V.DRAFTED.value:
+            return PublishDraft(rid)
+        return _outcome(outcome, reason)
 
     async def _apply_run(self, task: Task, prepared: object, scope: EffectScope) -> object:
         rows, row = await self._locked(task, scope)
-        if row is None or not isinstance(prepared, _Outcome) or not owns(row, task, _V.RUNNING):
+        if row is None or not owns(row, task, _V.RUNNING):
+            return None
+        if isinstance(prepared, PublishDraft):
+            same = run_id(row.tenant_id, row.id, row.run_no, row.attempt) == prepared.rid
+            if not same or self._publisher is None:
+                return await finish(rows, row, INTERRUPTED.state, INTERRUPTED.reason)
+            state, reason = await self._publisher.publish(scope, row, prepared.rid)
+            return await finish(rows, row, state, reason)
+        if not isinstance(prepared, _Outcome):
             return None
         return await finish(rows, row, prepared.state, prepared.reason)
 

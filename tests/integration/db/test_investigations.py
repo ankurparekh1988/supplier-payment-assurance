@@ -24,7 +24,7 @@ from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms
-from spa.app.investigations import REQUESTED, RUN, InvestigationService
+from spa.app.investigations import REQUESTED, RUN, AgentRunner, InvestigationService
 from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.ops import RecoveryService
 from spa.app.queue import QueueMessage, QueueUnavailableError
@@ -116,6 +116,8 @@ class Inv:
     runs_wrap: Callable[[Runs], Runs] | None = None
     publish_fails: bool = False
     wrap: Callable[[Handler], Handler] | None = None
+    runner: AgentRunner | None = None
+    """The agent runner for STARTED runs; None keeps today's fake close."""
     people: dict[UUID, Person] = field(default_factory=dict)
 
     async def sql(self, statement: str, **params: Any) -> list[Any]:
@@ -171,7 +173,9 @@ class Inv:
 
     def handlers(self) -> dict[str, Handler]:
         runs = None if self.no_ledger else self._runs
-        built = investigation_handlers(_GuardedStore(self.data.worker), runs, self._publish)
+        built = investigation_handlers(
+            _GuardedStore(self.data.worker), runs, self._publish, runner=self.runner
+        )
         return {k: self.wrap(h) if self.wrap else h for k, h in built.items()}
 
     def consumer(self) -> Consumer:

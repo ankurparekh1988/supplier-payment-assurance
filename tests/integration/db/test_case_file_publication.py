@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -25,29 +25,42 @@ from spa.app.case_file import (
     RunUsage,
     StepOutcome,
 )
-from spa.app.investigations import RUN
+from spa.app.investigations import RUN, RunResult
 from spa.app.queue import QueueMessage
-from spa.app.tasks import Consumer, Handler, Lease, LeaseLostError, Task
+from spa.app.spend_runs import Takeover
+from spa.app.tasks import Consumer, Handler, HandlerFailedError, Lease, LeaseLostError, Task
 from spa.db.case_file import PostgresCaseFiles, lock_case_shared
 from spa.db.cases import case_lock_key
 from spa.db.investigations import PostgresInvestigations
 from spa.domain.envelope import seal
 from spa.testing.ledger_memory import RemoteCallInTransactionError
-from tests.integration.db.case_env import GATE, decide, decide_in
+from tests.integration.db.case_env import (
+    GATE,
+    builder,
+    decide,
+    decide_in,
+    line,
+    published,
+    redetect,
+)
 from tests.integration.db.case_file_env import Running, as_role, digest, requested
 from tests.integration.db.ingest_env import (  # noqa: F401
     DATABASE,
     TENANT_A,
     ingest_db,
+    open_env,
 )
-from tests.integration.db.people import ANALYST
-from tests.integration.db.support import connect, require_database
+from tests.integration.db.people import ANALYST, seed_people
+from tests.integration.db.support import Cluster, connect, require_database, run
 from tests.integration.db.test_investigations import (  # noqa: F401
     KEY,
     NO_HEARTBEAT,
+    THREE_CASES,
+    Built,
     Inv,
+    _admin_fail,
+    _build,
     _GuardedStore,
-    built,
     inv,
 )
 
@@ -57,6 +70,19 @@ pytestmark = pytest.mark.integration
 Body = Callable[[Task, Lease], Awaitable[None]]
 STEPS = CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of)
 USAGE = RunUsage("gpt-5.4-mini-2026-03-17", 1, 2, 900, 300, 120, 4_000, 3_100, 1_250)
+
+
+@pytest.fixture
+def built(cluster: Cluster, ingest_db: str) -> Built:  # noqa: F811
+    """A fresh world for each test, so a rebuild or head move changes nothing for the next."""
+
+    async def build() -> Built:
+        async with open_env(cluster) as env:
+            await seed_people(cluster)
+            return Built(await _build(env, THREE_CASES, TENANT_A), [])
+
+    fresh: Built = run(build())
+    return fresh
 
 
 @pytest.fixture
@@ -452,3 +478,302 @@ async def test_permission_failure_is_counted_and_frees_the_slot(cf: Inv) -> None
     row = await cf.row(r.row.case_id)
     assert (row.state, row.reason_code, row.in_flight) == ("FAILED", "task_dead", False)
     assert await cf.sql("SELECT 1 FROM spa.agent_run") == []
+
+
+# --- Publication and replay ------------------------------------------------------------
+
+OCTOBER = date(2026, 10, 1)
+
+
+@dataclass
+class Drafting:
+    """A runner running the real start and candidate steps; DRAFTED when the step drafts."""
+
+    r: Running
+    calls: int = 0
+
+    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+        self.calls += 1
+        rec = record(self.r)
+        started = await lease.fenced_step(lambda s: STEPS.start(task, s, rec))
+        assert started is StepOutcome.STARTED
+        draft = candidate(self.r)
+        done = await lease.fenced_step(lambda s: STEPS.candidate(task, s, rid, draft, USAGE))
+        if done is StepOutcome.DRAFTED:
+            return RunResult("DRAFTED", None)
+        return RunResult("INCOMPLETE", done.value)
+
+
+class _Refusing:
+    """A runner that must never be called (replay)."""
+
+    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+        raise AssertionError("replay called the runner")
+
+
+async def _expire(cf: Inv, r: Running) -> None:
+    event = await cf.selected(r.row.case_id)
+    await cf.sql(
+        "UPDATE spa.outbox SET lease_until = clock_timestamp() - interval '1 second' WHERE id = :i",
+        i=event.outbox_id,
+    )
+
+
+async def _state(cf: Inv, r: Running) -> tuple[str, str | None, bool]:
+    row = await cf.row(r.row.case_id)
+    return row.state, row.reason_code, row.in_flight
+
+
+async def drafted_unpublished(cf: Inv) -> Running:
+    """A run whose ledger close recorded DRAFTED but whose publishing apply rolled back."""
+    r = await claimed(cf)
+    cf.runner = Drafting(r)
+    failing = [True]
+
+    def wrap(handler: Handler) -> Handler:
+        if handler.event_type != RUN:
+            return handler
+
+        async def apply(task: Task, prepared: object, scope: Any) -> object:
+            applied = await handler.apply(task, prepared, scope)
+            if failing:
+                failing.clear()
+                raise RuntimeError("commit lost")  # an uncounted retry: everything rolls back
+            return applied
+
+        return replace(handler, apply=apply)
+
+    cf.wrap = wrap
+    try:
+        assert await cf.deliver(await cf.selected(r.row.case_id)) == ["retry"]
+    finally:
+        cf.wrap = None
+    assert await _state(cf, r) == ("RUNNING", None, True)
+    assert [d.status for d in await _drafts(cf, r)] == ["PENDING"]
+    await _expire(cf, r)
+    cf.runner = _Refusing()  # replay never runs the agent again
+    return r
+
+
+async def _replay(cf: Inv, r: Running) -> list[str]:
+    return await cf.deliver(await cf.selected(r.row.case_id))
+
+
+async def _app_reads(cf: Inv, r: Running) -> list[Any]:
+    async with as_role(cf, "spa_app", oid=ANALYST) as app:
+        found = await app.execute(
+            text("SELECT run_id, status FROM spa.case_file_draft WHERE run_id = :r"),
+            {"r": r.rid},
+        )
+        return list(found)
+
+
+async def _rebuilt(cf: Inv, october: list[list[str]]) -> None:
+    quiet = line(910, "Quiet Supplier Ltd", "75.00", "10/10/2026")
+    await published(cf.data, [quiet, *october], OCTOBER)
+    await redetect(cf.data)
+    assert (await builder(cf.data).run(TENANT_A)).outcome.value == "SEALED"
+
+
+async def test_first_publication_under_the_real_login(cf: Inv) -> None:
+    r = await claimed(cf)
+    cf.runner = Drafting(r)
+    event = await cf.selected(r.row.case_id)
+    assert await cf.deliver(event) == ["done"]
+    assert await _state(cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PUBLISHED"]
+    assert [tuple(x) for x in await _app_reads(cf, r)] == [(r.rid, "PUBLISHED")]
+    [task] = await cf.sql("SELECT status FROM spa.outbox WHERE id = :i", i=event.outbox_id)
+    assert task.status == "DONE"
+
+
+async def test_replay_publication_under_the_real_login(cf: Inv) -> None:
+    r = await drafted_unpublished(cf)
+    assert await _replay(cf, r) == ["done"]
+    assert await _state(cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PUBLISHED"]
+    assert len(await _app_reads(cf, r)) == 1
+
+
+async def test_replay_never_calls_bind_run_or_opens_an_agent_session(cf: Inv) -> None:
+    r = await drafted_unpublished(cf)  # its runner now raises if called
+    assert await _replay(cf, r) == ["done"]  # published from the recorded run alone
+    assert await _state(cf, r) == ("DRAFTED", None, False)
+
+
+class _FailingFinish(_GuardedStore):
+    """The worker store whose final ``finish`` fails once: the commit never happens."""
+
+    fail: list[bool]
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Any]:
+        async with super().transaction() as tx:
+            yield _FinishFails(tx, self.fail)
+
+
+class _FinishFails:
+    def __init__(self, tx: Any, fail: list[bool]) -> None:
+        self._tx, self._fail = tx, fail
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._tx, name)
+        if name != "finish":
+            return attr
+
+        async def finish(*args: Any, **kwargs: Any) -> Any:
+            if self._fail:
+                self._fail.clear()
+                raise RuntimeError("outbox completion lost")
+            return await attr(*args, **kwargs)
+
+        return finish
+
+
+async def test_apply_publish_finish_select_next_and_outbox_completion_are_atomic(cf: Inv) -> None:
+    r = await claimed(cf)
+    second = cf.cases_a[1].id
+    assert (await cf.request(ANALYST, second)).status_code == 202  # waits for the slot
+    cf.runner = Drafting(r)
+    store = _FailingFinish(cf.data.worker)
+    store.fail = [True]
+    consumer = Consumer(store, cf.queue, KEY, cf.handlers(), GATE, NO_HEARTBEAT)
+    event = await cf.selected(r.row.case_id)
+    assert await consumer.handle(QueueMessage("m", "r", seal(event, KEY), 1)) == "retry"
+    # Nothing of the apply survived: not the publication, the finish, nor the selection.
+    assert await _state(cf, r) == ("RUNNING", None, True)
+    assert [d.status for d in await _drafts(cf, r)] == ["PENDING"]
+    assert not (await cf.row(second)).in_flight
+    [task] = await cf.sql("SELECT status FROM spa.outbox WHERE id = :i", i=event.outbox_id)
+    assert task.status == "PENDING"
+    await _expire(cf, r)
+    cf.runner = _Refusing()
+    assert await _replay(cf, r) == ["done"]
+    assert await _state(cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PUBLISHED"]
+    assert (await cf.row(second)).in_flight
+    [task] = await cf.sql("SELECT status FROM spa.outbox WHERE id = :i", i=event.outbox_id)
+    assert task.status == "DONE"
+
+
+async def _changed_before_replay(cf: Inv, change: Callable[[Running], Awaitable[None]]) -> None:
+    r = await drafted_unpublished(cf)
+    await change(r)
+    assert await _replay(cf, r) == ["done"]
+    assert await _state(cf, r) == ("INCOMPLETE", "case_changed", False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PENDING"]  # private, never published
+    assert await _app_reads(cf, r) == []
+    assert (await _run_row(cf, r)).runner_outcome == "drafted"  # the recorded result stands
+
+
+async def test_rebuild_with_unchanged_revision_before_replay_is_case_changed(cf: Inv) -> None:
+    async def rebuild(r: Running) -> None:
+        await _rebuilt(cf, [line(911, "Quiet Supplier Ltd", "80.00", "11/10/2026")])
+        [head] = await cf.sql(
+            "SELECT revision_no FROM spa.review_case WHERE id = :c", c=r.row.case_id
+        )
+        assert head.revision_no == r.head.revision_no
+
+    await _changed_before_replay(cf, rebuild)
+
+
+async def test_head_change_before_replay_is_case_changed(cf: Inv) -> None:
+    async def move(r: Running) -> None:
+        await _rebuilt(cf, [line(1, "Acme Widgets Ltd", "1250.00", "10/09/2026")])
+        [head] = await cf.sql(
+            "SELECT revision_no FROM spa.review_case WHERE id = :c", c=r.row.case_id
+        )
+        assert head.revision_no == r.head.revision_no + 1
+
+    await _changed_before_replay(cf, move)
+
+
+async def test_decision_before_replay_is_case_changed(cf: Inv) -> None:
+    async def dismiss(r: Running) -> None:
+        await decide(cf.data, r.row.case_id, "NOT_DUPLICATE")
+
+    await _changed_before_replay(cf, dismiss)
+
+
+async def test_replay_compares_the_persisted_original_version(cf: Inv) -> None:
+    async def query(r: Running) -> None:
+        await decide(cf.data, r.row.case_id, "BUDGET_HOLDER_QUERY")  # only the version moves
+
+    await _changed_before_replay(cf, query)
+    [case] = await cf.sql("SELECT version FROM spa.review_case WHERE id = :c", c=cf.cases_a[0].id)
+    [bound] = await cf.sql("SELECT case_version FROM spa.agent_run")
+    assert bound.case_version == case.version - 1  # never refreshed by the replay
+
+
+async def test_revocation_before_replay_is_actor_revoked(cf: Inv) -> None:
+    r = await drafted_unpublished(cf)
+    await cf.sql("UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :o", o=ANALYST)
+    assert await _replay(cf, r) == ["refused"]
+    assert await _state(cf, r) == ("FAILED", "actor_revoked", False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PENDING"]
+
+
+async def _started_then(cf: Inv, r: Running, then: Body) -> list[str]:
+    async def body(task: Task, lease: Lease) -> None:
+        rec = record(r)
+        assert await lease.fenced_step(lambda s: STEPS.start(task, s, rec)) is StepOutcome.STARTED
+        await then(task, lease)
+
+    return (await drive(cf, r, body, close=False)).delivered
+
+
+async def _unwritten(cf: Inv, r: Running) -> None:
+    row = await _run_row(cf, r)
+    assert (row.runner_outcome, row.outcome_code, row.model, row.prompt_tokens) == (
+        None, None, None, None,
+    )  # fmt: skip
+    assert (row.settled_micro, row.generated_at) == (None, None)
+
+
+async def test_terminal_paths_never_write_agent_run(cf: Inv) -> None:
+    # The worker's DEAD path, after the start step.
+    r = await claimed(cf)
+    event = await cf.selected(r.row.case_id)
+    await cf.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=event.outbox_id)
+
+    async def fail(task: Task, lease: Lease) -> None:
+        raise HandlerFailedError("deterministic")
+
+    assert await _started_then(cf, r, fail) == ["dead"]
+    assert await _state(cf, r) == ("FAILED", "task_dead", False)
+    await _unwritten(cf, r)
+    # The refusal path, after the start step of the next run.
+    again = await claimed(cf, cf.cases_a[1].id)
+
+    async def revoke(task: Task, lease: Lease) -> None:
+        await cf.sql(
+            "UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :o", o=ANALYST
+        )
+
+    assert await _started_then(cf, again, revoke) == ["refused"]  # apply's own authorization
+    assert await _state(cf, again) == ("FAILED", "actor_revoked", False)
+    await _unwritten(cf, again)
+
+
+async def test_admin_dead_with_a_started_run_frees_the_slot(cf: Inv) -> None:
+    r = await claimed(cf)
+
+    async def lost(task: Task, lease: Lease) -> None:
+        raise RuntimeError("worker lost")  # uncounted: the run event stays live
+
+    assert await _started_then(cf, r, lost) == ["retry"]
+    assert (await _state(cf, r))[0] == "RUNNING"
+    await _expire(cf, r)
+    event = await cf.selected(r.row.case_id)
+    await cf.sql("UPDATE spa.outbox SET failure_count = 4 WHERE id = :id", id=event.outbox_id)
+    response = await _admin_fail(cf, event)  # as spa_app, which has no agent_run grant
+    assert response.status_code == 200 and response.json()["status"] == "DEAD", response.text
+    assert await _state(cf, r) == ("FAILED", "task_dead", False)
+    await _unwritten(cf, r)
+
+
+async def test_run_ended_outside_the_runner_leaves_outcome_and_usage_null(cf: Inv) -> None:
+    r = await claimed(cf)
+    await drive(cf, r, start(r, []))  # started, then today's close: agent_not_available
+    assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
+    await _unwritten(cf, r)

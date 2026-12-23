@@ -70,6 +70,11 @@ _OUTCOME = text(
     "WHERE tenant_id = :t AND run_id = :r AND runner_outcome IS NULL"
 )
 
+_PUBLISH = text(
+    "UPDATE spa.case_file_draft SET status = 'PUBLISHED', published_at = clock_timestamp() "
+    "WHERE tenant_id = :t AND run_id = :r AND status = 'PENDING'"
+)
+
 
 def _json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
@@ -253,3 +258,15 @@ class PostgresCaseFiles:
         }  # fmt: skip
         if (await self._run(_OUTCOME, params)).rowcount != 1:
             raise HandlerFailedError("the run's outcome is missing or already recorded")
+
+    async def publish(self, tenant_id: UUID, rid: UUID) -> bool:
+        """Publish the run's ``PENDING`` candidate.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            rid (UUID): The run.
+
+        Returns:
+            bool: Whether exactly one candidate was published.
+        """
+        return bool((await self._run(_PUBLISH, {"t": tenant_id, "r": rid})).rowcount == 1)

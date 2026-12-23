@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
-from spa.app.investigations import RowsFor, owns
+from spa.app.investigations import Investigation, RowsFor, owns
 from spa.app.tasks import EffectScope, Task
 from spa.domain.ledger import run_id
 from spa.domain.states import InvestigationState
@@ -227,6 +227,9 @@ class CaseFileRows(Protocol):
     ) -> None:
         """Write the runner's outcome, once."""
 
+    async def publish(self, tenant_id: UUID, rid: UUID) -> bool:
+        """Publish the run's ``PENDING`` candidate; False if there was none."""
+
 
 FilesFor = Callable[[EffectScope], CaseFileRows]
 """Case-file rows on a fenced step's transaction."""
@@ -303,3 +306,38 @@ class CaseFileSteps:
         await files.insert_candidate(record, candidate)
         await files.record_outcome(record.tenant_id, rid, StepOutcome.DRAFTED, usage)
         return StepOutcome.DRAFTED
+
+    async def publish(
+        self, scope: EffectScope, row: Investigation, rid: UUID
+    ) -> tuple[InvestigationState, str | None]:
+        """Publish a ``DRAFTED`` run's candidate inside apply, under the case locks.
+
+        Replay never refreshes the binding: the head is compared with the persisted one,
+        its original case version included. A missing or foreign candidate is never
+        manufactured.
+
+        Args:
+            scope (EffectScope): Apply's transaction (slot, investigation and outbox locked).
+            row (Investigation): The locked, owned investigation.
+            rid (UUID): The run, derived from that row.
+
+        Returns:
+            tuple[InvestigationState, str | None]: ``DRAFTED``, ``INCOMPLETE(case_changed)``
+            or ``FAILED(run_interrupted)``.
+        """
+        files = self._files_for(scope)
+        record = await files.run(row.tenant_id, rid)
+        expected = (row.id, row.case_id, row.requester_directory, row.requester_oid)
+        if record is None or (
+            record.investigation_id, record.case_id, record.requester_directory,
+            record.requester_oid,
+        ) != expected:  # fmt: skip
+            return InvestigationState.FAILED, "run_interrupted"
+        current = await files.lock_case_shared(
+            record.tenant_id, record.case_id
+        ) and await files.head_matches(record)
+        if not current:
+            return InvestigationState.INCOMPLETE, "case_changed"  # the candidate stays private
+        if not await files.publish(record.tenant_id, rid):
+            return InvestigationState.FAILED, "run_interrupted"
+        return InvestigationState.DRAFTED, None
