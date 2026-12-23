@@ -27,6 +27,7 @@ from spa.app.investigations import (
     SEVERITY_RANK,
     AgentRunner,
     CasePriority,
+    DraftProjection,
     Investigation,
     InvestigationHandlers,
     OpenRuns,
@@ -37,6 +38,7 @@ from spa.app.investigations import (
 from spa.app.tasks import EffectScope, Handler
 from spa.db import context
 from spa.db.case_file import PostgresCaseFiles
+from spa.db.cases import CURRENT_RULE
 from spa.db.outbox import PostgresWorkerStore
 from spa.domain.envelope import Envelope
 from spa.domain.states import InvestigationState
@@ -53,6 +55,18 @@ _SHARE = text(
     f"SELECT {_COLUMNS} FROM spa.investigation WHERE tenant_id = :t AND id = :id FOR SHARE"
 )
 _BY_CASE = text(f"SELECT {_COLUMNS} FROM spa.investigation WHERE case_id = :c")
+# One statement, so the draft and the head it is compared with are one snapshot. A decision
+# moves the version; a rebuild moves the build, and pending evidence leaves none current.
+_DRAFT = text(
+    "WITH e AS (SELECT build_id FROM spa.case_evidence_state()) "
+    "SELECT d.assessment, d.claims, d.reasoning, d.missing, d.next_steps, d.limitations, "
+    "d.model, d.prompt_version, d.generated_at, d.revision_no, "
+    "COALESCE((d.case_version, d.revision_no, d.build_id) = "
+    f"(c.version, c.revision_no, (SELECT build_id FROM e)) AND {CURRENT_RULE}, false) "
+    "AS current FROM spa.case_file_draft d JOIN spa.review_case c "
+    "ON c.tenant_id = d.tenant_id AND c.id = :c "
+    "WHERE d.tenant_id = :t AND d.run_id = :r AND d.status = 'PUBLISHED'"
+)
 _BY_KEY = text(
     "SELECT case_id, investigation_id, run_no FROM spa.investigation_request "
     "WHERE requester_directory = :d AND requester_oid = :o AND request_key = :k"
@@ -160,6 +174,22 @@ class PostgresInvestigations:
         """The case's investigation."""
         row = (await self._connection.execute(_BY_CASE, {"c": case_id})).one_or_none()
         return _row(row) if row is not None else None
+
+    async def published_draft(self, row: Investigation, rid: UUID) -> DraftProjection | None:
+        """The run's published draft, with whether the case is still as it was drafted.
+
+        The table's policy returns a draft only to the person who requested it.
+
+        Args:
+            row (Investigation): The case's investigation.
+            rid (UUID): Its current run, derived from that row.
+
+        Returns:
+            DraftProjection | None: The draft, or None if this person may not read one.
+        """
+        params = {"t": row.tenant_id, "c": row.case_id, "r": rid}
+        found = (await self._connection.execute(_DRAFT, params)).one_or_none()
+        return DraftProjection(**found._mapping) if found is not None else None
 
     async def by_key(self, directory: UUID, oid: UUID, key: UUID) -> RequestKey | None:
         """What this person's key requested in the selected tenant."""

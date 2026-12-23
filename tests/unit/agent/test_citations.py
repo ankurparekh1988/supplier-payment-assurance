@@ -135,6 +135,20 @@ async def test_unrelated_third_member_comparison_fails() -> None:
     failed(result, "pair")
 
 
+async def test_each_rendered_claim_names_its_stance_and_what_it_links_to() -> None:
+    status = {"id": "k5", "predicate": "case_status", "subject": "c1", "object": None,
+              "values": [{"ref": "c1", "path": "status"}]}  # fmt: skip
+    result = await check(draft(claims=[SAME_GROSS, SAME_NAME, FLAGGED, GAP, status]))
+    assert isinstance(result, Valid), result
+    assert [(c["id"], c["stance"], c["target"]) for c in render(result).claims] == [
+        ("k1", "supports", "members"),
+        ("k2", "supports", "members"),
+        ("k3", "supports", "flag"),
+        ("k4", "context", "members"),
+        ("k5", "context", "case"),
+    ]
+
+
 async def test_valid_reasoning_renders_the_server_explanation() -> None:
     result = await check(GOOD)
     assert isinstance(result, Valid), result

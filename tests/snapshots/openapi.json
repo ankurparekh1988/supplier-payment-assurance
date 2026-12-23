@@ -464,6 +464,217 @@
         "title": "DecisionView",
         "type": "object"
       },
+      "DraftClaim": {
+        "description": "One checked claim: the server's sentence and what it links to.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payments": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Payments",
+            "type": "array"
+          },
+          "predicate": {
+            "title": "Predicate",
+            "type": "string"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "stance": {
+            "enum": [
+              "supports",
+              "challenges",
+              "context"
+            ],
+            "title": "Stance",
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "case",
+              "flag",
+              "members"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "predicate",
+          "stance",
+          "target",
+          "sentence",
+          "payments"
+        ],
+        "title": "DraftClaim",
+        "type": "object"
+      },
+      "DraftItem": {
+        "description": "Something missing, or a next step, about one payment if it names one.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment"
+          }
+        },
+        "required": [
+          "code",
+          "label",
+          "payment"
+        ],
+        "title": "DraftItem",
+        "type": "object"
+      },
+      "DraftLimitation": {
+        "description": "A limitation of the draft.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "label"
+        ],
+        "title": "DraftLimitation",
+        "type": "object"
+      },
+      "DraftReason": {
+        "description": "One reasoning sentence and the claims it rests on.",
+        "properties": {
+          "claims": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "sentence",
+          "claims"
+        ],
+        "title": "DraftReason",
+        "type": "object"
+      },
+      "DraftResponse": {
+        "description": "An AI-generated draft: server-written sentences over checked claims, no decision.",
+        "properties": {
+          "assessment": {
+            "enum": [
+              "possible_duplicate",
+              "likely_legitimate",
+              "undetermined"
+            ],
+            "title": "Assessment",
+            "type": "string"
+          },
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/DraftClaim"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "$ref": "#/components/schemas/DraftLimitation"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/DraftItem"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "next_steps": {
+            "items": {
+              "$ref": "#/components/schemas/DraftItem"
+            },
+            "title": "Next Steps",
+            "type": "array"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "reasoning": {
+            "items": {
+              "$ref": "#/components/schemas/DraftReason"
+            },
+            "title": "Reasoning",
+            "type": "array"
+          },
+          "revision_no": {
+            "title": "Revision No",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assessment",
+          "claims",
+          "reasoning",
+          "missing",
+          "next_steps",
+          "limitations",
+          "model",
+          "prompt_version",
+          "generated_at",
+          "revision_no"
+        ],
+        "title": "DraftResponse",
+        "type": "object"
+      },
       "EngagementView": {
         "description": "An auditor's engagement scope.",
         "properties": {
@@ -549,6 +760,98 @@
           "status"
         ],
         "title": "HealthStatus",
+        "type": "object"
+      },
+      "InvestigationReadResponse": {
+        "description": "The state, plus a drafted run's draft or why it is withheld.\n\n``content`` is ``requester_only`` for anyone but the requester, and ``out_of_date``\n(with ``current`` false) once the case has changed since the draft.",
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "enum": [
+                  "available",
+                  "requester_only",
+                  "out_of_date"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "NOT_REQUESTED",
+              "QUEUED",
+              "RUNNING",
+              "DRAFTED",
+              "INCOMPLETE",
+              "FAILED",
+              "DEFERRED_BUDGET",
+              "DEFERRED_DISABLED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "state",
+          "run_no",
+          "reason_code",
+          "replayed",
+          "content",
+          "current",
+          "draft"
+        ],
+        "title": "InvestigationReadResponse",
         "type": "object"
       },
       "InvestigationResponse": {
@@ -1775,7 +2078,7 @@
     },
     "/api/v1/cases/{case_id}/investigation": {
       "get": {
-        "description": "The case's investigation state.\n\nArgs:\n    case_id (UUID): The case.\n    service (InvestigationService): The investigation use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    InvestigationResponse: State, run number and safe reason code.",
+        "description": "The case's investigation state, and the draft for its requester.\n\nArgs:\n    case_id (UUID): The case.\n    service (InvestigationService): The investigation use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    InvestigationReadResponse: State, run number, safe reason code and draft.",
         "operationId": "read_investigation_api_v1_cases__case_id__investigation_get",
         "parameters": [
           {
@@ -1812,7 +2115,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvestigationResponse"
+                  "$ref": "#/components/schemas/InvestigationReadResponse"
                 }
               }
             },

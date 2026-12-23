@@ -1,22 +1,24 @@
-"""Investigation requests and state for a case (SPA-39; the agent itself is SPA-24).
+"""Investigation requests, state and the requester's draft for a case.
 
 ``POST`` needs ``investigation.request`` (assurance analysts and compliance reviewers) and
 the case visible to the person; it carries an ``Idempotency-Key``, so a retry, however
 late, replays the case's current state and never starts a run. It answers 202: the
 investigation is queued, never done. While one is queued or running it is 409. ``GET``
-needs ``case.read``. Neither ever reports a case as investigated: until the agent
-exists, a run ends ``INCOMPLETE(agent_not_available)``.
+needs ``case.read`` and returns the state; the draft itself goes only to the person who
+requested it. Neither ever reports a case as investigated: a draft is not a decision, and
+without an agent composed a run ends ``INCOMPLETE(agent_not_available)``.
 """
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.errors import ServiceUnavailableError
-from spa.app.investigations import InvestigationService, InvestigationView
+from spa.app.investigations import Content, InvestigationService, InvestigationView
 
 State = Literal[
     "NOT_REQUESTED", "QUEUED", "RUNNING", "DRAFTED", "INCOMPLETE", "FAILED", "DEFERRED_BUDGET",
@@ -32,6 +34,69 @@ class InvestigationResponse(BaseModel):
     run_no: int
     reason_code: str | None
     replayed: bool
+
+
+class DraftClaim(BaseModel):
+    """One checked claim: the server's sentence and what it links to."""
+
+    id: str
+    predicate: str
+    stance: Literal["supports", "challenges", "context"]
+    target: Literal["case", "flag", "members"]
+    sentence: str
+    payments: list[UUID]
+
+
+class DraftReason(BaseModel):
+    """One reasoning sentence and the claims it rests on."""
+
+    code: str
+    sentence: str
+    claims: list[str]
+
+
+class DraftItem(BaseModel):
+    """Something missing, or a next step, about one payment if it names one."""
+
+    code: str
+    label: str
+    payment: UUID | None
+
+
+class DraftLimitation(BaseModel):
+    """A limitation of the draft."""
+
+    code: str
+    label: str
+
+
+class DraftResponse(BaseModel):
+    """An AI-generated draft: server-written sentences over checked claims, no decision."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    assessment: Literal["possible_duplicate", "likely_legitimate", "undetermined"]
+    claims: list[DraftClaim]
+    reasoning: list[DraftReason]
+    missing: list[DraftItem]
+    next_steps: list[DraftItem]
+    limitations: list[DraftLimitation]
+    model: str
+    prompt_version: str
+    generated_at: datetime
+    revision_no: int
+
+
+class InvestigationReadResponse(InvestigationResponse):
+    """The state, plus a drafted run's draft or why it is withheld.
+
+    ``content`` is ``requester_only`` for anyone but the requester, and ``out_of_date``
+    (with ``current`` false) once the case has changed since the draft.
+    """
+
+    content: Content | None
+    current: bool | None
+    draft: DraftResponse | None
 
 
 def investigation_service(request: Request) -> InvestigationService:
@@ -105,8 +170,8 @@ def investigations_router() -> APIRouter:
     @router.get("/{case_id}/investigation")
     async def read_investigation(
         case_id: UUID, service: Investigations, token: Token, tenant: TenantHeader = None
-    ) -> InvestigationResponse:
-        """The case's investigation state.
+    ) -> InvestigationReadResponse:
+        """The case's investigation state, and the draft for its requester.
 
         Args:
             case_id (UUID): The case.
@@ -115,8 +180,14 @@ def investigations_router() -> APIRouter:
             tenant (str | None): The ``X-Tenant`` header.
 
         Returns:
-            InvestigationResponse: State, run number and safe reason code.
+            InvestigationReadResponse: State, run number, safe reason code and draft.
         """
-        return _response(await service.read(token, tenant, case_id))
+        view = await service.read(token, tenant, case_id)
+        return InvestigationReadResponse(
+            **_response(view).model_dump(),
+            content=view.content,
+            current=view.current,
+            draft=DraftResponse.model_validate(view.draft) if view.draft else None,
+        )
 
     return router

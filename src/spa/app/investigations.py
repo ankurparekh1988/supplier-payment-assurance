@@ -18,11 +18,12 @@ Nothing here reports a case as investigated.
 """
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
 
 from spa.app.authz import HumanIdentity, Permission, Principal, Role
@@ -128,6 +129,41 @@ class CasePriority:
 
 
 @dataclass(frozen=True, slots=True)
+class DraftProjection:
+    """A published draft as its requester may read it, with its currency.
+
+    Attributes:
+        assessment (str): The assessment code.
+        claims (Sequence[Mapping[str, Any]]): Rendered claims.
+        reasoning (Sequence[Mapping[str, Any]]): Rendered reasoning, citing claims by id.
+        missing (Sequence[Mapping[str, Any]]): What is missing, as labels.
+        next_steps (Sequence[Mapping[str, Any]]): Next steps, as labels.
+        limitations (Sequence[Mapping[str, Any]]): Limitations, as labels.
+        model (str): The model that produced it.
+        prompt_version (str): The prompt it answered.
+        generated_at (datetime): When it was generated.
+        revision_no (int): The case revision it describes.
+        current (bool): Whether the case still has the draft's revision, build and version.
+    """
+
+    assessment: str
+    claims: Sequence[Mapping[str, Any]]
+    reasoning: Sequence[Mapping[str, Any]]
+    missing: Sequence[Mapping[str, Any]]
+    next_steps: Sequence[Mapping[str, Any]]
+    limitations: Sequence[Mapping[str, Any]]
+    model: str
+    prompt_version: str
+    generated_at: datetime
+    revision_no: int
+    current: bool
+
+
+Content = Literal["available", "requester_only", "out_of_date"]
+"""What a drafted run's reader gets: the draft, or why it is withheld."""
+
+
+@dataclass(frozen=True, slots=True)
 class InvestigationView:
     """What ``GET`` and ``POST`` return: never a claim that the case was investigated.
 
@@ -137,6 +173,9 @@ class InvestigationView:
         run_no (int): The current run (0 when never requested).
         reason_code (str | None): A safe reason code, if any.
         replayed (bool): The idempotency key had already made this request.
+        content (Content | None): For a read of a drafted run, whether its draft is here.
+        current (bool | None): For its requester, whether the draft matches the case now.
+        draft (DraftProjection | None): The draft, only when ``content`` is ``available``.
     """
 
     case_id: UUID
@@ -144,6 +183,9 @@ class InvestigationView:
     run_no: int
     reason_code: str | None
     replayed: bool = False
+    content: Content | None = None
+    current: bool | None = None
+    draft: DraftProjection | None = None
 
 
 class InvestigationRows(Protocol):
@@ -157,6 +199,9 @@ class InvestigationRows(Protocol):
 
     async def by_case(self, case_id: UUID) -> Investigation | None:
         """The case's investigation, locked ``FOR UPDATE``, or None."""
+
+    async def published_draft(self, row: Investigation, rid: UUID) -> DraftProjection | None:
+        """The run's published draft and its currency, if this person requested it."""
 
     async def by_key(self, directory: UUID, oid: UUID, key: UUID) -> RequestKey | None:
         """What this person's idempotency key requested in this tenant, if anything."""
@@ -290,6 +335,17 @@ def _refuse_auditors(principal: Principal) -> None:
         raise ForbiddenError("auditor case access is not available yet")
 
 
+def _is_requester(principal: Principal, row: Investigation) -> bool:
+    """Whether this person requested the run and may still request investigations."""
+    person = principal.identity
+    return (
+        isinstance(person, HumanIdentity)
+        and Permission.INVESTIGATION_REQUEST in principal.permissions
+        and (principal.tenant_id, person.tid, person.oid)
+        == (row.tenant_id, row.requester_directory, row.requester_oid)
+    )
+
+
 def _view(row: Investigation, *, replayed: bool = False) -> InvestigationView:
     return InvestigationView(row.case_id, row.state.value, row.run_no, row.reason_code, replayed)
 
@@ -313,7 +369,11 @@ class InvestigationService:
         self._publish = publish
 
     async def read(self, token: str, tenant: str | None, case_id: UUID) -> InvestigationView:
-        """The case's investigation state, under the case's own visibility.
+        """The case's investigation state, and its draft for the person who requested it.
+
+        The state follows the case's own visibility. The draft needs more: its requester,
+        still holding ``investigation.request``, reading the current run while the case is
+        as the draft describes it. Any decision or rebuild since then withholds it.
 
         Args:
             token (str): The bearer access token.
@@ -321,7 +381,8 @@ class InvestigationService:
             case_id (UUID): The case.
 
         Returns:
-            InvestigationView: The state, run number and safe reason code.
+            InvestigationView: The state, run number, safe reason code, and the draft or
+            why it is withheld.
 
         Raises:
             NotFoundError: No such visible case in this tenant.
@@ -332,9 +393,21 @@ class InvestigationService:
             if await rows.case_priority(case_id) is None:
                 raise NotFoundError("no such case in this tenant")
             found = await rows.by_case(case_id)
-        if found is None:
-            return InvestigationView(case_id, "NOT_REQUESTED", 0, None)
-        return _view(found)
+            if found is None:
+                return InvestigationView(case_id, "NOT_REQUESTED", 0, None)
+            view = _view(found)
+            if found.state is not _V.DRAFTED:
+                return view
+            if not _is_requester(request.principal, found):
+                return replace(view, content="requester_only")
+            # Only this run's draft: an earlier run's stays published but is never shown.
+            rid = run_id(found.tenant_id, found.id, found.run_no, found.attempt)
+            draft = await rows.published_draft(found, rid)
+        if draft is None:
+            return view
+        if not draft.current:
+            return replace(view, content="out_of_date", current=False)
+        return replace(view, content="available", current=True, draft=draft)
 
     async def request(
         self, token: str, tenant: str | None, case_id: UUID, key: UUID
