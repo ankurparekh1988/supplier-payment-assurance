@@ -56,6 +56,7 @@ from spa.app.ai_text import (
     text_records,
     utf16_length,
 )
+from spa.app.prices import PRICE_VERSION, chat_identity
 
 MAX_RESPONSE_BYTES = 1_048_576
 """A response is abandoned past this many bytes, before it is parsed."""
@@ -715,7 +716,13 @@ class AzureChat:
     """Chat completions on the OpenAI v1 path: one call, one attempt."""
 
     def __init__(
-        self, transport: MeteredTransport, endpoint: str, scope: str, deployment: str
+        self,
+        transport: MeteredTransport,
+        endpoint: str,
+        scope: str,
+        deployment: str,
+        *,
+        identity: str = chat_identity(PRICE_VERSION),
     ) -> None:
         """Wire the adapter.
 
@@ -724,11 +731,14 @@ class AzureChat:
             endpoint (str): The validated Azure OpenAI origin.
             scope (str): Its token scope.
             deployment (str): The configured chat deployment.
+            identity (str): The model every response must name: the one this build's
+                price version was priced for (a month opens only at that version).
         """
         self._transport = transport
         self._url = _service_url(endpoint, CHAT_PATH)
         self._scope = scope
         self._deployment = deployment
+        self._identity = identity
 
     async def complete(self, request: ChatRequest) -> ChatResult | Refusal:
         """Complete one request: trusted instructions as system, screened context as user.
@@ -773,6 +783,9 @@ class AzureChat:
 
         def interpret(body: bytes) -> Interpreted[ChatResult]:
             parsed = _parse(body) or {}
+            if parsed.get("model") != self._identity:
+                # Usage priced for another model can't be trusted: hold the maximum.
+                return Interpreted(None, Refusal(RefusalReason.MODEL_MISMATCH))
             usage = _chat_usage(parsed.get("usage"))
             if usage is None:
                 return Interpreted(None, Refusal(RefusalReason.MALFORMED))

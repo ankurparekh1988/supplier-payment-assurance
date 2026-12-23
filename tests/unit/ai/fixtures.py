@@ -46,6 +46,7 @@ def chat_body(
         message["tool_calls"] = tool_calls
     return {
         "id": "chatcmpl-synthetic",
+        "model": "gpt-5.4-mini-2026-03-17",  # the pinned identity (prices.CHAT_MODELS v2)
         "choices": [{"index": 0, "finish_reason": finish, "message": message}],
         "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52}
         if usage is None

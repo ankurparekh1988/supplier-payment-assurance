@@ -201,6 +201,17 @@ def overrun_audit(now: datetime, who: str, month: Month) -> Insert:
     return audit_insert(now, who, "disable", month.key, reason="overrun", seq=month.switch_seq)
 
 
+def mismatch_audit(now: datetime, who: str, month: Month) -> Insert:
+    """The switch audit for a model-identity stop (same transaction as the stop)."""
+    return audit_insert(
+        now, who, "disable", month.key, reason="model_mismatch", seq=month.switch_seq
+    )
+
+
+STOP_ATTEMPTS: Final = 3
+"""Attempts at a mismatch stop, each only while the run's cleanup deadline is ahead."""
+
+
 @dataclass(frozen=True)
 class _Dispatch:
     """A prepared dispatch: its operations (None on a replay) and when sending must stop."""
@@ -632,6 +643,61 @@ class Ledger:
                 continue
         raise LedgerUnavailableError
 
+    async def stop_for_mismatch(self, res_id: str, *, until: datetime) -> bool:
+        """Hold a mismatched attempt UNKNOWN and disable its month, then read both back.
+
+        Each attempt is one transaction conditional on the rows it read, so the UNKNOWN
+        transfer is never applied twice: none when the reservation is already UNKNOWN (a
+        lost acknowledgement, or the reconciler first). A month already off keeps its
+        reason.
+
+        Args:
+            res_id (str): The reservation.
+            until (datetime): No attempt starts at or after this time.
+
+        Returns:
+            bool: True only when the reservation reads UNKNOWN and its month disabled.
+        """
+        for _ in range(STOP_ATTEMPTS):
+            if self.clock() >= until:
+                break
+            try:
+                ops = await self._mismatch_ops(res_id)
+                if ops:
+                    await self.store.transact(ops)
+                if await self._stopped(res_id):
+                    return True
+            except (LedgerConflictError, LedgerUnavailableError):
+                continue
+        try:
+            return await self._stopped(res_id)
+        except LedgerUnavailableError:
+            return False
+
+    async def _mismatch_ops(self, res_id: str) -> list[Op]:
+        res = await self._reservation_doc(res_id)
+        if res is None:
+            raise Refused("no_reservation")
+        if res.state is ResState.SENT:
+            return await self._outcome_ops(res_id, None, request_id=None, live=False, stop=True)
+        found = (await self.store.get([month_row(res.month)])).get(month_row(res.month))
+        if found is None:
+            raise LedgerUnavailableError
+        month = Month.from_doc(found.doc)
+        if not month.disable_for_mismatch():
+            return []
+        return [
+            Replace(found.key, month.to_doc(), found.etag),
+            mismatch_audit(self.clock(), self.caller, month),
+        ]
+
+    async def _stopped(self, res_id: str) -> bool:
+        res = await self._reservation_doc(res_id)
+        if res is None or res.state is not ResState.UNKNOWN:
+            return False
+        found = await self.read_month(res.month)
+        return found is not None and not found[0].enabled
+
     async def release(self, res_id: str) -> None:
         """Release a never-sent reservation (reconciler and run close only)."""
         for _ in range(RETRIES):
@@ -653,7 +719,13 @@ class Ledger:
         return await self.store.get(keys)
 
     async def _outcome_ops(
-        self, res_id: str, usage: Usage | None, *, request_id: str | None, live: bool
+        self,
+        res_id: str,
+        usage: Usage | None,
+        *,
+        request_id: str | None,
+        live: bool,
+        stop: bool = False,
     ) -> list[Op]:
         found = (await self.store.get([res_row(res_id)])).get(res_row(res_id))
         if found is None:
@@ -722,6 +794,8 @@ class Ledger:
         ]
         if stopped:
             ops.append(overrun_audit(self.clock(), self.caller, month))
+        if stop and month.disable_for_mismatch():
+            ops.append(mismatch_audit(self.clock(), self.caller, month))
         if run is not None and run_found is not None:
             ops.append(Replace(run_found.key, run.to_doc(), run_found.etag))
         if quota is not None and quota_found is not None:
@@ -905,6 +979,10 @@ class LedgerGate:
     async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Hold the attempt at its maximum."""
         await self._ledger.unknown(ticket.value, request_id=request_id)
+
+    async def confirm_stop(self, ticket: Ticket, *, until: datetime) -> bool:
+        """Stop the month for a model-identity mismatch (:meth:`Ledger.stop_for_mismatch`)."""
+        return await self._ledger.stop_for_mismatch(ticket.value, until=until)
 
     async def record_operation(self, ticket: Ticket, location: str) -> None:
         """Store a long-running operation's location (L14)."""

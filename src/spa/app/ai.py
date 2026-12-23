@@ -13,6 +13,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final, Literal, Protocol
 from uuid import UUID
@@ -60,6 +61,7 @@ __all__ = [
     "ShieldResult",
     "SpendGate",
     "Stage",
+    "StopGate",
     "TextRecords",
     "Ticket",
     "TokenUsage",
@@ -96,6 +98,8 @@ class RefusalReason(StrEnum):
     THROTTLED = "THROTTLED"
     CONTENT_FILTERED = "CONTENT_FILTERED"
     MALFORMED = "MALFORMED"
+    MODEL_MISMATCH = "MODEL_MISMATCH"
+    """The response named another model, or none: the month must stop (no settlement)."""
 
 
 class Stage(StrEnum):
@@ -212,6 +216,22 @@ class SpendGate(Protocol):
 
     async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
         """Hold the attempt at its maximum: the outcome after SENT isn't known."""
+        ...
+
+
+class StopGate(SpendGate, Protocol):
+    """A spend gate that can also stop the month after a model-identity mismatch."""
+
+    async def confirm_stop(self, ticket: Ticket, *, until: datetime) -> bool:
+        """Hold the attempt UNKNOWN and disable its month, confirmed by readback.
+
+        Args:
+            ticket (Ticket): The mismatched attempt's reservation.
+            until (datetime): No retry starts at or after this time.
+
+        Returns:
+            bool: True only when the reservation reads UNKNOWN and the month reads disabled.
+        """
         ...
 
 
