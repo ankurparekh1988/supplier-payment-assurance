@@ -198,7 +198,7 @@ function DraftView({ draft, runNo, onShow }: { draft: Draft; runNo: number; onSh
 }
 
 /** The server's sentence, each payment in it a link to that payment's row. */
-function Sentence({ text, payments, onShow }: { text: string; payments: string[]; onShow: (place: Place) => void }) {
+export function Sentence({ text, payments, onShow }: { text: string; payments: string[]; onShow: (place: Place) => void }) {
   return sentenceParts(text, payments).map((part, i) =>
     typeof part === 'string' ? (
       part

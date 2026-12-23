@@ -1,4 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
+import { Sentence } from './InvestigationPanel'
 import { type Ask, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 
 const sending: Ask = { kind: 'sending', key: 'k1' }
@@ -56,4 +59,10 @@ test('two reasons with the same words each lead to their own evidence', () => {
   expect(reasonEvidence(reason('k2'), claims)).toEqual({ payments: ['a', 'c'], places: [claims[1]] })
   // Payments shared by several claims are linked once; member claims need no other link.
   expect(reasonEvidence(reason('k1', 'k3'), claims)).toEqual({ payments: ['a', 'b'], places: [claims[0]] })
+})
+
+test('markup in a sentence is shown as text, never as an element', () => {
+  const text = 'Paid to <b>x</b> <img src=x onerror=1>.'
+  const html = renderToStaticMarkup(createElement(Sentence, { text, payments: [], onShow: () => {} }))
+  expect(html).toBe('Paid to &lt;b&gt;x&lt;/b&gt; &lt;img src=x onerror=1&gt;.')
 })
