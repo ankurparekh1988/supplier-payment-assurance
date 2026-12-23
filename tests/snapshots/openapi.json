@@ -518,7 +518,7 @@
         "type": "object"
       },
       "DraftItem": {
-        "description": "Something missing, or a next step, about one payment if it names one.",
+        "description": "Something missing, or a next step: about a payment, a flag's pair or the case.",
         "properties": {
           "code": {
             "title": "Code",
@@ -539,6 +539,15 @@
               }
             ],
             "title": "Payment"
+          },
+          "payments": {
+            "default": [],
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Payments",
+            "type": "array"
           }
         },
         "required": [

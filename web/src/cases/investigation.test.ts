@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
-import { Sentence } from './InvestigationPanel'
+import type { Draft } from '../api/contracts'
+import { DraftView, Sentence } from './InvestigationPanel'
 import { type Ask, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 
 const sending: Ask = { kind: 'sending', key: 'k1' }
@@ -65,4 +66,34 @@ test('markup in a sentence is shown as text, never as an element', () => {
   const text = 'Paid to <b>x</b> <img src=x onerror=1>.'
   const html = renderToStaticMarkup(createElement(Sentence, { text, payments: [], onShow: () => {} }))
   expect(html).toBe('Paid to &lt;b&gt;x&lt;/b&gt; &lt;img src=x onerror=1&gt;.')
+})
+
+const A = '937caa3d-c683-4a8c-a39a-1465f1378f74'
+const B = 'cd392bae-4ee9-4777-b94e-7a059a2c1166'
+const C = '0f0f0f0f-0000-4000-8000-000000000000'
+const draft = (revision_no: number): Draft => ({
+  assessment: 'possible_duplicate', claims: [], reasoning: [], limitations: [],
+  missing: [
+    { code: 'invoice_reference', label: 'Invoice reference', payment: null, payments: [A, B] },
+    { code: 'invoice_reference', label: 'Invoice reference', payment: null, payments: [A, C] },
+  ],
+  next_steps: [], model: 'offline-fixture', prompt_version: 'dup-investigate/2', generated_at: '2026-12-23T12:00:00Z', revision_no,
+})
+const shown = (d: Draft, revision: number): string =>
+  renderToStaticMarkup(createElement(DraftView, { draft: d, runNo: 1, revision, onShow: () => {} }))
+
+test('two lines about two flags each name their own payments', () => {
+  const html = shown(draft(1), 1)
+  const lines = html.split('<li>').slice(1).map((li) => [...li.matchAll(/aria-label="Show payment ([^"]+)"/g)].map((m) => m[1]))
+  expect(lines).toEqual([[A, B], [A, C]])
+  expect(html).not.toContain('This draft describes case revision')
+})
+
+test('an item stored before items named their payments keeps its one payment link', () => {
+  const stored = { ...draft(1), missing: [{ code: 'invoice_reference', label: 'Invoice reference', payment: B, payments: [] }] }
+  expect(shown(stored, 1)).toContain(`aria-label="Show payment ${B}"`)
+})
+
+test('a draft of another revision says so before its links are followed', () => {
+  expect(shown(draft(2), 1)).toContain('This draft describes case revision 2; this page shows revision 1.')
 })

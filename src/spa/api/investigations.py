@@ -56,11 +56,13 @@ class DraftReason(BaseModel):
 
 
 class DraftItem(BaseModel):
-    """Something missing, or a next step, about one payment if it names one."""
+    """Something missing, or a next step: about a payment, a flag's pair or the case."""
 
     code: str
     label: str
     payment: UUID | None
+    payments: list[UUID] = []
+    """The payments its subject stands for: one payment, a flag's two, or none."""
 
 
 class DraftLimitation(BaseModel):

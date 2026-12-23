@@ -2,7 +2,7 @@
 // The first page loads when the table first mounts, which is when its tab first opens.
 import { Loader } from '../Loader'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { type Place, useLocated } from './located'
+import { searchState, type Place, useLocated } from './located'
 import { ApiError } from '../api/client'
 import type { RowsPage } from '../api/contracts'
 import Button from '@mui/material/Button'
@@ -22,18 +22,27 @@ type Props<Row> = {
   rowKey: (row: Row) => string
   /** The place a citation leads to, and whether a row is it; pages load until it is found. */
   locate?: { place: Place; match: (row: Row) => boolean } | null
+  /** What to say when every page is loaded and the cited row isn't among them. */
+  absent?: string
 }
 
-export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, locate = null }: Props<Row>) {
+export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, locate = null, absent }: Props<Row>) {
   const [rows, setRows] = useState<Row[] | null>(null)
   const [next, setNext] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // The page that failed, so "Try again" resumes there and a citation's search goes on.
+  const [failed, setFailed] = useState<{ cursor?: string } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const inFlight = useRef(false)
   const live = useRef(true)
   const target = useRef<HTMLTableRowElement>(null)
 
   const fetchPage = useCallback(
     async (cursor?: string) => {
-      setError(null)
+      // One page at a time: "Show more" during a citation's search never loads it twice.
+      if (inFlight.current) return
+      inFlight.current = true
+      setLoading(true)
+      setFailed(null)
       try {
         const page = await load(cursor)
         if (!live.current) return
@@ -41,7 +50,10 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, loca
         setNext(page.next_cursor)
       } catch (e) {
         const code = e instanceof ApiError ? e.code : 'unexpected'
-        if (live.current && code !== 'stale') setError("These rows couldn't be loaded.")
+        if (live.current && code !== 'stale') setFailed({ cursor })
+      } finally {
+        inFlight.current = false
+        if (live.current) setLoading(false)
       }
     },
     [load],
@@ -57,23 +69,29 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, loca
 
   const missing = locate !== null && rows !== null && !rows.some(locate.match)
   useEffect(() => {
-    if (missing && next !== null) void fetchPage(next)
-  }, [missing, next, fetchPage])
+    if (missing && next !== null && failed === null && !loading) void fetchPage(next)
+  }, [missing, next, failed, loading, fetchPage])
   useLocated(locate?.place ?? null, target)
 
-  if (error !== null)
+  if (failed !== null)
     return (
       <p className="problem">
-        {error}{' '}
-        <Button variant="outlined" size="small" onClick={() => void fetchPage()}>
+        These rows couldn't be loaded.{' '}
+        <Button variant="outlined" size="small" onClick={() => void fetchPage(failed.cursor)}>
           Try again
         </Button>
       </p>
     )
   if (rows === null) return <Loader label={`Loading ${caption.toLowerCase()}`} />
   if (rows.length === 0) return <p>{empty}</p>
+  const search = locate === null ? null : searchState(!missing, rows.length, next)
   return (
     <>
+      {search === 'absent' && absent !== undefined && (
+        <p className="note" role="status">
+          {absent}
+        </p>
+      )}
       <Table size="small" className="data">
         <caption className="visually-hidden">{caption}</caption>
         <TableHead>
@@ -105,7 +123,7 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, loca
         </TableBody>
       </Table>
       {next !== null && (
-        <Button variant="outlined" sx={{ mt: 1 }} onClick={() => void fetchPage(next)}>
+        <Button variant="outlined" sx={{ mt: 1 }} disabled={loading} onClick={() => void fetchPage(next)}>
           Show more
         </Button>
       )}

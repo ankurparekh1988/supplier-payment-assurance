@@ -8,7 +8,7 @@ import { formatDate, formatMoney, formatMonth, provenanceText } from '../format'
 import { todayIso } from '../today'
 import { Loader } from '../Loader'
 import { Id } from './EvidenceTable'
-import { type Place, useLocated } from './located'
+import { notLoaded, type Place, useLocated } from './located'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Table from '@mui/material/Table'
@@ -123,6 +123,11 @@ export function MembersPanel({ load, showSupplier, showSource, locate }: Props) 
         )}
       </Box>
       {truncated && <p className="note">Showing the first {MAX_ROWS.toLocaleString('en-GB')} payments; filters apply to these.</p>}
+      {locate !== null && !rows.some((r) => r.payment_id === locate.id) && (
+        <p className="note" role="status">
+          {notLoaded(locate)}
+        </p>
+      )}
       {filtered && (
         <p className="note" aria-live="polite">
           Showing {shown.length} of {rows.length} payments

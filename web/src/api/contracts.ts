@@ -193,7 +193,8 @@ export type DraftClaim = {
   payments: string[]
 }
 export type DraftReason = { code: string; sentence: string; claims: string[] }
-export type DraftItem = { code: string; label: string; payment: string | null }
+/** Something missing, or a next step; `payments` are what its subject stands for (a flag's pair). */
+export type DraftItem = { code: string; label: string; payment: string | null; payments: string[] }
 export type Draft = {
   assessment: string
   claims: DraftClaim[]
@@ -207,7 +208,7 @@ export type Draft = {
   revision_no: number
 }
 const oneOf = <T extends string>(...values: readonly T[]) => (x: unknown): x is T => (values as readonly unknown[]).includes(x)
-const isDraftItem = shape<DraftItem>({ code: str, label: str, payment: nullable(str) })
+const isDraftItem = shape<DraftItem>({ code: str, label: str, payment: nullable(str), payments: list(str) })
 const isDraft = shape<Draft>({
   assessment: str,
   claims: list(shape<DraftClaim>({

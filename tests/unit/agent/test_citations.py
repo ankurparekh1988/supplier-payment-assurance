@@ -178,10 +178,20 @@ async def test_worked_example_permitted_claims_pass_and_render_server_values() -
     assert {c["id"]: c["payments"] for c in rendered.claims}["k2"] == [str(P_A), str(P_B)]
     assert rendered.assessment == "possible_duplicate"
     assert rendered.missing == [
-        {"code": "invoice_reference", "label": "Invoice reference", "payment": str(P_B)}
+        {
+            "code": "invoice_reference",
+            "label": "Invoice reference",
+            "payment": str(P_B),
+            "payments": [str(P_B)],
+        }
     ]
     assert rendered.next_steps == [
-        {"code": "request_invoice", "label": "Request the invoice", "payment": str(P_B)}
+        {
+            "code": "request_invoice",
+            "label": "Request the invoice",
+            "payment": str(P_B),
+            "payments": [str(P_B)],
+        }
     ]
     assert "Avery" not in json.dumps(rendered.as_json())  # supplier text is never rendered
 
@@ -436,3 +446,22 @@ async def test_payment_rendering_needs_names_registered_endpoints() -> None:
     item_only = draft(assessment="undetermined", claims=[], reasoning=[], next_steps=[])
     assert isinstance(await check(item_only, shown, registered), Valid)
     failed(await check(item_only, shown, without_p2), "source")
+
+
+async def test_items_name_the_payments_their_subject_stands_for() -> None:
+    # Two flags of one case: the same code about each must not read as one line.
+    third = member(P_C, "COPY", DAY_C, 501)
+    shown, registered = await example(extra=[third], flags=[flag(), flag(P_A, P_C)])
+    items = [
+        {"code": "invoice_reference", "subject": "f1"},
+        {"code": "invoice_reference", "subject": "f2"},
+        {"code": "invoice_reference", "subject": "p2"},
+        {"code": "purchase_order", "subject": "c1"},
+    ]
+    result = await check(draft(missing=items), shown, registered)
+    assert isinstance(result, Valid), result
+    rendered = render(result).missing
+    assert [m["payments"] for m in rendered] == [
+        [str(P_A), str(P_B)], [str(P_A), str(P_C)], [str(P_B)], [],
+    ]  # fmt: skip
+    assert [m["payment"] for m in rendered] == [None, None, str(P_B), None]  # unchanged

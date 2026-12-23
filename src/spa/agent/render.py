@@ -26,8 +26,9 @@ class Rendered:
         claims (list[dict[str, Any]]): Each claim's id, predicate, stance, sentence,
             payments and target: the ``case`` header, the ``flag`` or the ``members``.
         reasoning (list[dict[str, Any]]): Each item's code, sentence and claim ids.
-        missing (list[dict[str, Any]]): Each code, label and payment.
-        next_steps (list[dict[str, Any]]): Each code, label and payment.
+        missing (list[dict[str, Any]]): Each code, label, payment (a payment subject's)
+            and payments (the payments its subject stands for: a flag's pair).
+        next_steps (list[dict[str, Any]]): As ``missing``.
         limitations (list[dict[str, Any]]): Each code and label.
     """
 
@@ -130,10 +131,18 @@ def _claim(c: Claim, x: _Context) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _about(subject: str, x: _Context) -> list[str]:
+    # A flag stands for its pair, so two lines about two flags never read the same.
+    refs = pairs(x.shown).get(subject, ()) if subject.startswith("f") else (subject,)
+    return [p for p in (x.payment(r) for r in refs if r is not None) if p is not None]
+
+
 def _items(items: Sequence[Item], labels: Mapping[str, str], x: _Context) -> list[dict[str, Any]]:
     return [
-        {"code": i.code, "label": labels[i.code], "payment": x.payment(i.subject)} for i in items
-    ]
+        {"code": i.code, "label": labels[i.code], "payment": x.payment(i.subject),
+         "payments": _about(i.subject, x)}
+        for i in items
+    ]  # fmt: skip
 
 
 def render(valid: Valid) -> Rendered:
