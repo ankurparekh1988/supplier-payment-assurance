@@ -28,7 +28,7 @@ from spa.agent.draft import (
     parse,
 )
 from spa.agent.pack import ModelInputManifest
-from spa.domain.evidence import BINDING_KEYS, Evidence, verify
+from spa.domain.evidence import BINDING_KEYS, Evidence, EvidenceKind, verify
 
 FAILURES = (
     "schema", "identifiers", "source", "visibility", "binding", "pair", "truth",
@@ -38,6 +38,13 @@ FAILURES = (
 
 Pair = tuple[str, str]
 """A flag pair's earlier and later member refs."""
+
+MONEY_PATHS = ("amount", "exposure", "gross")
+"""The paths shown as GBP money, each named as its source field."""
+KINDS = {"c": EvidenceKind.CASE, "p": EvidenceKind.MEMBER, "f": EvidenceKind.FLAG}
+"""The evidence kind behind each ref letter."""
+SUPPLIER_COMPARISONS = ("same_supplier_text", "different_supplier_text")
+"""The claims that compare supplier text, so a draft can't also say it never did."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,14 +130,23 @@ def _identifiers(draft: Draft) -> None:
         seen.add(key)
 
 
-def _evidence_of(ref: str, manifests: Mapping[int, ModelInputManifest], request_no: int) -> str:
-    # Refs are stable across a run's requests; the producing request is looked at first.
-    ordered = [manifests[n] for n in sorted(manifests, key=lambda n: n != request_no)]
-    for shown in ordered:
-        for e in shown.entries:
-            if e.ref == ref:
-                return e.evidence_id
-    raise _FailedError("source")
+def _evidence(
+    ref: str, manifests: Mapping[int, ModelInputManifest], registered: Mapping[str, Evidence]
+) -> Evidence:
+    """The one registered, sealed row behind ``ref`` in every request of the run."""
+    entries = [e for shown in manifests.values() for e in shown.entries]
+    ids = {e.evidence_id for e in entries if e.ref == ref}
+    _require(len(ids) == 1, "source")
+    (evidence_id,) = ids
+    # A row backs exactly one ref; text slots share their member's row and are not refs here.
+    sharing = {e.ref for e in entries if e.evidence_id == evidence_id and e.ref[0] in KINDS}
+    _require(sharing == {ref}, "source")
+    evidence = registered.get(evidence_id)
+    _require(evidence is not None and verify(evidence), "source")
+    assert evidence is not None  # noqa: S101 - required just above
+    _require(evidence.kind == KINDS.get(ref[0]), "source")
+    _require(set(evidence.source_binding) == BINDING_KEYS[evidence.kind], "source")
+    return evidence
 
 
 def _source(
@@ -139,11 +155,30 @@ def _source(
     request_no: int,
     registered: Mapping[str, Evidence],
 ) -> None:
-    for _, ref, _ in _values(draft):
-        evidence = registered.get(_evidence_of(ref, manifests, request_no))
-        _require(evidence is not None and verify(evidence), "source")
-        assert evidence is not None  # noqa: S101 - required just above
-        _require(set(evidence.source_binding) == BINDING_KEYS[evidence.kind], "source")
+    # Refs are stable across a run's requests; the producing request is looked at first.
+    ordered = [manifests[n] for n in sorted(manifests, key=lambda n: n != request_no)]
+    for _, ref, path in _values(draft):
+        evidence = _evidence(ref, manifests, registered)
+        entry = next((e for m in ordered if (e := m.entry(ref, path)) is not None), None)
+        if entry is not None and path in MONEY_PATHS:
+            sealed = evidence.fields.get(path)
+            _require(type(entry.displayed) is int and entry.displayed == sealed, "source")
+
+
+def _endpoints(
+    draft: Draft,
+    shown: ModelInputManifest,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+) -> None:
+    # Rendering names these payments by their source identity, though no value cites them.
+    flags = pairs(shown)
+    refs = {
+        m for c in draft.claims if c.predicate == "flagged_pair" for m in flags.get(c.subject, ())
+    }
+    refs |= {i.subject for i in (*draft.missing, *draft.next_steps) if i.subject[0] == "p"}
+    for ref in sorted(refs):
+        _evidence(ref, manifests, registered)
 
 
 def _shown_ref(shown: ModelInputManifest, ref: str) -> bool:
@@ -199,7 +234,14 @@ def _displayed(shown: ModelInputManifest, ref: str, path: str) -> Any:
     return None if entry is None else entry.displayed
 
 
+def _gbp(c: Claim, shown: ModelInputManifest) -> bool:
+    entries = [shown.entry(v.ref, v.path) for v in c.values if v.path in MONEY_PATHS]
+    return all(e is not None and (e.type, e.unit) == ("money", "GBP") for e in entries)
+
+
 def _holds(c: Claim, shown: ModelInputManifest, status: str) -> bool:
+    if not _gbp(c, shown):
+        return False  # a wrong money type or unit
     s, o = c.subject, c.object
     if c.predicate in PAIR_PATHS:
         assert o is not None  # noqa: S101 - the binding step required it
@@ -301,12 +343,17 @@ def validate(
         _identifiers(draft)
         _source(draft, manifests, request_no, registered)
         shown = _visibility(draft, manifests.get(request_no), run_id, request_no)
+        _endpoints(draft, shown, manifests, registered)
         _binding(draft, shown)
         _require(all(_holds(c, shown, status) for c in draft.claims), "truth")
-        for item in draft.missing:
-            field = MISSING_FIELDS.get(item.code)
-            _require(field is None or _displayed(shown, item.subject, field) is None,
-                     "missing_present")  # fmt: skip
+        compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
+        _require(not compared or "supplier_text_not_compared" not in draft.limitations, "truth")
+        fields = [
+            (i.subject, MISSING_FIELDS[i.code]) for i in draft.missing if i.code in MISSING_FIELDS
+        ]
+        # Each such field is a payment's: a case or flag can't be missing it.
+        _require(all(ref[0] == "p" for ref, _ in fields), "binding")
+        _require(all(_displayed(shown, ref, f) is None for ref, f in fields), "missing_present")
         _completeness(draft, shown)
         _reasoning(draft, shown)
     except _FailedError as failed:

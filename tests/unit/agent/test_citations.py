@@ -354,3 +354,71 @@ async def test_source_sentences_never_claim_file_identity() -> None:
     assert isinstance(result, Valid), result
     sentence = render(result).claims[-1]["sentence"]
     assert "different sources or periods" in sentence and "file" not in sentence.lower()
+
+
+# --- Contradictory labels ---------------------------------------------------------------
+
+
+async def test_supplier_non_comparison_limitation_beside_a_supplier_claim_fails() -> None:
+    failed(await check(draft(limitations=["supplier_text_not_compared"])), "truth")
+    other = member(P_B, "COPY", DAY_B, 342, name="Other Trading Ltd")
+    shown, registered = await example(b=other)
+    differs = claim("k2", "different_supplier_text", "p1", "p2", "supplier_text")
+    honest = draft(
+        claims=[SAME_GROSS, differs, FLAGGED, GAP],
+        reasoning=[{"code": "flagged_by_rule", "claims": ["k3"]}],
+    )
+    assert isinstance(await check(honest, shown, registered), Valid)
+    contradicted = {**honest, "limitations": ["supplier_text_not_compared"]}
+    failed(await check(contradicted, shown, registered), "truth")
+
+
+async def test_payment_missing_field_needs_a_payment_subject() -> None:
+    for code, subject in (("payment_date", "c1"), ("credit_status", "f1")):
+        failed(await check(draft(missing=[{"code": code, "subject": subject}])), "binding")
+    present = draft(missing=[{"code": "payment_date", "subject": "p2"}])
+    failed(await check(present), "missing_present")
+    assert isinstance(await check(GOOD), Valid)
+
+
+# --- Evidence and money binding ---------------------------------------------------------
+
+
+def _changed(shown: ModelInputManifest, *at: tuple[str, str], **changes: Any) -> ModelInputManifest:
+    """The manifest with the entries at ``at`` changed."""
+    entries = tuple(replace(e, **changes) if (e.ref, e.path) in at else e for e in shown.entries)
+    return replace(shown, entries=entries)
+
+
+async def test_cited_value_bound_to_another_or_unregistered_evidence_fails() -> None:
+    shown, registered = await example()
+    p1_id = next(e.evidence_id for e in shown.entries if e.ref == "p1")
+    for evidence_id in (p1_id, "ev1:" + "0" * 64):
+        rebound = _changed(shown, ("p2", "gross"), evidence_id=evidence_id)
+        failed(await check(GOOD, rebound, registered), "source")
+
+
+async def test_money_value_with_a_wrong_type_or_unit_fails() -> None:
+    shown, registered = await example()
+    failed(await check(GOOD, _changed(shown, ("p2", "gross"), unit="USD"), registered), "truth")
+    failed(await check(GOOD, _changed(shown, ("p2", "gross"), type="int"), registered), "truth")
+
+
+async def test_money_value_displayed_unlike_its_sealed_source_fails() -> None:
+    shown, registered = await example()
+    inflated = _changed(shown, ("p1", "gross"), ("p2", "gross"), displayed=999900)
+    failed(await check(GOOD, inflated, registered), "source")
+
+
+async def test_payment_rendering_needs_names_registered_endpoints() -> None:
+    shown, registered = await example()
+    p2_id = next(e.evidence_id for e in shown.entries if e.ref == "p2")
+    without_p2 = {k: v for k, v in registered.items() if k != p2_id}
+    flag_only = draft(claims=[FLAGGED], reasoning=[], missing=[], next_steps=[])
+    result = await check(flag_only, shown, registered)
+    assert isinstance(result, Valid), result
+    assert render(result).claims[0]["payments"] == [str(P_A), str(P_B)]
+    failed(await check(flag_only, shown, without_p2), "source")
+    item_only = draft(assessment="undetermined", claims=[], reasoning=[], next_steps=[])
+    assert isinstance(await check(item_only, shown, registered), Valid)
+    failed(await check(item_only, shown, without_p2), "source")
