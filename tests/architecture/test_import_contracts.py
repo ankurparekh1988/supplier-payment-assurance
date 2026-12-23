@@ -19,9 +19,10 @@ def _run(config: Path, cwd: Path) -> subprocess.CompletedProcess[str]:
         [LINT_IMPORTS, "--config", str(config), "--no-cache"],
         cwd=cwd,
         capture_output=True,
-        text=True,
+        # The report is read as UTF-8 and the child writes it so, whatever the code page.
+        encoding="utf-8",
         check=False,
-        env={**os.environ, "PYTHONPATH": str(cwd / "src")},
+        env={**os.environ, "PYTHONPATH": str(cwd / "src"), "PYTHONIOENCODING": "utf-8"},
     )
 
 
@@ -109,3 +110,18 @@ def test_only_the_binding_code_imports_the_scope_seal(tmp_path: Path) -> None:
     # The guard, or any other module, can't build a scope by hand.
     broken = _planted(tmp_path / "broken", {"spa/agent/guard.py": "\nimport spa.agent.seal\n"})
     assert re.search(r"Only the binding code builds.*BROKEN", broken.stdout), broken.stdout
+
+
+def test_the_helper_reads_lint_imports_output_as_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Under some Windows launchers the console code page can't decode the report.
+    seen: dict[str, object] = {}
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _run(REPO / ".importlinter", REPO)
+    env = seen["env"]
+    assert isinstance(env, dict)
+    assert (seen["encoding"], env["PYTHONIOENCODING"]) == ("utf-8", "utf-8")
