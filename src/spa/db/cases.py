@@ -1061,6 +1061,9 @@ _LOCK_CASE = text(
     "SELECT id, status, version, revision_no FROM spa.review_case "
     f"WHERE id = :c AND tenant_id = {CURRENT_TENANT} FOR UPDATE"
 )
+_SHARE_CASE = text(
+    f"SELECT id FROM spa.review_case WHERE id = :c AND tenant_id = {CURRENT_TENANT} FOR SHARE"
+)
 _NOW = text("SELECT clock_timestamp()")
 _DECISION = text(
     "SELECT decision, final FROM spa.review_decision "
@@ -1109,6 +1112,25 @@ def _summary(r: Any) -> CaseSummary:
 _RETRY_STATES: Final = frozenset({"55P03", "57014", "40P01", "40001"})
 """Lock wait, statement timeout, deadlock, serialization: safe to retry the same request."""
 _NOT_CURRENT: Final = "decision must cite the case as it stands on current evidence"
+
+
+async def lock_case_shared(connection: AsyncConnection, tenant_id: UUID, case_id: UUID) -> bool:
+    """Take the tenant's shared case lock, then the case row ``FOR SHARE``.
+
+    The sibling of :meth:`PostgresCaseTransaction.lock_case` for readers that must hold
+    the case still: a build (exclusive advisory lock) and a decision (row ``FOR UPDATE``)
+    both wait.
+
+    Args:
+        connection (AsyncConnection): The caller's transaction, in the tenant's context.
+        tenant_id (UUID): The tenant.
+        case_id (UUID): The case.
+
+    Returns:
+        bool: Whether the case is visible (and now locked).
+    """
+    await connection.execute(_LOCK_SHARED, {"key": case_lock_key(tenant_id)})
+    return (await connection.execute(_SHARE_CASE, {"c": case_id})).first() is not None
 
 
 class PostgresCaseTransaction:
