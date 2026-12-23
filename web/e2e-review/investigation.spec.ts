@@ -71,11 +71,19 @@ test('the analyst requests, the worker publishes and the draft links to paged me
   await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
   await expect(panel(page)).toContainText('AI-generated draft. Not a decision.')
   await expect(panel(page)).toContainText('Possible duplicate')
-  await expect(panel(page)).toContainText('The duplicate rule flagged this pair.')
   await expect(panel(page)).toContainText('offline-fixture')
+  // The same reason about two pairs: each line leads to its own two payments.
+  const reasons = panel(page).getByRole('listitem').filter({ hasText: 'The duplicate rule flagged this pair.' })
+  await expect(reasons).toHaveCount(2)
+  const pairs = await reasons.evaluateAll((all) =>
+    all.map((li) => [...li.querySelectorAll('[aria-label^="Show payment"]')].map((e) => e.getAttribute('aria-label')).join()),
+  )
+  expect(pairs.every((p) => p.split(',').length === 2)).toBe(true)
+  expect(new Set(pairs).size).toBe(2)
 
   // The flag is on a later page: the link loads pages until it finds it.
-  await panel(page).getByRole('button', { name: 'Show flag' }).click()
+  const cited = panel(page).getByRole('listitem').filter({ hasText: 'The duplicate rule (' })
+  await cited.first().getByRole('button', { name: 'Show flag' }).click()
   const flags = page.getByRole('tabpanel', { name: /Flags/ })
   await expect(flags.locator('tr.located')).toHaveCount(1)
   await expect(flags.locator('tr.located')).toBeFocused()

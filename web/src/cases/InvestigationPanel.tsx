@@ -7,7 +7,7 @@ import type { CaseDetail, Draft, DraftClaim, Investigation } from '../api/contra
 import { formatMoment, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { token } from '../tokens'
-import { isWaiting, reduceAsk, sentenceParts, statusText } from './investigation'
+import { isWaiting, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 import type { Place } from './located'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
@@ -157,9 +157,18 @@ function DraftView({ draft, runNo, onShow }: { draft: Draft; runNo: number; onSh
         <>
           <h3>Reasoning</h3>
           <ul>
-            {draft.reasoning.map((r) => (
-              <li key={r.code}>{r.sentence}</li>
-            ))}
+            {/* A code may repeat for another pair, so each line names what it rests on. */}
+            {draft.reasoning.map((r) => {
+              const { payments, places } = reasonEvidence(r, draft.claims)
+              return (
+                <li key={`${r.code}-${r.claims.join()}`}>
+                  <Sentence text={r.sentence} payments={payments} onShow={onShow} />{' '}
+                  {places.map((c) => (
+                    <PlaceLink key={c.id} claim={c} onShow={onShow} />
+                  ))}
+                </li>
+              )
+            })}
           </ul>
         </>
       )}

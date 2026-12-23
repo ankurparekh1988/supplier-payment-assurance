@@ -218,3 +218,21 @@ async def test_head_change_after_publication_is_out_of_date_without_content(
     [head] = await inv.sql("SELECT revision_no FROM spa.review_case WHERE id = :c", c=acme)
     assert head.revision_no == r.head.revision_no + 1
     assert shown_parts(await read(inv, acme)) == OUT_OF_DATE
+
+
+async def test_rebuild_with_unchanged_revision_is_out_of_date_without_content(
+    inv: Inv,  # noqa: F811
+) -> None:
+    r, _ = await drafted(inv, inv.cases_a[1].id)
+    await published(inv.data, [line(911, "Quiet Supplier Ltd", "80.00", "11/11/2026")],
+                    date(2026, 11, 1))  # fmt: skip
+    await redetect(inv.data)
+    assert (await builder(inv.data).run(TENANT_A)).outcome.value == "SEALED"
+    [head] = await inv.sql(
+        "SELECT status, revision_no, version FROM spa.review_case WHERE id = :c", c=r.row.case_id
+    )
+    # Only the build moved: nothing else tells the reader the evidence was rebuilt.
+    assert (head.status, head.revision_no, head.version) == (
+        r.head.status, r.head.revision_no, r.head.version,
+    )  # fmt: skip
+    assert shown_parts(await read(inv, r.row.case_id)) == OUT_OF_DATE

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { type Ask, reduceAsk, sentenceParts, statusText } from './investigation'
+import { type Ask, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 
 const sending: Ask = { kind: 'sending', key: 'k1' }
 
@@ -46,4 +46,14 @@ test("a sentence is the server's, with each payment it names split out as a link
   expect(sentenceParts('The case status is review required.', [])).toEqual(['The case status is review required.'])
   // A cited payment the sentence doesn't name still gets its link, at the end.
   expect(sentenceParts('Invoice reference', [c])).toEqual(['Invoice reference', ' ', { payment: c }])
+})
+
+test('two reasons with the same words each lead to their own evidence', () => {
+  const claim = (id: string, target: 'flag' | 'members' | 'case', payments: string[]) => ({ id, predicate: 'p', stance: 'supports', target, sentence: 's', payments })
+  const claims = [claim('k1', 'flag', ['a', 'b']), claim('k2', 'flag', ['a', 'c']), claim('k3', 'members', ['b', 'a'])]
+  const reason = (...cited: string[]) => ({ code: 'flagged_by_rule', sentence: 'The duplicate rule flagged this pair.', claims: cited })
+  expect(reasonEvidence(reason('k1'), claims)).toEqual({ payments: ['a', 'b'], places: [claims[0]] })
+  expect(reasonEvidence(reason('k2'), claims)).toEqual({ payments: ['a', 'c'], places: [claims[1]] })
+  // Payments shared by several claims are linked once; member claims need no other link.
+  expect(reasonEvidence(reason('k1', 'k3'), claims)).toEqual({ payments: ['a', 'b'], places: [claims[0]] })
 })

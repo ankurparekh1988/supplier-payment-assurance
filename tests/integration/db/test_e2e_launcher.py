@@ -135,7 +135,7 @@ async def test_the_offline_worker_publishes_a_validated_draft(
     assert (draft["assessment"], draft["model"]) == ("possible_duplicate", "offline-fixture")
     # The flag claim names a real flag of the case, the last one listed.
     flags = (await launcher.get(f"{url}/flags", headers=headers)).json()["items"]
-    [flagged] = [c for c in draft["claims"] if c["target"] == "flag"]
+    flagged = next(c for c in draft["claims"] if c["target"] == "flag")
     ends = [flags[-1]["earlier_payment_id"], flags[-1]["later_payment_id"]]
     assert flagged["payments"] == ends
     after = (await launcher.get(url, headers=headers)).json()["case"]

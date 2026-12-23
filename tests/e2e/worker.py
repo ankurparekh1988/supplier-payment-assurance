@@ -47,7 +47,11 @@ _STEPS = CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of)
 
 
 def _draft(facts: Any) -> dict[str, Any]:
-    """A fixed ``draft/2`` about the last flag shown, naming it and its two payments."""
+    """A fixed ``draft/2`` about the last flag shown, naming it and its two payments.
+
+    With more than one flag it also cites the first, so one reason appears twice, as it may
+    in a real draft.
+    """
     flag = facts["flags"][-1]
     a, b, case = flag["earlier"], flag["later"], facts["case"]["ref"]
 
@@ -55,23 +59,29 @@ def _draft(facts: Any) -> dict[str, Any]:
         values = [{"ref": a, "path": path}, {"ref": b, "path": path}]
         return {"id": k, "predicate": predicate, "subject": a, "object": b, "values": values}
 
-    ends = [{"ref": flag["ref"], "path": "earlier"}, {"ref": flag["ref"], "path": "later"}]
+    def flagged(k: str, ref: str) -> dict[str, Any]:
+        ends = [{"ref": ref, "path": "earlier"}, {"ref": ref, "path": "later"}]
+        return {"id": k, "predicate": "flagged_pair", "subject": ref, "object": None,
+                "values": ends}  # fmt: skip
+
+    first = [flagged("k6", facts["flags"][0]["ref"])] if len(facts["flags"]) > 1 else []
     return {
         "assessment": "possible_duplicate",
         "claims": [
             pair("k1", "same_gross", "gross"),
             pair("k2", "same_supplier_text", "supplier_text"),
-            {"id": "k3", "predicate": "flagged_pair", "subject": flag["ref"], "object": None,
-             "values": ends},
+            flagged("k3", flag["ref"]),
             pair("k4", "date_gap", "date"),
             {"id": "k5", "predicate": "case_status", "subject": case, "object": None,
              "values": [{"ref": case, "path": "status"}]},
+            *first,
         ],
         "missing": [{"code": "invoice_reference", "subject": b}],
         "next_steps": [{"code": "request_invoice", "subject": b}],
         "reasoning": [
             {"code": "same_amount_and_supplier", "claims": ["k1", "k2"]},
             {"code": "flagged_by_rule", "claims": ["k3"]},
+            *({"code": "flagged_by_rule", "claims": [c["id"]]} for c in first),
         ],
         "limitations": ["no_invoice_data"],
     }  # fmt: skip

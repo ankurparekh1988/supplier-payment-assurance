@@ -1,5 +1,6 @@
 // The investigation tab's rules, apart from its rendering: one key per deliberate request,
 // kept while its outcome is unknown, and the words for every state the server reports.
+import type { DraftClaim, DraftReason } from '../api/contracts'
 
 /** One request to investigate. `unknown`: it may have been made, so only its own key may repeat it. */
 export type Ask =
@@ -60,6 +61,12 @@ export function sentenceParts(sentence: string, payments: readonly string[]): Pa
   parts.push(rest)
   for (const id of payments) if (!sentence.includes(id)) parts.push(' ', { payment: id })
   return parts.filter((p) => p !== '')
+}
+
+/** What a reason rests on: every payment its claims name, once, and the claims with another place to show. */
+export function reasonEvidence(reason: DraftReason, claims: readonly DraftClaim[]): { payments: string[]; places: DraftClaim[] } {
+  const cited = claims.filter((c) => reason.claims.includes(c.id))
+  return { payments: [...new Set(cited.flatMap((c) => c.payments))], places: cited.filter((c) => c.target !== 'members') }
 }
 
 /** Whether a run is still on its way, so there is an answer to check for. */
