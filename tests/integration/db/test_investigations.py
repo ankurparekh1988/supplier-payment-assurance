@@ -266,7 +266,8 @@ async def _reset(cluster: Cluster) -> None:
     async with connect(cluster, "admin", database=DATABASE) as admin, admin.begin():
         await admin.exec_driver_sql("SET LOCAL session_replication_role = replica")
         await admin.exec_driver_sql(
-            "TRUNCATE spa.investigation_request, spa.investigation, spa.processed_event, "
+            "TRUNCATE spa.case_file_draft, spa.evidence_registration, spa.agent_run, "
+            "spa.investigation_request, spa.investigation, spa.processed_event, "
             "spa.poison_obligation, spa.outbox"
         )
         await admin.exec_driver_sql("UPDATE spa.membership SET revoked_at = NULL")
