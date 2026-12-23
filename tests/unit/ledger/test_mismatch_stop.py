@@ -90,3 +90,40 @@ async def test_stop_on_a_sent_reservation_is_one_transaction_with_one_switch() -
     )  # fmt: skip
     disables = [k for k, d in docs.items() if k.startswith("audit:") and d["action"] == "disable"]
     assert len(disables) == 1
+
+
+async def test_stop_with_lost_acknowledgement_reads_back_without_a_second_transfer() -> None:
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    seq, committed = _month(world.docs()).switch_seq, world.store.transactions
+    world.store.fail_after_commit = True  # the stop commits, its acknowledgement is lost
+    assert await world.ledger().stop_for_mismatch(
+        ticket.value, until=world.clock() + timedelta(seconds=90)
+    )
+    docs = world.docs()
+    assert Reservation.from_doc(docs[f"res:{ticket.value}"]).state is ResState.UNKNOWN
+    # The retry read the stop back: one committed transfer, one switch.
+    assert world.store.transactions == committed + 1
+    assert _month(docs).switch_seq == seq + 1
+    disables = [k for k, d in docs.items() if k.startswith("audit:") and d["action"] == "disable"]
+    assert len(disables) == 1
+
+
+async def test_month_already_disabled_keeps_its_reason_and_records_no_second_switch() -> None:
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    await world.owner().disable()  # the owner's kill switch first
+    seq = _month(world.docs()).switch_seq
+    assert await world.ledger().stop_for_mismatch(
+        ticket.value, until=world.clock() + timedelta(seconds=90)
+    )
+    month = _month(world.docs())
+    assert (month.enabled, month.disabled_reason, month.switch_seq) == (False, "kill_switch", seq)

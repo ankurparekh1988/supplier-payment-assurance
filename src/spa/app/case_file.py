@@ -110,7 +110,7 @@ class RunUsage:
 
     Attributes:
         model (str | None): The model the response named, if any call returned.
-        model_calls (int): Model calls sent.
+        model_calls (int): Model calls the spend gate confirmed as sent.
         tool_calls (int): Tool calls made.
         prompt_tokens (int | None): Input tokens reported.
         completion_tokens (int | None): Output tokens reported.
@@ -118,6 +118,8 @@ class RunUsage:
         reserved_micro (int | None): Micro-USD reserved.
         settled_micro (int | None): Micro-USD settled.
         latency_ms (int | None): Model latency.
+        model_attempts (int): Model calls attempted, sent or not: what the run's limit
+            counts. Not stored; ``model_calls`` is.
     """
 
     model: str | None
@@ -129,6 +131,7 @@ class RunUsage:
     reserved_micro: int | None
     settled_micro: int | None
     latency_ms: int | None
+    model_attempts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
