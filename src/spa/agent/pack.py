@@ -159,9 +159,14 @@ def _money(minor: int) -> dict[str, int]:
 
 
 def supplier_name(fields: Mapping[str, Any]) -> str | None:
-    """A row's supplier name in NFC, the form slots are keyed by, or None."""
+    """A row's supplier name in NFC, the form slots are keyed by; None if absent or blank.
+
+    A blank name holds nothing to compare, so it is never screened or shown as a slot.
+    """
     name = fields.get("supplier_name")
-    return None if name is None else unicodedata.normalize("NFC", name)
+    if name is None or not name.strip():
+        return None
+    return unicodedata.normalize("NFC", name)
 
 
 class _Builder:

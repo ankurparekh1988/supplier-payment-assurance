@@ -210,3 +210,19 @@ async def test_case_header_change_between_head_check_and_template_is_never_combi
         result, _ = await asyncio.gather(read(engine, scope, PAUSE, {}, cap=5), change_status())
         assert _rows(result).status == scope.status  # the checked status, never the new one
         assert await read(engine, scope, MEMBERS, {}, cap=5) is AgentRefusal.CASE_CHANGED
+
+
+async def test_a_pool_wait_ends_at_the_remaining_deadline(env: Env) -> None:
+    # The engine holds one connection. Taken elsewhere, the next read waits for it, but
+    # never past the run's own deadline (run_deadline) or the pool's 1 s (tool_failed).
+    case_id, oid = await _one_case(env)
+    async with agent(env) as (engine, _), engine.connect():
+        for seconds, expected in (
+            (0.3, AgentRefusal.RUN_DEADLINE),
+            (5.0, AgentRefusal.TOOL_FAILED),
+        ):
+            scope = await scope_for(env, case_id, oid, seconds=seconds)
+            started = asyncio.get_running_loop().time()
+            assert await read(engine, scope, MEMBERS, {}, cap=5) is expected
+            waited = asyncio.get_running_loop().time() - started
+            assert waited < min(seconds, agent_session.POOL_SECONDS) + 0.5, waited

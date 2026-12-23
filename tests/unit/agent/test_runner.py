@@ -7,18 +7,19 @@ real transport, the run's gate and the memory ledger.
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import pytest
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
-from spa.agent.prompts import A5, DIRECT
+from spa.agent.prompts import A5, DIRECT, PAIR_ORDER
 from spa.agent.runner import RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
 from tests.unit.agent.example import NAME, P_B
-from tests.unit.agent.memory import MemoryReads
+from tests.unit.agent.memory import MemoryReads, member_row
 from tests.unit.agent.rig import answer, calls, rig, tool_call
 from tests.unit.agent.test_citations import GOOD
 from tests.unit.ai import fixtures
@@ -197,3 +198,25 @@ async def test_a5_skipping_the_lookup_fails_even_when_the_member_is_already_regi
     _closed(out, INCOMPLETE, "model_malformed")
     assert out.lookup is None and out.candidate is None
     assert [t for t, _ in reads.reads if t == "member_detail"] == []
+
+
+async def test_substituted_text_is_screened_again_and_stays_with_its_request_and_row() -> None:
+    # The lookup reads p2 again with another supplier name: request 2 has a new text tuple.
+    replaced = member_row(P_B, 342, payment_date=date(2026, 11, 10), supplier_name="Orrin Vale Ltd")
+    reads = MemoryReads().with_rows("member_detail", [replaced])
+    r = await rig(calls(tool_call()), answer(GOOD), reads=reads)
+    out = await r.run(A5)
+    assert (len(r.sent(SHIELD_PATH)), len(r.sent(PII_PATH))) == (2, 2)  # never the old result
+    assert out.manifest is not None and out.manifest.request_no == 2 and out.lookup is not None
+    texts = {e.ref: e for e in out.manifest.entries if e.path == "text"}
+    assert (texts["t1"].displayed, texts["t2"].displayed) == (NAME, "Orrin Vale Ltd")
+    assert texts["t2"].evidence_id == out.lookup.evidence_id  # bound to the row that held it
+    first, second = (json.dumps(body["messages"]) for body in r.sent(CHAT_PATH))
+    assert "Orrin Vale Ltd" not in first and "Orrin Vale Ltd" in second
+
+
+def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
+    # Validation still refuses a reversed pair; the prompt now says which way round it goes.
+    for prompt in (DIRECT, A5):
+        assert PAIR_ORDER in prompt.text and prompt.version.endswith("/2")
+    assert "earlier payment" in PAIR_ORDER and "later payment" in PAIR_ORDER
