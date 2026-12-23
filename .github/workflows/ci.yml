@@ -374,7 +374,13 @@ jobs:
           docker tag "$loaded" "$image:$GITHUB_SHA"
           [[ "$(docker image inspect --format '{{.Id}}' "$image:$GITHUB_SHA")" == "$id" ]] || exit 1
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push --quiet "$image:$GITHUB_SHA"
+          # Full per-layer output, so a registry refusal names the layer it rejected.
+          if ! docker push "$image:$GITHUB_SHA"; then
+            echo "::warning::push refused; logging in again and retrying once"
+            docker logout ghcr.io
+            echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            docker push "$image:$GITHUB_SHA"
+          fi
           digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
           echo "name=$image" >> "$GITHUB_OUTPUT"
           echo "digest=${digest##*@}" >> "$GITHUB_OUTPUT"
