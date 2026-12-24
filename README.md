@@ -106,7 +106,8 @@ flowchart LR
 ```
 
 Implemented (tested offline): the real runner, database reads and citation validator run in
-CI with a scripted model. The worker doesn't run them yet, so a request ends `INCOMPLETE`.
+CI with a scripted model. The worker does not run the agent yet. A run that starts ends
+`INCOMPLETE` without producing a draft.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |
@@ -137,7 +138,7 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Review cases and audited human decisions | API **Run hosted**; review screen **Deployed**, hosted browser check not run |
 | AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented (tested offline)**; no AI service has been called |
 | AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Deployed**, with a daily snapshot; no model call made |
-| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests end `INCOMPLETE` |
+| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No AI draft is produced. |
 | AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)** |
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
@@ -236,9 +237,9 @@ uv sync --locked                  # Python environment from the lockfile
 uv run --locked pytest            # unit and architecture tests
 ```
 
-Open <http://127.0.0.1:8000>. Sign-in is off until it's
-[configured](docs/security-model.md#configuration). [Operations](docs/operations.md) covers
-the integration and review-screen tests, background jobs and importing council data.
+Open <http://127.0.0.1:8000>. This default run shows only a status screen saying sign-in isn't
+set up; to sign in, use the [dev server](docs/operations.md#signing-in-locally).
+[Operations](docs/operations.md) also covers tests, background jobs and importing council data.
 
 ## Documentation
 

@@ -8,8 +8,26 @@ Running the local stack, its tests and its jobs from a checkout. Start with
 The stack provisions the database roles and runs migrations as one-shot services before
 the API starts, on new and existing volumes alike; the API connects as the unprivileged
 `spa_app`. Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
-Sign-in is off by default (its routes return 503); the settings that turn it on are in
-the [security model](security-model.md#configuration).
+Sign-in is off by default: its routes return 503 and the page says it isn't set up.
+
+## Signing in locally
+
+The image is built without the web client's Entra identifiers, so the page on port 8000
+always says sign-in isn't set up, even when the API's settings are filled in. To sign in,
+run the web client from its dev server.
+
+You need an existing Entra registration already configured for this app, with
+`http://localhost:5174/` registered as a redirect URI (`web/vite.config.ts` pins that
+port), and a permitted test user. The API returns 403 to anyone without a live membership
+in the local database.
+
+1. Set the API's four [sign-in settings](security-model.md#configuration) in `.env`, then
+   start the stack with `docker compose up --build`.
+2. Copy `web/.env.example` to `web/.env.local` and fill in all three public identifiers:
+   the directory, the web (SPA) client and the API client. Git ignores `.env.local`.
+3. From `web/`, run `npm ci`, then `npm run dev`.
+4. Open <http://localhost:5174/>. The dev server proxies `/api`, `/ready` and `/health` to
+   the API on port 8000.
 
 ## Tests
 
