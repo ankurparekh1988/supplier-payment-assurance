@@ -49,13 +49,15 @@ from spa.db.agent_sql import HEAD, TEMPLATES
 from spa.db.auth import DatabaseTarget
 from spa.db.investigations import PostgresInvestigations
 from spa.db.window_state import ADMISSION_OPTION, Admission, admit
-from spa.domain.ledger import run_id
+from spa.domain.ledger import RUN_WALL_CLOCK, run_id
 from spa.domain.states import InvestigationState
 
 AGENT_ROLE = "spa_agent_ro"
 STATEMENT_MS = 2000
 LOCK_MS = 1000
 POOL_SECONDS = 1.0
+AUTHORITY_SECONDS = RUN_WALL_CLOCK.total_seconds()
+"""The ledger read that finds a run's deadline: no deadline can lie further ahead."""
 SCREENING = "SCREENING"
 
 Clock = Callable[[], datetime]
@@ -200,9 +202,14 @@ class PostgresAgentReads:
             return AgentRefusal.RUN_NOT_OWNED
         if takeover.kind is not TakeoverKind.STARTED:
             return AgentRefusal.RUN_NOT_STARTED
-        running = await self._authority.running(
-            rid, envelope.tenant_id, envelope.outbox_id, lease_gen
-        )
+        try:
+            # The deadline isn't known until this read answers, so bound it by the longest.
+            async with asyncio.timeout(AUTHORITY_SECONDS):
+                running = await self._authority.running(
+                    rid, envelope.tenant_id, envelope.outbox_id, lease_gen
+                )
+        except TimeoutError:
+            return AgentRefusal.RUN_DEADLINE
         if isinstance(running, AgentRefusal):
             return running
         if running.generation != takeover.generation:
@@ -527,7 +534,9 @@ def _permissions(roles: frozenset[str]) -> frozenset[Permission]:
 
 
 def _may_request(roles: frozenset[str], permissions: frozenset[Permission]) -> bool:
-    return Permission.INVESTIGATION_REQUEST in permissions and Role.AUDITOR.value not in roles
+    # Both rights by name: equal in today's matrix, but a role may one day hold only one.
+    needed = {Permission.INVESTIGATION_REQUEST, Permission.CASE_READ}
+    return needed <= permissions and Role.AUDITOR.value not in roles
 
 
 def rights_refusal(roles: frozenset[str], scope: Scope) -> AgentRefusal | None:
@@ -538,9 +547,9 @@ def rights_refusal(roles: frozenset[str], scope: Scope) -> AgentRefusal | None:
         scope (Scope): The scope, with its pinned class and screening right.
 
     Returns:
-        AgentRefusal | None: ``actor_revoked`` without the right to request, or with an
-        auditor role; ``case_not_visible`` when the screening right this case needs is
-        gone, or no longer matches; else None.
+        AgentRefusal | None: ``actor_revoked`` without the rights to request and to read
+        cases, or with an auditor role; ``case_not_visible`` when the screening right
+        this case needs is gone, or no longer matches; else None.
     """
     permissions = _permissions(roles)
     if not _may_request(roles, permissions):

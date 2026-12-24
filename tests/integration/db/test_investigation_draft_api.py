@@ -43,7 +43,8 @@ def _projection(r: Running, payment: UUID) -> dict[str, Any]:
         "reasoning": [{"code": "no_offsetting_credit", "claims": ["k2"],
                        "sentence": "No matching credit was found for this payment."}],
         "missing": [{"code": "invoice_reference", "label": "Invoice reference",
-                     "payment": str(payment)}],
+                     "payment": str(payment), "payments": [str(payment)]}],
+        # As stored before items named their payments: read back with none.
         "next_steps": [{"code": "request_invoice", "label": "Request the invoice",
                         "payment": None}],
         "limitations": [{"code": "no_invoice_data", "label": "No invoice data"}],
@@ -82,9 +83,11 @@ async def test_requester_sees_draft_content(inv: Inv) -> None:  # noqa: F811
     generated_at = body["draft"].pop("generated_at")
     assert generated_at.startswith(str(date.today().year))
     # Exactly the projection: no manifest, registration, digest or validator code.
+    steps = [{**shown["next_steps"][0], "payments": []}]
     assert body["draft"] == {
-        "assessment": "undetermined", **shown, "model": "gpt-5.4-mini-2026-03-17",
-        "prompt_version": "dup-investigate/1", "revision_no": r.head.revision_no,
+        "assessment": "undetermined", **shown, "next_steps": steps,
+        "model": "gpt-5.4-mini-2026-03-17", "prompt_version": "dup-investigate/1",
+        "revision_no": r.head.revision_no,
     }  # fmt: skip
 
 

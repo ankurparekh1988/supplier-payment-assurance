@@ -97,7 +97,7 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
           )}
         </p>
       )}
-      {view !== null && <Shown view={view} onShow={onShow} />}
+      {view !== null && <Shown view={view} revision={detail.case.revision_no} onShow={onShow} />}
       {view !== null && isWaiting(view.state) && (
         <Button variant="outlined" size="small" onClick={refresh}>
           Check for the draft
@@ -123,8 +123,8 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
 }
 
 /** The draft, or why there is none to show. */
-function Shown({ view, onShow }: { view: Investigation; onShow: (place: Place) => void }) {
-  if (view.content === 'available' && view.draft !== null) return <DraftView draft={view.draft} runNo={view.run_no} onShow={onShow} />
+function Shown({ view, revision, onShow }: { view: Investigation; revision: number; onShow: (place: Place) => void }) {
+  if (view.content === 'available' && view.draft !== null) return <DraftView draft={view.draft} runNo={view.run_no} revision={revision} onShow={onShow} />
   if (view.content === 'requester_only')
     return <p>An AI draft exists for this case. Only the person who requested it can read the draft.</p>
   if (view.content === 'out_of_date')
@@ -132,14 +132,20 @@ function Shown({ view, onShow }: { view: Investigation; onShow: (place: Place) =
   return <p>{statusText(view.state, view.reason_code)}</p>
 }
 
-function DraftView({ draft, runNo, onShow }: { draft: Draft; runNo: number; onShow: (place: Place) => void }) {
-  const items = (rows: { code: string; label: string; payment?: string | null }[]) => (
+/** The draft; `revision` is the case revision this page loaded, which its links lead into. */
+export function DraftView({ draft, runNo, revision, onShow }: { draft: Draft; runNo: number; revision: number; onShow: (place: Place) => void }) {
+  const items = (rows: readonly { code: string; label: string; payment?: string | null; payments?: string[] }[]) => (
     <ul>
-      {rows.map((r) => (
-        <li key={`${r.code}-${r.payment ?? ''}`}>
-          <Sentence text={r.label} payments={r.payment == null ? [] : [r.payment]} onShow={onShow} />
-        </li>
-      ))}
+      {rows.map((r, i) => {
+        // An item about a flag names both its payments, so two lines about two flags differ;
+        // a draft stored before items carried them keeps its one payment.
+        const payments = r.payments?.length ? r.payments : r.payment == null ? [] : [r.payment]
+        return (
+          <li key={`${i}-${r.code}-${payments.join()}`}>
+            <Sentence text={r.label} payments={payments} onShow={onShow} />
+          </li>
+        )
+      })}
     </ul>
   )
   const lists = [
@@ -150,6 +156,11 @@ function DraftView({ draft, runNo, onShow }: { draft: Draft; runNo: number; onSh
   return (
     <>
       <Chip size="small" label="AI-generated draft. Not a decision." sx={{ bgcolor: token('info-bg'), color: token('info'), fontWeight: 400, fontSize: '12px', mb: 1 }} />
+      {draft.revision_no !== revision && (
+        <Alert severity="info" sx={{ mb: 1 }}>
+          This draft describes case revision {draft.revision_no}; this page shows revision {revision}. Reload the page before following its links.
+        </Alert>
+      )}
       <p>
         <strong>Assessment: {label('assessment', draft.assessment)}</strong>
       </p>

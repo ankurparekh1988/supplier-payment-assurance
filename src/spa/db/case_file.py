@@ -62,7 +62,8 @@ _INSERT_DRAFT = text(
     "CAST(:manifest AS jsonb), :candidate_digest, :restricted_class)"
 )
 _OUTCOME = text(
-    "UPDATE spa.agent_run SET runner_outcome = :outcome, outcome_code = :code, model = :model, "
+    "UPDATE spa.agent_run SET runner_outcome = :outcome, outcome_code = :code, "
+    "failure_codes = CAST(:failure_codes AS text[]), model = :model, "
     "model_calls = :model_calls, tool_calls = :tool_calls, prompt_tokens = :prompt_tokens, "
     "completion_tokens = :completion_tokens, reasoning_tokens = :reasoning_tokens, "
     "reserved_micro = :reserved_micro, settled_micro = :settled_micro, "
@@ -232,23 +233,38 @@ class PostgresCaseFiles:
         )
 
     async def record_outcome(
-        self, tenant_id: UUID, rid: UUID, outcome: StepOutcome, usage: RunUsage | None
+        self,
+        tenant_id: UUID,
+        rid: UUID,
+        outcome: StepOutcome,
+        usage: RunUsage | None,
+        *,
+        code: str | None = None,
+        failure_codes: tuple[str, ...] = (),
     ) -> None:
-        """Write the runner's outcome, once.
+        """Write the runner's outcome, its code and the validator's codes, once.
 
         Args:
             tenant_id (UUID): The tenant.
             rid (UUID): The run.
-            outcome (StepOutcome): ``DRAFTED`` or ``CASE_CHANGED``.
+            outcome (StepOutcome): ``DRAFTED``, ``CASE_CHANGED``, ``INCOMPLETE`` or
+                ``FAILED``.
             usage (RunUsage | None): What the run used, if known.
+            code (str | None): The closing code; ``case_changed`` names its own, and
+                ``DRAFTED`` has none.
+            failure_codes (tuple[str, ...]): The validator's codes, if it refused the draft.
 
         Raises:
             HandlerFailedError: If no unrecorded binding exists for the run.
         """
         spent = usage or RunUsage(None, 0, 0, None, None, None, None, None, None)
+        if outcome is StepOutcome.DRAFTED:
+            code = None
+        elif outcome is StepOutcome.CASE_CHANGED:
+            code = outcome.value
         params = {
-            "t": tenant_id, "r": rid, "outcome": outcome.value,
-            "code": None if outcome is StepOutcome.DRAFTED else outcome.value,
+            "t": tenant_id, "r": rid, "outcome": outcome.value, "code": code,
+            "failure_codes": list(failure_codes) or None,
             "model": spent.model, "model_calls": spent.model_calls,
             "tool_calls": spent.tool_calls, "prompt_tokens": spent.prompt_tokens,
             "completion_tokens": spent.completion_tokens,

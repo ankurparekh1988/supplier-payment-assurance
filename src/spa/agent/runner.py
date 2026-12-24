@@ -35,11 +35,13 @@ from spa.app.ai import (
     RefusalReason,
     ScreenedContext,
     ScreeningAdmission,
+    Stage,
     screen_untrusted,
     screening_plan,
 )
 from spa.app.case_file import Candidate, Registration, RunUsage
 from spa.app.prices import PRICE_VERSION, chat_identity
+from spa.app.spend import Refused
 from spa.domain.evidence import Evidence
 from spa.domain.ledger import CLEANUP_GRACE
 from spa.domain.states import InvestigationState
@@ -51,6 +53,7 @@ LOOKUP_CAP: Final = 200
 MODEL_MALFORMED: Final = "model_malformed"
 CITATION_INVALID: Final = "citation_invalid"
 MODEL_MISMATCH: Final = "model_mismatch"
+TOOL_FAILED: Final = AgentRefusal.TOOL_FAILED.value
 LOOKUP: Final = "member_detail"
 RESPONSE_FORMAT: Final = {
     "type": "json_schema",
@@ -149,7 +152,10 @@ class _Run:
     caller: str
     admission: ScreeningAdmission
     clock: Callable[[], datetime]
+    model_attempts: int = 0
+    """Chat attempts made, sent or not: what the run's call limit counts."""
     model_calls: int = 0
+    """Chat attempts the gate confirmed as sent: what the run reports."""
     tool_calls: int = 0
     tokens: list[tuple[int, int, int | None]] = field(default_factory=list)
     latency_ms: int = 0
@@ -157,6 +163,13 @@ class _Run:
     stop_confirmed: bool | None = None
     lookup: Evidence | None = None
     shown: ModelInputManifest | None = None
+
+    async def _one(self, name: str, args: str) -> Evidence:
+        # Each of these templates releases exactly one row; anything else is a failed read.
+        found = await self._tool(name, args)
+        if len(found) != 1:
+            raise _StoppedError(TOOL_FAILED)
+        return found[0]
 
     async def _tool(self, name: str, args: str) -> tuple[Evidence, ...]:
         if self.tool_calls >= self.limits.tool_calls:
@@ -175,7 +188,10 @@ class _Run:
             raise _StoppedError(refused)
 
     async def _screen(self, built: Pack) -> ScreenedContext:
-        refused = await self.gate.recheck()
+        try:
+            refused = await self.gate.recheck()
+        except Exception:  # fail closed, as the send-boundary recheck does
+            raise _StoppedError(TOOL_FAILED) from None
         if refused is not None:
             raise _StoppedError(refused.value)
         if not self.admission.admit(screening_plan("", built.texts)):
@@ -189,20 +205,25 @@ class _Run:
         return screened
 
     async def _chat(self, request: ChatRequest) -> ChatResult:
-        if self.model_calls >= self.limits.model_calls:
+        if self.model_attempts >= self.limits.model_calls:
             raise _StoppedError("model_limit")
-        self.model_calls += 1
+        self.model_attempts += 1
         started = time.monotonic()
         async with self.lease.external_send():
             result = await self.ports.chat.complete(request)
         self.latency_ms += round((time.monotonic() - started) * 1000)
+        if not isinstance(result, Refusal) or result.stage is Stage.AFTER_SENT:
+            self.model_calls += 1
         if isinstance(result, Refusal):
             if result.reason is RefusalReason.MODEL_MISMATCH and self.gate.chat_ticket:
                 # Stop the month before anything else; no next send, draft or retry.
                 until = self.binding.dispatch_deadline + CLEANUP_GRACE
-                self.stop_confirmed = await self.gate.confirm_stop(
-                    self.gate.chat_ticket, until=until
-                )
+                try:
+                    self.stop_confirmed = await self.gate.confirm_stop(
+                        self.gate.chat_ticket, until=until
+                    )
+                except Refused:
+                    self.stop_confirmed = False  # not read back, so never reported stopped
                 raise _StoppedError(MODEL_MISMATCH)
             raise _StoppedError(refusal_code(result, self.gate))
         u = result.usage
@@ -240,7 +261,7 @@ class _Run:
         return built
 
     async def go(self) -> Candidate:
-        [case] = await self._tool("get_case", "{}")
+        case = await self._one("get_case", "{}")
         members = list(await self._tool("query_payments", '{"template":"case_members"}'))
         flags = await self._tool("list_case_flags", "{}")
         built = self._built(case, members, flags)
@@ -256,7 +277,7 @@ class _Run:
         )  # fmt: skip
         ref = self._lookup_ref(await self._chat(call_1))
         args = json.dumps({"template": LOOKUP, "payment_ref": ref})
-        [found] = await self._tool("query_payments", args)
+        found = await self._one("query_payments", args)
         self._check([found])
         self.lookup = found
         payment = found.source_binding["payment_id"]
@@ -306,12 +327,13 @@ class _Run:
         reasoning = [t[2] for t in self.tokens if t[2] is not None]
         return RunUsage(
             model=chat_identity(PRICE_VERSION) if self.tokens else None,
-            model_calls=self.model_calls, tool_calls=self.tool_calls,
+            model_calls=self.model_calls, model_attempts=self.model_attempts,
+            tool_calls=self.tool_calls,
             prompt_tokens=prompt, completion_tokens=completion,
             reasoning_tokens=sum(reasoning) if reasoning else None,
             # The ledger holds the money truth; the run doesn't copy it here.
             reserved_micro=None, settled_micro=None,
-            latency_ms=self.latency_ms if self.model_calls else None,
+            latency_ms=self.latency_ms if self.model_attempts else None,
         )  # fmt: skip
 
 

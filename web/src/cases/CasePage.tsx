@@ -13,7 +13,7 @@ import { CASES, PageContainer } from '../PageContainer'
 import { caseHref } from '../routes'
 import { EvidenceTable, Id } from './EvidenceTable'
 import { InvestigationPanel } from './InvestigationPanel'
-import { type Place, useLocated } from './located'
+import { notLoaded, type Place, useLocated } from './located'
 import { evidenceText, suppliersText, queueError } from './QueuePage'
 import { Tabs } from './Tabs'
 import Box from '@mui/material/Box'
@@ -142,6 +142,8 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   })
 
   const [toast, setToast] = useState<Toast | null>(null)
+  // The place the last followed citation leads to.
+  const [place, setPlace] = useState<Place | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -149,7 +151,10 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
       setState({ kind: 'ready', detail })
     } catch (error) {
       const code = error instanceof ApiError ? error.code : 'unexpected'
-      if (code !== 'stale') setState({ kind: 'error', code })
+      if (code === 'stale') return
+      // The tabs go with the case; a citation followed before mustn't take focus on return.
+      setPlace(null)
+      setState({ kind: 'error', code })
     }
   }, [client, id])
 
@@ -170,8 +175,6 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
   )
 
   const [tab, setTab] = useState('members')
-  // The place the last followed citation leads to.
-  const [place, setPlace] = useState<Place | null>(null)
   const facts = useRef<HTMLElement>(null)
   useLocated(place?.kind === 'case' ? place : null, facts)
   const show = (next: Place): void => {
@@ -315,6 +318,7 @@ export function CasePage({ client, id, me, focus, decision }: Props) {
                         ? { place, match: (r) => r.earlier_payment_id === place.payments[0] && r.later_payment_id === place.payments[1] }
                         : null
                     }
+                    absent={place?.kind === 'flag' ? notLoaded(place) : undefined}
                     rowKey={(r) => r.pair_key}
                     empty="No flags."
                     columns={[

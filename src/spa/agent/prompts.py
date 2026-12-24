@@ -7,6 +7,12 @@ from typing import Final
 
 from spa.app.ai import Instructions
 
+PAIR_ORDER: Final = (
+    "A claim about a pair of payments names the earlier payment as its subject and the "
+    "later payment as its object, as the flag lists them."
+)
+"""The order every pair claim takes; the validator refuses a pair named the other way round."""
+
 _RULES = (
     "You review one possible duplicate supplier payment case. The <facts> block holds the "
     "case, its member payments and its flags as typed values under short refs. Each "
@@ -15,14 +21,14 @@ _RULES = (
     "the schema allows, and cite every claim's values by ref and path from the facts you "
     "were shown. Never write sentences of your own; the server writes them. Make a claim "
     "only when the shown values support it, cover both sides of the case, and list what is "
-    "missing rather than guessing."
+    "missing rather than guessing. " + PAIR_ORDER
 )
 
-DIRECT: Final = Instructions("dup-investigate/1", _RULES)
+DIRECT: Final = Instructions("dup-investigate/2", _RULES)
 """The normal route: one draft call with no tools."""
 
 A5: Final = Instructions(
-    "dup-investigate-a5/1",
+    "dup-investigate-a5/2",
     _RULES + " Before drafting, call member_detail exactly once for the later payment of the "
     "flagged pair; then draft from the facts as they are shown after that lookup.",
 )

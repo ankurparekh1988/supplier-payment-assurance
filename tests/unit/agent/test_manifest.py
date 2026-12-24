@@ -166,3 +166,14 @@ async def test_absent_names_give_null_slots_and_four_distinct_names_refuse() -> 
     # The same name again isn't a new slot.
     again = [*three, member(uuid4(), "COPY", date(2026, 11, 4), 201, name="Supplier 0")]
     assert isinstance(pack(c, again, [], Refs()), Pack)
+
+
+async def test_blank_names_are_absent_and_never_screened() -> None:
+    c = case(n=3)
+    blank = member(P_A, "ORIGINAL", date(2026, 11, 3), 118, name="")
+    spaces = member(P_C, "COPY", date(2026, 11, 4), 119, name=" \t\u00a0")
+    named = member(P_B, "COPY", date(2026, 11, 10), 342)
+    built = _packed(c, [blank, spaces, named], [flag()], Refs())
+    members = built.facts.as_json()["members"]
+    assert [m["supplier_text"] for m in members] == [None, None, "t1"]
+    assert built.texts == (NAME,)  # one screening item, the real name

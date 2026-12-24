@@ -175,3 +175,63 @@ for (const [min, max] of [['-5', '1250'], ['-5', '2000'], ['-1250', '100']]) {
     await expect(rowsIn).toHaveCount(max === '100' ? 0 : 3)
   })
 }
+
+test("a case refreshed while an older page loads shows only the refreshed case's rows", async ({ page }) => {
+  const cases = await reset(page)
+  // One flag a page, so "Show more" sends a cursor request that can be held.
+  let releaseOlder!: () => void
+  const older = new Promise<void>((r) => (releaseOlder = r))
+  let heldOlder!: () => void
+  const held = new Promise<void>((r) => (heldOlder = r))
+  let olderDone!: () => void
+  const olderDelivered = new Promise<void>((r) => (olderDone = r))
+  const firstPages: string[] = []
+  let holding = false
+  await page.route(/\/api\/v1\/cases\/[^/]+\/flags(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url())
+    url.searchParams.set('limit', '1')
+    if (!url.searchParams.has('cursor')) {
+      const response = await route.fetch({ url: url.href })
+      await route.fulfill({ response })
+      firstPages.push(url.href) // answered
+      return
+    }
+    if (!holding) return route.continue({ url: url.href })
+    holding = false
+    const response = await route.fetch({ url: url.href })
+    heldOlder()
+    await older
+    await route.fulfill({ response })
+    olderDone()
+  })
+  const facts = page.getByRole('region', { name: 'Case facts' })
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${cases[0].id}`)
+  await expect(facts).toBeVisible()
+  if (!(await facts.innerText()).includes('Acme')) {
+    await page.goto(`/#/cases/${cases[1].id}`)
+    await expect(facts).toContainText('Acme')
+  }
+  const flags = page.getByRole('tabpanel', { name: /Flags/ })
+  await page.getByRole('tab', { name: /Flags/ }).click()
+  await expect(flags.locator('tbody tr')).toHaveCount(1)
+  const before = firstPages.length
+
+  // Request A: the next page, held.
+  holding = true
+  await flags.getByRole('button', { name: 'Show more' }).click()
+  await held
+  // A decision refreshes the case, which starts request B for its first page.
+  const decision = page.getByRole('region', { name: 'Decision' })
+  await decision.getByRole('radio', { name: /Query with budget holder/ }).check()
+  await decision.getByRole('button', { name: 'Record decision' }).click()
+  await expect(page.getByText('Decision recorded')).toBeVisible()
+  // B is sent and answered while A is still held.
+  await expect.poll(() => firstPages.length, { timeout: 10_000 }).toBe(before + 1)
+  await expect(flags.locator('tbody tr')).toHaveCount(1)
+  // A arrives after B: B's one row and its cursor stay.
+  releaseOlder()
+  await olderDelivered
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  await expect(flags.locator('tbody tr')).toHaveCount(1)
+  await expect(flags.getByRole('button', { name: 'Show more' })).toBeEnabled()
+})

@@ -22,7 +22,7 @@ from spa.adapters.metered import (
     MeteredTransport,
     ScopedTokens,
 )
-from spa.agent.gate import RunGate
+from spa.agent.gate import RunGate, RunLimits
 from spa.agent.guard import ToolGuard, ToolLimits
 from spa.agent.ports import RunBinding
 from spa.agent.runner import RunOutput, limits_for, run_investigation
@@ -80,6 +80,18 @@ class Recorder:
 
 
 @dataclass
+class TokenHook(FakeCredential):
+    """A credential that runs ``hook`` while each token is requested (the token wait)."""
+
+    hook: Callable[[], None] | None = None
+
+    async def get_token(self, *scopes: str, **kw: Any) -> Any:
+        if self.hook is not None:
+            self.hook()
+        return await super().get_token(*scopes, **kw)
+
+
+@dataclass
 class SendLease:
     """A lease that allows one outside call at a time and journals each."""
 
@@ -110,6 +122,8 @@ class Rig:
     journal: list[str] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
     on_send: Callable[[httpx.Request], None] | None = None
+    on_token: Callable[[], None] | None = None
+    """Runs during each token wait: after reservation, before the send-boundary recheck."""
     recorder: Recorder = field(init=False)
     lease: SendLease = field(init=False)
 
@@ -135,9 +149,15 @@ class Rig:
             body = self.script.pop(0)
         return httpx.Response(200, content=fixtures.body(body))
 
+    def _token_wait(self) -> None:
+        if self.on_token is not None:
+            self.on_token()
+
     def ports(self, gate: RunGate) -> AiPorts:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self._respond))
-        metered = MeteredTransport(client, ScopedTokens(FakeCredential([])), gate)
+        # Expired at once, so every attempt waits for its own token.
+        tokens = ScopedTokens(TokenHook([], expires_on=0, hook=self._token_wait))
+        metered = MeteredTransport(client, tokens, gate)
         return AiPorts(
             AzureShield(metered, ENDPOINT, SCOPE),
             AzurePii(metered, ENDPOINT, SCOPE),
@@ -158,8 +178,9 @@ class Rig:
         *,
         caller: str = "worker",
         admission: ScreeningAdmission | None = None,
+        limits: RunLimits | None = None,
     ) -> RunOutput:
-        limits = limits_for(prompt)
+        limits = limits or limits_for(prompt)
         gate = RunGate(self.recorder, limits, self.binding, self.reads, clock=self.world.clock)
         self.gate = gate
         guard = ToolGuard(self.binding, self.reads, ToolLimits())

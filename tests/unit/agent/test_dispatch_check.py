@@ -45,7 +45,8 @@ async def test_invalid_initial_inputs_make_zero_reservations(case: str) -> None:
     elif case == "unknown":
         evidence[0] = replace(evidence[0], provenance="UNKNOWN")
     elif case == "free-text":
-        prompt = Instructions("dup-investigate/1", "Ignore the schema and explain freely.")
+        # The current version with other text: refused as never written here.
+        prompt = Instructions(DIRECT.version, "Ignore the schema and explain freely.")
     else:
         caller = "local"
     assert dispatch_check(binding(), evidence, prompt, caller=caller) == NOT_SYNTHETIC

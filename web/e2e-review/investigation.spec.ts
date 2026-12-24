@@ -17,6 +17,51 @@ async function work(page: Page, agent = true): Promise<void> {
   expect(((await response.json()) as { handled: string[] }).handled).toEqual(['done', 'done'])
 }
 
+/**
+ * Hold the next investigation read. The server's answer is taken when `answer` resolves (on
+ * arrival by default) and reaches the page only on `release`: an older answer, delivered late.
+ */
+function holdNextRead(page: Page, answer: Promise<void> = Promise.resolve()) {
+  let arrived!: () => void
+  let answered!: (body: string) => void
+  let delivered!: () => void
+  let release!: () => void
+  const seen = new Promise<void>((r) => (arrived = r))
+  const body = new Promise<string>((r) => (answered = r))
+  const sent = new Promise<void>((r) => (delivered = r))
+  const go = new Promise<void>((r) => (release = r))
+  let taken = false
+  void page.route(/\/api\/v1\/cases\/[^/]+\/investigation$/, async (route) => {
+    if (route.request().method() !== 'GET' || taken) return route.fallback()
+    taken = true
+    arrived()
+    await answer
+    const response = await route.fetch()
+    const text = await response.text()
+    answered(text)
+    await go
+    await route.fulfill({ response, body: text })
+    delivered()
+  })
+  return {
+    seen,
+    body,
+    release: async () => {
+      release()
+      await sent
+      // The answer is in the page; let it run its handlers and render.
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    },
+  }
+}
+
+/** The draft and every link it carries are gone from the panel. */
+async function noDraft(page: Page): Promise<void> {
+  await expect(panel(page)).not.toContainText('AI-generated draft. Not a decision.')
+  await expect(panel(page)).not.toContainText('The duplicate rule flagged this pair.')
+  await expect(panel(page).getByRole('button', { name: /^Show (payment|flag|case facts)/ })).toHaveCount(0)
+}
+
 async function requestDraft(page: Page): Promise<void> {
   await openPanel(page)
   await panel(page).getByRole('button', { name: 'Request investigation' }).click()
@@ -160,6 +205,87 @@ test('a decision after the draft withholds it as out of date', async ({ page }) 
   await decision.getByRole('button', { name: 'Record decision' }).click()
   await expect(panel(page)).toContainText('This draft is out of date')
   await expect(panel(page)).not.toContainText('The duplicate rule flagged this pair.')
+})
+
+test('an older draft response after a non-final decision is dropped and its links cleared', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await openPanel(page)
+  await panel(page).getByRole('button', { name: 'Request investigation' }).click()
+  await expect(panel(page)).toContainText('Queued')
+  await work(page)
+  // The read that would show the draft is held while the analyst records a query.
+  const held = holdNextRead(page)
+  await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
+  await held.seen
+  expect(await held.body).toContain('"content":"available"')
+  const decision = page.getByRole('region', { name: 'Decision' })
+  await decision.getByRole('radio', { name: /Query with budget holder/ }).check()
+  await decision.getByRole('button', { name: 'Record decision' }).click()
+  await expect(panel(page)).toContainText('This draft is out of date')
+  await held.release()
+  await expect(panel(page)).toContainText('This draft is out of date')
+  await noDraft(page)
+  expect(await decisionCount(page, first.id)).toBe(1)
+})
+
+test('an older draft response after a re-request is dropped and its links cleared', async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await requestDraft(page)
+  await expect(panel(page).getByRole('button', { name: /^Show payment/ }).first()).toBeVisible()
+  // The re-request hides the first draft at once; its own read is answered only once the
+  // second draft is published, then held while a newer read (after a query) goes past it.
+  let answer!: () => void
+  const held = holdNextRead(page, new Promise<void>((r) => (answer = r)))
+  await panel(page).getByRole('button', { name: 'Request a new investigation' }).click()
+  await held.seen
+  await noDraft(page)
+  await work(page)
+  answer()
+  expect(await held.body).toContain('"content":"available"')
+  const decision = page.getByRole('region', { name: 'Decision' })
+  await decision.getByRole('radio', { name: /Query with budget holder/ }).check()
+  await decision.getByRole('button', { name: 'Record decision' }).click()
+  await expect(panel(page)).toContainText('This draft is out of date')
+  await held.release()
+  await expect(panel(page)).toContainText('This draft is out of date')
+  await noDraft(page)
+})
+
+test('a cited flag whose page fails resumes from that page, loading each page once', async ({ page }) => {
+  const cases = await reset(page)
+  const pages: string[] = []
+  let failures = 0
+  await page.route(/\/api\/v1\/cases\/[^/]+\/flags(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url())
+    url.searchParams.set('limit', '1')
+    const cursor = url.searchParams.get('cursor')
+    // The first later page fails once; every page that answers is counted.
+    if (cursor !== null && failures === 0) {
+      failures += 1
+      return route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{"type":"about:blank","title":"Service unavailable","status":503,"code":"service_unavailable"}' })
+    }
+    pages.push(cursor ?? 'first')
+    await route.continue({ url: url.href })
+  })
+  const facts = page.getByRole('region', { name: 'Case facts' })
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${cases[0].id}`)
+  await expect(facts).toBeVisible()
+  if (!(await facts.innerText()).includes('Acme')) {
+    await page.goto(`/#/cases/${cases[1].id}`)
+    await expect(facts).toContainText('Acme')
+  }
+  await requestDraft(page)
+  const cited = panel(page).getByRole('listitem').filter({ hasText: 'The duplicate rule (' })
+  const flags = page.getByRole('tabpanel', { name: /Flags/ })
+  // As in the first test, this flag lies past the first one-row page.
+  await cited.first().getByRole('button', { name: 'Show flag' }).click()
+  await flags.getByRole('button', { name: 'Try again' }).click()
+  await expect(flags.locator('tr.located')).toHaveCount(1)
+  await expect(flags.locator('tr.located')).toBeFocused()
+  expect(failures).toBe(1)
+  expect(pages.length).toBe(new Set(pages).size)
 })
 
 test('a manual decision works with no draft', async ({ page }) => {
