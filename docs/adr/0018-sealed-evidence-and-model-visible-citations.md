@@ -1,6 +1,6 @@
 # ADR 0018: Sealed evidence and model-visible citations
 
-**Status:** Accepted design; the evidence seal, typed facts and request manifest are implemented and tested offline. The citation validator and draft persistence are not built yet.
+**Status:** Accepted design; the evidence seal, typed facts and request manifest are implemented and tested offline. The citation validator and draft persistence are also built and tested offline ([ADR 0019](0019-typed-case-file-draft.md)).
 
 ## Context
 
