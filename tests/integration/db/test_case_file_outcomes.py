@@ -53,8 +53,10 @@ async def runner(cf: Inv) -> AsyncIterator[Compose]:
     """Compose the fixture runner, answering with a given script, as ``cf``'s agent."""
     engine = agent_engine(target(cf.cluster, "spa_worker", DATABASE))
 
-    def compose(answer: Answer = _draft) -> FixtureRunner:
-        reads = PostgresAgentReads(engine, Runs(cf.ledger.ledger()), clock=cf.ledger.clock)
+    def compose(
+        answer: Answer = _draft, reads_type: type[PostgresAgentReads] = PostgresAgentReads
+    ) -> FixtureRunner:
+        reads = reads_type(engine, Runs(cf.ledger.ledger()), clock=cf.ledger.clock)
         composed = FixtureRunner(cf.ledger, reads, FixtureChat(answer))
         cf.runner = composed
         return composed
@@ -130,6 +132,48 @@ async def test_new_failure_codes_leave_the_fake_close_and_its_qualification_unch
         assert found is AgentRefusal.RUN_NOT_STARTED
     finally:
         await engine.dispose()
+
+
+class _CountsCloses(Runs):
+    """The ledger's runs, counting each close."""
+
+    def __init__(self, base: Runs, seen: list[UUID]) -> None:
+        super().__init__(base._ledger)
+        self._seen = seen
+
+    async def close(self, rid: UUID, *args: Any, **kwargs: Any) -> Any:
+        self._seen.append(rid)
+        return await super().close(rid, *args, **kwargs)
+
+
+async def test_revocation_after_the_start_is_refused_once_with_one_ledger_close(
+    cf: Inv, runner: Compose
+) -> None:
+    r = await claimed(cf)
+    revoke = "UPDATE spa.membership SET revoked_at = now() WHERE subject_oid = :o"
+
+    class RevokedAtFirstRead(PostgresAgentReads):
+        # Revoked just after the fenced start: the first tool read finds it.
+        revoked = False
+
+        async def read(self, *args: Any, **kwargs: Any) -> Any:
+            if not self.revoked:
+                self.revoked = True
+                await cf.sql(revoke, o=r.row.requester_oid)
+            return await super().read(*args, **kwargs)
+
+    composed = runner(reads_type=RevokedAtFirstRead)
+    closes: list[UUID] = []
+    cf.runs_wrap = lambda runs: _CountsCloses(runs, closes)
+    try:
+        assert await _run_event(cf, r.row.case_id) == ["refused"]  # this delivery, no retry
+    finally:
+        cf.runs_wrap = None
+    assert closes == [r.rid]
+    assert await _state(cf, r) == ("FAILED", "actor_revoked", False)  # the slot is free
+    assert await _drafts(cf, r) == [] and composed.chat.calls == 0
+    # Nothing was written under the revoked authority, the outcome included.
+    assert (await _run_row(cf, r)).runner_outcome is None
 
 
 class _CrashAfter:

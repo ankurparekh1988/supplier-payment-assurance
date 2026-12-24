@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from spa.agent.gate import RunGate
 from spa.agent.guard import ToolGuard, ToolLimits
-from spa.agent.ports import RunBinding
+from spa.agent.ports import AgentRefusal, RunBinding
 from spa.agent.prompts import DIRECT
 from spa.agent.runner import limits_for, run_investigation
 from spa.app.ai import AiPorts, ChatRequest, ChatResult, TokenUsage
@@ -29,7 +29,7 @@ from spa.app.investigations import RunResult
 from spa.app.queue import QueueMessage
 from spa.app.spend import RunScope, spend_scope
 from spa.app.spend_runs import Takeover
-from spa.app.tasks import Consumer, Lease, Task, Timings
+from spa.app.tasks import Consumer, Lease, StepRefusedError, Task, Timings
 from spa.db.agent_session import PostgresAgentReads, agent_engine
 from spa.db.case_file import PostgresCaseFiles
 from spa.db.investigations import PostgresInvestigations, investigation_handlers
@@ -139,11 +139,16 @@ class FixtureRunner:
         if out.candidate is None:
             assert out.code is not None
             usage = replace(out.usage, model=MODEL if out.usage.model else None)
-            closed = await lease.fenced_step(
-                lambda s: _STEPS.close(
-                    task, s, rid, out.state, out.code or "", usage, out.failure_codes
+            try:
+                closed = await lease.fenced_step(
+                    lambda s: _STEPS.close(
+                        task, s, rid, out.state, out.code or "", usage, out.failure_codes
+                    )
                 )
-            )
+            except StepRefusedError:
+                # Authority went: nothing is written, the ledger still closes, and the
+                # consumer's own check finishes the run as revoked.
+                return RunResult("INCOMPLETE", AgentRefusal.ACTOR_REVOKED.value)
             if closed is StepOutcome.NOT_OWNED:
                 return RunResult("INCOMPLETE", closed.value)
             return RunResult(out.state.value, out.code)
