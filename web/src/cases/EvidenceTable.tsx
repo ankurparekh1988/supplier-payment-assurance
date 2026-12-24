@@ -32,38 +32,41 @@ export function EvidenceTable<Row>({ caption, columns, load, empty, rowKey, loca
   // The page that failed, so "Try again" resumes there and a citation's search goes on.
   const [failed, setFailed] = useState<{ cursor?: string } | null>(null)
   const [loading, setLoading] = useState(false)
-  const inFlight = useRef(false)
-  const live = useRef(true)
+  // Each loader (a case as loaded) is a generation; a request counts only for its own.
+  const generation = useRef(0)
+  const pending = useRef<number | null>(null)
   const target = useRef<HTMLTableRowElement>(null)
 
   const fetchPage = useCallback(
     async (cursor?: string) => {
+      const mine = generation.current
       // One page at a time: "Show more" during a citation's search never loads it twice.
-      if (inFlight.current) return
-      inFlight.current = true
+      if (pending.current === mine) return
+      pending.current = mine
       setLoading(true)
       setFailed(null)
       try {
         const page = await load(cursor)
-        if (!live.current) return
+        if (mine !== generation.current) return // a refreshed case's rows aren't overwritten
         setRows((old) => (cursor === undefined ? page.items : [...(old ?? []), ...page.items]))
         setNext(page.next_cursor)
       } catch (e) {
         const code = e instanceof ApiError ? e.code : 'unexpected'
-        if (live.current && code !== 'stale') setFailed({ cursor })
+        if (mine === generation.current && code !== 'stale') setFailed({ cursor })
       } finally {
-        inFlight.current = false
-        if (live.current) setLoading(false)
+        if (mine === generation.current) {
+          pending.current = null
+          setLoading(false)
+        }
       }
     },
     [load],
   )
 
   useEffect(() => {
-    live.current = true
     void fetchPage()
     return () => {
-      live.current = false
+      generation.current += 1
     }
   }, [fetchPage])
 
