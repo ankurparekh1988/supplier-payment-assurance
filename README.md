@@ -18,8 +18,9 @@ turns every record into a payment that reconciles to the file, groups the paymen
 supplier, finds likely duplicate payments across months, and turns them into review
 cases with an exact potential exposure that a payment-assurance analyst decides in the
 review screen. Each run's findings are stored as immutable evidence the database itself
-has checked. Invoice holds before payment, screening, the AI investigation and auditor
-evidence are planned.
+has checked. Invoice holds, screening and auditor evidence are planned. The AI
+investigation is built and tested offline with a scripted model; it hasn't run with the
+real model yet.
 
 It runs as a vendor-hosted, multi-tenant service: each tenant is one paying organisation
 that owns its records, members and decisions. *Brackenford Assurance* is the fictional
@@ -32,7 +33,9 @@ adverse decision on its own.
 
 - **Built so far:** council ingestion, normalization, supplier resolution, cross-month
   duplicate detection and review cases decided by people in the review screen, with
-  tenant isolation, sign-in and background work underneath.
+  tenant isolation, sign-in and background work underneath. For AI: the safety boundary,
+  the spend ledger, and the investigation runner with its citation validator, which is
+  tested offline.
 - **Correct before fast:** money is exact decimal, every count the database can derive
   from the stored rows is recounted by it, and a run either publishes complete, sealed
   evidence or nothing.
@@ -81,8 +84,10 @@ implemented. One modular monolith: the API, the jobs and the workers share a dom
 layer with no I/O, and only adapters talk to outside services. Every request resolves a
 tenant from the signed-in user's server-side membership, and the database enforces the
 same boundary again with forced row-level security. Jobs run as their own unprivileged
-logins. Model output will never decide anything: the planned agent reads only through
-fixed query templates, and every number it cites is recomputed from registered evidence.
+logins. Model output never decides anything. The agent reads only case-scoped, read-only
+views under the requesting analyst's own rights. The model picks typed claims; the server
+checks each against the evidence the model was shown and writes every sentence and number
+itself.
 [Architecture overview](docs/architecture.md) and [decision records](docs/adr/).
 
 ## How it works
@@ -130,9 +135,9 @@ Details: [data sources](docs/data-sources.md) and the [data model](docs/data-mod
 ## The review screen
 
 The payment-assurance analyst's workspace, for company laptops and monitors. It names the
-signed-in organisation, and every figure comes from the API. It runs locally against the
-API; the hosted environment serves the API only, so the screen isn't deployed yet. These
-screenshots are from a local run on synthetic records, which the screen labels as such.
+signed-in organisation, and every figure comes from the API. The screen is included in the
+deployed image. Its hosted browser check hasn't been run. These screenshots are from a
+local run on synthetic records, which the screen labels as such.
 
 ![Recovery queue for a representative demo organisation: potential exposure, cases to review, months checked and evidence status, a search and filters on one line, and the case list](docs/media/review-queue.png)
 
@@ -164,16 +169,16 @@ screenshots are from a local run on synthetic records, which the screen labels a
 | Domain contracts: exact money, UK dates, typed ids, state machines ([contracts](docs/domain-contracts.md)) | **Implemented** |
 | Database foundation: least-privilege roles, forced row-level security per tenant, append-only audit, catalog conformance checks | **Implemented** |
 | Sign-in and authorization: Entra tokens, tenant from live membership, idle sessions with step-up, role permissions ([security model](docs/security-model.md)) | **Implemented** (locally signed tokens in CI; verified once against a real Entra sign-in) |
-| Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented** (no business task types yet) |
+| Background work: signed queue messages, fenced leases, recovery sweep, poison handling, replay | **Implemented**; investigations run as background tasks |
 | Council ingestion, normalization and supplier resolution (Leeds) | **Implemented**, and run on real Leeds months locally |
 | Duplicate detection across months, with credit handling and sealed evidence | **Implemented**; measured on synthetic data at the design cap, not yet run on real months |
-| Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen runs locally and isn't deployed yet |
+| Review cases with potential exposure, and audited human decisions: API and review screen (recovery queue, case evidence, decisions with step-up and conflict handling) | **Implemented**; the review screen is included in the deployed image. Its hosted browser check hasn't been run |
 | AI safety boundary: Prompt Shields, personal-data redaction and wrapping of untrusted text, keyless Azure AI adapters behind a spend gate ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented** and tested with deterministic fakes; no AI service has been called |
 | Durable AI spend ledger: atomic reservations, send-at-most-once, unknown outcomes held, run budgets, snapshots with fail-closed checks, owner controls ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented**; tested offline, in memory and on the local storage emulator. Its Azure table, snapshot store and grants are deployed, and the daily snapshot runs in Azure |
 | Investigation requests: one at a time per tenant in priority order, budget claimed from the spend ledger, deferrals and failures visible, never shown as investigated ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Implemented** and deployed with the API and worker; tested offline. Ends `INCOMPLETE` until the agent exists |
 | Agent read path for the planned investigation agent: read-only views under the requester's live, locked rights, pinned to one case revision; a tool guard with fixed bounds; sealed evidence and a per-request model input manifest ([ADR 0017](docs/adr/0017-delegated-agent-reads.md), [ADR 0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md)) | **Implemented** and tested offline on PostgreSQL 16; nothing calls it yet, so investigations still end `INCOMPLETE` |
 | Investigation runner and cited case-file draft: one bounded run per request, typed claims the server checks against the values the model was shown, server-written sentences, per-run spend and authority checks at every send, the case's head and version checked again before a draft is published, and the draft shown on the case page to its requester only, with links to the evidence it cites ([ADR 0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented** and tested offline with fakes; the worker doesn't run it yet, so investigations still end `INCOMPLETE` |
-| Invoice holds before payment, anomaly detection, sanctions and ownership screening, AI investigation agent, auditor evidence export, read-only MCP server | Planned |
+| Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, AI evaluation, auditor evidence export, read-only MCP server | Planned |
 | Hosted window, database side: Entra database and queue sign-in, window state with admission in every transaction, checkpoint and verified restore, qualification, hosted maintenance ([data model](docs/data-model.md#window-state-and-checkpoints)) | **Implemented**, tested locally; checkpoint and restore not used hosted (disaster recovery out of scope) |
 | Azure infrastructure and deployment: Terraform for the persistent bootstrap and the platform; one deploy workflow (infrastructure, image, database, smoke test) and a teardown ([deployment](docs/deployment.md)) | **Deployed** to Azure (UK South): `deploy` green end to end, smoke test passing. Hosted, on synthetic data: the campaign through the whole pipeline with publication lock holds of 0.132 s at most, and Entra sign-in, case reads, a decision with replay and conflicts, tenant isolation and the audit event through the deployed API ([hosted evidence](docs/evidence/hosted-cp1.md)) |
 | AI control plane: Content Safety and Language (F0), and an Azure OpenAI account with a pinned GPT-5.4 mini chat deployment (Global Standard) and regional embeddings, Entra only, data access granted to the worker only ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed** to Azure (UK South). The app still runs with fake AI services: no model or safety service has been called |
@@ -186,8 +191,8 @@ South resource, for its tool support and its service life (scheduled retirement
 21 September 2027). Global Standard is its only synchronous pay-per-token deployment type
 in UK South; batch and provisioned-throughput types exist but don't fit. Global Standard may process prompts and responses outside the UK;
 Microsoft keeps covered data at rest in the UK. The design sends that model only generated
-records and fixed demo questions, and refuses anything else before sending; that check is
-planned, not built. Embeddings use regional Standard in UK South, processed within the UK
+records and fixed demo questions, and refuses anything else before sending. That check is
+built and tested offline. Embeddings use regional Standard in UK South, processed within the UK
 geography (Microsoft may process across regions in it); the two safety services are UK
 South resources. The accounts and
 deployments exist in Azure, but the app still runs with fake AI services: no model has been
@@ -284,8 +289,8 @@ the 2.1 million staged rows in three bounded runs of 5.3, 4.9 and 2.2 s.
 
 Token validation, membership-based tenant selection, the permission matrix and the
 database layer are implemented today; separation-of-duties rules arrive with the
-business features, and the citation validator is planned. The spend ledger is built and
-tested offline.
+business features. The citation validator is implemented and tested offline; the spend
+ledger is deployed.
 
 ```mermaid
 flowchart TB
@@ -324,16 +329,11 @@ flowchart TB
   row counts and a fingerprint of every owner, grant and policy before anything is
   deleted.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/test-growth-dark.svg">
-  <img alt="Automated tests passing in CI, by increment: service shell 57, database 537, sign-in 812, background work 1,038, ingestion 1,292, normalization 1,542, suppliers 1,740, duplicates 1,803, cases 1,989" src="docs/media/test-growth-light.svg">
-</picture>
-
 Every pull request runs the same gates
-([latest results](docs/evidence/ci-stale-statistics.md)):
+([latest results](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml?query=branch%3Amain)):
 
-- **Tests:** unit and architecture tests, plus 679 integration tests on PostgreSQL 16 and
-  the Azurite queue emulator together, each as a real login with a fresh random
+- **Tests:** unit and architecture tests, plus 1,081 integration test cases on PostgreSQL 16
+  and the Azurite queue emulator together, each as a real login with a fresh random
   password. A skipped test fails the run.
 - **Code:** Ruff, strict mypy, and import contracts that keep I/O out of the domain and
   cloud SDKs inside adapters.
@@ -505,6 +505,10 @@ maintenance.
 
 - [Architecture overview and scope](docs/architecture.md) and
   [decision records](docs/adr/)
+- AI investigation decisions:
+  [delegated agent reads](docs/adr/0017-delegated-agent-reads.md),
+  [sealed evidence and citations](docs/adr/0018-sealed-evidence-and-model-visible-citations.md),
+  [the typed case-file draft](docs/adr/0019-typed-case-file-draft.md)
 - [Domain contracts](docs/domain-contracts.md)
 - [Data model, roles and row-level security](docs/data-model.md)
 - [Data sources and licences](docs/data-sources.md)
@@ -515,16 +519,7 @@ maintenance.
   [normalization](docs/evidence/normalize-leeds-2026-09.md),
   [supplier resolution](docs/evidence/resolve-leeds-2026-08-09.md);
   at the design cap: [duplicate detection](docs/evidence/detect-full-size-local.md)
-- CI evidence per increment:
-  [database](docs/evidence/ci-spa-03.md),
-  [sign-in](docs/evidence/ci-spa-04.md),
-  [background work](docs/evidence/ci-spa-05.md),
-  [ingestion](docs/evidence/ci-spa-06.md),
-  [normalization](docs/evidence/ci-spa-07.md),
-  [suppliers](docs/evidence/ci-spa-08.md),
-  [duplicates](docs/evidence/ci-spa-09.md),
-  [cases](docs/evidence/ci-spa-10.md);
-  and for the [stale-statistics refusal](docs/evidence/ci-stale-statistics.md)
+- [Evidence index](docs/evidence/README.md): every CI, local and hosted evidence page
 
 ## License
 
