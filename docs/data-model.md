@@ -24,8 +24,8 @@ Any login role may be fenced with `NOLOGIN`; a role that never logs in may never
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
 | `spa_auth_owner` | no | Owns `auth.my_memberships()` and `auth.lock_my_membership()` | The token subject's own active membership rows; a lock-only `UPDATE` policy that permits no change |
-| `spa_view_owner` | no | Will own agent views | Nothing yet |
-| `spa_agent_ro` | no | Agent tool reads; entered by the worker with `SET ROLE` | Nothing yet |
+| `spa_view_owner` | no | Owns the agent views | The source columns those views list, through `SELECT`-only tenant policies |
+| `spa_agent_ro` | no | Agent tool reads; entered by the worker with `SET ROLE` | `SELECT` on the three agent views; nothing else |
 | `spa_checkpoint` | only to back up | The full logical backup at window close; restore verification | `SELECT` on every table, view and sequence in both schemas, every tenant (`BYPASSRLS`); nothing else, no function `EXECUTE` |
 | `spa_window_owner` | no | Owns `spa.window_transition()` and `spa.window_admit()` | Reads the window state; changes it only through the transition function |
 
@@ -226,6 +226,46 @@ stateDiagram-v2
   run. The migration that adds `terminal_at` refuses to run over existing terminal
   rows rather than guess their age.
 
+## From a council file to a decision
+
+```mermaid
+flowchart LR
+  F["Council file<br/>(monthly CSV)"] -->|"conditional fetch,<br/>SHA-256 manifest"| S["Private staging<br/>readable up to 168 h"]
+  S --> N["Normalize<br/>one payment or one<br/>coded rejection per record"]
+  N --> R["Resolve suppliers<br/>frozen, versioned<br/>name rule"]
+  R --> D["Detect duplicates<br/>up to 11 months read,<br/>rule dup/1"]
+  D --> E[("Sealed run evidence<br/>immutable")]
+  S -.->|"once verified,<br/>or at 168 h"| P["Retention prune<br/>bounded batches"]
+  E --> C["Review cases<br/>potential exposure,<br/>decided by people"]
+```
+
+1. **Ingest.** An operator imports one council month. The file's bytes, hash, licence and
+   the publisher's own coverage statement are recorded on a manifest; a repeat download
+   with the same bytes is recognised and stages nothing. Staged rows can be read for at
+   most 168 hours; a retention job deletes them in bounded batches, earlier once the
+   version's normalization is verified.
+2. **Normalize.** Every staged record becomes exactly one payment (exact GBP, credits and
+   redacted names kept as published) or one coded rejection. The database checks the
+   counts in the same transaction, so a version is never half-normalized.
+3. **Resolve suppliers.** Payments are grouped into tenant-local suppliers by a frozen
+   name rule: case, punctuation, diacritics and legal-form spellings are unified, legal
+   forms themselves are kept apart. The rule is fingerprinted, and a job running any
+   other rule writes nothing.
+4. **Detect duplicates.** Each month's payments are compared with every month that could
+   hold an earlier copy or a credit, by payment date rather than by file. Pairs are
+   same-supplier or near-alias matches inside a frozen rule. A credit suppresses only the
+   pairs whose later payment it matches, and only when that match is unique both ways and
+   every month that could hold a competitor has been read. Candidates are leads for
+   review, never findings.
+5. **Review cases.** Pairs that share payments become one case per underlying duplicate,
+   kept apart for one supplier and for near-alias suppliers. A case's *potential*
+   exposure is every copy beyond the original, less the copies a matched credit cancels,
+   in exact decimal; it is never a confirmed loss. A case can be decided only when every
+   month its payments depend on has been read. An analyst records the decision through
+   the API on the version they saw, with a fresh sign-in, and the database refuses any
+   decision that doesn't move its case exactly once. A decided case never changes: new
+   evidence opens a linked case.
+
 ## Ingestion and raw staging
 
 Three tenant tables under the same template, reachable by `spa_worker` alone (no API,
@@ -387,6 +427,10 @@ never an edit.
   so each chunk and the completion check for that state first and refuse with
   `MAINTENANCE_REQUIRED`: the chunk writes nothing, earlier chunks stay, and the version
   stays `PENDING` until `maintain --stage resolve` and an explicit rerun.
+- **Supplier keys are deterministic.** The same spelling always gives the same key under
+  a fingerprinted rule, a fast path for plain-ASCII names is tested to give exactly the
+  general path's keys, and every completion is checked against a recount taken straight
+  from the payments.
 - **Read one version at a time.** Readers of `payment_supplier` name the tenant and one
   current version (`WHERE tenant_id = … AND manifest_id = …`), and take coverage from
   `month_supplier_coverage`. At 100,000 payments that read takes 0.25–1.4 s locally,
@@ -501,6 +545,25 @@ are kept and marked `UNALIGNED_DATE`.
   unknown. Nothing is retried automatically.
 - **Migration:** `0006` to `0007` and back gives the identical catalog. A downgrade is
   refused if any duplicate row exists.
+
+### Stale planner statistics
+
+- **Plans tested under stale statistics.** The write paths are executed with forced
+  custom and generic plans while the planner believes the tables are empty, and must
+  read a bounded number of rows per inserted row. The one state known to defeat that is
+  refused before any write (see [limitations](../README.md#limitations-and-trade-offs)).
+- **Stale statistics stop a job before it writes.** A table whose statistics record no
+  live rows on nonzero pages looks empty to the planner, and a write's key checks can then
+  scan the tenant instead of probing one row. That follows an ANALYZE while the table held
+  only dead rows, or one that overlapped another transaction's uncommitted insert (both
+  reproduced in tests). Every write transaction checks its tables for that state
+  first and refuses with `MAINTENANCE_REQUIRED` (exit status 3): nothing in it is written,
+  earlier committed work stays, and nothing incomplete becomes current. The table owner's
+  `maintain` command (see [operations](operations.md#council-data)) clears the state and fails
+  if it can't, for example while an open snapshot keeps the dead rows. This covers the
+  supported one-job-at-a-time local operation; it isn't a guarantee about plans, and
+  hosted or concurrent operation will be assessed separately
+  ([details](#duplicate-candidates)).
 
 ## Review cases
 

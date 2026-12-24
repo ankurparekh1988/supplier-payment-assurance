@@ -16,6 +16,29 @@ and call the same functions.
 > step-up completed, the session served requests, and after a silent token refresh it kept
 > its server-recorded fresh sign-in time.
 
+## Trust boundaries
+
+```mermaid
+flowchart TB
+  subgraph Untrusted
+    B[Browser and MCP clients]
+    D[Council files, PDFs,<br/>third-party text]
+    M[Model output]
+  end
+  subgraph Trusted enforcement
+    T[Entra token validation<br/>+ server-side membership<br/>implemented]
+    A[Use-case authorization<br/>permission matrix implemented]
+    R[(PostgreSQL forced RLS<br/>implemented)]
+    V[Citation validator<br/>tested offline]
+    L[Spend ledger<br/>deployed]
+  end
+  B --> T --> A --> R
+  D -->|screened, delimited| M
+  M -->|tool calls via fixed templates| A
+  M -->|draft| V
+  A -->|every metered call| L
+```
+
 ## Request path
 
 ```mermaid

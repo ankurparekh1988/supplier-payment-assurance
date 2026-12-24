@@ -42,8 +42,9 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.main` | Composition root: the only module that wires adapters into the API | Implemented |
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
-| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; no business handlers yet |
-| `spa.agent`, `spa.mcp`, `spa.ml`, `spa.eval` | Investigation agent, MCP server, anomaly model, evaluation | Planned |
+| `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; investigation requests are its business task |
+| `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker doesn't run it yet |
+| `spa.mcp`, `spa.ml`, `spa.eval` | MCP server, anomaly model, evaluation | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page, sign-in, the recovery queue, case evidence and decisions |
 
 Package boundaries are enforced in CI by import-linter contracts and an AST check.
@@ -107,7 +108,7 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   or credential.
 - **Logs carry counts, codes and timings,** never text.
 
-### Where model inference runs (designed; defined in Terraform, off)
+### Where model inference runs (deployed, not yet called)
 
 | Service | Deployment | Processing |
 | --- | --- | --- |
@@ -121,8 +122,8 @@ deployment type in UK South; its batch and provisioned-throughput types don't fi
 interactive agent on a pay-per-use budget. Because chat may run outside the UK, the design limits it to generated
 payment data and fixed demo questions on every turn, with anything else refused before it
 is sent or reserved, local runs included ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md),
-[DPIA](dpia.md)). That check is planned for the first-call work and isn't built: no AI
-deployment exists, no model has been called, and payment-case quality is unmeasured. The
+[DPIA](dpia.md)). That check is built and tested offline. The
+deployments exist, but no model has been called, and payment-case quality is unmeasured. The
 regionally processed alternative, GPT-4.1 mini, is deprecated, and this subscription's
 eligibility to deploy it is unconfirmed.
 

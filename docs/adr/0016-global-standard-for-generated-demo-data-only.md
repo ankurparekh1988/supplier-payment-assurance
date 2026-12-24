@@ -1,6 +1,6 @@
 # ADR 0016: Global Standard for generated demo data only
 
-**Status:** Accepted design. The deployment is defined in Terraform and off by default; nothing is deployed, and no model has been called.
+**Status:** Accepted design. The deployment exists in Azure, the app still runs with fake AI services, and no model has been called.
 
 ## Context
 
@@ -9,7 +9,7 @@ ADR 0006 chose one chat model processed in the UK. In UK South, the pay-per-toke
 ## Decision
 
 - One chat deployment: GPT-5.4 mini `2026-03-17`, Global Standard, in a UK South resource. Model, version, SKU and rate are pinned together in Terraform, with no fallback, router or second deployment.
-- It may be sent only generated payment data and fixed demo questions, on every turn: the question, every tool result and every follow-up. Real, mixed or unverified content is to be refused before anything is sent or reserved, in local runs too. That check is planned, not built; no chat request is allowed until it exists and is tested.
+- It may be sent only generated payment data and fixed demo questions, on every turn: the question, every tool result and every follow-up. Real, mixed or unverified content is to be refused before anything is sent or reserved, in local runs too. That check is built and tested offline; no chat request is allowed yet.
 - Embeddings (`text-embedding-3-large`) use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography). The Content Safety and Language services are F0 resources in UK South.
 - The same deployment is the evaluation judge, for frozen generated evaluation cases only.
 

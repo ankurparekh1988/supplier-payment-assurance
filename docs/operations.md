@@ -1,0 +1,78 @@
+# Operations
+
+Running the local stack, its tests and its jobs from a checkout. Start with
+[getting started](../README.md#getting-started); for Azure, see [deployment](deployment.md).
+
+## The local stack
+
+The stack provisions the database roles and runs migrations as one-shot services before
+the API starts, on new and existing volumes alike; the API connects as the unprivileged
+`spa_app`. Open <http://127.0.0.1:8000> for the status page and `/docs` for the API.
+Sign-in is off by default (its routes return 503); the settings that turn it on are in
+the [security model](security-model.md#configuration).
+
+## Tests
+
+Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of a
+**disposable**, local PostgreSQL 16 cluster and `SPA_TEST_CLUSTER_DISPOSABLE=1` confirms
+it: the suite creates its own databases and resets role passwords. It checks the opt-in
+and a loopback host before connecting, refuses URL query parameters (they can redirect
+the connection), and refuses a cluster that holds anything else. Queue tests need
+`SPA_TEST_QUEUE_CONNECTION=UseDevelopmentStorage=true` and accept nothing else.
+Optional local hooks: `uv run --locked pre-commit install`.
+
+The review screen's browser tests use the same disposable cluster, through a test-only
+launcher that signs people in with a local key:
+`cd web && npm ci && npm run build:e2e && npm run build:nocfg && npm run test:review`.
+
+## Background jobs
+
+Background jobs run from a checkout against the same stack, each as its own login
+(set the optional worker and dispatcher passwords in `.env`, then
+`SPA_DATABASE_URL`, `SPA_QUEUE_CONNECTION=UseDevelopmentStorage=true`,
+`SPA_ENVELOPE_KEY` and `SPA_WINDOW_STATE=local-open`):
+`uv run python -m spa.jobs consume`, `dispatch` or `prune`.
+
+## Council data
+
+**Council data** is processed one job at a time, each as the worker login (set
+`SPA_LOCAL_WORKER_PASSWORD` in `.env`; ingestion fetches from Data Mill North). A job
+that finds a table it writes in the stale-statistics state exits with status 3 and names
+the stage. The table owner then runs `maintain` for that stage and the job is run again:
+
+```bash
+set -e                     # stop at the first failure
+TENANT=00000000-0000-0000-0000-000000000000    # your tenant's id
+docker compose stop api    # maintenance refuses while an application login is connected
+set -a; . ./.env; set +a    # the local passwords, into this shell only
+export SPA_MIGRATOR_DATABASE_URL="postgresql+asyncpg://spa_migrator@127.0.0.1:${SPA_LOCAL_DB_PORT:-5432}/spa"
+export SPA_MIGRATOR_DATABASE_PASSWORD="$SPA_LOCAL_MIGRATOR_PASSWORD"
+maintain() {               # the owner's VACUUM (ANALYZE) of one stage's tables, verified
+  uv run python -m spa.db.maintain --stage "$1" --target "127.0.0.1:${SPA_LOCAL_DB_PORT:-5432}/spa"
+}
+maintain normalize         # an existing database: ingestion also normalizes
+docker compose run --rm jobs ingest leeds --tenant "$TENANT" --period 2026-09 --no-resolve
+MANIFEST=00000000-0000-0000-0000-000000000000  # the version's id, from the ingest log
+maintain resolve
+docker compose run --rm jobs resolve --tenant "$TENANT" --manifest "$MANIFEST" --no-detect
+maintain detect
+docker compose run --rm jobs detect --tenant "$TENANT" --manifest "$MANIFEST" --no-cases
+maintain cases
+docker compose run --rm jobs cases --tenant "$TENANT"
+```
+
+`maintain` accepts only a loopback target that the configured connection names exactly
+(an explicit port and no URL query parameters, which could redirect it). That binds the
+local configuration, not the server's identity. It checks that it is the schema's owner
+(and nothing more privileged) on this code's schema, and that no application login is
+connected; then it verifies that each table was vacuumed and analyzed and that none is
+left in the stale state. Run nothing else against the database meanwhile. Ingestion stages and normalizes the month; `--no-resolve`, `--no-detect` and
+`--no-cases` stop the jobs chaining into the next step. A case build stopped between
+batches stays open until its publication deadline passes (`cases` reports it in
+progress), then the next run completes it.
+To retry a version that wasn't normalized, run `maintain normalize`, then `normalize --tenant
+"$TENANT" --manifest "$MANIFEST" --no-resolve`. `resolve --limit N` resolves the tenant's
+oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest current
+versions without a current run (`--from-period YYYY-MM` resumes after a refusal).
+Without the flags, one job chains every step, and stops at the first step that needs
+maintenance.
