@@ -65,8 +65,8 @@ def load() -> dict[str, Any]:
     """Read the figures and refuse any the evidence doesn't substantiate.
 
     Each quote must appear verbatim in its page, and every number shown (a tile's
-    value, labels and detail; a bar's seconds and note; a column's count) must equal a
-    number in that figure's quotes. A duration matches in seconds or milliseconds.
+    value, labels and detail; a bar's seconds and note) must equal a number in that
+    figure's quotes. A duration matches in seconds or milliseconds.
 
     Returns:
         dict[str, Any]: The figures.
@@ -89,9 +89,6 @@ def load() -> dict[str, Any]:
             if value not in durations:
                 problems.append(f"{stage['stage']}: {value} s isn't in its evidence")
             _shown(note, quotes, {}, problems)
-    for column in figures["tests"]:
-        if float(column["tests"]) not in _numbers(_quotes(column["evidence"], problems)):
-            problems.append(f"{column['increment']}: {column['tests']} isn't in its evidence")
     if problems:
         raise SystemExit("figures not substantiated by their evidence:\n" + "\n".join(problems))
     return figures
@@ -206,47 +203,9 @@ def stage_timings(f: dict[str, Any], t: Theme) -> str:
     return svg(w, h, title, t, body)
 
 
-def tests(f: dict[str, Any], t: Theme) -> str:
-    rows = f["tests"]
-    w, h, left, right, top, bottom = 900, 300, 64, 24, 70, 52
-    plot_w, plot_h = w - left - right, h - top - bottom
-    top_value = 2000
-    slot = plot_w / len(rows)
-    cw = 24
-
-    def y(v: float) -> float:
-        return top + plot_h - v / top_value * plot_h
-
-    body = [
-        text(24, 32, "Automated tests passing in CI, by increment", t, size=15, weight=600),
-        text(24, 52, "Every pull request runs all of them; none may be skipped", t, size=12,
-             fill="muted"),
-    ]  # fmt: skip
-    for tick in range(0, top_value + 1, 500):
-        stroke = t["axis"] if tick == 0 else t["grid"]
-        body.append(f'<line x1="{left}" y1="{y(tick):g}" x2="{w - right}" y2="{y(tick):g}" '
-                    f'stroke="{stroke}" stroke-width="1"/>')  # fmt: skip
-        body.append(text(left - 10, y(tick) + 4, f"{tick:,}", t, size=11.5, anchor="end",
-                         fill="muted"))  # fmt: skip
-    for i, r in enumerate(rows):
-        cx = left + slot * i + slot / 2
-        tip = f"{r['increment']}: {r['tests']:,} tests"
-        body.append(bar(cx - cw / 2, y(0), y(0) - y(r["tests"]), cw, t["s1"], tip, up=True))
-        body.append(text(cx, h - bottom + 20, r["increment"], t, size=12, anchor="middle",
-                         fill="muted"))  # fmt: skip
-        if i in (0, len(rows) - 1):
-            body.append(text(cx, y(r["tests"]) - 8, f"{r['tests']:,}", t, size=12.5,
-                             weight=600, anchor="middle"))  # fmt: skip
-    title = "Automated tests passing in CI, by increment: " + ", ".join(
-        f"{r['increment']} {r['tests']:,}" for r in rows
-    )
-    return svg(w, h, title, t, body)
-
-
 CHARTS: dict[str, Callable[[dict[str, Any], Theme], str]] = {
     "stats": stats,
     "stage-timings": stage_timings,
-    "test-growth": tests,
 }
 
 
