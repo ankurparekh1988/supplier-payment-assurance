@@ -29,6 +29,14 @@ example foster carers, home carers, and benefit payments are not published." Als
 reports are extracted by the payment date of the invoice so will show the original
 payment and do not reflect any subsequent corrections."
 
+| Council | Publisher's statement |
+| --- | --- |
+| Leeds | All transactions; some details redacted for commercial or data-protection reasons |
+| Camden | Transactions over £500 |
+| Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
+
+So the common £500 view isn't complete or like-for-like across councils.
+
 ## What ingestion keeps
 
 Each monthly file is imported on an operator's command, one month at a time, as one

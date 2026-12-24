@@ -53,18 +53,22 @@
       ]
     },
     {
-      "value": "2.1 M",
-      "label": "rows ingested, normalized",
-      "label2": "and resolved in 688.5 s",
-      "detail": "synthetic; through the real jobs",
+      "value": "0 rows",
+      "label": "of another tenant seen",
+      "label2": "by the worker login",
+      "detail": "two tenants, same real months",
       "evidence": [
         [
-          "detect-full-size-local.md",
-          "all 21 versions (2.1 million rows) were ingested, normalized and resolved in"
+          "resolve-leeds-2026-08-09.md",
+          "As the `spa_worker` login in tenant B's context, a query that names tenant A's versions"
         ],
         [
-          "detect-full-size-local.md",
-          "  688.5 s."
+          "resolve-leeds-2026-08-09.md",
+          "or suppliers returns 0 rows, while B's own August version returns all 21,637 payments."
+        ],
+        [
+          "resolve-leeds-2026-08-09.md",
+          "The reverse gives the same result."
         ]
       ]
     }

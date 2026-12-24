@@ -1,6 +1,6 @@
 # ADR 0019: A typed case-file draft, rendered by the server
 
-**Status:** Accepted design; being implemented offline. No model call is made: the worker stays fake by default.
+**Status:** Accepted design; implemented and tested offline with a scripted model. No model call is made: the worker stays fake by default.
 
 ## Context
 

@@ -19,7 +19,7 @@ Short records of the decisions that shape the system. Status distinguishes **acc
 | [0013](0013-generation-specific-blob-names.md) | Generation-specific blob names | Accepted design (planned) |
 | [0014](0014-ledger-conservation-and-evaluation-slots.md) | Ledger conservation and evaluation slots | Accepted design (planned) |
 | [0015](0015-trusted-evaluation-gate-and-attestation.md) | Trusted evaluation gate and attestation | Accepted design (planned) |
-| [0016](0016-global-standard-for-generated-demo-data-only.md) | Global Standard for generated demo data only | Accepted design; deployment defined, off by default |
+| [0016](0016-global-standard-for-generated-demo-data-only.md) | Global Standard for generated demo data only | Accepted design; deployed, no model called |
 | [0017](0017-delegated-agent-reads.md) | Delegated agent reads | Accepted design; read path tested offline, no model reads it yet |
 | [0018](0018-sealed-evidence-and-model-visible-citations.md) | Sealed evidence and model-visible citations | Accepted design; seal, manifest and citation validator (0019) built and tested offline |
-| [0019](0019-typed-case-file-draft.md) | A typed case-file draft, rendered by the server | Accepted design; being built offline, fake by default |
+| [0019](0019-typed-case-file-draft.md) | A typed case-file draft, rendered by the server | Accepted design; built and tested offline, fake by default |

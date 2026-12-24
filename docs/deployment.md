@@ -21,6 +21,12 @@ bootstrap's.
 - **Where changes run.** The platform changes only in the pipeline, signed in with GitHub's OIDC token. The bootstrap changes only from the owner's workstation, while the platform's group is empty and every operation workflow is disabled with no run active or waiting (`scripts/lib/deploy-guard.sh`). While the platform is retained, the owner's reviewed changes (`bootstrap.sh --retained`, `retire-queue-grants.sh`) take the same pause, at the reviewed commit, and make only the exact changes they check for.
 - **One approval per run.** Each run waits for one approval, in `dev-approve`, then runs unattended. Each plan is made by the read-only plan identity and shown in full in the run's summary (Terraform redacts sensitive values), encrypted, kept for a day and applied unchanged (its hash is checked).
 - **A deploy deletes nothing.** Any deploy plan that would delete, replace or forget a resource stops before its apply (`scripts/window/plan_guard.py`). Jobs have their real triggers from creation and the API has its ingress from creation, so a deploy only creates and updates in place. A failed deploy is fixed forward by deploying again.
+- **A closed window admits nothing.** Every runtime transaction asks the window state
+  first, under a lock that a transition to closing waits on, so no write lands after the
+  window starts closing. The full backup is taken by the one role allowed to read every
+  tenant, which logs in only for that step; the restore is verified against the backup's
+  row counts and a fingerprint of every owner, grant and policy before anything is
+  deleted.
 - **Every workflow step runs with `pipefail`** (`defaults: run: shell: bash`).
 
 ## 1. Bootstrap (the owner, once, and for any later change)
