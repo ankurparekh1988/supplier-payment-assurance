@@ -79,3 +79,19 @@ def test_a_summary_without_calls_still_reports_its_runs_reservations() -> None:
     assert (run.run_ref, run.calls) == (run_ref(RUN), [])
     [match] = match_calls([_res("r-lost", state="RELEASED")], run)
     assert (match.call_ref, match.status) == (call_ref("r-lost"), "unverified")
+
+
+def test_one_reference_traced_twice_matches_nothing() -> None:
+    one = call_ref("r-one")
+    run = TracedRun(run_ref(RUN), [TracedCall(run_ref(RUN), 1, "chat", one),
+                                   TracedCall(run_ref(RUN), 2, "chat", one)])  # fmt: skip
+    matches = match_calls([_res("r-one")], run)
+    assert [(m.call_ref, m.status) for m in matches] == [(one, "unverified"), (one, "unverified")]
+    assert all(m.actual_cost is None for m in matches)  # one liability is never counted twice
+
+
+def test_an_operation_that_differs_from_the_reservation_matches_nothing() -> None:
+    one = call_ref("r-one")
+    run = TracedRun(run_ref(RUN), [TracedCall(run_ref(RUN), None, "shield", one)])
+    [match] = match_calls([_res("r-one", operation="chat")], run)
+    assert (match.call_ref, match.status, match.state) == (one, "unverified", None)

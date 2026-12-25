@@ -8,6 +8,7 @@ work are never retried; they keep today's counted failure and the reconciler.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -42,6 +43,8 @@ class Renewals(list[int]):
     """One entry per lease renewal; once ``fail`` is set, the next renewal loses the lease."""
 
     fail = False
+    on_renew: Callable[[], None] | None = None
+    """Runs once, during the next renewal (after it succeeds)."""
 
 
 class _Closes:
@@ -70,6 +73,14 @@ class _Closes:
             if step == "lose":
                 closes.renewals.fail = True
                 raise LedgerUnavailableError("lost")
+            if step.startswith("edge"):
+                # Fail 1 s before the original deadline; the renewal then takes 1 or 2 s.
+                run = closes.cf.ledger.docs()[f"devrun:{args[0]}"]
+                clock = closes.cf.ledger.clock
+                clock.now = datetime.fromisoformat(run["cleanup_deadline"]) - timedelta(seconds=1)
+                taken = int(step.removeprefix("edge"))
+                closes.renewals.on_renew = lambda: clock.advance(seconds=taken)
+                raise LedgerUnavailableError("lost just before the deadline")
             if step == "late":
                 closes.cf.ledger.clock.advance(minutes=10)  # past the cleanup deadline
                 raise LedgerUnavailableError("lost")
@@ -89,6 +100,9 @@ def renewals(monkeypatch: pytest.MonkeyPatch) -> Renewals:
         if seen.fail:
             raise LeaseLostError("lease lost")
         await real(self)
+        hook, seen.on_renew = seen.on_renew, None
+        if hook is not None:
+            hook()  # the renewal itself took this long
 
     monkeypatch.setattr(Lease, "renew", renew)
     return seen
@@ -271,3 +285,12 @@ async def test_non_started_takeovers_never_reach_the_runner(cf: Inv) -> None:  #
     assert await _run_event(cf, r.row.case_id) == ["done"]  # INTERRUPTED: closed, never run
     assert recording.seen == []
     assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
+
+
+@pytest.mark.parametrize("renewal", [1, 2])  # ends exactly at, or past, the deadline
+async def test_a_renewal_reaching_the_deadline_ends_the_retry(rec: Rec, renewal: int) -> None:
+    r, composed, closes, seen = await rec.drafted_with([f"edge{renewal}"])
+    assert len(closes.calls) == 1  # no close is begun at or after the original deadline
+    assert seen == ["failed"]  # today's counted failure; the reconciler finishes it
+    assert composed.chat.calls == 1
+    assert [d.status for d in await _drafts(rec.cf, r)] == ["PENDING"]

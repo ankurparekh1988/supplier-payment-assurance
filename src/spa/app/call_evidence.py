@@ -6,6 +6,7 @@ so each call is tied to its run and request number without the ledger storing an
 or the provider returning a request id. Anything missing or ambiguous is unverified.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -96,15 +97,24 @@ def match_calls(reservations: Iterable[Mapping[str, Any]], run: TracedRun) -> li
 
     Returns:
         list[CallMatch]: One per traced call, then one per reservation of the run that
-        no call names (unverified), even when the run traced no call at all.
+        no call names (unverified), even when the run traced no call at all. A call is
+        matched only when its reference is traced once, held by exactly one reservation,
+        and that reservation is the same run's and the same operation's.
     """
     by_ref: dict[str, list[Mapping[str, Any]]] = {}
     for doc in reservations:
         by_ref.setdefault(call_ref(str(doc["id"])), []).append(doc)
+    traces = Counter(c.call_ref for c in run.calls)
     matches = []
     for call in run.calls:
         docs = by_ref.get(call.call_ref, [])
-        if len(docs) != 1 or call.run_ref != run.run_ref or run_ref_of(docs[0]) != run.run_ref:
+        unique = len(docs) == 1 and traces[call.call_ref] == 1  # one trace, one reservation
+        if (
+            not unique
+            or call.run_ref != run.run_ref
+            or run_ref_of(docs[0]) != run.run_ref
+            or docs[0].get("operation") != call.operation
+        ):
             matches.append(CallMatch(call.call_ref, "unverified"))
             continue
         doc = docs[0]

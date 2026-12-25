@@ -253,10 +253,13 @@ class RunResult:
     Attributes:
         outcome (str): ``DRAFTED`` (its candidate is written), ``INCOMPLETE`` or ``FAILED``.
         reason (str | None): The safe reason code; None for ``DRAFTED``.
+        stop_unverified (bool): A mismatch stop wasn't read back: after the close the
+            delivery ends as a counted failure, so it shows as failed (design §6.4).
     """
 
     outcome: str
     reason: str | None
+    stop_unverified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,9 +736,10 @@ class InvestigationHandlers:
             return self._recorded(rid, taken.outcome, taken.reason)  # replay, never the agent
         if taken.kind is TakeoverKind.MISSING:
             return INTERRUPTED
+        unverified = False
         if taken.kind is TakeoverKind.STARTED and self._runner is not None:
             result = await self._runner.run(task, rid, lease, taken, request, runs)
-            outcome, reason = result.outcome, result.reason
+            outcome, reason, unverified = result.outcome, result.reason, result.stop_unverified
         elif taken.kind is TakeoverKind.STARTED:
             # No agent composed: close with nothing spent, so the whole encumbrance returns.
             outcome, reason = _V.INCOMPLETE.value, "agent_not_available"
@@ -745,6 +749,9 @@ class InvestigationHandlers:
         closed = await self._close(runs, rid, outcome, reason, task, lease, taken)
         if not closed.done:
             raise LedgerUnavailableError("sent work still open")
+        if unverified:
+            # Closed once, but the month may still be enabled: never an ordinary outcome.
+            raise HandlerFailedError("mismatch stop unverified")
         return self._recorded(rid, closed.outcome, closed.reason)
 
     @staticmethod
@@ -758,16 +765,18 @@ class InvestigationHandlers:
         and only before the run's original cleanup deadline. A refusal (lost binding) and
         a lost lease propagate; a close still waiting on sent work is not retried here.
         """
+        deadline = taken.cleanup_deadline
         for attempt in range(CLOSE_RETRIES + 1):
             try:
                 return await runs.close(
                     rid, outcome, reason, outbox_id=task.envelope.outbox_id, lease_gen=lease.gen
                 )
             except LedgerUnavailableError:
-                deadline = taken.cleanup_deadline
                 if attempt == CLOSE_RETRIES or deadline is None or runs.now() >= deadline:
                     raise
-            await lease.renew()  # LeaseLostError ends it: another delivery owns the run
+                await lease.renew()  # LeaseLostError ends it: another delivery owns the run
+                if runs.now() >= deadline:
+                    raise  # the renewal used up the time: no close begins at the deadline
         raise AssertionError("unreachable")
 
     @staticmethod

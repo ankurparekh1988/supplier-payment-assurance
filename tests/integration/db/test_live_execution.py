@@ -26,6 +26,7 @@ from spa.app.call_evidence import match_calls, traced
 from spa.app.case_file import RunUsage
 from spa.app.investigations import RUN, RunRequest
 from spa.app.ledger_store import LedgerUnavailableError
+from spa.app.spend import Ledger
 from spa.app.spend_runs import Runs, Takeover
 from spa.app.tasks import CUTOFF_HIDE, Handler, Task
 from spa.db.agent_session import PostgresAgentReads, agent_engine
@@ -544,3 +545,54 @@ async def test_a_run_that_raises_still_leaves_its_call_trail(
     [line] = [m for m in caplog.messages if m.startswith("agent.run_trail ")]
     run = traced(line)  # the same shape, so the owner's matching still works
     assert run.run_ref == run_ref(r.rid) and run.calls == []
+
+
+async def test_an_unverified_stop_is_a_counted_failure_even_when_the_close_succeeds(
+    cf: Inv,  # noqa: F811
+    metered: Callable[[str], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="spa.agent")
+    r = await claimed(cf)
+    provider, bound = await metered("mismatch")
+    real = Ledger.stop_for_mismatch
+
+    async def outage(self: Ledger, res_id: str, *, until: Any) -> bool:
+        # The store is down only while the stop is confirmed; it is back for the close.
+        cf.ledger.store.unavailable = True
+        try:
+            return await real(self, res_id, until=until)
+        finally:
+            cf.ledger.store.unavailable = False
+
+    monkeypatch.setattr(Ledger, "stop_for_mismatch", outage)
+    assert await _run_event(cf, r.row.case_id) == ["failed"]  # counted, though the close succeeded
+    errors = [rec for rec in caplog.records if rec.getMessage().startswith("agent.stop_unverified")]
+    assert [rec.levelno for rec in errors] == [logging.ERROR]
+    assert errors[0].getMessage() == f"agent.stop_unverified run_ref={run_ref(r.rid)}"
+    assert bound.stop_unverified and consume_exit(bound) == 1
+    assert _closes(cf) == 1
+    assert cf.ledger.docs()["month:2026-12"]["enabled"]  # the stop never landed: owner checks
+    assert _states(cf, "chat") == ["UNKNOWN"]  # the liability stays at its maximum
+    assert len(await cf.sql("SELECT 1 FROM spa.agent_run")) == 1  # the one approval is used
+    # The next delivery replays the recorded close: no second send, no second start.
+    monkeypatch.setattr(Ledger, "stop_for_mismatch", real)
+    assert await _run_event(cf, r.row.case_id) == ["done"]  # the failure released the lease
+    assert await _state(cf, r) == ("INCOMPLETE", "model_mismatch", False)
+    assert provider.chats == 1
+    assert len(await cf.sql("SELECT 1 FROM spa.agent_run")) == 1
+
+
+async def test_a_confirmed_mismatch_stays_an_ordinary_outcome(
+    cf: Inv,  # noqa: F811
+    metered: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="spa.agent")
+    r = await claimed(cf)
+    _, bound = await metered("mismatch")
+    assert await _run_event(cf, r.row.case_id) == ["done"]
+    assert await _state(cf, r) == ("INCOMPLETE", "model_mismatch", False)
+    assert not bound.stop_unverified and consume_exit(bound) == 0
+    assert not [m for m in caplog.messages if m.startswith("agent.stop_unverified")]

@@ -796,10 +796,12 @@ class AzureChat:
 
         def interpret(body: bytes) -> Interpreted[ChatResult]:
             parsed = _parse(body) or {}
-            finish = _finish_code(parsed)
             if parsed.get("model") != self._identity:
-                # Usage priced for another model can't be trusted: hold the maximum.
-                return Interpreted(None, Refusal(RefusalReason.MODEL_MISMATCH), finish=finish)
+                # Usage priced for another model can't be trusted: hold the maximum. Checked
+                # before any telemetry, so nothing optional can turn it into another refusal.
+                mismatch = Refusal(RefusalReason.MODEL_MISMATCH)
+                return Interpreted(None, mismatch, finish=_finish_code(parsed))
+            finish = _finish_code(parsed)
             usage = _chat_usage(parsed.get("usage"))
             if usage is None:
                 return Interpreted(None, Refusal(RefusalReason.MALFORMED), finish=finish)
@@ -816,7 +818,8 @@ def _finish_code(parsed: dict[str, Any]) -> str | None:
     finish = choices[0].get("finish_reason")
     if finish is None:
         return None
-    return finish if finish in FINISH_CODES else "other"
+    # Any JSON type can arrive here; only a known string is kept.
+    return finish if isinstance(finish, str) and finish in FINISH_CODES else "other"
 
 
 def _chat_usage(usage: object) -> TokenUsage | None:

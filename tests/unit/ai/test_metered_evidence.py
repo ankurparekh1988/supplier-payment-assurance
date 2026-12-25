@@ -162,3 +162,33 @@ async def test_truncation_with_trusted_usage_settles_and_is_malformed() -> None:
     [ticket] = tickets.issued
     held = Reservation.from_doc(world.docs()[f"res:{ticket.value}"])
     assert held.state is ResState.SETTLED
+
+
+@pytest.mark.parametrize("finish", [[], {}, ["stop"], {"x": 1}, 3, True])
+@pytest.mark.parametrize("model", ["gpt-4o-2024-08-06", None])
+async def test_a_wrong_or_missing_model_is_a_mismatch_whatever_the_finish(
+    caplog: pytest.LogCaptureFixture, finish: object, model: str | None
+) -> None:
+    caplog.set_level(logging.INFO, logger="spa.ai")
+    body = fixtures.chat_body()
+    body["choices"][0]["finish_reason"] = finish
+    if model is None:
+        body.pop("model")
+    else:
+        body["model"] = model
+    result, tickets, _, _, world = await _call(_ok(body))
+    assert getattr(result, "reason", None) is RefusalReason.MODEL_MISMATCH
+    [ticket] = tickets.issued
+    held = Reservation.from_doc(world.docs()[f"res:{ticket.value}"])
+    assert held.state is ResState.UNKNOWN  # held at its maximum, never settled
+    assert _fields(caplog)["finish"] == "other"
+
+
+@pytest.mark.parametrize("finish", [[], {}])
+async def test_a_matching_model_with_a_malformed_finish_still_settles(finish: object) -> None:
+    body = fixtures.chat_body()
+    body["choices"][0]["finish_reason"] = finish
+    result, tickets, _, _, world = await _call(_ok(body))
+    assert getattr(result, "reason", None) is RefusalReason.MALFORMED
+    [ticket] = tickets.issued
+    assert Reservation.from_doc(world.docs()[f"res:{ticket.value}"]).state is ResState.SETTLED

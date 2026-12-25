@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+import pytest
+
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.gate import RunLimits
 from spa.agent.ports import AgentRefusal, RunBinding
@@ -219,5 +221,25 @@ async def test_confirm_stop_uses_the_current_chat_ticket_after_a_failed_unknown_
     [earlier] = chat_rows.values()
     assert earlier.state is ResState.SETTLED  # the earlier A5 call keeps its settlement
     assert current.state is ResState.UNKNOWN  # the stop moved the current ticket, not another
+    month = r.world.docs()["month:2026-12"]
+    assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")
+
+
+@pytest.mark.parametrize("finish", [[], {}])
+@pytest.mark.parametrize("on_call", [1, 2])
+async def test_a_mismatch_with_a_malformed_finish_still_stops_the_month(
+    finish: object, on_call: int
+) -> None:
+    first, second = calls(tool_call()), answer(GOOD)
+    wrong = first if on_call == 1 else second
+    wrong["model"] = "gpt-4o-2024-08-06"
+    wrong["choices"][0]["finish_reason"] = finish
+    r = await rig(first, second)
+    out = await r.run(A5)
+    assert (out.code, out.stop_confirmed, out.candidate) == ("model_mismatch", True, None)
+    assert len(r.sent(CHAT_PATH)) == on_call  # nothing sent after the mismatch
+    assert r.gate.chat_ticket is not None
+    held = Reservation.from_doc(r.world.docs()[f"res:{r.gate.chat_ticket.value}"])
+    assert held.state is ResState.UNKNOWN
     month = r.world.docs()["month:2026-12"]
     assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")

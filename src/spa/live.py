@@ -388,13 +388,16 @@ class LiveRunner:
                 # The calls already reserved must still be matched to this run.
                 logger.info(run_trail(rid, prompt.version, trail))
                 raise
-        if out.stop_confirmed is False:
-            self._bound.stop_unverified = True  # before any step that could fail
+        unverified = out.stop_confirmed is False
+        if unverified:
+            # Before any step that could fail: the exit and the error must survive them.
+            self._bound.stop_unverified = True
+            logger.error("agent.stop_unverified run_ref=%s", run_ref(rid))
         registered = False
         try:
             result = await self._finish(task, rid, lease, out)
             registered = result.outcome == "DRAFTED"
-            return result
+            return replace(result, stop_unverified=True) if unverified else result
         finally:
             logger.info(run_summary(rid, prompt.version, out, trail, registered))
 
