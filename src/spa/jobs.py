@@ -65,6 +65,8 @@ import contextlib
 import functools
 import itertools
 import logging
+import os
+import re
 import signal
 import sys
 import traceback
@@ -86,6 +88,7 @@ from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
 from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.adapters.storage_queue import queue_opener
 from spa.agent.prompts import PROMPTS
+from spa.agent_check import agent_check
 from spa.app.case_file import CaseFileSteps
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher, FastPath
@@ -105,6 +108,7 @@ from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Timings
+from spa.db.agent_qualify import qualify
 from spa.db.agent_session import PostgresAgentReads, agent_engine
 from spa.db.auth import database_target
 from spa.db.campaign import PostgresCampaignStore
@@ -144,6 +148,7 @@ _IDENTITY = {
     "detect": "spa_worker",
     "cases": "spa_worker",
     "campaign": "spa_worker",
+    "agent-check": "spa_worker",
     "dispatch": "spa_dispatcher",
 }
 SOURCES: Mapping[str, type[Source]] = MappingProxyType(
@@ -983,7 +988,30 @@ async def _queue_job(args: argparse.Namespace) -> int:
         return consume_exit(bound)
 
 
+_SUBJECT = re.compile(r"[0-9a-f]{64}")
+
+
+async def _agent_check() -> int:
+    # Read only, and nothing is opened until the owner's subject is set (design §14.1).
+    subject = os.environ.get("SPA_AGENT_CHECK_SUBJECT", "")
+    if not _SUBJECT.fullmatch(subject):
+        logger.error("agent_check.no_subject")
+        return 2
+    settings = DatabaseJobSettings()
+    async with database_target(settings.database_url.get_secret_value(), settings.auth()) as target:
+        engine = agent_engine(target, admission=_admission(settings.window_state, RunMode.NORMAL))
+        try:
+            tenant, other = CAMPAIGN_TENANTS
+            report = await agent_check(engine, subject, qualify, tenant=tenant, other_tenant=other)
+        finally:
+            await engine.dispose()
+    logger.info(report.line())
+    return 0 if report.ok else 1
+
+
 async def _run(args: argparse.Namespace) -> int:
+    if args.command == "agent-check":
+        return await _agent_check()
     if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases", "campaign"):
         return await _database_job(args)
     return await _queue_job(args)
