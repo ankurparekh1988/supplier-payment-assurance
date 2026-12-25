@@ -52,6 +52,7 @@ INTEGRATION: Final[dict[str, tuple[str, ...]]] = {
         "tests/integration/test_readiness_postgres.py",  # 1.2
         "tests/integration/db/test_qualify.py",  # 0.7
         "tests/integration/db/test_constraints.py",  # 0.5
+        "tests/integration/db/test_live_execution.py",  # ~110 locally; moved off unit
     ),
     "integration-3": (  # 140.0 s
         "tests/integration/db/test_cases_schema.py",  # 26.8
@@ -69,6 +70,8 @@ INTEGRATION: Final[dict[str, tuple[str, ...]]] = {
         "tests/integration/db/test_context.py",  # 0.6
         "tests/integration/db/test_isolation.py",  # 0.4
         "tests/integration/db/test_db_auth.py",  # 0.0
+        "tests/integration/db/test_case_file_recovery.py",  # ~156 locally; moved off unit
+        "tests/integration/db/test_agent_check.py",  # ~85 locally; moved off unit
     ),
 }
 
