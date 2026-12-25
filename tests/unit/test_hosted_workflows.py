@@ -433,6 +433,7 @@ def test_the_seed_runs_as_the_migrator_with_ids_only_from_secrets() -> None:
     env = _step(_SEED["steps"], "name", "The test tenant and its admin member")["env"]
     assert env["SPA_SEED_OID"] == "${{ secrets.SPA_SEED_OID }}"
     assert env["SPA_SEED_TID"] == "${{ secrets.SPA_SEED_TID }}"
+    assert env["SPA_SEED_OID_2"] == "${{ secrets.SPA_SEED_OID_2 }}"  # the second analyst
 
 
 @needs_bash
@@ -453,6 +454,20 @@ def test_the_seed_runs_the_module_and_never_shows_the_ids(tmp_path: Path) -> Non
     assert _SEED_OID not in shown
 
 
+# --- hosted-run agent-check: once, on the authorized image, keeping only its result line ------
+
+
+def test_agent_check_runs_once_on_the_authorized_image_through_its_script() -> None:
+    job = _HOSTED["jobs"]["agent-check"]
+    assert job["if"] == "inputs.mode == 'agent-check'" and _needs(job) == ["target"]
+    assert job["environment"] == "dev-infra" and "seed" not in _needs(job)
+    step = _step(job["steps"], "name", "The agent-check job, once")
+    assert step["env"]["DIGEST"] == "${{ inputs.image_digest }}"
+    assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+    assert "scripts/hosted/agent-check-run.sh" in step["run"]
+    assert "--command" not in step["run"] and "--args" not in step["run"]  # no overrides
+
+
 # --- hosted-run campaign: seeded first, then the fixed job, as the deployer ---------------------
 
 _HOSTED = _load(WORKFLOWS / "hosted-run.yml")
@@ -461,7 +476,7 @@ _CAMPAIGN = _HOSTED["jobs"]["campaign"]
 
 def test_the_campaign_seeds_first_then_runs_the_fixed_job() -> None:
     modes = (_HOSTED.get("on") or _HOSTED[True])["workflow_dispatch"]["inputs"]["mode"]["options"]
-    assert modes == ["seed", "campaign", "denials"]
+    assert modes == ["seed", "campaign", "agent-check", "denials"]
     assert "campaign" in _HOSTED["jobs"]["seed"]["if"]
     assert {"seed", "target"} <= set(_needs(_CAMPAIGN)) and _CAMPAIGN[
         "if"

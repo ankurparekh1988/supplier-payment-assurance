@@ -21,7 +21,7 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": [
-    "vite.config.ts", "vite.a9.config.ts", "vite.e2e.config.ts", "vitest.config.ts",
+    "vite.config.ts", "vite.a9.config.ts", "vite.e2e.config.ts", "vitest.config.ts", "dev-api.ts", "dev-api.test.ts",
     "playwright.config.ts", "playwright.review.config.ts", "e2e", "e2e-review"
   ]
 }

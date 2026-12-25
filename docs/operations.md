@@ -29,6 +29,13 @@ in the local database.
 4. Open <http://localhost:5174/>. The dev server proxies `/api`, `/ready` and `/health` to
    the API on port 8000.
 
+To read a hosted run's draft instead, set all four of `SPA_DEV_API` (the API's
+`https://…azurecontainerapps.io` origin), `SPA_DEV_AZURE_SUBSCRIPTION`,
+`SPA_DEV_RESOURCE_GROUP` and `SPA_DEV_API_APP` before `npm run dev`, signed in with `az`.
+The dev server reads that app's ingress from Azure and starts only if `SPA_DEV_API` is
+exactly it. It checks certificates, rewrites the host and turns any redirect into a 502, so
+the bearer token goes nowhere else.
+
 ## Tests
 
 Integration tests run when `SPA_TEST_DATABASE_URL` names the administrator of a

@@ -6,7 +6,7 @@ FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY web/index.html web/vite.config.ts web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json ./
+COPY web/index.html web/vite.config.ts web/dev-api.ts web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json ./
 COPY web/src ./src
 RUN npx tsc -p tsconfig.app.json --noEmit && npx vite build
 

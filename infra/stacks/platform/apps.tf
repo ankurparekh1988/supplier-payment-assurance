@@ -40,6 +40,19 @@ locals {
     SPA_LEDGER_AZURE_CLIENT_ID        = azurerm_user_assigned_identity.runtime["worker"].client_id
   }
 
+  # One approved live run's settings, for consume alone; empty (fake) without an approval.
+  ai_env = var.agent_approval == null || !var.ai_control_plane ? {} : {
+    SPA_AI_MODE                 = "azure"
+    SPA_AI_OPENAI_ENDPOINT      = azurerm_cognitive_account.ai["openai"].endpoint
+    SPA_AI_SAFETY_ENDPOINT      = azurerm_cognitive_account.ai["safety"].endpoint
+    SPA_AI_LANGUAGE_ENDPOINT    = azurerm_cognitive_account.ai["language"].endpoint
+    SPA_AI_CHAT_DEPLOYMENT      = azurerm_cognitive_deployment.chat[0].name
+    SPA_AI_EMBEDDING_DEPLOYMENT = azurerm_cognitive_deployment.embeddings[0].name
+    SPA_AI_AZURE_CLIENT_ID      = azurerm_user_assigned_identity.runtime["worker"].client_id
+    SPA_AGENT_APPROVAL          = var.agent_approval.digest
+    SPA_AGENT_PROMPT            = var.agent_approval.prompt
+  }
+
   jobs = {
     worker = {
       identity = "worker"
@@ -73,6 +86,15 @@ locals {
       trigger  = "manual"
       schedule = null
       timeout  = 3600
+    }
+    # The one-time qualification (agent-check): the agent's read path on the deployed
+    # database. A fixed command, started by hand; it refuses until the subject is set.
+    agent-check = {
+      identity = "worker"
+      command  = ["python", "-m", "spa.jobs", "agent-check"]
+      trigger  = "manual"
+      schedule = null
+      timeout  = 120
     }
     # The window start's one controlled run: the republish sweep in startup mode. A fixed
     # command, so nothing is overridden when it is started.
@@ -184,6 +206,14 @@ resource "azurerm_container_app" "api" {
 resource "azurerm_container_app_job" "this" {
   for_each = { for name, job in local.jobs : name => job if local.with_image }
 
+  lifecycle {
+    # An approval is never quietly dropped: it needs the AI accounts and the ledger.
+    precondition {
+      condition     = var.agent_approval == null || (var.ai_control_plane && var.ledger != null)
+      error_message = "agent_approval needs ai_control_plane and the ledger."
+    }
+  }
+
   name                         = "caj-${var.name_prefix}-${each.key}"
   resource_group_name          = data.azurerm_resource_group.window.name
   location                     = local.location
@@ -266,7 +296,12 @@ resource "azurerm_container_app_job" "this" {
           SPA_DATABASE_URL    = "postgresql+asyncpg://${local.runtime[each.value.identity].role}@${local.database_host}:5432/${var.database_name}"
           SPA_AZURE_CLIENT_ID = azurerm_user_assigned_identity.runtime[each.value.identity].client_id
           SPA_QUEUE_POISON    = var.queue_poison
-        }, each.value.identity == "worker" ? local.ledger_env : {})
+          },
+          # agent-check runs as the worker but reads only: no ledger and no AI, ever.
+          each.value.identity == "worker" && each.key != "agent-check" ? local.ledger_env : {},
+          each.key == "worker" ? local.ai_env : {},
+          each.key == "agent-check" && var.agent_check_subject != null ? { SPA_AGENT_CHECK_SUBJECT = var.agent_check_subject } : {},
+        )
         content {
           name  = env.key
           value = env.value

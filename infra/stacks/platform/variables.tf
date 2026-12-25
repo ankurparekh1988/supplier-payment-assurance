@@ -164,3 +164,31 @@ variable "ai_control_plane" {
   type        = bool
   default     = false
 }
+
+variable "agent_approval" {
+  description = "One live investigation's approval (the owner's digest and its prompt), for the consume job only; null (the default) keeps it fake. Reset by removing the setting."
+  type = object({
+    digest = string
+    prompt = string
+  })
+  default = null
+
+  validation {
+    condition = var.agent_approval == null ? true : (
+      can(regex("^[0-9a-f]{64}$", var.agent_approval.digest))
+      && contains(["dup-investigate/2", "dup-investigate-a5/2"], var.agent_approval.prompt)
+    )
+    error_message = "agent_approval needs a 64 lower-case hex digest and one of the two fixed prompts."
+  }
+}
+
+variable "agent_check_subject" {
+  description = "The owner's AC8 subject digest for the one-time agent-check; null (the default) makes the job refuse. Cleared by removing the setting."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.agent_check_subject == null ? true : can(regex("^[0-9a-f]{64}$", var.agent_check_subject))
+    error_message = "agent_check_subject is a 64 lower-case hex digest."
+  }
+}

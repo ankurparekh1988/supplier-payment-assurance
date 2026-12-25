@@ -79,3 +79,11 @@ output "ai" {
     embedding_deployment    = azurerm_cognitive_deployment.embeddings[0].name
   } : null
 }
+
+output "job_env_names" {
+  description = "Each job's environment variable names, never values: what a settings change reaches."
+  value = {
+    for name, job in azurerm_container_app_job.this :
+    name => sort([for e in job.template[0].container[0].env : e.name])
+  }
+}

@@ -1,11 +1,15 @@
 name: hosted-run
 
 # Owner-dispatched work against the deployed app, after one approval.
-# - seed: the sign-in check's test tenant and its one admin member (the owner, from the
-#   dev-migrate secrets SPA_SEED_OID and SPA_SEED_TID) and the campaign's second tenant,
+# - seed: the sign-in check's test tenant and its admin member (the owner, from the
+#   dev-migrate secrets SPA_SEED_OID and SPA_SEED_TID), an optional second analyst-only
+#   member (SPA_SEED_OID_2, same directory) and the campaign's second tenant,
 #   written as the migrator. Then sign in with the harness: SPA_A9_API=<api_url> npm run a9.
 # - campaign: the seed, then the campaign job (python -m spa.jobs campaign, as the worker):
 #   synthetic months for both tenants through the whole pipeline, then the cases.
+# - agent-check: the one-time qualification job, once, on the image given as image_digest:
+#   refused on a rerun, another template image or an earlier running execution; only its
+#   agent_check result line is kept (scripts/hosted/agent-check-run.sh).
 # - denials: each GitHub identity's sign-in from a job its trust doesn't name (refused) and
 #   from dev-plan (only the plan identity signs in), and one case ID of the second tenant
 #   for the harness's isolation check (its "another tenant's case ID" field).
@@ -15,8 +19,12 @@ on:
       mode:
         description: What to run.
         type: choice
-        options: [seed, campaign, denials]
+        options: [seed, campaign, agent-check, denials]
         required: true
+      image_digest:
+        description: "agent-check only: the authorized image digest (sha256:...)."
+        type: string
+        required: false
 
 concurrency:
   group: spa-dev-operations
@@ -65,7 +73,8 @@ jobs:
         run: |
           hosted="$(scripts/terraform.sh platform output -json \
             | jq -c '{hosted_target: {fqdn: .hosted_target.value.fqdn, database: .hosted_target.value.database},
-                      campaign_job: .job_names.value.campaign}')"
+                      campaign_job: .job_names.value.campaign,
+                      agent_check_job: .job_names.value["agent-check"]}')"
           [[ "$(jq -r '.hosted_target.fqdn // empty' <<< "$hosted")" != "" ]] \
             || { echo "::error::Nothing is deployed"; exit 1; }
           echo "hosted=$hosted" >> "$GITHUB_OUTPUT"
@@ -95,6 +104,8 @@ jobs:
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           SPA_SEED_OID: ${{ secrets.SPA_SEED_OID }}
           SPA_SEED_TID: ${{ secrets.SPA_SEED_TID }}
+          # Optional: a second person in the same directory, seeded as an analyst only.
+          SPA_SEED_OID_2: ${{ secrets.SPA_SEED_OID_2 }}
         run: |
           [[ -n "$SPA_SEED_OID" && -n "$SPA_SEED_TID" ]] \
             || { echo "::error::Set SPA_SEED_OID and SPA_SEED_TID in dev-migrate"; exit 1; }
@@ -144,6 +155,38 @@ jobs:
           path: ${{ runner.temp }}/campaign.log
           retention-days: 30
           if-no-files-found: error
+
+  agent-check:
+    if: inputs.mode == 'agent-check'
+    needs: target
+    runs-on: ubuntu-24.04
+    environment: dev-infra
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_DEPLOY }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: The agent-check job, once
+        env:
+          JOB: ${{ fromJSON(needs.target.outputs.hosted).agent_check_job }}
+          RG: ${{ vars.SPA_WINDOW_RESOURCE_GROUP }}
+          DIGEST: ${{ inputs.image_digest }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          [[ -n "$JOB" && "$JOB" != "null" ]] || { echo "::error::No agent-check job: deploy first"; exit 1; }
+          bash scripts/hosted/agent-check-run.sh "$RG" "$JOB" "$DIGEST" "$ATTEMPT" "$RUNNER_TEMP/agent-check.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: agent-check-${{ github.run_id }}
+          path: ${{ runner.temp }}/agent-check.log
+          retention-days: 30
+          if-no-files-found: ignore
 
   oidc-untrusted:
     # No environment: the subject is the branch, which no identity trusts.

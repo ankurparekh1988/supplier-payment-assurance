@@ -250,7 +250,7 @@ A sweep scheduled before the first start fails and runs again at its next schedu
 
 Work against the deployed app, after one approval, in the same queue:
 
-- **`seed`:** the sign-in check's test tenant and its one member, written as the migrator (`scripts/hosted/seed_member.py`). The member is the tenant's admin and its assurance analyst, so one test person can read the audit log and decide cases. The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)). After the sign-in steps it reads the test tenant's cases, records one budget-holder query (non-final; the case stays open), and checks the replay, the conflicts, another tenant's 404 and the audit event.
+- **`seed`:** the sign-in check's test tenant and its member, written as the migrator (`scripts/hosted/seed_member.py`). The member is the tenant's admin and its assurance analyst, so one test person can read the audit log and decide cases. An optional second person in the same directory (`SPA_SEED_OID_2`) is seeded as an analyst only: the other reader of a live investigation. Anyone else in the tenant is revoked. The member's Entra object and directory IDs come only from the `dev-migrate` secrets `SPA_SEED_OID` and `SPA_SEED_TID`, and are never printed. Then sign in with the harness: `SPA_A9_API=<api_url> npm run a9` (see the [security model](security-model.md)). After the sign-in steps it reads the test tenant's cases, records one budget-holder query (non-final; the case stays open), and checks the replay, the conflicts, another tenant's 404 and the audit event.
   - **Queue smoke:** each seed also writes one `queue_smoke` outbox event, which has no handler. The first sweep at least 11 minutes after the seed publishes it (the sweep only republishes rows the API's own publication missed), the queue trigger starts the worker, and the worker fails it until it is dead and sent to the poison queue (about five failures, 30 s apart and growing).
 - **`campaign`:** the seed (which also creates a second, member-less test tenant), then the manual `campaign` job, once: `python -m spa.jobs campaign` as the worker, with a fixed command and a one-hour bound. It refuses to start while an earlier execution hasn't ended.
   - **Per tenant:** February; March and April, normalized and resolved, then both detected at once (M2: their publications contend for the same period locks); May to August; re-detection from February; the case build. The first tenant's March and April are Leeds-size (19,043 records).
@@ -262,6 +262,51 @@ Work against the deployed app, after one approval, in the same queue:
   - **Another tenant's case:** one case ID of the second tenant, read as the migrator (`scripts/hosted/foreign_case.py`). Enter it in the harness's optional field: it asks for that case with the test tenant selected and expects 404.
   - **The log:** the execution's console log, from Log Analytics, with every identifier but the two campaign tenants masked, is kept as a run artifact (`campaign-log-<execution>`, 30 days).
   - **Synthetic only:** ingest refuses synthetic data outside the campaign tenants, council data inside them, and a synthetic month where another adapter's version exists. The campaign checks each tenant's whole history before any write, and each month again before resuming it, and refuses any that isn't all synthetic.
+
+- **`agent-check`:** the one-time qualification, with the authorized `image_digest` as input. It starts the manual `agent-check` job once, by its fixed command, as the worker. It refuses a rerun, a job template on another image and an earlier execution still running. Afterwards it requires the execution itself on that image, and it keeps only the job's `agent_check` result line (`scripts/hosted/agent-check-run.sh`). A line in any other form is refused without being shown. The job checks that it runs as `spa_worker`, admits each transaction through the window, and proves isolation on the second test tenant's own case, so that tenant needs a built case. The job is always defined. Until `TF_VAR_agent_check_subject` is set it refuses before any database access, and setting or clearing the subject only updates it in place.
+
+### First live investigation (each step separately authorized)
+
+The owner runs these steps in order, and every step reads back its own result. `<rg>` is the window's resource group. Nothing here changes a cap, a price or a grant.
+
+1. **Before anything:**
+   - **Image and schema:** main is deployed in **fake** mode on its attested image, with migrations 0014/0015 and the deployment tuple (gpt-5.4-mini 2026-03-17, Global Standard, the worker as the only AI caller).
+   - **Ledger month:** `python -m spa.ledger status 2026-12` shows December open and **disabled**. Health and snapshot are fresh.
+   - **Room:** daily capacity, the run's US$0.072 of worst-case room and its run count against the US$1 / 20-run allowance remain, and the claim cut-off is still ahead.
+   - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before any approval. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
+2. **Qualify the AC8 case:**
+   - **Set the subject:** compute it privately with `python -m scripts.hosted.digests subject < subject.json`, from the five AC8 fields. Add it to `TERRAFORM_SETTINGS` as `TF_VAR_agent_check_subject` and deploy.
+   - **Run:** run `hosted-run agent-check` with the image digest. A failure stops here.
+   - **Clear the subject:** remove the key, even after a failure, and deploy again. Then verify the setting is absent from the job (`az containerapp job show -g <rg> -n <agent-check job> --query "properties.template.containers[0].env[].name"`).
+3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1 plain_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --plain-names … --longest-bytes …` with the line's values. Anything but `fits=true` stops here. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
+4. **Approve, with the month still disabled:**
+   - **Recheck:** the case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
+   - **Compute the approval:** `python -m scripts.hosted.digests approval < approval.json`, with `run_no` set to the current run number + 1 and the `/2` prompt.
+   - **Apply:** add `TF_VAR_agent_approval` (`{"digest": …, "prompt": …}`) to `TERRAFORM_SETTINGS` and deploy.
+   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the exact approval digest, the prompt and the nine settings.
+5. **Run once:**
+   - **Enable:** `python -m spa.ledger enable 2026-12`.
+   - **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request. If anything is unclear, or after signing in again, recover by reading only: never a second request.
+   - **Check the draft:** the requester sees the same run's draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation. Compare the claims and the looked-up member with the record from step 3.
+   - **Check the other reader:** the second analyst opens the same case and sees its state only.
+   - **Keep the decision separate:** the analyst's decision is theirs, apart from these platform controls and from any audit.
+6. **On every exit after enable, success or not, in this order:**
+   1. `python -m spa.ledger disable`, keeping its output;
+   2. remove `TF_VAR_agent_approval` and deploy;
+   3. verify the consume template has no AI or approval setting, **even if the disable couldn't be confirmed**.
+
+   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it.
+7. **Reconcile, even after a failure:**
+   - **Snapshot:** run `ledger-snapshot` and download the snapshot.
+   - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused.
+   - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
+   - **Read the status:**
+     - only `status=complete` is a clean run. It needs every field once and well formed, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one) and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, not this one;
+     - `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run;
+     - `stop` and `fail` end the session.
+   - **Also check:** reconcile quotas, holds and actual cost against the estimate.
+   - **Session stops:** any UNKNOWN, an outstanding SENT, a mismatch, an unconfirmed stop, a truncation, any unexpected outcome or unexpected evidence ends the session. There's no automatic retry or next approval, and a clean result grants none either.
+8. **Direct smoke runs:** only after a successful A5 run, run two or three direct runs, at least 60 seconds apart. Each one repeats steps 4–7 with its own approval and shows settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
 
 ## 6. Teardown (`teardown`, owner-dispatched)
 

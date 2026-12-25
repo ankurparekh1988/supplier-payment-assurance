@@ -515,7 +515,7 @@ run "no_ledger_by_default" {
   }
 }
 
-run "ledger_for_the_worker_only" {
+run "ledger_for_the_worker_jobs_but_agent_check" {
   command = apply
 
   variables {
@@ -529,20 +529,18 @@ run "ledger_for_the_worker_only" {
   }
 
   assert {
-    condition = alltrue([
+    condition = {
       for name, job in azurerm_container_app_job.this :
-      contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT") == (local.jobs[name].identity == "worker")
-    ])
-    error_message = "Only the worker identity's jobs carry the ledger settings; the maintenance identity has none."
-  }
-
-  assert {
-    condition = alltrue([
-      for name, job in azurerm_container_app_job.this : (
-        [for e in job.template[0].container[0].env : e.value if e.name == "SPA_LEDGER_AZURE_CLIENT_ID"] == [azurerm_user_assigned_identity.runtime["worker"].client_id]
-      ) if local.jobs[name].identity == "worker"
-    ])
-    error_message = "The worker's jobs sign in to the ledger as the worker."
+      name => contains([for e in job.template[0].container[0].env : e.name], "SPA_LEDGER_TABLE_ENDPOINT")
+      } == {
+      worker        = true
+      daily         = true
+      campaign      = true
+      maintenance   = false
+      startup       = false
+      "agent-check" = false
+    }
+    error_message = "Consume, daily and campaign carry the ledger; maintenance, startup and agent-check never do."
   }
 }
 
@@ -652,4 +650,228 @@ run "ai_control_plane" {
     )
     error_message = "The endpoints and deployment names are published for the first-call work."
   }
+}
+
+# --- One live approval, for the consume job only (first live investigation) -----------------
+
+run "approval_reaches_consume_only" {
+  command = apply
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate-a5/2"
+    }
+  }
+
+  assert {
+    condition = {
+      for e in azurerm_container_app_job.this["worker"].template[0].container[0].env :
+      e.name => e.value if startswith(e.name, "SPA_AI_") || startswith(e.name, "SPA_AGENT_")
+      } == {
+      SPA_AI_MODE                 = "azure"
+      SPA_AI_OPENAI_ENDPOINT      = "https://oai-mock.cognitiveservices.azure.com/"
+      SPA_AI_SAFETY_ENDPOINT      = "https://cs-mock.cognitiveservices.azure.com/"
+      SPA_AI_LANGUAGE_ENDPOINT    = "https://lang-mock.cognitiveservices.azure.com/"
+      SPA_AI_CHAT_DEPLOYMENT      = "chat"
+      SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
+      SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
+      SPA_AGENT_APPROVAL          = "1111111111111111111111111111111111111111111111111111111111111111"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/2"
+    }
+    error_message = "Consume carries exactly the nine AI and approval settings, with the worker's client ID."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this : name == "worker" || alltrue([
+        for e in job.template[0].container[0].env :
+        !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+      ])
+    ])
+    error_message = "No job but consume gets AI or approval settings."
+  }
+
+  assert {
+    condition = alltrue([
+      for e in azurerm_container_app.api[0].template[0].container[0].env :
+      !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+    ])
+    error_message = "The API never gets AI or approval settings."
+  }
+}
+
+run "no_approval_no_ai" {
+  command = apply
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+  }
+
+  assert {
+    condition = alltrue([
+      for job in azurerm_container_app_job.this : alltrue([
+        for e in job.template[0].container[0].env :
+        !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+      ])
+    ])
+    error_message = "Without an approval no job gets AI settings: consume stays fake."
+  }
+}
+
+run "approval_needs_the_control_plane" {
+  command = plan
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [azurerm_container_app_job.this]
+}
+
+run "approval_needs_the_ledger" {
+  command = plan
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [azurerm_container_app_job.this]
+}
+
+run "approval_digest_is_validated" {
+  command = plan
+
+  variables {
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111ABC"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [var.agent_approval]
+}
+
+run "approval_prompt_is_validated" {
+  command = plan
+
+  variables {
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/1"
+    }
+  }
+
+  expect_failures = [var.agent_approval]
+}
+
+# --- The one-time qualification job (agent-check) -------------------------------------------
+
+run "agent_check_exists_without_a_subject" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = (
+      jsonencode(azurerm_container_app_job.this["agent-check"].template[0].container[0].command) == jsonencode(["python", "-m", "spa.jobs", "agent-check"])
+      && length(azurerm_container_app_job.this["agent-check"].manual_trigger_config) == 1
+      && azurerm_container_app_job.this["agent-check"].replica_timeout_in_seconds == 120
+      && azurerm_container_app_job.this["agent-check"].replica_retry_limit == 0
+      && contains(azurerm_container_app_job.this["agent-check"].identity[0].identity_ids, azurerm_user_assigned_identity.runtime["worker"].id)
+      && [for e in azurerm_container_app_job.this["agent-check"].template[0].container[0].env : e.value if e.name == "SPA_DATABASE_URL"][0] == "postgresql+asyncpg://spa_worker@psql-mock.postgres.database.azure.com:5432/spa"
+    )
+    error_message = "agent-check is a fixed command, started by hand, as the worker, within 120 s, never retried."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app_job.this["agent-check"].template[0].container[0].env : e.name], "SPA_AGENT_CHECK_SUBJECT")
+    error_message = "Without a subject the job has no subject setting, and refuses before any database access."
+  }
+}
+
+run "agent_check_subject_only_there_and_no_ai_or_ledger" {
+  command = apply
+
+  variables {
+    image_digest        = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane    = true
+    agent_check_subject = "5555555555555555555555555555555555555555555555555555555555555555"
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  assert {
+    condition = {
+      for name, job in azurerm_container_app_job.this : name => [
+        for e in job.template[0].container[0].env : e.value if e.name == "SPA_AGENT_CHECK_SUBJECT"
+      ]
+      } == {
+      worker        = []
+      maintenance   = []
+      daily         = []
+      campaign      = []
+      startup       = []
+      "agent-check" = ["5555555555555555555555555555555555555555555555555555555555555555"]
+    }
+    error_message = "The subject reaches agent-check only."
+  }
+
+  assert {
+    condition = alltrue([
+      for e in azurerm_container_app_job.this["agent-check"].template[0].container[0].env :
+      !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_LEDGER_")
+      && (e.name == "SPA_AGENT_CHECK_SUBJECT" || !startswith(e.name, "SPA_AGENT_"))
+    ])
+    error_message = "agent-check gets no AI, approval or ledger settings, even with all of them set."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app.api[0].template[0].container[0].env : e.name], "SPA_AGENT_CHECK_SUBJECT")
+    error_message = "The API never gets the subject."
+  }
+}
+
+run "agent_check_subject_is_validated" {
+  command = plan
+
+  variables {
+    agent_check_subject = "5555"
+  }
+
+  expect_failures = [var.agent_check_subject]
 }
