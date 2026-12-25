@@ -181,3 +181,14 @@ variable "agent_approval" {
     error_message = "agent_approval needs a 64 lower-case hex digest and one of the two fixed prompts."
   }
 }
+
+variable "agent_check_subject" {
+  description = "The owner's AC8 subject digest for the one-time agent-check; null (the default) makes the job refuse. Cleared by removing the setting."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.agent_check_subject == null ? true : can(regex("^[0-9a-f]{64}$", var.agent_check_subject))
+    error_message = "agent_check_subject is a 64 lower-case hex digest."
+  }
+}

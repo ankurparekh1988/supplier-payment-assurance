@@ -214,6 +214,8 @@ jobs:
         run: bash scripts/tests/same-revision-test.sh
       - name: The approval's settings path and in-place updates
         run: bash scripts/tests/settings-path-test.sh
+      - name: The agent-check hosted-run mode
+        run: bash scripts/tests/agent-check-mode-test.sh
       - name: Format
         run: terraform fmt -check -recursive infra
       - name: Validate deployments

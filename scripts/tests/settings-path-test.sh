@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The approval's settings path, offline: a TERRAFORM_SETTINGS entry goes through the literal
+# The approval's and the agent-check subject's settings paths, offline: a TERRAFORM_SETTINGS entry goes through the literal
 # export line of terraform-setup and the empty-value normalization of scripts/terraform.sh,
 # then into the platform root's mock tests. Removing the key, or blanking it, leaves null.
 set -euo pipefail
@@ -39,6 +39,11 @@ set_json='{"TF_VAR_agent_approval": {"digest": "33333333333333333333333333333333
 run_case "$set_json" set
 run_case '{}' unset
 run_case '{"TF_VAR_agent_approval": ""}' unset
+subject_json='{"TF_VAR_agent_check_subject": "6666666666666666666666666666666666666666666666666666666666666666"}'
+run_case "$subject_json" subject
+run_case '{}' unset
+run_case '{"TF_VAR_agent_check_subject": ""}' unset
+
 # Adding and removing the approval each plan exactly one in-place update of the consume job:
 # no job is created, replaced or destroyed (plan_guard alone would also accept no change).
 plan="$(terraform test -no-color -verbose -test-directory=tests-settings/inplace)"
@@ -49,4 +54,14 @@ module.platform.azurerm_container_app_job.this["worker"] will be updated in-plac
 [[ "$(grep -c '^Plan: 0 to add, 1 to change, 0 to destroy.$' <<< "$plan")" == 2 ]] \
   || { echo "expected two one-change plans" >&2; exit 1; }
 echo "ok: approval added and removed are in-place updates of the consume job only"
+
+# Setting and clearing the subject keep the permanent agent-check job: never deleted.
+plan="$(terraform test -no-color -verbose -test-directory=tests-settings/inplace_subject)"
+changes="$(grep -E '^  # .* (will be|must be) ' <<< "$plan" | sed -E 's/^  # //')"
+expected='module.platform.azurerm_container_app_job.this["agent-check"] will be updated in-place
+module.platform.azurerm_container_app_job.this["agent-check"] will be updated in-place'
+[[ "$changes" == "$expected" ]] || { echo "unexpected changes:"; echo "$changes"; exit 1; } >&2
+[[ "$(grep -c '^Plan: 0 to add, 1 to change, 0 to destroy.$' <<< "$plan")" == 2 ]] \
+  || { echo "expected two one-change plans" >&2; exit 1; }
+echo "ok: subject set and cleared are in-place updates of agent-check only"
 echo "settings path: ok"

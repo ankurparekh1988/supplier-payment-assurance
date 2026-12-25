@@ -87,6 +87,15 @@ locals {
       schedule = null
       timeout  = 3600
     }
+    # The one-time qualification (agent-check): the agent's read path on the deployed
+    # database. A fixed command, started by hand; it refuses until the subject is set.
+    agent-check = {
+      identity = "worker"
+      command  = ["python", "-m", "spa.jobs", "agent-check"]
+      trigger  = "manual"
+      schedule = null
+      timeout  = 120
+    }
     # The window start's one controlled run: the republish sweep in startup mode. A fixed
     # command, so nothing is overridden when it is started.
     startup = {
@@ -287,7 +296,12 @@ resource "azurerm_container_app_job" "this" {
           SPA_DATABASE_URL    = "postgresql+asyncpg://${local.runtime[each.value.identity].role}@${local.database_host}:5432/${var.database_name}"
           SPA_AZURE_CLIENT_ID = azurerm_user_assigned_identity.runtime[each.value.identity].client_id
           SPA_QUEUE_POISON    = var.queue_poison
-        }, each.value.identity == "worker" ? local.ledger_env : {}, each.key == "worker" ? local.ai_env : {})
+          },
+          # agent-check runs as the worker but reads only: no ledger and no AI, ever.
+          each.value.identity == "worker" && each.key != "agent-check" ? local.ledger_env : {},
+          each.key == "worker" ? local.ai_env : {},
+          each.key == "agent-check" && var.agent_check_subject != null ? { SPA_AGENT_CHECK_SUBJECT = var.agent_check_subject } : {},
+        )
         content {
           name  = env.key
           value = env.value

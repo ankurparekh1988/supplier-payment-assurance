@@ -25,4 +25,5 @@ module "platform" {
   message_processor_retired = var.message_processor_retired
   ai_control_plane          = var.ai_control_plane
   agent_approval            = var.agent_approval
+  agent_check_subject       = var.agent_check_subject
 }

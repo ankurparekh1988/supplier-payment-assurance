@@ -148,3 +148,9 @@ variable "agent_approval" {
   })
   default = null
 }
+
+variable "agent_check_subject" {
+  description = "The AC8 subject digest for the one-time agent-check, from TERRAFORM_SETTINGS as TF_VAR_agent_check_subject; null by default. Cleared by removing the setting."
+  type        = string
+  default     = null
+}

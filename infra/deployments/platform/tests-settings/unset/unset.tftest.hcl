@@ -148,8 +148,13 @@ run "without_the_setting_consume_is_fake" {
   command = apply
 
   assert {
-    condition     = var.agent_approval == null
-    error_message = "A removed or blank setting leaves the approval null."
+    condition     = var.agent_approval == null && var.agent_check_subject == null
+    error_message = "A removed or blank setting leaves the approval and the subject null."
+  }
+
+  assert {
+    condition     = alltrue([for names in values(module.platform.job_env_names) : !contains(names, "SPA_AGENT_CHECK_SUBJECT")])
+    error_message = "Without the setting no job has a subject."
   }
 
   assert {
