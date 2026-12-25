@@ -8,10 +8,10 @@ from uuid import UUID
 from spa.agent.pack import Entry, ModelInputManifest, Relation
 from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
-from spa.app.ai import AiOperation, CallTrace
+from spa.app.ai import AiOperation, CallTrace, run_ref
 from spa.app.case_file import RunUsage
 from spa.domain.states import InvestigationState
-from spa.live import lookup_member, run_ref, run_summary
+from spa.live import lookup_member, run_summary
 
 RUN = UUID("55555555-5555-4555-8555-555555555555")
 USAGE = RunUsage(model=None, model_calls=2, tool_calls=4, prompt_tokens=None,

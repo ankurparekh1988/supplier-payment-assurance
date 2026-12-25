@@ -596,6 +596,18 @@ def call_ref(reservation_id: str) -> str:
     return hashlib.sha256(f"spa.call/1:{reservation_id}".encode()).hexdigest()[:16]
 
 
+def run_ref(run_id: UUID) -> str:
+    """A run's masked reference, as the evidence lines carry it.
+
+    Args:
+        run_id (UUID): The ledger run id.
+
+    Returns:
+        str: 16 hex characters of a SHA-256 over a fixed prefix and the id.
+    """
+    return hashlib.sha256(f"spa.run/1:{run_id}".encode()).hexdigest()[:16]
+
+
 @contextmanager
 def call_trail() -> Iterator[list[CallTrace]]:
     """Collect a trace of every attempt reserved in this context, in reservation order.

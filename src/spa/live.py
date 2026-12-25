@@ -21,7 +21,15 @@ from spa.agent.guard import ToolGuard, ToolLimits
 from spa.agent.ports import AgentReads, RunAuthority, RunBinding, utcnow
 from spa.agent.prompts import A5
 from spa.agent.runner import RunOutput, limits_for, run_investigation
-from spa.app.ai import AiOperation, AiPorts, CallTrace, Instructions, SpendGate, call_trail
+from spa.app.ai import (
+    AiOperation,
+    AiPorts,
+    CallTrace,
+    Instructions,
+    SpendGate,
+    call_trail,
+    run_ref,
+)
 from spa.app.case_file import CaseFileSteps, RunRecord, StepOutcome
 from spa.app.investigations import RUN, RunRequest, RunResult
 from spa.app.spend import RunScope, spend_scope
@@ -243,22 +251,6 @@ def _binds_lookup(out: RunOutput) -> bool:
     if out.lookup is None or out.manifest is None or out.manifest.request_no != 2:
         return False
     return any(e.evidence_id == out.lookup.evidence_id for e in out.manifest.entries)
-
-
-def _masked(prefix: str, value: str) -> str:
-    return hashlib.sha256(f"{prefix}:{value}".encode()).hexdigest()[:16]
-
-
-def run_ref(run_id: UUID) -> str:
-    """A run's masked reference, as the evidence lines carry it.
-
-    Args:
-        run_id (UUID): The ledger run id.
-
-    Returns:
-        str: 16 hex characters.
-    """
-    return _masked("spa.run/1", str(run_id))
 
 
 def _calls(trail: Sequence[CallTrace]) -> str:
