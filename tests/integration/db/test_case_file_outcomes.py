@@ -15,7 +15,7 @@ from uuid import UUID
 import pytest
 
 from spa.agent.ports import AgentRefusal, QualificationScope
-from spa.app.investigations import RUN, RunResult
+from spa.app.investigations import RUN, RunRequest, RunResult
 from spa.app.spend_runs import Runs, Takeover
 from spa.app.tasks import Handler, Lease, Task
 from spa.db.agent_qualify import qualify
@@ -182,8 +182,11 @@ class _CrashAfter:
     def __init__(self, inner: FixtureRunner) -> None:
         self._inner = inner
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, taken: Takeover) -> RunResult:
-        await self._inner.run(task, rid, lease, taken)
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, taken: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
+        await self._inner.run(task, rid, lease, taken, request, runs)
         raise RuntimeError("worker lost")  # uncounted: the run event stays live
 
 

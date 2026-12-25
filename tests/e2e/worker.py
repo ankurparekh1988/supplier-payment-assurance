@@ -25,10 +25,10 @@ from spa.agent.prompts import DIRECT
 from spa.agent.runner import limits_for, run_investigation
 from spa.app.ai import AiPorts, ChatRequest, ChatResult, TokenUsage
 from spa.app.case_file import CaseFileSteps, RunRecord, StepOutcome
-from spa.app.investigations import RunResult
+from spa.app.investigations import RunRequest, RunResult
 from spa.app.queue import QueueMessage
 from spa.app.spend import RunScope, spend_scope
-from spa.app.spend_runs import Takeover
+from spa.app.spend_runs import Runs, Takeover
 from spa.app.tasks import Consumer, Lease, StepRefusedError, Task, Timings
 from spa.db.agent_session import PostgresAgentReads, agent_engine
 from spa.db.case_file import PostgresCaseFiles
@@ -120,7 +120,10 @@ class FixtureRunner:
         self._reads = reads
         self.chat = chat or FixtureChat()
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
         binding = await self._reads.bind_run(task, rid, lease.gen, takeover)
         if not isinstance(binding, RunBinding):
             return RunResult("INCOMPLETE", binding.value)
@@ -129,7 +132,7 @@ class FixtureRunner:
         if started is not StepOutcome.STARTED:
             return RunResult("INCOMPLETE", started.value)
         limits = limits_for(DIRECT)
-        gate = RunGate(self._world.gate(), limits, binding, self._reads, clock=self._world.clock)
+        gate = RunGate(runs.gate(), limits, binding, self._reads, clock=self._world.clock)
         guard = ToolGuard(binding, self._reads, ToolLimits(), clock=self._world.clock)
         ports = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
         scope = RunScope(binding.tenant_id, rid, binding.outbox_id, lease.gen,

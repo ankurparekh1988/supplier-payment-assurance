@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 
-from spa.app.investigations import RunResult
+from spa.app.investigations import RunRequest, RunResult
 from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.spend import Refused, RunScope, spend_scope
 from spa.app.spend_runs import Closed, Runs, Takeover
@@ -176,7 +176,10 @@ async def test_pending_close_is_not_retried(rec: Rec) -> None:
 class _Drafted:
     """A runner that claims DRAFTED but writes no candidate at all."""
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
         return RunResult("DRAFTED", None)
 
 
@@ -195,7 +198,10 @@ class _ReserveThenCrash:
         self.cf = cf
         self.tickets: list[str] = []
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
         scope = RunScope(task.envelope.tenant_id, rid, task.envelope.outbox_id, lease.gen,
                          takeover.generation, lease.renew)  # fmt: skip
         async with spend_scope(scope):
@@ -216,3 +222,52 @@ async def test_interrupt_before_send_releases_and_fails_interrupted(cf: Inv) -> 
     [ticket] = crashing.tickets
     held = Reservation.from_doc(cf.ledger.docs()[f"res:{ticket}"])
     assert held.state is ResState.RELEASED  # never sent, so nothing is owed
+
+
+class _Recording:
+    """A runner that records what the handler gave it and ends the run with nothing spent."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[RunRequest, Runs]] = []
+
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
+        self.seen.append((request, runs))
+        return RunResult("INCOMPLETE", "agent_not_available")
+
+
+async def test_runner_gets_the_locked_request_and_this_deliverys_runs(cf: Inv) -> None:  # noqa: F811
+    r = await claimed(cf)
+    recording = _Recording()
+    cf.runner = recording
+    delivered: list[Runs] = []
+
+    def keep(runs: Runs) -> Runs:
+        delivered.append(runs)
+        return runs
+
+    cf.runs_wrap = keep
+    try:
+        assert await _run_event(cf, r.row.case_id) == ["done"]
+    finally:
+        cf.runs_wrap = None
+    [(request, runs)] = recording.seen
+    assert runs is delivered[-1]  # the same delivery's ledger, gate and authority
+    row = r.row
+    assert request == RunRequest(
+        row.tenant_id, row.case_id, row.run_no, row.requester_directory, row.requester_oid
+    )
+
+
+async def test_non_started_takeovers_never_reach_the_runner(cf: Inv) -> None:  # noqa: F811
+    r = await claimed(cf)
+    cf.runner = _ReserveThenCrash(cf)
+    assert await _run_event(cf, r.row.case_id) == ["retry"]
+    recording = _Recording()
+    cf.runner = recording
+    await _expire(cf, r)
+    assert await _run_event(cf, r.row.case_id) == ["done"]  # INTERRUPTED: closed, never run
+    assert recording.seen == []
+    assert await _state(cf, r) == ("FAILED", "run_interrupted", False)

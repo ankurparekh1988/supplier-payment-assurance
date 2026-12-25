@@ -259,11 +259,50 @@ class RunResult:
     reason: str | None
 
 
-class AgentRunner(Protocol):
-    """Runs the agent for one started run, in ``prepare``. Implemented in ``spa.agent``."""
+@dataclass(frozen=True, slots=True)
+class RunRequest:
+    """The trusted request fields of a started run, as the handler read them under its lock.
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
-        """Run the investigation; its candidate, if any, is written by a fenced step."""
+    Attributes:
+        tenant_id (UUID): The tenant.
+        case_id (UUID): The case.
+        run_no (int): The run number the request created.
+        requester_directory (UUID): The requester's directory.
+        requester_oid (UUID): The requester's object id.
+    """
+
+    tenant_id: UUID
+    case_id: UUID
+    run_no: int
+    requester_directory: UUID
+    requester_oid: UUID
+
+    @classmethod
+    def of(cls, row: Investigation) -> "RunRequest":
+        """The request fields of a locked investigation row.
+
+        Args:
+            row (Investigation): The row ``prepare`` locked.
+
+        Returns:
+            RunRequest: Its tenant, case, run number and requester.
+        """
+        return cls(row.tenant_id, row.case_id, row.run_no, row.requester_directory,
+                   row.requester_oid)  # fmt: skip
+
+
+class AgentRunner(Protocol):
+    """Runs the agent for one started run, in ``prepare``. Composed by ``spa.jobs``."""
+
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
+        """Run the investigation; its candidate, if any, is written by a fenced step.
+
+        ``request`` holds the locked row's trusted fields; ``runs`` is this delivery's
+        ledger, the only one whose gate and run authority the run may use.
+        """
 
 
 class Publisher(Protocol):
@@ -669,14 +708,16 @@ class InvestigationHandlers:
         rid = run_id(task.envelope.tenant_id, row.id, row.run_no, row.attempt)
         try:
             async with self._open_runs() as runs:
-                return await self._run(runs, rid, task, lease)
+                return await self._run(runs, rid, task, lease, RunRequest.of(row))
         except LedgerUnavailableError as exc:
             # Claimed, and the ledger (or the close) can't be reached now: a counted
             # failure, so a lasting outage ends DEAD, which frees the slot. The run keeps
             # its liability and recorded outcome for the next delivery or the reconciler.
             raise HandlerFailedError("ledger unavailable after the claim") from exc
 
-    async def _run(self, runs: Runs, rid: UUID, task: Task, lease: Lease) -> object:
+    async def _run(
+        self, runs: Runs, rid: UUID, task: Task, lease: Lease, request: RunRequest
+    ) -> object:
         tenant, outbox_id = task.envelope.tenant_id, task.envelope.outbox_id
         try:
             taken = await runs.take_over(rid, tenant, outbox_id, lease.gen)
@@ -693,7 +734,7 @@ class InvestigationHandlers:
         if taken.kind is TakeoverKind.MISSING:
             return INTERRUPTED
         if taken.kind is TakeoverKind.STARTED and self._runner is not None:
-            result = await self._runner.run(task, rid, lease, taken)
+            result = await self._runner.run(task, rid, lease, taken, request, runs)
             outcome, reason = result.outcome, result.reason
         elif taken.kind is TakeoverKind.STARTED:
             # No agent composed: close with nothing spent, so the whole encumbrance returns.
