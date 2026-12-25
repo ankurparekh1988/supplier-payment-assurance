@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from spa.app.ai import call_ref, run_ref
-from spa.app.call_evidence import CallMatch, TracedCall, match_calls, traced
+from spa.app.call_evidence import CallMatch, TracedCall, TracedRun, match_calls, traced
 
 RUN = UUID("66666666-6666-4666-8666-666666666666")
 
@@ -31,14 +31,15 @@ def _line(*calls: str) -> str:
 def test_calls_match_with_reordered_rows_and_no_request_ids() -> None:
     rows = [_res("r-shield", operation="shield", actual_cost=0), _res("r-one"), _res("r-two")]
     random.Random(4).shuffle(rows)  # noqa: S311 - test order only
-    calls = traced(_line(f"s:shield:{call_ref('r-shield')}", f"1:chat:{call_ref('r-one')}",
-                         f"2:chat:{call_ref('r-two')}"))  # fmt: skip
+    run = traced(_line(f"s:shield:{call_ref('r-shield')}", f"1:chat:{call_ref('r-one')}",
+                       f"2:chat:{call_ref('r-two')}"))  # fmt: skip
+    calls = run.calls
     assert [(c.request_no, c.operation) for c in calls] == [
         (None, "shield"),
         (1, "chat"),
         (2, "chat"),
     ]
-    matches = match_calls(rows, calls)
+    matches = match_calls(rows, run)
     assert all(m.status == "matched" for m in matches)
     by_ref = {m.call_ref: m for m in matches}
     assert by_ref[call_ref("r-one")] == CallMatch(
@@ -62,15 +63,19 @@ def test_missing_or_ambiguous_matches_are_unverified() -> None:
         TracedCall(run_ref(RUN), 2, "chat", call_ref("r-absent")),  # no reservation
         TracedCall(run_ref(RUN), 3, "chat", call_ref("r-foreign")),  # another run's row
     ]
-    matches = {m.call_ref: m for m in match_calls(rows, calls)}
+    matches = {m.call_ref: m for m in match_calls(rows, TracedRun(run_ref(RUN), calls))}
     assert matches[call_ref("r-one")].status == "matched"
     assert matches[call_ref("r-absent")].status == "unverified"
     assert matches[call_ref("r-foreign")].status == "unverified"
     # A reservation of the run that no trace names is reported, never silently dropped.
     assert matches[call_ref("r-extra")].status == "unverified"
-    duplicated = match_calls([_res("r-one"), _res("r-one")], calls[:1])
+    duplicated = match_calls([_res("r-one"), _res("r-one")], TracedRun(run_ref(RUN), calls[:1]))
     assert [m.status for m in duplicated] == ["unverified"]
 
 
-def test_a_summary_without_calls_traces_nothing() -> None:
-    assert traced(_line("none")) == []
+def test_a_summary_without_calls_still_reports_its_runs_reservations() -> None:
+    # A reserve that committed but whose acknowledgement was lost leaves no trace.
+    run = traced(_line("none"))
+    assert (run.run_ref, run.calls) == (run_ref(RUN), [])
+    [match] = match_calls([_res("r-lost", state="RELEASED")], run)
+    assert (match.call_ref, match.status) == (call_ref("r-lost"), "unverified")

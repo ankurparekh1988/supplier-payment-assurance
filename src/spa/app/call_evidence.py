@@ -6,7 +6,7 @@ so each call is tied to its run and request number without the ledger storing an
 or the provider returning a request id. Anything missing or ambiguous is unverified.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -32,6 +32,19 @@ class TracedCall:
 
 
 @dataclass(frozen=True)
+class TracedRun:
+    """One run's summary line: the run, even when it traced no call, and its calls.
+
+    Attributes:
+        run_ref (str): The run's masked reference.
+        calls (list[TracedCall]): Its calls, in order; empty for ``calls=none``.
+    """
+
+    run_ref: str
+    calls: list[TracedCall]
+
+
+@dataclass(frozen=True)
 class CallMatch:
     """A traced call, or an untraced reservation of the run, and what the ledger holds.
 
@@ -53,57 +66,54 @@ class CallMatch:
     completion_tokens: int | None = None
 
 
-def traced(summary: str) -> list[TracedCall]:
-    """The calls one ``agent.run_summary`` line names, in order.
+def traced(summary: str) -> TracedRun:
+    """The run and the calls one ``agent.run_summary`` line names, in order.
 
     Args:
         summary (str): The log line.
 
     Returns:
-        list[TracedCall]: One per call; empty for ``calls=none``.
+        TracedRun: Its run reference and calls; no calls for ``calls=none``.
     """
     fields = dict(part.split("=", 1) for part in summary.split(" ")[1:] if "=" in part)
+    run = fields["run_ref"]
     found = []
     for item in fields.get("calls", "none").split(","):
         if item == "none":
             continue
         number, operation, ref = item.split(":")
-        found.append(TracedCall(fields["run_ref"], None if number == "s" else int(number),
-                                operation, ref))  # fmt: skip
-    return found
+        found.append(TracedCall(run, None if number == "s" else int(number), operation, ref))
+    return TracedRun(run, found)
 
 
-def match_calls(
-    reservations: Iterable[Mapping[str, Any]], traced_calls: Sequence[TracedCall]
-) -> list[CallMatch]:
+def match_calls(reservations: Iterable[Mapping[str, Any]], run: TracedRun) -> list[CallMatch]:
     """Match each traced call to exactly one reservation of its run.
 
     Args:
         reservations (Iterable[Mapping[str, Any]]): Reservation documents, as the
             snapshot holds them, in any order.
-        traced_calls (Sequence[TracedCall]): The run's calls.
+        run (TracedRun): The run's summary.
 
     Returns:
-        list[CallMatch]: One per traced call, then one per reservation of a traced run
-        that no call names (unverified).
+        list[CallMatch]: One per traced call, then one per reservation of the run that
+        no call names (unverified), even when the run traced no call at all.
     """
     by_ref: dict[str, list[Mapping[str, Any]]] = {}
     for doc in reservations:
         by_ref.setdefault(call_ref(str(doc["id"])), []).append(doc)
-    runs = {c.run_ref for c in traced_calls}
     matches = []
-    for call in traced_calls:
+    for call in run.calls:
         docs = by_ref.get(call.call_ref, [])
-        if len(docs) != 1 or run_ref_of(docs[0]) != call.run_ref:
+        if len(docs) != 1 or call.run_ref != run.run_ref or run_ref_of(docs[0]) != run.run_ref:
             matches.append(CallMatch(call.call_ref, "unverified"))
             continue
         doc = docs[0]
         matches.append(CallMatch(call.call_ref, "matched", doc.get("state"),
                                  doc.get("actual_cost"), doc.get("prompt_tokens"),
                                  doc.get("completion_tokens")))  # fmt: skip
-    named = {c.call_ref for c in traced_calls}
+    named = {c.call_ref for c in run.calls}
     for ref, docs in by_ref.items():
-        if ref not in named and any(run_ref_of(d) in runs for d in docs):
+        if ref not in named and any(run_ref_of(d) == run.run_ref for d in docs):
             matches.append(CallMatch(ref, "unverified"))
     return matches
 

@@ -21,7 +21,7 @@ from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH, azure_clients
 from spa.agent.ports import AgentRefusal, RunAuthority, RunBinding
 from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
-from spa.app.ai import AiPorts
+from spa.app.ai import AiPorts, run_ref
 from spa.app.call_evidence import match_calls, traced
 from spa.app.case_file import RunUsage
 from spa.app.investigations import RUN, RunRequest
@@ -487,10 +487,10 @@ async def test_a5_drafts_through_real_reads_metered_adapters_and_the_ledger(
     assert _closes(cf) == 1
     [line] = [m for m in caplog.messages if m.startswith("agent.run_summary ")]
     assert " lookup_member=flag_later " in line and " request2_binds_lookup=true " in line
-    calls_ = traced(line)
-    matches = match_calls(_reservations(cf), calls_)
-    assert [m.status for m in matches] == ["matched"] * len(calls_)
-    assert [c.request_no for c in calls_ if c.operation == "chat"] == [1, 2]
+    run = traced(line)
+    matches = match_calls(_reservations(cf), run)
+    assert [m.status for m in matches] == ["matched"] * len(run.calls)
+    assert [c.request_no for c in run.calls if c.operation == "chat"] == [1, 2]
     assert not bound.stop_unverified
 
 
@@ -524,3 +524,23 @@ async def test_live_runner_failures_close_once_with_the_right_reservations(
         month = cf.ledger.docs()["month:2026-12"]
         assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")
         assert not bound.stop_unverified  # the stop was read back
+
+
+async def test_a_run_that_raises_still_leaves_its_call_trail(
+    cf: Inv,  # noqa: F811
+    live: Compose,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="spa.agent")
+    r = await claimed(cf)
+    live()
+
+    async def lost(*args: Any, **kwargs: Any) -> RunOutput:
+        raise RuntimeError("lease lost between calls")
+
+    monkeypatch.setattr("spa.live.run_investigation", lost)
+    assert await _run_event(cf, r.row.case_id) == ["retry"]
+    [line] = [m for m in caplog.messages if m.startswith("agent.run_trail ")]
+    run = traced(line)  # the same shape, so the owner's matching still works
+    assert run.run_ref == run_ref(r.rid) and run.calls == []

@@ -72,6 +72,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import date, datetime, timedelta
+from time import monotonic
 from types import MappingProxyType
 from typing import Final
 from uuid import UUID
@@ -879,13 +880,15 @@ def live_runner_enabled(ai: AiSettings, ledger: LedgerSettings, agent: AgentSett
 
 @asynccontextmanager
 async def _live_runner(
-    settings: JobSettings, agent: AgentSettings, stop: asyncio.Event, mode: RunMode
-) -> AsyncIterator[tuple[AgentRunner | None, ExecutionBound | None]]:
+    settings: JobSettings, agent: AgentSettings, stop: asyncio.Event, mode: RunMode,
+    started: float,
+) -> AsyncIterator[tuple[AgentRunner | None, ExecutionBound | None]]:  # fmt: skip
     """The approved live runner and its execution bound, or neither (fake close)."""
-    ai, ledger = AiSettings(), LedgerSettings()
-    if not live_runner_enabled(ai, ledger, agent) or agent.prompt is None:
+    if not agent.approved or agent.prompt is None:
         yield None, None
         return
+    ai = AiSettings()
+    live_runner_enabled(ai, LedgerSettings(), agent)  # checked before any receive already
     config = AzureAiConfig(
         openai_endpoint=ai.openai_endpoint or "",
         safety_endpoint=ai.safety_endpoint or "",
@@ -895,7 +898,7 @@ async def _live_runner(
         openai_scope=ai.openai_scope,
         cognitive_scope=ai.cognitive_scope,
     )
-    bound = ExecutionBound(stop)
+    bound = ExecutionBound(stop, started=started)
     async with (
         database_target(settings.database_url.get_secret_value(), settings.auth()) as target,
         azure_clients(config, managed_identity(ai.azure_client_id)) as ports_for,
@@ -915,12 +918,15 @@ async def _live_runner(
 
 async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
+    started = monotonic()  # the cut-off counts from here (design §9.3)
     agent: AgentSettings | None = None
     if command == "consume":
         # Checked before any receive: a bad approval stops the job, never runs fake.
+        # Without one, the AI settings aren't read at all, as before.
         try:
             agent = AgentSettings()
-            live_runner_enabled(AiSettings(), LedgerSettings(), agent)
+            if agent.approved:
+                live_runner_enabled(AiSettings(), LedgerSettings(), agent)
         except ValueError:  # pydantic's ValidationError included
             logger.error("agent.approval_refused")
             return 2
@@ -960,7 +966,10 @@ async def _queue_job(args: argparse.Namespace) -> int:
             loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)
         async with (
             queue(settings.queue_work) as work,
-            _live_runner(settings, agent or AgentSettings(), stop, mode) as (runner, bound),
+            _live_runner(settings, agent or AgentSettings(), stop, mode, started) as (
+                runner,
+                bound,
+            ),
         ):
             store = PostgresWorkerStore(engine)
             handlers = investigation_handlers(

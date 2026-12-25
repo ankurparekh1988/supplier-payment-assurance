@@ -170,20 +170,22 @@ class ExecutionBound:
         self,
         stop: asyncio.Event,
         *,
+        started: float | None = None,
         cutoff: timedelta = AGENT_START_CUTOFF,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Start the execution's clock.
+        """Keep the execution's start.
 
         Args:
             stop (asyncio.Event): The consume loop's stop; set once a run enters.
+            started (float | None): When the process started, on ``clock``; now if None.
             cutoff (timedelta): After this, no run delivery is acquired.
             clock (Callable[[], float]): Monotonic seconds.
         """
         self._stop = stop
         self._cutoff = cutoff.total_seconds()
         self._clock = clock
-        self._started = clock()
+        self._started = clock() if started is None else started
         self._entered = False
         self.stop_unverified = False
         """Set when a run's mismatch stop wasn't read back; the process then exits non-zero."""
@@ -294,6 +296,20 @@ def run_summary(
     return "agent.run_summary " + " ".join(f"{k}={v}" for k, v in fields)
 
 
+def run_trail(rid: UUID, prompt: str, trail: Sequence[CallTrace]) -> str:
+    """The evidence line of a run that ended before its output: its run and calls only.
+
+    Args:
+        rid (UUID): The ledger run id (masked here).
+        prompt (str): The prompt version.
+        trail (Sequence[CallTrace]): Every attempt it reserved, in order.
+
+    Returns:
+        str: ``agent.run_trail`` with ``run_ref``, ``prompt`` and ``calls``.
+    """
+    return f"agent.run_trail run_ref={run_ref(rid)} prompt={prompt} calls={_calls(trail)}"
+
+
 ReadsFor = Callable[[RunAuthority], AgentReads]
 PortsFor = Callable[[SpendGate], AiPorts]
 
@@ -362,11 +378,16 @@ class LiveRunner:
         scope = RunScope(binding.tenant_id, rid, binding.outbox_id, lease.gen,
                          takeover.generation, lease.renew)  # fmt: skip
         with call_trail() as trail:
-            async with spend_scope(scope):
-                out = await run_investigation(
-                    binding, guard, self._ports_for(gate), gate, lease, limits, prompt,
-                    clock=self._clock,
-                )  # fmt: skip
+            try:
+                async with spend_scope(scope):
+                    out = await run_investigation(
+                        binding, guard, self._ports_for(gate), gate, lease, limits, prompt,
+                        clock=self._clock,
+                    )  # fmt: skip
+            except BaseException:
+                # The calls already reserved must still be matched to this run.
+                logger.info(run_trail(rid, prompt.version, trail))
+                raise
         if out.stop_confirmed is False:
             self._bound.stop_unverified = True  # before any step that could fail
         registered = False
