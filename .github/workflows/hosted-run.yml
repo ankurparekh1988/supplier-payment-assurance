@@ -1,8 +1,9 @@
 name: hosted-run
 
 # Owner-dispatched work against the deployed app, after one approval.
-# - seed: the sign-in check's test tenant and its one admin member (the owner, from the
-#   dev-migrate secrets SPA_SEED_OID and SPA_SEED_TID) and the campaign's second tenant,
+# - seed: the sign-in check's test tenant and its admin member (the owner, from the
+#   dev-migrate secrets SPA_SEED_OID and SPA_SEED_TID), an optional second analyst-only
+#   member (SPA_SEED_OID_2, same directory) and the campaign's second tenant,
 #   written as the migrator. Then sign in with the harness: SPA_A9_API=<api_url> npm run a9.
 # - campaign: the seed, then the campaign job (python -m spa.jobs campaign, as the worker):
 #   synthetic months for both tenants through the whole pipeline, then the cases.
@@ -103,6 +104,8 @@ jobs:
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           SPA_SEED_OID: ${{ secrets.SPA_SEED_OID }}
           SPA_SEED_TID: ${{ secrets.SPA_SEED_TID }}
+          # Optional: a second person in the same directory, seeded as an analyst only.
+          SPA_SEED_OID_2: ${{ secrets.SPA_SEED_OID_2 }}
         run: |
           [[ -n "$SPA_SEED_OID" && -n "$SPA_SEED_TID" ]] \
             || { echo "::error::Set SPA_SEED_OID and SPA_SEED_TID in dev-migrate"; exit 1; }

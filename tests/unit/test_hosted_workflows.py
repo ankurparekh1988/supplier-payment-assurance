@@ -433,6 +433,7 @@ def test_the_seed_runs_as_the_migrator_with_ids_only_from_secrets() -> None:
     env = _step(_SEED["steps"], "name", "The test tenant and its admin member")["env"]
     assert env["SPA_SEED_OID"] == "${{ secrets.SPA_SEED_OID }}"
     assert env["SPA_SEED_TID"] == "${{ secrets.SPA_SEED_TID }}"
+    assert env["SPA_SEED_OID_2"] == "${{ secrets.SPA_SEED_OID_2 }}"  # the second analyst
 
 
 @needs_bash

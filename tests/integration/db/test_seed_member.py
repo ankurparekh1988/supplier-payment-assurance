@@ -15,9 +15,9 @@ TID = UUID("22222222-2222-4222-8222-222222222222")
 OTHER = UUID("33333333-3333-4333-8333-333333333333")
 
 
-async def _seed(cluster: Cluster, oid: UUID, tid: UUID) -> None:
+async def _seed(cluster: Cluster, oid: UUID, tid: UUID, second: UUID | None = None) -> None:
     async with connect(cluster, "spa_migrator") as connection, connection.begin():
-        await seed_member(connection, oid, tid)
+        await seed_member(connection, oid, tid, second=second)
 
 
 async def _read(cluster: Cluster, sql: str, **params: Any) -> list[Any]:
@@ -86,3 +86,45 @@ def test_each_run_queues_one_smoke_event_that_no_handler_takes(seeded: Cluster) 
     found = run(_read(cluster, sql, tenant=TEST_TENANT))
     assert [tuple(row) for row in found] == [(QUEUE_SMOKE, "SERVICE", "hosted_seed", "PENDING", 2)]
     assert QUEUE_SMOKE not in jobs.EVENT_TYPES  # it fails until DEAD, through the poison queue
+
+
+# --- The second, analyst-only member (the other reader of the live investigation) -------------
+
+SECOND = UUID("44444444-4444-4444-8444-444444444444")
+
+
+def test_a_second_member_is_an_analyst_only_and_both_stay_live(seeded: Cluster) -> None:
+    run(_seed(seeded, OID, TID, SECOND))
+    assert _members(seeded) == [
+        (OID, TID, "admin"), (OID, TID, "assurance_analyst"), (SECOND, TID, "assurance_analyst"),
+    ]  # fmt: skip
+
+
+def test_seeding_twice_keeps_both(seeded: Cluster) -> None:
+    run(_seed(seeded, OID, TID, SECOND))
+    run(_seed(seeded, OID, TID, SECOND))
+    assert sorted(_members(seeded)) == sorted([
+        (OID, TID, "admin"), (OID, TID, "assurance_analyst"), (SECOND, TID, "assurance_analyst"),
+    ])  # fmt: skip
+
+
+def test_without_the_second_id_a_stale_second_member_is_revoked(seeded: Cluster) -> None:
+    run(_seed(seeded, OID, TID, SECOND))
+    run(_seed(seeded, OID, TID))
+    assert _members(seeded) == [(OID, TID, "admin"), (OID, TID, "assurance_analyst")]
+
+
+def test_an_earlier_admin_seeded_as_the_second_member_keeps_analyst_only(seeded: Cluster) -> None:
+    run(_seed(seeded, OID, TID))  # OID is the admin and analyst
+    run(_seed(seeded, OTHER, TID, OID))  # now OTHER is the member and OID the second
+    assert sorted(_members(seeded)) == sorted([
+        (OTHER, TID, "admin"), (OTHER, TID, "assurance_analyst"), (OID, TID, "assurance_analyst"),
+    ])  # fmt: skip
+
+
+def test_the_second_member_never_matches_the_first(seeded: Cluster) -> None:
+    run(_seed(seeded, OID, TID))
+    before = _members(seeded)
+    with pytest.raises(ValueError, match="second"):
+        run(_seed(seeded, OID, TID, OID))
+    assert _members(seeded) == before  # refused before any write
