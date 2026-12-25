@@ -263,7 +263,7 @@ Work against the deployed app, after one approval, in the same queue:
   - **The log:** the execution's console log, from Log Analytics, with every identifier but the two campaign tenants masked, is kept as a run artifact (`campaign-log-<execution>`, 30 days).
   - **Synthetic only:** ingest refuses synthetic data outside the campaign tenants, council data inside them, and a synthetic month where another adapter's version exists. The campaign checks each tenant's whole history before any write, and each month again before resuming it, and refuses any that isn't all synthetic.
 
-- **`agent-check`:** the one-time qualification, with the authorized `image_digest` as input. It starts the manual `agent-check` job once, by its fixed command, as the worker. It refuses a rerun, a job template on another image and an earlier execution still running. Afterwards it requires the execution itself on that image, and it keeps only the job's `agent_check` result line (`scripts/hosted/agent-check-run.sh`). The job is always defined. Until `TF_VAR_agent_check_subject` is set it refuses before any database access, and setting or clearing the subject only updates it in place.
+- **`agent-check`:** the one-time qualification, with the authorized `image_digest` as input. It starts the manual `agent-check` job once, by its fixed command, as the worker. It refuses a rerun, a job template on another image and an earlier execution still running. Afterwards it requires the execution itself on that image, and it keeps only the job's `agent_check` result line (`scripts/hosted/agent-check-run.sh`). A line in any other form is refused without being shown. The job checks that it runs as `spa_worker`, admits each transaction through the window, and proves isolation on the second test tenant's own case, so that tenant needs a built case. The job is always defined. Until `TF_VAR_agent_check_subject` is set it refuses before any database access, and setting or clearing the subject only updates it in place.
 
 ### First live investigation (each step separately authorized)
 
@@ -298,14 +298,14 @@ The owner runs these steps in order, and every step reads back its own result. `
    Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it.
 7. **Reconcile, even after a failure:**
    - **Snapshot:** run `ledger-snapshot` and download the snapshot.
-   - **Evidence line:** from Log Analytics, take the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early.
+   - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused.
    - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
    - **Read the status:**
-     - only `status=complete` is a clean run;
+     - only `status=complete` is a clean run. It needs every field once and well formed, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one) and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, not this one;
      - `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run;
      - `stop` and `fail` end the session.
    - **Also check:** reconcile quotas, holds and actual cost against the estimate.
-   - **Session stops:** any UNKNOWN, an outstanding SENT, a mismatch, an unconfirmed stop, a truncation or any unexpected outcome ends the session. There's no automatic retry or next approval.
+   - **Session stops:** any UNKNOWN, an outstanding SENT, a mismatch, an unconfirmed stop, a truncation, any unexpected outcome or unexpected evidence ends the session. There's no automatic retry or next approval, and a clean result grants none either.
 8. **Direct smoke runs:** only after a successful A5 run, run two or three direct runs, at least 60 seconds apart. Each one repeats steps 4–7 with its own approval and shows settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
 
 ## 6. Teardown (`teardown`, owner-dispatched)
