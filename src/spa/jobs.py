@@ -1001,6 +1001,7 @@ async def _agent_check() -> int:
     async with database_target(settings.database_url.get_secret_value(), settings.auth()) as target:
         engine = agent_engine(target, admission=_admission(settings.window_state, RunMode.NORMAL))
         try:
+            await require_identity(engine, _IDENTITY["agent-check"])  # before any lookup
             tenant, other = CAMPAIGN_TENANTS
             report = await agent_check(engine, subject, qualify, tenant=tenant, other_tenant=other)
         finally:

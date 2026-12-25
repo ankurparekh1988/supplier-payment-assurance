@@ -9,19 +9,24 @@ proves the isolation around it. Its one line holds codes and counts only.
 # ruff: noqa: F811
 import re
 import unicodedata
+from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
 
 from spa.agent_check import CheckReport, agent_check, plain_name, subject_digest
+from spa.db import context
 from spa.db.agent_qualify import qualify
+from spa.db.window_state import Admission
 from tests.integration.db.agent_env import agent
-from tests.integration.db.ingest_env import TENANT_A, TENANT_B, ingest_db  # noqa: F401
-from tests.integration.db.support import require_database
-from tests.integration.db.test_agent_binding import built  # noqa: F401
+from tests.integration.db.ingest_env import DATABASE, TENANT_A, TENANT_B, ingest_db  # noqa: F401
+from tests.integration.db.support import connect, require_database
 from tests.integration.db.test_agent_qualify import _ac8
-from tests.integration.db.test_investigations import Inv, inv  # noqa: F401
+
+# The module world: both tenants' cases, so the second tenant's real case is the fixture.
+from tests.integration.db.test_investigations import Inv, built, inv  # noqa: F401
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -38,9 +43,35 @@ def _digest(row: Any) -> str:
     )
 
 
-async def _check(inv: Inv, subject: str, tenant: UUID = TENANT_A) -> CheckReport:
-    async with agent(inv.data) as (engine, _):
-        return await agent_check(engine, subject, qualify, tenant=tenant, other_tenant=TENANT_B)
+async def _check(
+    inv: Inv,
+    subject: str,
+    tenant: UUID = TENANT_A,
+    *,
+    other: UUID = TENANT_B,
+    admission: Admission | None = None,
+) -> CheckReport:
+    async with agent(inv.data, admission) as (engine, _):
+        return await agent_check(engine, subject, qualify, tenant=tenant, other_tenant=other)
+
+
+async def _window(inv: Inv, state: str) -> None:
+    async with connect(inv.cluster, "admin", database=DATABASE) as admin, admin.begin():
+        await admin.execute(
+            text("UPDATE spa.window_state SET state = :s, epoch = gen_random_uuid(), seq = 2"),
+            {"s": state},
+        )
+
+
+@pytest.fixture
+async def window(inv: Inv) -> AsyncIterator[None]:
+    """The window open for an admitted engine, and its state restored afterwards."""
+    [(before,)] = await inv.sql("SELECT state FROM spa.window_state")
+    await _window(inv, "OPEN")
+    try:
+        yield
+    finally:
+        await _window(inv, before)
 
 
 def test_subject_digest_is_sha256_of_the_versioned_canonical_json() -> None:
@@ -155,6 +186,8 @@ async def test_each_isolation_leak_fails_the_check(
     async def views(engine: Any, tenant_context: Any, pin: Any) -> int:
         mode = None if tenant_context is None else tenant_context.auth_mode.value
         kind = {None: "unset", "auditor": "auditor"}.get(mode, "other")
+        if kind == "other" and tenant_context.tenant_id != TENANT_A:
+            kind = "own"  # the second tenant's own control: it must show rows
         if leak == f"views:{kind}":
             return 1  # a row leaked through
         return await real_views(engine, tenant_context, pin)
@@ -163,3 +196,125 @@ async def test_each_isolation_leak_fails_the_check(
     monkeypatch.setattr(module, "_view_rows", views)
     report = await _check(inv, _digest(row))
     assert (report.ok, report.codes) == (False, (code,))
+
+
+async def _foreign(inv: Inv) -> list[Any]:
+    """The second tenant's earliest case that has members at its current revision."""
+    return await inv.sql(
+        "SELECT c.id, c.revision_no FROM spa.review_case c WHERE c.tenant_id = :t AND EXISTS "
+        "(SELECT 1 FROM spa.case_payment p WHERE p.case_id = c.id "
+        "AND p.revision_no = c.revision_no) ORDER BY c.created_at, c.id LIMIT 1",
+        t=TENANT_B,
+    )
+
+
+# --- The worker's window and the probes' setup (R230-01) ----------------------------------
+
+
+async def test_a_closed_window_refuses_before_the_first_lookup(
+    inv: Inv, window: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spa.agent_check as module
+
+    row = await _ac8(inv)
+    statements: list[str] = []
+    real = module._service
+
+    async def service(conn: Any, tenant: UUID) -> None:
+        statements.append("context")
+        await real(conn, tenant)
+
+    monkeypatch.setattr(module, "_service", service)
+    await _window(inv, "CLOSED")
+    report = await _check(inv, _digest(row), admission=Admission.NORMAL)
+    assert (report.ok, report.codes, dict(report.counts)) == (False, ("window",), {})
+    assert statements == []  # no context, role or data statement before admission
+
+
+@pytest.mark.parametrize("step", ["_pinned_members", "_refused", "_view_rows", "_foreign_case"])
+async def test_a_window_closing_after_qualification_fails_each_later_transaction(
+    inv: Inv, window: None, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    import spa.agent_check as module
+
+    row = await _ac8(inv)
+    real = getattr(module, step)
+
+    async def closing(*args: Any, **kwargs: Any) -> Any:
+        await _window(inv, "CLOSING")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(module, step, closing)
+    report = await _check(inv, _digest(row), admission=Admission.NORMAL)
+    assert (report.ok, report.codes) == (False, ("window",))
+
+
+async def test_an_admitted_check_passes_while_the_window_is_open(inv: Inv, window: None) -> None:
+    row = await _ac8(inv)
+    report = await _check(inv, _digest(row), admission=Admission.NORMAL)
+    assert report.ok and report.codes == CHECKS, report.line()
+
+
+async def test_a_setup_failure_is_never_permission_denial_evidence(
+    inv: Inv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spa.agent_check as module
+
+    row = await _ac8(inv)
+    # The worker may not become this role: SET ROLE itself fails with 42501.
+    monkeypatch.setattr(module, "AGENT_ROLE", "spa_migrator")
+    report = await _check(inv, _digest(row))
+    assert (report.ok, report.codes) == (False, ("setup",))
+
+
+# --- The second tenant's real case (R230-03) ----------------------------------------------
+
+
+async def test_the_second_tenant_check_pins_that_tenants_own_case(
+    inv: Inv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spa.agent_check as module
+
+    row = await _ac8(inv)
+    [b] = await _foreign(inv)
+    seen: list[tuple[Any, Any, Any]] = []
+    real = module._view_rows
+
+    async def views(engine: Any, tenant_context: Any, pin: Any) -> int:
+        n = await real(engine, tenant_context, pin)
+        if tenant_context is not None and tenant_context.auth_mode is context.AuthMode.MEMBER:
+            seen.append((tenant_context.tenant_id, pin, n))
+        return n
+
+    monkeypatch.setattr(module, "_view_rows", views)
+    report = await _check(inv, _digest(row))
+    assert report.ok, report.line()
+    pin_b = (b.id, b.revision_no)
+    # The second tenant sees its own case (the fixture is real), the first sees none of it.
+    assert [(t, p) for t, p, _ in seen] == [(TENANT_B, pin_b), (TENANT_A, pin_b)]
+    assert seen[0][2] > 0 and seen[1][2] == 0
+    assert str(b.id) not in report.line()
+
+
+async def test_a_missing_second_tenant_fixture_fails_the_check(inv: Inv) -> None:
+    row = await _ac8(inv)
+    report = await _check(inv, _digest(row), other=uuid4())  # a tenant with no case
+    assert (report.ok, report.codes, dict(report.counts)) == (False, ("foreign_fixture",), {})
+
+
+async def test_a_second_tenant_case_the_view_cannot_show_fails_as_a_missing_fixture(
+    inv: Inv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spa.agent_check as module
+
+    row = await _ac8(inv)
+    real = module._view_rows
+
+    async def views(engine: Any, tenant_context: Any, pin: Any) -> int:
+        if tenant_context is not None and tenant_context.tenant_id == TENANT_B:
+            return 0  # the control shows nothing: the negative would prove nothing
+        return await real(engine, tenant_context, pin)
+
+    monkeypatch.setattr(module, "_view_rows", views)
+    report = await _check(inv, _digest(row))
+    assert (report.ok, report.codes) == (False, ("foreign_fixture",))

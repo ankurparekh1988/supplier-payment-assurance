@@ -71,16 +71,63 @@ def test_agent_check_runs_on_the_cache_off_agent_engine_with_normal_admission(
 
     async def check(engine: Any, subject: str, qualify: Any, **kwargs: Any) -> CheckReport:
         seen["qualify"], seen["tenants"] = qualify, (kwargs["tenant"], kwargs["other_tenant"])
+        seen["order"] = [*seen.get("order", []), "check"]
         return CheckReport(ok, ("subject",), {"members": 2})
 
+    async def identity(engine: Any, role: str) -> None:
+        seen["order"] = [*seen.get("order", []), f"identity:{role}"]
+
+    monkeypatch.setattr(jobs, "require_identity", identity)
     monkeypatch.setattr(jobs, "DatabaseJobSettings", Settings)
     monkeypatch.setattr(jobs, "database_target", target)
     monkeypatch.setattr(jobs, "agent_engine", engine)
     monkeypatch.setattr(jobs, "agent_check", check)
     assert _run() == status
     assert seen["admission"] is Admission.NORMAL and seen["disposed"]
+    assert seen["order"] == ["identity:spa_worker", "check"]  # the login, before any lookup
     assert seen["qualify"] is qualify  # injected from the jobs entry point only
     assert seen["tenants"] == jobs.CAMPAIGN_TENANTS
     assert [m for m in caplog.messages if m.startswith("agent_check ")] == [
         f"agent_check result={'ok' if ok else 'fail'} codes=subject members=2"
     ]
+
+
+def test_agent_check_on_another_login_refuses_before_the_first_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SPA_AGENT_CHECK_SUBJECT", "a" * 64)
+    disposed: list[bool] = []
+
+    class Settings:
+        window_state = "database"
+
+        class database_url:  # noqa: N801
+            @staticmethod
+            def get_secret_value() -> str:
+                return "postgresql+asyncpg://spa_app@localhost/spa"
+
+        def auth(self) -> object:
+            return object()
+
+    @asynccontextmanager
+    async def target(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "target"
+
+    class Engine:
+        async def dispose(self) -> None:
+            disposed.append(True)
+
+    async def wrong(engine: Any, role: str) -> None:
+        raise RuntimeError(f"this job must connect as {role}")
+
+    async def never(*args: Any, **kwargs: Any) -> CheckReport:
+        raise AssertionError("looked up a subject on the wrong login")
+
+    monkeypatch.setattr(jobs, "DatabaseJobSettings", Settings)
+    monkeypatch.setattr(jobs, "database_target", target)
+    monkeypatch.setattr(jobs, "agent_engine", lambda *a, **k: Engine())
+    monkeypatch.setattr(jobs, "require_identity", wrong)
+    monkeypatch.setattr(jobs, "agent_check", never)
+    with pytest.raises(RuntimeError, match="spa_worker"):
+        _run()
+    assert disposed == [True]

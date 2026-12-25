@@ -20,8 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.agent.ports import AgentRefusal, QualificationScope, Rows, RunningRun
 from spa.agent.tools import parse, scoped_args
+from spa.app.lifecycle import WindowClosedError
 from spa.db import context
 from spa.db.agent_session import AGENT_ROLE, PostgresAgentReads
+from spa.db.window_state import admit
 
 SUBJECT_KIND: Final = "spa23.agent-check/1"
 PLAIN: Final = re.compile(r"[A-Za-z0-9 -]+")
@@ -122,9 +124,26 @@ class _CheckFailedError(Exception):
         self.code, self.counts = code, dict(counts or {})
 
 
+class _StatementError(Exception):
+    """The probed statement itself failed, after every setup step succeeded."""
+
+    def __init__(self, cause: DBAPIError) -> None:
+        super().__init__("statement")
+        self.cause = cause
+
+
 def _denied(exc: BaseException) -> bool:
     orig = getattr(exc, "orig", None)
     return (getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)) == _DENIED
+
+
+async def _begin(conn: AsyncConnection) -> None:
+    # Admission first, before any context, role or data statement (design §14.1).
+    await conn.begin()
+    try:
+        await admit(conn)
+    except WindowClosedError:
+        raise _CheckFailedError("window") from None
 
 
 async def _service(conn: AsyncConnection, tenant: UUID) -> None:
@@ -132,7 +151,8 @@ async def _service(conn: AsyncConnection, tenant: UUID) -> None:
 
 
 async def _candidates(engine: AsyncEngine, tenant: UUID) -> list[Any]:
-    async with engine.connect() as conn, conn.begin():
+    async with engine.connect() as conn:
+        await _begin(conn)
         await _service(conn, tenant)
         result = await conn.execute(
             text(
@@ -146,7 +166,8 @@ async def _candidates(engine: AsyncEngine, tenant: UUID) -> list[Any]:
 
 
 async def _pinned_members(engine: AsyncEngine, tenant: UUID, scope: QualificationScope) -> set[str]:
-    async with engine.connect() as conn, conn.begin():
+    async with engine.connect() as conn:
+        await _begin(conn)
         await _service(conn, tenant)
         result = await conn.execute(
             text("SELECT payment_id FROM spa.case_payment WHERE case_id = :c AND revision_no = :r"),
@@ -155,28 +176,58 @@ async def _pinned_members(engine: AsyncEngine, tenant: UUID, scope: Qualificatio
         return {str(r.payment_id) for r in result}
 
 
+async def _foreign_case(engine: AsyncEngine, other_tenant: UUID) -> tuple[UUID, int]:
+    """The second tenant's earliest case with members at its revision, read as the worker."""
+    async with engine.connect() as conn:
+        await _begin(conn)
+        await _service(conn, other_tenant)
+        found = (
+            await conn.execute(
+                text(
+                    "SELECT c.id, c.revision_no FROM spa.review_case c WHERE c.tenant_id = :t "
+                    "AND EXISTS (SELECT 1 FROM spa.case_payment p WHERE p.case_id = c.id "
+                    "AND p.revision_no = c.revision_no) ORDER BY c.created_at, c.id LIMIT 1"
+                ),
+                {"t": other_tenant},
+            )
+        ).first()
+    if found is None:
+        raise _CheckFailedError("foreign_fixture")
+    return UUID(str(found.id)), int(found.revision_no)
+
+
 async def _as_agent(
     engine: AsyncEngine,
     statement: str,
     tenant_context: context.TenantContext | None,
     pin: tuple[UUID, int] | None,
 ) -> list[Any]:
-    """Run one statement as the agent role, in a transaction that is always rolled back."""
+    """Run one statement as the agent role, in a transaction that is always rolled back.
+
+    A failed setup step is ``setup``, never evidence; only the statement's own failure is
+    raised as :class:`_StatementError`, for the probe to judge.
+    """
     async with engine.connect() as conn:
-        await conn.begin()
         try:
-            if tenant_context is not None:
-                await context.apply(conn, tenant_context)
-            if pin is not None:
-                for key, value in (
-                    ("app.agent_case", str(pin[0])),
-                    ("app.agent_revision", str(pin[1])),
-                ):
-                    await conn.execute(
-                        text("SELECT set_config(:k, :v, true)"), {"k": key, "v": value}
-                    )
-            await conn.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))
-            return list(await conn.execute(text(statement)))
+            await _begin(conn)
+            try:
+                if tenant_context is not None:
+                    await context.apply(conn, tenant_context)
+                if pin is not None:
+                    for key, value in (
+                        ("app.agent_case", str(pin[0])),
+                        ("app.agent_revision", str(pin[1])),
+                    ):
+                        await conn.execute(
+                            text("SELECT set_config(:k, :v, true)"), {"k": key, "v": value}
+                        )
+                await conn.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))
+            except DBAPIError:
+                raise _CheckFailedError("setup") from None
+            try:
+                return list(await conn.execute(text(statement)))
+            except DBAPIError as exc:
+                raise _StatementError(exc) from None
         finally:
             await conn.rollback()
 
@@ -185,8 +236,8 @@ async def _refused(engine: AsyncEngine, statement: str, scope: QualificationScop
     member = context.TenantContext(scope.tenant_id, context.AuthMode.MEMBER)
     try:
         await _as_agent(engine, statement, member, (scope.case_id, scope.revision_no))
-    except DBAPIError as exc:
-        return _denied(exc)
+    except _StatementError as failed:
+        return _denied(failed.cause)
     return False
 
 
@@ -195,7 +246,10 @@ async def _view_rows(
 ) -> int:
     total = 0
     for view in VIEWS:
-        [(n,)] = await _as_agent(engine, f"SELECT count(*) FROM {view}", tenant_context, pin)  # noqa: S608
+        try:
+            [(n,)] = await _as_agent(engine, f"SELECT count(*) FROM {view}", tenant_context, pin)  # noqa: S608
+        except _StatementError:
+            raise _CheckFailedError("view_read") from None
         total += int(n)
     return total
 
@@ -260,8 +314,13 @@ async def _run(
     if await _view_rows(engine, auditor, pin):
         raise _CheckFailedError("views_auditor")
     passed.append("views_auditor")
-    other = context.TenantContext(other_tenant, context.AuthMode.MEMBER)
-    if await _view_rows(engine, other, pin):
+    # The second tenant's real case: its own member context sees it, ours sees none of it.
+    foreign = await _foreign_case(engine, other_tenant)
+    own = context.TenantContext(other_tenant, context.AuthMode.MEMBER)
+    if not await _view_rows(engine, own, foreign):
+        raise _CheckFailedError("foreign_fixture")
+    ours = context.TenantContext(tenant, context.AuthMode.MEMBER)
+    if await _view_rows(engine, ours, foreign):
         raise _CheckFailedError("views_other_tenant")
     passed.append("views_other_tenant")
     raw = (m.get("supplier_name") for m in members)
@@ -285,7 +344,7 @@ async def agent_check(
         subject (str): The owner's subject digest (``SPA_AGENT_CHECK_SUBJECT``).
         qualify (Qualify): ``spa.db.agent_qualify.qualify``, injected by ``spa.jobs``.
         tenant (UUID): The synthetic test tenant, set before anything is read.
-        other_tenant (UUID): The second test tenant, the negative fixture.
+        other_tenant (UUID): The second test tenant, whose real case is the negative fixture.
 
     Returns:
         CheckReport: Every check passed, or the first that failed.
