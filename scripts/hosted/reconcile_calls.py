@@ -8,47 +8,97 @@ The run is bound first: exactly one ``devrun:`` entity whose masked reference is
 owner computed (``scripts.hosted.digests run-ref``), closed, with the evidence line for the
 same run and prompt. Only then are its ``res:`` documents matched to the line's calls.
 
-``status=complete`` needs one full ``agent.run_summary`` line, a DRAFTED outcome and every
-reservation matched, none UNKNOWN or SENT. A failure trail or a run with no calls is a
-``diagnostic``; a matched UNKNOWN or SENT (F0 included), a mismatch, an unconfirmed stop, a
-truncation or any other outcome is a ``stop``. Matching never permits continuing: every
-status but complete ends the session, with no retry or next approval. Counts only.
+``status=complete`` needs exactly one ``agent.run_summary`` line whose fields are each
+present once and well formed, a DRAFTED outcome, every reservation matched and settled, and
+the supported shape's evidence: screening (Shield and PII) before the first chat, the
+prompt's chat ordinals (A5 1 and 2, direct 1), committed registration and, for A5 only, a
+released lookup of the flag's later member bound into request two. A failure trail or a run
+with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a mismatch, an
+unconfirmed stop, a truncation, any other outcome or unexpected evidence is a ``stop``.
+Citation validity is the validator's, not this tool's. Matching never permits continuing:
+every status but complete ends the session, with no retry or next approval. Counts only.
 """
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
+from spa.agent.prompts import A5, DIRECT
 from spa.app.ai import run_ref
-from spa.app.call_evidence import match_calls, traced
+from spa.app.call_evidence import TracedCall, match_calls, traced
 
 SUMMARY_FIELDS = (
     "run_ref", "prompt", "outcome", "code", "lookup", "lookup_member", "registered",
     "request2_binds_lookup", "calls",
 )  # fmt: skip
+TRAIL_FIELDS = ("run_ref", "prompt", "calls")
+_REF = r"[0-9a-f]{16}"
+_CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
+FORMATS = {
+    "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
+    "outcome": "[A-Z_]+", "code": "[a-z_]+", "lookup": "released|refused|none",
+    "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
+    "registered": "committed|none", "request2_binds_lookup": "true|false",
+    "calls": rf"none|{_CALL}(,{_CALL})*",
+}  # fmt: skip
+"""Each field's whole value; anything else is refused before it is used or printed."""
+EXPECTED = {
+    A5.version: ([1, 2], {"lookup": "released", "lookup_member": "flag_later",
+                          "request2_binds_lookup": "true"}),
+    DIRECT.version: ([1], {"lookup": "none", "lookup_member": "none",
+                           "request2_binds_lookup": "false"}),
+}  # fmt: skip
+"""Per prompt: the chat ordinals and the lookup fields of the supported shape."""
 SESSION_RULE = (
     "session: any UNKNOWN, mismatch, unconfirmed stop, truncation or unexpected outcome "
     "ends the session; no automatic retry and no next approval"
 )
 
 
-def _fields(line: str) -> tuple[str, dict[str, str]]:
+def _fields(line: str) -> tuple[str, dict[str, str]] | None:
+    """The line's kind and fields, or None unless every field is known, once and well formed."""
     kind, *parts = line.strip().split(" ")
-    return kind, dict(p.split("=", 1) for p in parts if "=" in p)
+    pairs = [p.split("=", 1) for p in parts]
+    if any(len(pair) != 2 for pair in pairs):
+        return None
+    fields = dict(pairs)
+    if len(fields) != len(pairs) or any(
+        k not in FORMATS or re.fullmatch(FORMATS[k], v) is None for k, v in fields.items()
+    ):
+        return None
+    return kind, fields
+
+
+def _evidence(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> str | None:
+    """The first way the drafted run differs from the supported shape, or None."""
+    chats, lookup = EXPECTED[fields["prompt"]]
+    first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
+    screened = {c.operation for c in calls[:first_chat]}
+    if [c.request_no for c in calls if c.operation == "chat"] != chats or not (
+        {"shield", "pii"} <= screened
+    ):
+        return "evidence_calls"
+    if any(fields[k] != v for k, v in lookup.items()):
+        return "evidence_lookup"  # which member was looked up, never whether it was cited
+    if fields["registered"] != "committed":
+        return "evidence_registered"
+    return None
 
 
 def reconcile(
-    entities: Mapping[str, Mapping[str, Any]], line: str, expected_run: str, prompt: str
+    entities: Mapping[str, Mapping[str, Any]], evidence: str, expected_run: str, prompt: str
 ) -> dict[str, Any]:
     """Bind the run, then match its calls.
 
     Args:
         entities (Mapping[str, Mapping[str, Any]]): The snapshot's entities by key.
-        line (str): The run's ``agent.run_summary`` or ``agent.run_trail`` line.
+        evidence (str): The collected evidence: one ``agent.run_summary`` or
+            ``agent.run_trail`` line; blank lines are ignored, a second line is refused.
         expected_run (str): The masked run reference the owner computed.
         prompt (str): The prompt the approval named.
 
@@ -63,12 +113,21 @@ def reconcile(
     if len(runs) != 1:
         return {"status": "fail", "code": "run_count", "runs": len(runs)}
     [run] = runs
-    kind, fields = _fields(line)
+    lines = [text for text in evidence.splitlines() if text.strip()]
+    if len(lines) > 1:
+        return {"status": "fail", "code": "lines", "lines": len(lines)}
+    line = lines[0] if lines else ""
+    kind = line.strip().split(" ", 1)[0]
     if kind not in ("agent.run_summary", "agent.run_trail"):
         return {"status": "fail", "code": "no_evidence"}
+    parsed = _fields(line)
+    if parsed is None:
+        return {"status": "fail", "code": "fields"}
+    _, fields = parsed
     if fields.get("run_ref") != expected_run or fields.get("prompt") != prompt:
         return {"status": "fail", "code": "wrong_run"}
-    if kind == "agent.run_summary" and tuple(fields) != SUMMARY_FIELDS:
+    wanted = SUMMARY_FIELDS if kind == "agent.run_summary" else TRAIL_FIELDS
+    if tuple(fields) != wanted:
         return {"status": "fail", "code": "fields"}
     if run.get("state") != "CLOSED":
         return {"status": "stop", "code": "run_open"}
@@ -99,6 +158,11 @@ def reconcile(
         return {"status": "diagnostic", **counts}
     if (fields["outcome"], fields["code"], run.get("outcome")) != ("DRAFTED", "none", "DRAFTED"):
         return {"status": "stop", "code": f"outcome_{fields['code']}", **counts}
+    if counts["settled"] != len(reservations):
+        return {"status": "stop", "code": "evidence_settled", **counts}
+    unexpected = _evidence(fields, calls)
+    if unexpected is not None:
+        return {"status": "stop", "code": unexpected, **counts}
     return {"status": "complete", **counts}
 
 
@@ -117,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.snapshot, encoding="utf-8") as f:
         entities = json.load(f)["entities"]
     with open(args.summary, encoding="utf-8") as f:
-        line = f.read()
-    result = reconcile(entities, line, args.run_ref, args.prompt)
+        evidence = f.read()
+    result = reconcile(entities, evidence, args.run_ref, args.prompt)
     print("reconcile " + " ".join(f"{k}={v}" for k, v in result.items()))
     print(SESSION_RULE)
     return 0 if result["status"] == "complete" else 1

@@ -358,3 +358,136 @@ def test_the_bound_covers_quotes_with_the_longest_codes_and_still_fits() -> None
 )
 def test_only_the_synthetic_character_set_is_plain(name: str, plain: bool) -> None:
     assert plain_name(name) is plain
+
+
+# --- Reconciliation: one unambiguous line and the supported shape's evidence (R230-02) ---
+
+
+def _direct(entities: dict[str, Any], line: str) -> dict[str, Any]:
+    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate/2")
+
+
+DIRECT_CALLS = ",".join([f"s:shield:{call_ref('s1')}", f"s:pii:{call_ref('p1')}",
+                         f"1:chat:{call_ref('c1')}"])  # fmt: skip
+DIRECT_RES = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"))
+DIRECT_FIELDS = {"prompt": "dup-investigate/2", "lookup": "none", "lookup_member": "none",
+                 "request2_binds_lookup": "false"}  # fmt: skip
+DIRECT_LINE = _summary(DIRECT_CALLS, **DIRECT_FIELDS)
+
+
+def test_a_complete_direct_run_reconciles_without_a_lookup() -> None:
+    result = _direct(_snapshot(*DIRECT_RES), DIRECT_LINE)
+    assert (result["status"], result["matched"]) == ("complete", 3), result
+
+
+def test_more_than_one_evidence_line_is_refused() -> None:
+    two = _summary(FULL) + "\n" + _summary(FULL)
+    assert _reconcile(_snapshot(*RESERVATIONS), two)["code"] == "lines"
+    assert _reconcile(_snapshot(*RESERVATIONS), _summary(FULL) + "\n\n")["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _summary(FULL) + " lookup_member=flag_later",  # a repeated key
+        _summary(FULL) + " extra",  # a part without a value
+        _summary(FULL, lookup_member="flag_middle"),
+        _summary(FULL, registered="yes"),
+        _summary(FULL, request2_binds_lookup="True"),
+        _summary(FULL, lookup="maybe"),
+        _summary(FULL, outcome="drafted"),
+        _summary(FULL, code="Bad-Code"),
+        _summary(FULL.replace(":chat:", ":chat:x", 1)),
+        _summary(FULL.replace("s:shield:", "s:other:", 1)),
+    ],
+)
+def test_a_summary_with_repeated_unknown_or_malformed_fields_is_refused(line: str) -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), line)
+    assert (result["status"], result["code"]) == ("fail", "fields"), line
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"lookup_member": "flag_earlier"}, "evidence_lookup"),
+        ({"lookup_member": "other"}, "evidence_lookup"),
+        ({"lookup": "refused"}, "evidence_lookup"),
+        ({"request2_binds_lookup": "false"}, "evidence_lookup"),
+        ({"registered": "none"}, "evidence_registered"),
+    ],
+)
+def test_an_a5_draft_without_the_expected_lookup_or_registration_stops(
+    overrides: dict[str, str], code: str
+) -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), _summary(FULL, **overrides))
+    assert (result["status"], result["code"]) == ("stop", code), overrides
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"lookup": "released", "lookup_member": "flag_later"}, "evidence_lookup"),
+        ({"request2_binds_lookup": "true"}, "evidence_lookup"),
+        ({"registered": "none"}, "evidence_registered"),
+    ],
+)
+def test_a_direct_draft_with_a_lookup_or_without_registration_stops(
+    overrides: dict[str, str], code: str
+) -> None:
+    line = _summary(DIRECT_CALLS, **{**DIRECT_FIELDS, **overrides})
+    result = _direct(_snapshot(*DIRECT_RES), line)
+    assert (result["status"], result["code"]) == ("stop", code), overrides
+
+
+@pytest.mark.parametrize(
+    ("calls", "reservations"),
+    [
+        # No screening at all: both screening calls and their reservations removed.
+        (",".join([f"1:chat:{call_ref('c1')}", f"2:chat:{call_ref('c2')}"]),
+         (_res("c1", "chat"), _res("c2", "chat"))),
+        # Screening without PII.
+        (FULL.replace(f"s:pii:{call_ref('p1')},", ""), (RESERVATIONS[0], *RESERVATIONS[2:])),
+        # One chat where A5 makes two.
+        (FULL.replace(f",2:chat:{call_ref('c2')}", ""), RESERVATIONS[:3]),
+        # Screening only after the first chat.
+        (",".join([f"1:chat:{call_ref('c1')}", f"s:shield:{call_ref('s1')}",
+                   f"s:pii:{call_ref('p1')}", f"2:chat:{call_ref('c2')}"]), RESERVATIONS),
+    ],
+)  # fmt: skip
+def test_an_a5_draft_without_the_expected_calls_stops(
+    calls: str, reservations: tuple[dict[str, Any], ...]
+) -> None:
+    result = _reconcile(_snapshot(*reservations), _summary(calls))
+    assert (result["status"], result["code"]) == ("stop", "evidence_calls"), calls
+
+
+def test_a_direct_draft_with_a_second_chat_stops() -> None:
+    calls = DIRECT_CALLS + f",2:chat:{call_ref('c2')}"
+    line = DIRECT_LINE.replace(DIRECT_CALLS, calls)
+    result = _direct(_snapshot(*DIRECT_RES, _res("c2", "chat")), line)
+    assert (result["status"], result["code"]) == ("stop", "evidence_calls")
+
+
+@pytest.mark.parametrize("released", ["p1", "s1", "c2"])
+def test_a_draft_with_a_released_reservation_stops(released: str) -> None:
+    reservations = [
+        _res(r["id"], r["operation"], "RELEASED" if r["id"] == released else "SETTLED")
+        for r in RESERVATIONS
+    ]
+    result = _reconcile(_snapshot(*reservations), _summary(FULL))
+    assert (result["status"], result["code"]) == ("stop", "evidence_settled"), released
+
+
+def test_the_tool_exits_non_zero_on_two_lines(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps({"entities": _snapshot(*RESERVATIONS)}), encoding="utf-8")
+    summary = tmp_path / "line.txt"
+    args = ["--snapshot", str(snapshot), "--summary", str(summary), "--run-ref", REF,
+            "--prompt", "dup-investigate-a5/2"]  # fmt: skip
+    summary.write_text(_summary(FULL) + "\n", encoding="utf-8")
+    assert reconcile_calls.main(args) == 0
+    summary.write_text(_summary(FULL) + "\n" + _summary(FULL) + "\n", encoding="utf-8")
+    assert reconcile_calls.main(args) == 1
+    assert "status=fail code=lines" in capsys.readouterr().out

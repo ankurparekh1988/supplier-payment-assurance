@@ -16,6 +16,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from scripts.hosted.reconcile_calls import reconcile
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH, azure_clients
 from spa.agent.ports import AgentRefusal, RunAuthority, RunBinding
@@ -523,6 +524,9 @@ async def test_a5_drafts_through_real_reads_metered_adapters_and_the_ledger(
     assert [m.status for m in matches] == ["matched"] * len(run.calls)
     assert [c.request_no for c in run.calls if c.operation == "chat"] == [1, 2]
     assert not bound.stop_unverified
+    # The owner's reconciliation accepts the real producer's line and ledger as complete.
+    result = reconcile(cf.ledger.docs(), line, run.run_ref, A5.version)
+    assert result["status"] == "complete", result
 
 
 @pytest.mark.parametrize(
