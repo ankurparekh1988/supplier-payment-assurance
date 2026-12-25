@@ -56,7 +56,9 @@ async def runner(cf: Inv) -> AsyncIterator[Compose]:
     def compose(
         answer: Answer = _draft, reads_type: type[PostgresAgentReads] = PostgresAgentReads
     ) -> FixtureRunner:
-        reads = reads_type(engine, Runs(cf.ledger.ledger()), clock=cf.ledger.clock)
+        def reads(authority: Any) -> PostgresAgentReads:
+            return reads_type(engine, authority, clock=cf.ledger.clock)
+
         composed = FixtureRunner(cf.ledger, reads, FixtureChat(answer))
         cf.runner = composed
         return composed

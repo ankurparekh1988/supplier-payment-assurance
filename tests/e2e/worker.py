@@ -9,33 +9,26 @@ answers with one fixed draft about the last flag it was shown, and the result is
 records its outcome through the same fenced, write-once step a live run would use.
 """
 
-import hashlib
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any, ClassVar
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-from spa.agent.gate import RunGate
-from spa.agent.guard import ToolGuard, ToolLimits
-from spa.agent.ports import AgentRefusal, RunBinding
 from spa.agent.prompts import DIRECT
-from spa.agent.runner import limits_for, run_investigation
 from spa.app.ai import AiPorts, ChatRequest, ChatResult, TokenUsage
-from spa.app.case_file import CaseFileSteps, RunRecord, StepOutcome
-from spa.app.investigations import RunRequest, RunResult
+from spa.app.case_file import CaseFileSteps
 from spa.app.queue import QueueMessage
-from spa.app.spend import RunScope, spend_scope
-from spa.app.spend_runs import Runs, Takeover
-from spa.app.tasks import Consumer, Lease, StepRefusedError, Task, Timings
+from spa.app.tasks import Consumer, Timings
 from spa.db.agent_session import PostgresAgentReads, agent_engine
 from spa.db.case_file import PostgresCaseFiles
 from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.outbox import PostgresWorkerStore
 from spa.domain.envelope import Envelope, seal
 from spa.jobs import ledger_runs
+from spa.live import EveryRun, ExecutionBound, LiveRunner, ReadsFor
 from spa.testing.ai_fake import FakeEmbedder, FakePii, FakeShield
 from tests.integration.db.case_env import GATE
 from tests.integration.db.checkpoint_env import target
@@ -110,70 +103,21 @@ class FixtureChat:
         return ChatResult(content, (), TokenUsage(900, 300, 120))
 
 
-class FixtureRunner:
-    """Runs the real runner over the scripted model, through the real fenced steps."""
+class FixtureRunner(LiveRunner):
+    """The live runner over the scripted model and fake screening: every run is approved."""
 
     def __init__(
-        self, world: World, reads: PostgresAgentReads, chat: FixtureChat | None = None
+        self,
+        world: World,
+        reads_for: ReadsFor,
+        chat: FixtureChat | None = None,
     ) -> None:
-        self._world = world
-        self._reads = reads
         self.chat = chat or FixtureChat()
-
-    async def run(
-        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
-        runs: Runs,
-    ) -> RunResult:  # fmt: skip
-        binding = await self._reads.bind_run(task, rid, lease.gen, takeover)
-        if not isinstance(binding, RunBinding):
-            return RunResult("INCOMPLETE", binding.value)
-        record = _record(binding)
-        started = await lease.fenced_step(lambda s: _STEPS.start(task, s, record))
-        if started is not StepOutcome.STARTED:
-            return RunResult("INCOMPLETE", started.value)
-        limits = limits_for(DIRECT)
-        gate = RunGate(runs.gate(), limits, binding, self._reads, clock=self._world.clock)
-        guard = ToolGuard(binding, self._reads, ToolLimits(), clock=self._world.clock)
-        ports = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
-        scope = RunScope(binding.tenant_id, rid, binding.outbox_id, lease.gen,
-                         takeover.generation, lease.renew)  # fmt: skip
-        async with spend_scope(scope):
-            out = await run_investigation(binding, guard, ports, gate, lease, limits, DIRECT)
-        if out.candidate is None:
-            assert out.code is not None
-            usage = replace(out.usage, model=MODEL if out.usage.model else None)
-            try:
-                closed = await lease.fenced_step(
-                    lambda s: _STEPS.close(
-                        task, s, rid, out.state, out.code or "", usage, out.failure_codes
-                    )
-                )
-            except StepRefusedError:
-                # Authority went: nothing is written, the ledger still closes, and the
-                # consumer's own check finishes the run as revoked.
-                return RunResult("INCOMPLETE", AgentRefusal.ACTOR_REVOKED.value)
-            if closed is StepOutcome.NOT_OWNED:
-                return RunResult("INCOMPLETE", closed.value)
-            return RunResult(out.state.value, out.code)
-        drafted = replace(out.candidate, model=MODEL)
-        usage = replace(out.usage, model=MODEL)
-        done = await lease.fenced_step(lambda s: _STEPS.candidate(task, s, rid, drafted, usage))
-        if done is StepOutcome.DRAFTED:
-            return RunResult("DRAFTED", None)
-        return RunResult("INCOMPLETE", done.value)
-
-
-def _record(b: RunBinding) -> RunRecord:
-    return RunRecord(
-        tenant_id=b.tenant_id, investigation_id=b.investigation_id, run_no=b.run_no,
-        attempt=b.attempt, run_id=b.run_id, case_id=b.case_id, revision_no=b.revision_no,
-        requester_directory=b.requester_directory, requester_oid=b.requester_oid,
-        case_status=b.status, case_version=b.case_version, build_id=b.build_id,
-        build_generation=b.build_generation, ledger_generation=b.ledger_generation,
-        # Nothing is approved here: a synthetic digest, unique to the run.
-        approval_digest=hashlib.sha256(f"e2e:{b.run_id}".encode()).hexdigest(),
-        prompt_version=DIRECT.version, deployment=MODEL, restricted_class=b.restricted_class,
-    )  # fmt: skip
+        fixed = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
+        super().__init__(
+            reads_for, lambda gate: fixed, EveryRun(DIRECT), ExecutionBound(asyncio.Event()),
+            _STEPS, deployment=MODEL, clock=world.clock, label=MODEL,
+        )  # fmt: skip
 
 
 class _NoQueue:
@@ -215,9 +159,12 @@ async def work(env: Env, *, agent: bool) -> list[str]:
     store = PostgresWorkerStore(env.worker)
     handled: list[str] = []
     try:
-        async with ledger() as runs:
-            reads = PostgresAgentReads(engine, runs, clock=world.clock)
-            runner = FixtureRunner(world, reads) if agent else None
+        async with ledger():
+            runner = (
+                FixtureRunner(world, lambda r: PostgresAgentReads(engine, r, clock=world.clock))
+                if agent
+                else None
+            )
             handlers = investigation_handlers(store, ledger, None, runner=runner)
             consumer = Consumer(store, _NoQueue(), _KEY, handlers, GATE, Timings())
             # Claiming a request selects its run event, so look again after each round.
