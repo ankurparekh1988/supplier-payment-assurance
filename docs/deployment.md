@@ -273,17 +273,17 @@ The owner runs these steps in order, and every step reads back its own result. `
    - **Image and schema:** main is deployed in **fake** mode on its attested image, with migrations 0014/0015 and the deployment tuple (gpt-5.4-mini 2026-03-17, Global Standard, the worker as the only AI caller).
    - **Ledger month:** `python -m spa.ledger status 2026-12` shows December open and **disabled**. Health and snapshot are fresh.
    - **Room:** daily capacity, the run's US$0.072 of worst-case room and its run count against the US$1 / 20-run allowance remain, and the claim cut-off is still ahead.
-   - **Seed:** run `hosted-run seed` (separately authorized) with `SPA_SEED_OID_2` set, before anyone signs in and before any approval. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
+   - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before any approval. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
 2. **Qualify the AC8 case:**
    - **Set the subject:** compute it privately with `python -m scripts.hosted.digests subject < subject.json`, from the five AC8 fields. Add it to `TERRAFORM_SETTINGS` as `TF_VAR_agent_check_subject` and deploy.
    - **Run:** run `hosted-run agent-check` with the image digest. A failure stops here.
    - **Clear the subject:** remove the key, even after a failure, and deploy again. Then verify the setting is absent from the job (`az containerapp job show -g <rg> -n <agent-check job> --query "properties.template.containers[0].env[].name"`).
-3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --longest-bytes …`. Anything but `fits=true` stops here. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
+3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1 plain_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --plain-names … --longest-bytes …` with the line's values. Anything but `fits=true` stops here. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
 4. **Approve, with the month still disabled:**
-   - **Recheck:** the case's current run number, health, money and daily room, that the consume template is fake, and that no older execution is running.
+   - **Recheck:** the case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
    - **Compute the approval:** `python -m scripts.hosted.digests approval < approval.json`, with `run_no` set to the current run number + 1 and the `/2` prompt.
    - **Apply:** add `TF_VAR_agent_approval` (`{"digest": …, "prompt": …}`) to `TERRAFORM_SETTINGS` and deploy.
-   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]"` must show the exact digest, the prompt and the nine settings, on the attested image.
+   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the exact approval digest, the prompt and the nine settings.
 5. **Run once:**
    - **Enable:** `python -m spa.ledger enable 2026-12`.
    - **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request. If anything is unclear, or after signing in again, recover by reading only: never a second request.
@@ -295,14 +295,14 @@ The owner runs these steps in order, and every step reads back its own result. `
    2. remove `TF_VAR_agent_approval` and deploy;
    3. verify the consume template has no AI or approval setting, **even if the disable couldn't be confirmed**.
 
-   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`.
+   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it.
 7. **Reconcile, even after a failure:**
    - **Snapshot:** run `ledger-snapshot` and download the snapshot.
    - **Evidence line:** from Log Analytics, take the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early.
-   - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
+   - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
    - **Read the status:**
      - only `status=complete` is a clean run;
-     - `diagnostic` explains a run that made no calls or ended early;
+     - `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run;
      - `stop` and `fail` end the session.
    - **Also check:** reconcile quotas, holds and actual cost against the estimate.
    - **Session stops:** any UNKNOWN, an outstanding SENT, a mismatch, an unconfirmed stop, a truncation or any unexpected outcome ends the session. There's no automatic retry or next approval.

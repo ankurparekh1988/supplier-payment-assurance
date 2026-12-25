@@ -72,23 +72,31 @@ def reconcile(
         return {"status": "fail", "code": "fields"}
     if run.get("state") != "CLOSED":
         return {"status": "stop", "code": "run_open"}
-    reservations = [doc for key, doc in entities.items()
-                    if key.startswith("res:") and doc.get("run_id") == run["id"]]  # fmt: skip
+    if run.get("unknown", 0) or run.get("open", 0):
+        return {"status": "stop", "code": "run_holds"}  # money still held against the run
+    reservations = [
+        doc
+        for key, doc in entities.items()
+        if key.startswith("res:") and doc.get("run_id") == run["id"]
+    ]
+    calls = traced(line).calls
     matches = match_calls(reservations, traced(line))
-    states = Counter(m.state for m in matches if m.status == "matched")
+    # Over every reservation of the run, traced or not: an untraced UNKNOWN still stops.
+    states = Counter(str(doc.get("state")) for doc in reservations)
     counts: dict[str, Any] = {
-        "calls": len(traced(line).calls), "reservations": len(reservations),
+        "calls": len(calls), "reservations": len(reservations),
         "matched": sum(m.status == "matched" for m in matches),
         "unverified": sum(m.status == "unverified" for m in matches),
         "unknown": states.get("UNKNOWN", 0), "sent": states.get("SENT", 0),
         "settled": states.get("SETTLED", 0), "outcome": run.get("outcome"),
     }  # fmt: skip
-    if kind == "agent.run_trail" or not counts["calls"]:
-        return {"status": "diagnostic", **counts}
-    if counts["unverified"]:
-        return {"status": "fail", "code": "unverified", **counts}
     if counts["unknown"] or counts["sent"]:
         return {"status": "stop", "code": "unknown_or_sent", **counts}
+    if counts["unverified"]:
+        return {"status": "fail", "code": "unverified", **counts}
+    if kind == "agent.run_trail" or not calls:
+        # Only a run with nothing held explains itself; it is never a clean run.
+        return {"status": "diagnostic", **counts}
     if (fields["outcome"], fields["code"], run.get("outcome")) != ("DRAFTED", "none", "DRAFTED"):
         return {"status": "stop", "code": f"outcome_{fields['code']}", **counts}
     return {"status": "complete", **counts}

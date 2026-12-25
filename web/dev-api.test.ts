@@ -2,13 +2,14 @@ import { createServer as createHttpServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createServer, type ViteDevServer } from 'vite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { devApiTarget, LOOPBACK, proxyFor, serverOptions, type Lookup } from './dev-api.ts'
+import { azArgs, devApiTarget, LOOPBACK, proxyFor, serverOptions, type Lookup } from './dev-api.ts'
 
 const HOST = 'ca-spa-api.purplesky-1a2b3c4d.uksouth.azurecontainerapps.io'
 const ORIGIN = `https://${HOST}`
+const SUBSCRIPTION = '00000000-0000-4000-8000-0000000000aa'
 const HOSTED = {
   SPA_DEV_API: ORIGIN,
-  SPA_DEV_AZURE_SUBSCRIPTION: 'sub',
+  SPA_DEV_AZURE_SUBSCRIPTION: SUBSCRIPTION,
   SPA_DEV_RESOURCE_GROUP: 'rg-spa',
   SPA_DEV_API_APP: 'ca-spa-api',
 }
@@ -41,6 +42,31 @@ describe('the dev server API target', () => {
   it('refuses another valid Container Apps host than the verified one', async () => {
     const sibling = { ...HOSTED, SPA_DEV_API: 'https://ca-other.purplesky-1a2b3c4d.uksouth.azurecontainerapps.io' }
     await expect(devApiTarget(sibling, ingress())).rejects.toThrow(/verified ingress/)
+  })
+
+  it('passes az exactly these arguments, with nothing a shell would split', () => {
+    const args = azArgs(SUBSCRIPTION, 'rg-spa', 'ca-spa-api')
+    expect(args).toEqual([
+      'containerapp', 'show', '--subscription', SUBSCRIPTION, '--resource-group', 'rg-spa',
+      '--name', 'ca-spa-api', '--query',
+      '{fqdn:properties.configuration.ingress.fqdn,external:properties.configuration.ingress.external}',
+      '-o', 'json',
+    ])
+    expect(args.some((a) => /[\s&|<>^%"]/.test(a))).toBe(false)
+  })
+
+  it.each([
+    ['a subscription that is not a GUID', { ...HOSTED, SPA_DEV_AZURE_SUBSCRIPTION: 'sub & calc' }],
+    ['a resource group with shell characters', { ...HOSTED, SPA_DEV_RESOURCE_GROUP: 'rg&calc' }],
+    ['an app name with shell characters', { ...HOSTED, SPA_DEV_API_APP: 'ca-spa-api|calc' }],
+  ])('refuses %s before any lookup', async (_, env) => {
+    let looked = false
+    const lookup: Lookup = async () => {
+      looked = true
+      return { fqdn: HOST, external: true }
+    }
+    await expect(devApiTarget(env, lookup)).rejects.toThrow()
+    expect(looked).toBe(false)
   })
 
   it('refuses a failed lookup and an app without external ingress', async () => {

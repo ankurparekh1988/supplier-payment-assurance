@@ -14,7 +14,7 @@ from uuid import UUID
 
 import pytest
 
-from spa.agent_check import CheckReport, agent_check, subject_digest
+from spa.agent_check import CheckReport, agent_check, plain_name, subject_digest
 from spa.db.agent_qualify import qualify
 from tests.integration.db.agent_env import agent
 from tests.integration.db.ingest_env import TENANT_A, TENANT_B, ingest_db  # noqa: F401
@@ -85,6 +85,12 @@ async def test_agent_check_positive_reads_equal_the_workers_own_case_read(inv: I
     assert report.counts["flags"] == len(flags)
     assert report.counts["distinct_names"] == len(nfc)
     assert report.counts["longest_name_bytes"] == max(len(n.encode()) for n in nfc)
+    assert report.counts["plain_names"] == int(all(plain_name(n) for n in nfc))
+    # The hosted-run mode requires exactly these fields, in this order.
+    assert list(report.counts) == [
+        "case_ref", "revision", "members", "flags", "distinct_names", "plain_names",
+        "longest_name_bytes",
+    ]  # fmt: skip
 
 
 async def test_agent_check_sets_the_synthetic_test_tenant_first(inv: Inv) -> None:

@@ -33,16 +33,37 @@ run_case() {  # settings JSON, test directory under tests-settings
   echo "ok: $dir with $(jq -c 'keys' <<< "$settings")"
 }
 
+refused_case() {  # settings JSON that Terraform's own validation must refuse
+  local settings="$1" out
+  (
+    for name in $(env | sed -n 's/^\(TF_VAR_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
+    SETTINGS="$settings"
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      [[ -n "$line" ]] && export "${line%%=*}=${line#*=}"
+    done < <(eval "$export_line")
+    eval "$normalize"
+    cd "$deployment"
+    if out="$(terraform test -no-color -test-directory=tests-settings/unset 2>&1)"; then
+      echo "accepted: $settings" >&2; exit 1
+    fi
+    grep -q "Invalid value for variable" <<< "$out" || { echo "$out" >&2; exit 1; }
+  )
+  echo "ok: refused $(jq -c '.' <<< "$settings")"
+}
+
 cd "$deployment"
 terraform init -backend=false -input=false >/dev/null
 set_json='{"TF_VAR_agent_approval": {"digest": "3333333333333333333333333333333333333333333333333333333333333333", "prompt": "dup-investigate-a5/2"}}'
 run_case "$set_json" set
 run_case '{}' unset
 run_case '{"TF_VAR_agent_approval": ""}' unset
+run_case '{"TF_VAR_agent_approval": null}' unset  # the literal null parses as null
 subject_json='{"TF_VAR_agent_check_subject": "6666666666666666666666666666666666666666666666666666666666666666"}'
 run_case "$subject_json" subject
 run_case '{}' unset
 run_case '{"TF_VAR_agent_check_subject": ""}' unset
+refused_case '{"TF_VAR_agent_check_subject": null}'  # becomes the string "null": refused
 
 # Adding and removing the approval each plan exactly one in-place update of the consume job:
 # no job is created, replaced or destroyed (plan_guard alone would also accept no change).

@@ -6,6 +6,7 @@ no AI. ``spa.jobs`` injects ``qualify``: only it may import the qualification sc
 
 import hashlib
 import json
+import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,6 +24,8 @@ from spa.db import context
 from spa.db.agent_session import AGENT_ROLE, PostgresAgentReads
 
 SUBJECT_KIND: Final = "spa23.agent-check/1"
+PLAIN: Final = re.compile(r"[A-Za-z0-9 -]+")
+"""The synthetic source's supplier-name characters: nothing JSON or the wrapper escapes."""
 VIEWS: Final = ("spa.agent_case", "spa.agent_member", "spa.agent_flag")
 _DENIED: Final = "42501"
 
@@ -55,6 +58,18 @@ def subject_digest(
         sort_keys=True, separators=(",", ":"),
     )  # fmt: skip
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def plain_name(name: str) -> bool:
+    """Whether a supplier name uses only the synthetic source's characters.
+
+    Args:
+        name (str): The NFC name.
+
+    Returns:
+        bool: True for letters, digits, spaces and hyphens only; the size bound covers no other.
+    """
+    return PLAIN.fullmatch(name) is not None
 
 
 def case_ref(case: UUID) -> str:
@@ -254,7 +269,7 @@ async def _run(
     counts: dict[str, int | str] = {
         "case_ref": case_ref(scope.case_id), "revision": scope.revision_no,
         "members": len(members), "flags": len(read["list_case_flags"].rows),
-        "distinct_names": len(names),
+        "distinct_names": len(names), "plain_names": int(all(plain_name(n) for n in names)),
         "longest_name_bytes": max((len(n.encode()) for n in names), default=0),
     }  # fmt: skip
     return passed, counts

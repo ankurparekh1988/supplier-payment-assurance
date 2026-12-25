@@ -9,7 +9,7 @@ from uuid import UUID
 import pytest
 from scripts.hosted import digests, reconcile_calls, size_check
 
-from spa.agent_check import subject_digest
+from spa.agent_check import plain_name, subject_digest
 from spa.app.ai import call_ref, run_ref
 from spa.app.investigations import RunRequest
 from spa.domain.ledger import run_id
@@ -90,9 +90,13 @@ def test_digest_tools_never_echo_input(
 # --- The worst-case size of the supported shape -------------------------------------------
 
 
+SUPPORTED = ["--plain-names", "1"]
+
+
 def test_size_check_fits_the_planted_shape(capsys: pytest.CaptureFixture[str]) -> None:
     code = size_check.main(
         [
+            *SUPPORTED,
             "--case-ref",
             "0123456789abcdef",
             "--revision",
@@ -124,6 +128,7 @@ def test_size_check_refuses_an_unsupported_shape(
 ) -> None:
     code = size_check.main(
         [
+            *SUPPORTED,
             "--case-ref",
             "r",
             "--revision",
@@ -154,6 +159,7 @@ def test_size_check_refuses_over_the_limit(
     monkeypatch.setattr(size_check, "TPM", 9_000)  # below the measured worst case
     code = size_check.main(
         [
+            *SUPPORTED,
             "--case-ref",
             "r",
             "--revision",
@@ -248,7 +254,10 @@ def test_missing_fields_or_no_line_are_refused() -> None:
 def test_empty_evidence_and_trails_are_diagnostics_never_success() -> None:
     assert _reconcile(_snapshot(), _summary("none"))["status"] == "diagnostic"
     trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/2 calls=none"
-    assert _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), trail)["status"] == "diagnostic"
+    assert _reconcile(_snapshot(), trail)["status"] == "diagnostic"
+    # A reservation the evidence doesn't name is never explained away as a diagnostic.
+    untraced = _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), trail)
+    assert (untraced["status"], untraced["code"]) == ("fail", "unverified")
 
 
 @pytest.mark.parametrize(("unknown", "operation"), [("c2", "chat"), ("p1", "pii")])
@@ -273,3 +282,79 @@ def test_an_unexpected_outcome_stops_the_session() -> None:
     line = _summary(FULL, outcome="INCOMPLETE", code="model_malformed")
     result = _reconcile(_snapshot(*RESERVATIONS), line)
     assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
+
+
+TRAIL = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/2 calls=1:chat:{call_ref('c1')}"
+
+
+@pytest.mark.parametrize("state", ["UNKNOWN", "SENT"])
+def test_a_trail_with_an_unknown_or_sent_call_stops_never_diagnostic(state: str) -> None:
+    result = _reconcile(_snapshot(_res("c1", "chat", state)), TRAIL)
+    assert (result["status"], result["code"]) == ("stop", "unknown_or_sent")
+
+
+def test_no_calls_with_an_unknown_reservation_stops() -> None:
+    result = _reconcile(_snapshot(_res("c9", "chat", "UNKNOWN")), _summary("none"))
+    assert (result["status"], result["code"], result["unknown"]) == ("stop", "unknown_or_sent", 1)
+
+
+def test_a_run_row_holding_unknown_or_open_money_stops() -> None:
+    for held in ({"unknown": 1}, {"open": 1}):
+        entities = _snapshot(*RESERVATIONS)
+        entities["devrun:a"] = {**entities["devrun:a"], **held}
+        result = _reconcile(entities, _summary(FULL))
+        assert (result["status"], result["code"]) == ("stop", "run_holds"), held
+
+
+def test_a_diagnostic_needs_every_reservation_settled_or_released() -> None:
+    released = _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), TRAIL)
+    assert released["status"] == "diagnostic"
+
+
+def test_size_check_refuses_names_outside_the_synthetic_character_set(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = size_check.main(
+        [
+            "--plain-names",
+            "0",
+            "--case-ref",
+            "r",
+            "--revision",
+            "1",
+            "--members",
+            "2",
+            "--flags",
+            "1",
+            "--distinct-names",
+            "1",
+            "--longest-bytes",
+            "34",
+        ]
+    )
+    assert code == 1 and "supported=false fits=false" in capsys.readouterr().out
+
+
+def test_the_bound_uses_the_longest_closed_codes() -> None:
+    plain = asyncio.run(size_check.bound(34, redact=False, longest_codes=False))
+    longest = asyncio.run(size_check.bound(34, redact=False))
+    assert longest["a5"] > plain["a5"] and longest["direct"] > plain["direct"]
+
+
+def test_the_bound_covers_quotes_with_the_longest_codes_and_still_fits() -> None:
+    worst = asyncio.run(size_check.bound(34))  # quotes, backslashes, redaction, longest codes
+    assert worst["a5"] <= size_check.TPM and worst["direct"] <= size_check.TPM
+
+
+@pytest.mark.parametrize(
+    ("name", "plain"),
+    [
+        ("Synthetic Planted 2026-12 001 Ltd", True),
+        ("Synthetic <Planted> Ltd", False),
+        ('Say "Hi" Ltd', False),
+        ("Tab\tLtd", False),
+        ("Café Ltd", False),
+    ],
+)
+def test_only_the_synthetic_character_set_is_plain(name: str, plain: bool) -> None:
+    assert plain_name(name) is plain

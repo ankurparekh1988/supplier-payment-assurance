@@ -728,11 +728,32 @@ run "no_approval_no_ai" {
   }
 }
 
-run "approval_needs_the_control_plane_and_ledger" {
+run "approval_needs_the_control_plane" {
   command = plan
 
   variables {
     image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [azurerm_container_app_job.this]
+}
+
+run "approval_needs_the_ledger" {
+  command = plan
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111111"
       prompt = "dup-investigate/2"
@@ -748,6 +769,19 @@ run "approval_digest_is_validated" {
   variables {
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111ABC"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [var.agent_approval]
+}
+
+run "approval_prompt_is_validated" {
+  command = plan
+
+  variables {
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
       prompt = "dup-investigate/1"
     }
   }
@@ -820,7 +854,8 @@ run "agent_check_subject_only_there_and_no_ai_or_ledger" {
   assert {
     condition = alltrue([
       for e in azurerm_container_app_job.this["agent-check"].template[0].container[0].env :
-      !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_APPROVAL") && !startswith(e.name, "SPA_LEDGER_")
+      !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_LEDGER_")
+      && (e.name == "SPA_AGENT_CHECK_SUBJECT" || !startswith(e.name, "SPA_AGENT_"))
     ])
     error_message = "agent-check gets no AI, approval or ledger settings, even with all of them set."
   }

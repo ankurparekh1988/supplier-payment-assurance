@@ -11,7 +11,10 @@ at most 34 bytes (planted pairs share their name). Anything else is refused, nev
 For that shape it builds the A5 pair of requests and the direct smoke request through the
 real pack, prompts, pinned effort, caps and chat payload code, over a mock transport, with
 the worst the screening can do: a single-character redaction at every other position (the
-most that survives span merging), worst-case JSON escaping and maximal typed facts. Each
+most that survives span merging), quotes and backslashes (beyond the synthetic character set,
+which agent-check reports as ``plain_names``), the widest amounts, record numbers and dates,
+and the longest value of every closed code. Names with any other character are refused:
+angle brackets and control characters expand further and aren't bounded here. Each
 total is counted units plus ``max_completion_tokens``, against the 10,000 TPM deployment.
 Local only: it uses the test harness and never makes a network call.
 """
@@ -51,19 +54,30 @@ def _names(length: int) -> list[str]:
     return ['"' * length, "\\" * length, ('"\\' * length)[:length], generated]
 
 
-def _reads(name: str) -> MemoryReads:
+# The longest value of every closed code set the pack shows.
+_REASONS = ["NO_RUN", "GAP_TARGET", "CREDIT_UNRESOLVED", "MEMBER_UNTARGETED", "SCOPE_EDGE"]
+_LONGEST: dict[str, dict[str, Any]] = {
+    "case": {"family": "SAME_SUPPLIER", "severity": "MEDIUM", "reasons": _REASONS},
+    "member": {"reversal_status": "AMBIGUOUS_CREDIT", "reversal_source": "DERIVED"},
+    "flag": {"rule": "SAME_SUPPLIER_NEAR_REFERENCE", "disposition": "SUPPRESSED_REVERSAL",
+             "severity": "MEDIUM", "reversal_status": "AMBIGUOUS_CREDIT"},
+}  # fmt: skip
+
+
+def _reads(name: str, longest_codes: bool) -> MemoryReads:
+    codes = _LONGEST if longest_codes else {"case": {}, "member": {}, "flag": {}}
     members = [
         member_row(
             payment, _RECORD - n, supplier_name=name, gross=_GROSS,
-            payment_date=date(2026, 12, 28) + timedelta(days=n),
+            payment_date=date(2026, 12, 28) + timedelta(days=n), **codes["member"],
         )
         for n, payment in enumerate((P_A, P_B))
     ]  # fmt: skip
     rows = {
-        "get_case": [case_row(amount=_GROSS, exposure=_GROSS)],
+        "get_case": [case_row(amount=_GROSS, exposure=_GROSS, **codes["case"])],
         "case_members": members,
         "member_detail": members,
-        "list_case_flags": [flag_row()],
+        "list_case_flags": [flag_row(**codes["flag"])],
     }
     return MemoryReads(rows=rows)
 
@@ -87,9 +101,13 @@ def _redacting(r: Rig) -> Callable[[httpx.Request], httpx.Response]:
 
 
 async def _sized(
-    prompt: Instructions, script: tuple[dict[str, Any], ...], name: str, redact: bool
+    prompt: Instructions,
+    script: tuple[dict[str, Any], ...],
+    name: str,
+    redact: bool,
+    longest_codes: bool,
 ) -> list[int]:
-    r = await rig(*script, reads=_reads(name))
+    r = await rig(*script, reads=_reads(name, longest_codes))
     if redact:
         r._respond = _redacting(r)  # type: ignore[method-assign,assignment]
     await r.run(prompt)
@@ -99,32 +117,39 @@ async def _sized(
     return [counted_units(a) + json.loads(a.body)["max_completion_tokens"] for a in chats]
 
 
-async def bound(longest_bytes: int, *, redact: bool = True) -> dict[str, int]:
+async def bound(
+    longest_bytes: int, *, redact: bool = True, longest_codes: bool = True
+) -> dict[str, int]:
     """The largest totals over every worst-case name of this length.
 
     Args:
         longest_bytes (int): The case's longest supplier name, in UTF-8 bytes.
         redact (bool): Simulate the worst screening; off only to measure its effect.
+        longest_codes (bool): Show the longest closed codes; off only to measure their effect.
 
     Returns:
         dict[str, int]: ``call1``, ``call2`` and ``a5`` (their sum), and ``direct``.
     """
     worst = {"call1": 0, "call2": 0, "a5": 0, "direct": 0}
     for name in _names(longest_bytes):
-        one, two = await _sized(A5, (calls(tool_call()), answer(GOOD)), name, redact)
-        [direct] = await _sized(DIRECT, (answer(GOOD),), name, redact)
+        one, two = await _sized(A5, (calls(tool_call()), answer(GOOD)), name, redact, longest_codes)
+        [direct] = await _sized(DIRECT, (answer(GOOD),), name, redact, longest_codes)
         for key, value in (("call1", one), ("call2", two), ("a5", one + two), ("direct", direct)):
             worst[key] = max(worst[key], value)
     return worst
 
 
-def supported(members: int, flags: int, distinct_names: int, longest_bytes: int) -> bool:
+def supported(
+    members: int, flags: int, distinct_names: int, longest_bytes: int, plain_names: int
+) -> bool:
     """Whether the case has the one shape this bound covers.
 
     Returns:
-        bool: Two members, one flag, one distinct nonblank name of 1 to 34 bytes.
+        bool: Two members, one flag, one distinct nonblank name of 1 to 34 bytes, written
+        only in the synthetic source's characters.
     """
-    return (members, flags, distinct_names) == (2, 1, 1) and 1 <= longest_bytes <= MAX_NAME_BYTES
+    shape = (members, flags, distinct_names, plain_names) == (2, 1, 1, 1)
+    return shape and 1 <= longest_bytes <= MAX_NAME_BYTES
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -140,9 +165,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--flags", type=int, required=True)
     parser.add_argument("--distinct-names", type=int, required=True)
     parser.add_argument("--longest-bytes", type=int, required=True)
+    parser.add_argument("--plain-names", type=int, required=True)
     args = parser.parse_args(argv)
     head = f"size case_ref={args.case_ref} revision={args.revision}"
-    if not supported(args.members, args.flags, args.distinct_names, args.longest_bytes):
+    if not supported(
+        args.members, args.flags, args.distinct_names, args.longest_bytes, args.plain_names
+    ):
         print(f"{head} supported=false fits=false")
         return 1
     totals = asyncio.run(bound(args.longest_bytes))

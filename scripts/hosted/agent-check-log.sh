@@ -8,7 +8,9 @@ group="$1"
 execution="$2"
 out="$3"
 [[ "$execution" =~ ^[a-z0-9-]+$ ]] || { echo "::error::Not an execution name"; exit 1; }
-pattern='agent_check (result=(ok|fail) codes=[a-z_,]+( [a-z_]+=[0-9a-f]+)*|\.no_subject)'
+# The result line, the no-subject refusal, and a crash: its error class, sqlstate and step only.
+pattern='agent_check( result=(ok|fail) codes=[a-z_,]+( [a-z_]+=[0-9a-f]+)*|\.no_subject)'
+pattern+='|outbox\.job_failed command=agent-check error=[A-Za-z]+( sqlstate=[0-9A-Z]{5})? where=[a-z_.:-]+'
 
 az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors > /dev/null
 workspace="$(az resource list --resource-group "$group" \
@@ -29,5 +31,9 @@ while :; do
 done
 printf '%s\n' "$found" | sed '/^$/d' > "$out"
 cat "$out"
+# A refusal or a crash is the execution's last word: keep it and fail at once.
+if grep -qE '^(agent_check\.no_subject|outbox\.job_failed )' "$out"; then
+  echo "::error::agent-check refused or failed"; exit 1
+fi
 [[ "$(grep -c '^agent_check result=' "$out" || true)" == "1" ]] \
   || { echo "::error::Expected exactly one agent_check result line"; exit 1; }

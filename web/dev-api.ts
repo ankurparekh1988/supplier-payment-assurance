@@ -15,14 +15,24 @@ export interface Ingress {
 }
 export type Lookup = (subscription: string, group: string, app: string) => Promise<Ingress>
 
+const SUBSCRIPTION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const GROUP = /^[A-Za-z0-9_.-]{1,90}$/
+const APP = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/
+
+// The lookup's arguments: no space or shell character, since Windows runs az through cmd.
+export function azArgs(subscription: string, group: string, app: string): string[] {
+  return ['containerapp', 'show', '--subscription', subscription, '--resource-group', group,
+    '--name', app, '--query',
+    '{fqdn:properties.configuration.ingress.fqdn,external:properties.configuration.ingress.external}',
+    '-o', 'json']
+}
+
 // Read only: the app's ingress, as Azure reports it, through the owner's own az sign-in.
 export const azureIngress: Lookup = (subscription, group, app) =>
   new Promise((resolve, reject) => {
     execFile(
       'az',
-      ['containerapp', 'show', '--subscription', subscription, '--resource-group', group, '--name', app,
-        '--query', '{fqdn:properties.configuration.ingress.fqdn, external:properties.configuration.ingress.external}',
-        '-o', 'json'],
+      azArgs(subscription, group, app),
       { shell: process.platform === 'win32', timeout: 60_000 },
       (error, stdout) => {
         if (error) return reject(new Error('the hosted API lookup failed'))
@@ -46,11 +56,14 @@ export async function devApiTarget(
   if (given.length !== HOSTED.length) throw new Error(`set all of ${HOSTED.join(', ')}, or none`)
   const requested = env.SPA_DEV_API as string
   if (!ORIGIN.test(requested)) throw new Error('SPA_DEV_API must be exactly https://<host>.azurecontainerapps.io')
-  const ingress = await lookup(
-    env.SPA_DEV_AZURE_SUBSCRIPTION as string,
-    env.SPA_DEV_RESOURCE_GROUP as string,
-    env.SPA_DEV_API_APP as string,
-  )
+  const [subscription, group, app] = [
+    env.SPA_DEV_AZURE_SUBSCRIPTION as string, env.SPA_DEV_RESOURCE_GROUP as string, env.SPA_DEV_API_APP as string,
+  ]
+  // Checked before anything runs: these reach a command line.
+  if (!SUBSCRIPTION.test(subscription) || !GROUP.test(group) || !APP.test(app)) {
+    throw new Error('SPA_DEV_AZURE_SUBSCRIPTION, SPA_DEV_RESOURCE_GROUP or SPA_DEV_API_APP is malformed')
+  }
+  const ingress = await lookup(subscription, group, app)
   if (!ingress.external) throw new Error('the hosted API has no external ingress')
   const verified = `https://${ingress.fqdn}`
   if (!ORIGIN.test(verified) || verified !== requested) {

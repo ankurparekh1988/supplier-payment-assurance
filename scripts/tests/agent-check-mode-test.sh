@@ -26,8 +26,11 @@ esac
 STUB
 chmod +x "$stubs/az"
 
-ok_log='[{"Log_s":"INFO spa.jobs starting tenant 0b0e2c4a-1111-4111-8111-111111111111"},
-{"Log_s":"INFO spa.jobs agent_check result=ok codes=subject,qualify case_ref=0123456789abcdef members=2 flags=1"}]'
+codes="subject,qualify,reads,members,scope,base_tables,functions,views_unset,views_auditor,views_other_tenant"
+counts="case_ref=0123456789abcdef revision=3 members=2 flags=1 distinct_names=1 plain_names=1 longest_name_bytes=34"
+result="agent_check result=ok codes=$codes $counts"
+ok_log="[{\"Log_s\":\"INFO spa.jobs starting tenant 0b0e2c4a-1111-4111-8111-111111111111\"},
+{\"Log_s\":\"INFO spa.jobs $result\"}]"
 
 run() {  # expected exit, attempt, then KEY=VALUE overrides
   local want="$1" attempt="$2"; shift 2
@@ -42,7 +45,7 @@ run() {  # expected exit, attempt, then KEY=VALUE overrides
 started() { grep -q '^containerapp job start ' "$stubs/calls"; }
 
 run 0 1
-[[ "$(cat "$stubs/out")" == "agent_check result=ok codes=subject,qualify case_ref=0123456789abcdef members=2 flags=1" ]] \
+[[ "$(cat "$stubs/out")" == "$result" ]] \
   || { echo "kept more than the result line"; cat "$stubs/out"; exit 1; }
 ! grep -q '0b0e2c4a' "$stubs/out" || { echo "an identifier was copied"; exit 1; }
 echo "ok: a passing run keeps only the result line"
@@ -67,4 +70,16 @@ echo "ok: a failed check fails the mode"
 
 run 1 1 LOG_JSON='[{"Log_s":"INFO spa.jobs something else"}]'
 echo "ok: a missing result line fails the mode"
+run 1 1 STATUS=Failed LOG_JSON='[{"Log_s":"ERROR spa.jobs agent_check.no_subject"}]'
+[[ "$(cat "$stubs/out")" == "agent_check.no_subject" ]] || { echo "the refusal code was lost"; exit 1; }
+echo "ok: a run without a subject fails at once with its code"
+
+crash='ERROR spa.jobs outbox.job_failed command=agent-check error=OperationalError sqlstate=57P01 where=spa.agent_check:_candidates'
+run 1 1 STATUS=Failed LOG_JSON="[{\"Log_s\":\"$crash\"}]"
+grep -qx 'outbox.job_failed command=agent-check error=OperationalError sqlstate=57P01 where=spa.agent_check:_candidates' "$stubs/out" \
+  || { echo "the crash line wasn't kept"; cat "$stubs/out"; exit 1; }
+echo "ok: a crashed run fails with its class, sqlstate and step only"
+
+run 1 1 LOG_JSON='[{"Log_s":"INFO spa.jobs agent_check result=ok codes=subject,qualify case_ref=0123456789abcdef"}]'
+echo "ok: a truncated result line never passes"
 echo "agent-check mode: ok"
