@@ -27,6 +27,7 @@ from spa.app.prices import run_ceiling
 from spa.app.spend import (
     RETRIES,
     Ledger,
+    LedgerGate,
     Refused,
     audit_insert,
     month_row,
@@ -96,6 +97,8 @@ class Takeover:
     generation: int = 0
     outcome: str | None = None
     reason: str | None = None
+    cleanup_deadline: datetime | None = None
+    """The run's original cleanup deadline, for a bounded close retry; never extended."""
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,10 @@ class Closed:
     done: bool
     outcome: str | None
     reason: str | None
+
+
+def _cleanup(run: Run) -> datetime | None:
+    return datetime.fromisoformat(run.cleanup_deadline) if run.cleanup_deadline else None
 
 
 class Runs:
@@ -120,6 +127,22 @@ class Runs:
         self._ledger = ledger
         self._store = ledger.store
         self._poll = close_poll
+
+    def gate(self) -> LedgerGate:
+        """The spend gate over this same ledger, for the delivery's run (design §9.1).
+
+        Returns:
+            LedgerGate: Reservations made through it are this ledger's, as the close sees.
+        """
+        return LedgerGate(self._ledger)
+
+    def now(self) -> datetime:
+        """The ledger's clock, which every run deadline is measured with.
+
+        Returns:
+            datetime: UTC now, as the ledger reads it.
+        """
+        return self._ledger.clock()
 
     def _audit(self, run: Run, action: str, **detail: object) -> Op:
         return audit_insert(
@@ -255,10 +278,14 @@ class Runs:
                 raise Refused("stale_lease")  # an older delivery never takes over a newer one
             elif run.state is RunState.CLOSING:
                 if lease_gen == run.lease_gen:
-                    return Takeover(TakeoverKind.CLOSING, run.generation)
+                    return Takeover(
+                        TakeoverKind.CLOSING, run.generation, cleanup_deadline=_cleanup(run)
+                    )
                 kind = TakeoverKind.CLOSING
             elif lease_gen == run.lease_gen:
-                return Takeover(TakeoverKind.STARTED, run.generation)
+                return Takeover(
+                    TakeoverKind.STARTED, run.generation, cleanup_deadline=_cleanup(run)
+                )
             else:
                 kind = TakeoverKind.INTERRUPTED
                 run.state = RunState.CLOSING
@@ -269,7 +296,7 @@ class Runs:
                 await self._store.transact([Replace(found.key, run.to_doc(), found.etag), *ops])
             except LedgerConflictError:
                 continue
-            return Takeover(kind, run.generation)
+            return Takeover(kind, run.generation, cleanup_deadline=_cleanup(run))
         raise LedgerUnavailableError
 
     async def running(

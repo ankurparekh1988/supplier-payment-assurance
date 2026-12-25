@@ -274,3 +274,30 @@ async def test_recorded_outcome_replayed_once() -> None:
     again = await closing(world, scope, "FAILED", "other")
     assert (again.done, again.outcome) == (True, "INCOMPLETE")  # replayed, not re-recorded
     assert month(world) == before
+
+
+async def test_runs_gate_is_over_the_same_ledger() -> None:
+    world = await opened()
+    scope = await running(world)
+    runs = Runs(world.ledger())
+    async with spend_scope(scope):
+        ticket = await runs.gate().reserve(chat())
+    closed = await runs.close(
+        scope.run_id, "INCOMPLETE", "agent_not_available",
+        outbox_id=scope.outbox_id, lease_gen=scope.lease_gen,
+    )  # fmt: skip
+    assert closed.done
+    # The close saw the gate's reservation as this run's child and released it.
+    held = Reservation.from_doc(world.docs()[f"res:{ticket.value}"])
+    assert held.state is ResState.RELEASED
+    assert runs.now() == world.clock()
+
+
+async def test_takeover_carries_the_original_cleanup_deadline() -> None:
+    world = await opened()
+    scope = await running(world)
+    runs = Runs(world.ledger())
+    again = await runs.take_over(scope.run_id, scope.tenant_id, scope.outbox_id, scope.lease_gen)
+    run = Run.from_doc(world.docs()[f"devrun:{scope.run_id}"])
+    assert again.cleanup_deadline is not None
+    assert again.cleanup_deadline.isoformat() == run.cleanup_deadline

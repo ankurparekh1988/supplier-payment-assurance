@@ -40,6 +40,7 @@ from spa.app.spend import Refused
 from spa.app.spend_runs import (
     Claimed,
     ClaimUnavailableError,
+    Closed,
     Deferred,
     Runs,
     Takeover,
@@ -61,6 +62,8 @@ RUN: Final = "investigation_run"
 """The second event: take the run over, run it (no agent before SPA-24), close it."""
 MAX_RETRIES: Final = 2
 """Transient claim failures retried before ``FAILED(ledger_unavailable)``."""
+CLOSE_RETRIES: Final = 2
+"""Retries of a run close lost to a transient storage failure (design §8.6)."""
 SEVERITY_RANK: Final = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 _V = InvestigationState
@@ -698,10 +701,33 @@ class InvestigationHandlers:
         else:
             # Interrupted or closing: finish the close; the first recorded outcome wins.
             outcome, reason = _V.FAILED.value, "run_interrupted"
-        closed = await runs.close(rid, outcome, reason, outbox_id=outbox_id, lease_gen=lease.gen)
+        closed = await self._close(runs, rid, outcome, reason, task, lease, taken)
         if not closed.done:
             raise LedgerUnavailableError("sent work still open")
         return self._recorded(rid, closed.outcome, closed.reason)
+
+    @staticmethod
+    async def _close(
+        runs: Runs, rid: UUID, outcome: str, reason: str | None, task: Task, lease: Lease,
+        taken: Takeover,
+    ) -> Closed:  # fmt: skip
+        """Close, retrying a transient storage failure of the close itself (design §8.6).
+
+        At most ``CLOSE_RETRIES`` more attempts, each after a successful same-lease renewal
+        and only before the run's original cleanup deadline. A refusal (lost binding) and
+        a lost lease propagate; a close still waiting on sent work is not retried here.
+        """
+        for attempt in range(CLOSE_RETRIES + 1):
+            try:
+                return await runs.close(
+                    rid, outcome, reason, outbox_id=task.envelope.outbox_id, lease_gen=lease.gen
+                )
+            except LedgerUnavailableError:
+                deadline = taken.cleanup_deadline
+                if attempt == CLOSE_RETRIES or deadline is None or runs.now() >= deadline:
+                    raise
+            await lease.renew()  # LeaseLostError ends it: another delivery owns the run
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _recorded(rid: UUID, outcome: str | None, reason: str | None) -> object:
