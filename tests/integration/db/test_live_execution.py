@@ -28,7 +28,7 @@ from spa.app.investigations import RUN, RunRequest
 from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.spend import Ledger
 from spa.app.spend_runs import Runs, Takeover
-from spa.app.tasks import CUTOFF_HIDE, Handler, Task
+from spa.app.tasks import CUTOFF_HIDE, Handler, Lease, Task
 from spa.db.agent_session import PostgresAgentReads, agent_engine
 from spa.domain.envelope import seal
 from spa.domain.states import InvestigationState
@@ -343,24 +343,54 @@ async def test_one_run_per_execution(cf: Inv, live: Compose) -> None:  # noqa: F
 
 async def test_stop_unverified_exits_non_zero_through_consume_even_if_close_fails(
     cf: Inv,  # noqa: F811
-    live: Compose,
+    metered: Callable[[str], Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     r = await claimed(cf)
-    _, _, bound = live()
+    provider, bound = await metered("mismatch")
+    real_stop, real_renew = Ledger.stop_for_mismatch, Lease.renew
 
-    async def mismatched(*args: Any, **kwargs: Any) -> RunOutput:
-        usage = RunUsage(None, 1, 3, None, None, None, None, None, None)
-        return RunOutput(InvestigationState.INCOMPLETE, "model_mismatch", (), None, None, None,
-                         usage, False)  # fmt: skip
+    async def outage(self: Ledger, res_id: str, *, until: Any) -> bool:
+        cf.ledger.store.unavailable = True
+        try:
+            return await real_stop(self, res_id, until=until)
+        finally:
+            cf.ledger.store.unavailable = False
 
-    monkeypatch.setattr("spa.live.run_investigation", mismatched)
-    cf.runs_wrap = _failing_close
+    renewals: list[int] = []
+
+    async def renew(self: Lease) -> None:
+        renewals.append(1)
+        await real_renew(self)
+
+    closes: list[int] = []
+
+    def failing(runs: Runs) -> Runs:
+        async def close(*args: Any, **kwargs: Any) -> Any:
+            closes.append(len(renewals))
+            raise LedgerUnavailableError("down")
+
+        runs.close = close  # type: ignore[method-assign]
+        return runs
+
+    monkeypatch.setattr(Ledger, "stop_for_mismatch", outage)
+    monkeypatch.setattr(Lease, "renew", renew)
+    cf.runs_wrap = failing
     try:
-        assert await _run_event(cf, r.row.case_id) == ["failed"]  # the close never finished
+        delivered = await _run_event(cf, r.row.case_id)
     finally:
         cf.runs_wrap = None
-    assert consume_exit(bound) == 1
+    assert delivered == ["failed"]  # counted under a valid fence, not lease_lost
+    assert len(closes) == 1  # never retried on this outcome
+    assert len(renewals) == closes[0]  # no renewal after the close: none for a retry
+    [task] = await cf.sql(
+        "SELECT failure_count FROM spa.outbox WHERE id = :i",
+        i=(await cf.selected(r.row.case_id)).outbox_id,
+    )
+    assert task.failure_count == 1
+    assert bound.stop_unverified and consume_exit(bound) == 1
+    assert provider.chats == 1  # no further provider send
+    assert _states(cf, "chat") == ["UNKNOWN"]  # the liability is kept
 
 
 async def test_ordinary_counted_failure_keeps_its_current_exit(cf: Inv, live: Compose) -> None:  # noqa: F811

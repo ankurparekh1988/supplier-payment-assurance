@@ -746,7 +746,9 @@ class InvestigationHandlers:
         else:
             # Interrupted or closing: finish the close; the first recorded outcome wins.
             outcome, reason = _V.FAILED.value, "run_interrupted"
-        closed = await self._close(runs, rid, outcome, reason, task, lease, taken)
+        # An unverified stop gets exactly one close: no renewal or retry extends its run.
+        retries = 0 if unverified else CLOSE_RETRIES
+        closed = await self._close(runs, rid, outcome, reason, task, lease, taken, retries)
         if not closed.done:
             raise LedgerUnavailableError("sent work still open")
         if unverified:
@@ -757,22 +759,22 @@ class InvestigationHandlers:
     @staticmethod
     async def _close(
         runs: Runs, rid: UUID, outcome: str, reason: str | None, task: Task, lease: Lease,
-        taken: Takeover,
+        taken: Takeover, retries: int,
     ) -> Closed:  # fmt: skip
         """Close, retrying a transient storage failure of the close itself (design §8.6).
 
-        At most ``CLOSE_RETRIES`` more attempts, each after a successful same-lease renewal
+        At most ``retries`` more attempts, each after a successful same-lease renewal
         and only before the run's original cleanup deadline. A refusal (lost binding) and
         a lost lease propagate; a close still waiting on sent work is not retried here.
         """
         deadline = taken.cleanup_deadline
-        for attempt in range(CLOSE_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 return await runs.close(
                     rid, outcome, reason, outbox_id=task.envelope.outbox_id, lease_gen=lease.gen
                 )
             except LedgerUnavailableError:
-                if attempt == CLOSE_RETRIES or deadline is None or runs.now() >= deadline:
+                if attempt == retries or deadline is None or runs.now() >= deadline:
                     raise
                 await lease.renew()  # LeaseLostError ends it: another delivery owns the run
                 if runs.now() >= deadline:
