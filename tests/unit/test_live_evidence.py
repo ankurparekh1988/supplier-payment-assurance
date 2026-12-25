@@ -1,0 +1,71 @@
+"""The live run's evidence: the lookup judged against the flag, and the summary line."""
+
+import re
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID
+
+from spa.agent.pack import Entry, ModelInputManifest, Relation
+from spa.agent.prompts import A5, DIRECT
+from spa.agent.runner import RunOutput
+from spa.app.ai import AiOperation, CallTrace, run_ref
+from spa.app.case_file import RunUsage
+from spa.domain.states import InvestigationState
+from spa.live import lookup_member, run_summary
+
+RUN = UUID("55555555-5555-4555-8555-555555555555")
+USAGE = RunUsage(model=None, model_calls=2, tool_calls=4, prompt_tokens=None,
+                 completion_tokens=None, reasoning_tokens=None, reserved_micro=None,
+                 settled_micro=None, latency_ms=None)  # fmt: skip
+
+
+def _entry(ref: str, evidence: str) -> Entry:
+    return Entry(ref, "gross", evidence, "money", "GBP", {"gbp_minor": 1})
+
+
+def _out(lookup: str | None, flags: int = 1, request_no: int = 2) -> RunOutput:
+    relations = [Relation(f"f{i}", role, m) for i in range(1, flags + 1)
+                 for role, m in (("earlier", "p1"), ("later", "p2"))]  # fmt: skip
+    manifest = ModelInputManifest(
+        RUN, request_no, (_entry("p1", "ev-earlier"), _entry("p2", "ev-later")), tuple(relations)
+    )
+    found = None if lookup is None else cast(Any, SimpleNamespace(evidence_id=lookup))
+    return RunOutput(InvestigationState.DRAFTED, None, (), None, manifest, found, USAGE, None)
+
+
+def test_lookup_member_uses_the_flags_later_relation() -> None:
+    assert lookup_member(_out("ev-later")) == "flag_later"
+    assert lookup_member(_out("ev-earlier")) == "flag_earlier"
+    assert lookup_member(_out("ev-elsewhere")) == "other"
+    assert lookup_member(_out("ev-later", flags=2)) == "ambiguous"
+    assert lookup_member(_out(None)) == "none"
+
+
+def test_evidence_lines_hold_only_codes_counts_and_masked_refs() -> None:
+    ops = (AiOperation.SHIELD, AiOperation.PII, AiOperation.CHAT, AiOperation.CHAT)
+    trail = [CallTrace(ch * 16, op) for ch, op in zip("abcd", ops, strict=True)]
+    line = run_summary(RUN, A5.version, _out("ev-later"), trail, registered=True)
+    assert re.fullmatch(r"agent\.run_summary( [a-z0-9_]+=[A-Za-z0-9_:,/.\-]+)+", line), line
+    fields = dict(f.split("=", 1) for f in line.split(" ")[1:])
+    assert list(fields) == [
+        "run_ref", "prompt", "outcome", "code", "lookup", "lookup_member", "registered",
+        "request2_binds_lookup", "calls",
+    ]  # fmt: skip
+    assert fields["run_ref"] == run_ref(RUN) and re.fullmatch(r"[0-9a-f]{16}", fields["run_ref"])
+    assert (
+        fields["calls"]
+        == f"s:shield:{'a' * 16},s:pii:{'b' * 16},1:chat:{'c' * 16},2:chat:{'d' * 16}"
+    )
+    assert (fields["lookup"], fields["lookup_member"], fields["registered"]) == (
+        "released", "flag_later", "committed",
+    )  # fmt: skip
+    assert fields["request2_binds_lookup"] == "true"
+    assert str(RUN) not in line and "ev-later" not in line
+    assert not re.search(r"[=:,][pf]\d+(?![0-9a-f])", line)  # no case refs
+
+
+def test_summary_without_registration_or_lookup() -> None:
+    line = run_summary(RUN, DIRECT.version, _out(None, request_no=1), [], registered=False)
+    fields = dict(f.split("=", 1) for f in line.split(" ")[1:])
+    assert (fields["lookup"], fields["registered"], fields["calls"]) == ("none", "none", "none")
+    assert fields["request2_binds_lookup"] == "false"

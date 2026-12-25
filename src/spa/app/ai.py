@@ -9,9 +9,12 @@ Every real provider call goes through a :class:`SpendGate` in the frozen order r
 token, confirmed ``mark_sent``, one request, then ``settle`` or ``unknown``.
 """
 
+import hashlib
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -412,6 +415,7 @@ class ChatRequest:
         tool_choice (str | None): A tool the model must call; sent only with tools.
         parallel_tool_calls (bool | None): Whether several calls may come back at once;
             sent only with tools.
+        reasoning_effort (str | None): The pinned reasoning effort, sent when set.
     """
 
     instructions: Instructions
@@ -422,6 +426,7 @@ class ChatRequest:
     facts: TypedFacts | None = None
     tool_choice: str | None = None
     parallel_tool_calls: bool | None = None
+    reasoning_effort: str | None = None
 
     def __post_init__(self) -> None:
         """Check the types that keep trusted and untrusted text apart.
@@ -436,6 +441,8 @@ class ChatRequest:
             raise TypeError("ChatRequest takes Instructions and a ScreenedContext")
         if self.facts is not None and not isinstance(self.facts, TypedFacts):
             raise TypeError("ChatRequest facts must be TypedFacts")
+        if self.reasoning_effort is not None and not isinstance(self.reasoning_effort, str):
+            raise TypeError("ChatRequest reasoning_effort must be a string")
         if not 1 <= self.max_completion_tokens <= 16_384:
             raise ValueError("max_completion_tokens must be 1 to 16384")
 
@@ -510,6 +517,9 @@ class CallRecord:
         stage (Stage | None): The failed attempt's stage.
         request_id (str | None): The provider's request id, kept only if well formed.
         pii_counts (Mapping[PiiCategory, int] | None): Entities found per category.
+        call_ref (str | None): The masked reference of the attempt's reservation.
+        reasoning_tokens (int | None): Reported reasoning tokens; None when not reported.
+        finish (str | None): The chat finish code (:data:`FINISH_CODES`), if any.
     """
 
     operation: AiOperation
@@ -525,6 +535,9 @@ class CallRecord:
     stage: Stage | None = None
     request_id: str | None = None
     pii_counts: Mapping[PiiCategory, int] | None = None
+    call_ref: str | None = None
+    reasoning_tokens: int | None = None
+    finish: str | None = None
 
 
 def log_call(record: CallRecord) -> None:
@@ -542,12 +555,83 @@ def log_call(record: CallRecord) -> None:
     logger.info(
         "ai.call operation=%s outcome=%s sent=%s cache_hit=%s documents=%d characters=%d "
         "text_records=%d prompt_tokens=%s completion_tokens=%s latency_ms=%s stage=%s "
-        "request_id=%s pii=%s",
+        "request_id=%s pii=%s call_ref=%s reasoning_tokens=%s finish=%s",
         record.operation.value, str(record.outcome), record.sent, record.cache_hit,
         record.documents, record.characters, record.text_records, record.prompt_tokens,
         record.completion_tokens, record.latency_ms,
         record.stage.value if record.stage else None, request_id, counts or None,
+        record.call_ref, record.reasoning_tokens, record.finish,
     )  # fmt: skip
+
+
+FINISH_CODES: Final = frozenset({"stop", "tool_calls", "length", "content_filter"})
+"""Chat finish reasons kept as they are; any other value is logged as ``other``."""
+
+
+@dataclass(frozen=True, slots=True)
+class CallTrace:
+    """One reserved attempt, as the run that made it saw it: never its raw reservation id.
+
+    Attributes:
+        call_ref (str): :func:`call_ref` of the reservation.
+        operation (AiOperation): Which service.
+    """
+
+    call_ref: str
+    operation: AiOperation
+
+
+_TRAIL: ContextVar[list[CallTrace] | None] = ContextVar("spa_call_trail", default=None)
+
+
+def call_ref(reservation_id: str) -> str:
+    """A reservation's masked reference: reproducible from the ledger snapshot, privately.
+
+    Args:
+        reservation_id (str): The reservation (the ticket's value).
+
+    Returns:
+        str: 16 hex characters of a SHA-256 over a fixed prefix and the id.
+    """
+    return hashlib.sha256(f"spa.call/1:{reservation_id}".encode()).hexdigest()[:16]
+
+
+def run_ref(run_id: UUID) -> str:
+    """A run's masked reference, as the evidence lines carry it.
+
+    Args:
+        run_id (UUID): The ledger run id.
+
+    Returns:
+        str: 16 hex characters of a SHA-256 over a fixed prefix and the id.
+    """
+    return hashlib.sha256(f"spa.run/1:{run_id}".encode()).hexdigest()[:16]
+
+
+@contextmanager
+def call_trail() -> Iterator[list[CallTrace]]:
+    """Collect a trace of every attempt reserved in this context, in reservation order.
+
+    Yields:
+        list[CallTrace]: Filled as attempts are reserved.
+    """
+    trail: list[CallTrace] = []
+    token = _TRAIL.set(trail)
+    try:
+        yield trail
+    finally:
+        _TRAIL.reset(token)
+
+
+def trace_call(trace: CallTrace) -> None:
+    """Add a reserved attempt to the current trail, if one is being collected.
+
+    Args:
+        trace (CallTrace): The attempt.
+    """
+    trail = _TRAIL.get()
+    if trail is not None:
+        trail.append(trace)
 
 
 @dataclass(frozen=True, slots=True)

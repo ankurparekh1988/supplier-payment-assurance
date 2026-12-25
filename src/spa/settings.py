@@ -742,6 +742,52 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
     return f"https://{host}" + (f"/{segments[0]}" if path else "")
 
 
+AgentPrompt = Literal["dup-investigate/2", "dup-investigate-a5/2"]
+"""The fixed prompts a live approval may name (``spa.agent.prompts.PROMPTS``)."""
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class AgentSettings(BaseSettings):
+    """One live request's approval (``SPA_AGENT_*``), set on the consume job only.
+
+    Both are absent (fake) or both are set; anything else fails before any message is
+    received, so a bad approval never quietly falls back to fake or spends.
+
+    Attributes:
+        approval (str | None): The owner's SHA-256 digest, 64 lower-case hex characters.
+        prompt (AgentPrompt | None): The prompt the digest covers.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_AGENT_", extra="ignore", hide_input_in_errors=True
+    )
+
+    approval: str | None = None
+    prompt: AgentPrompt | None = None
+
+    @field_validator("approval")
+    @classmethod
+    def _approval_is_a_digest(cls, value: str | None) -> str | None:
+        if value is not None and not _DIGEST.fullmatch(value):
+            raise ValueError("SPA_AGENT_APPROVAL must be 64 lower-case hex characters")
+        return value
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> "AgentSettings":
+        if (self.approval is None) != (self.prompt is None):
+            raise ValueError("SPA_AGENT_APPROVAL and SPA_AGENT_PROMPT are set together")
+        return self
+
+    @property
+    def approved(self) -> bool:
+        """Whether one live request is approved.
+
+        Returns:
+            bool: True when both settings are present.
+        """
+        return self.approval is not None
+
+
 class LedgerSettings(BaseSettings):
     """The durable spend ledger (``SPA_LEDGER_*``): keyless, unset unless configured.
 

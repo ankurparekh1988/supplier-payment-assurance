@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from spa.app.ai import GateRefusedError, RefusalReason
+from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.spend import spend_scope
 from spa.app.spend_owner import NotOwnerError
 from spa.domain.ledger import Month, Reservation, ResState
@@ -127,3 +128,67 @@ async def test_month_already_disabled_keeps_its_reason_and_records_no_second_swi
     )
     month = _month(world.docs())
     assert (month.enabled, month.disabled_reason, month.switch_seq) == (False, "kill_switch", seq)
+
+
+async def test_stop_write_failing_before_commit_is_retried_and_confirmed() -> None:
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    seq, committed = _month(world.docs()).switch_seq, world.store.transactions
+
+    def lost(ops: object) -> None:
+        raise LedgerUnavailableError  # before the checks: nothing commits
+
+    world.store.before_transact = lost
+    assert await world.ledger().stop_for_mismatch(
+        ticket.value, until=world.clock() + timedelta(seconds=90)
+    )
+    docs = world.docs()
+    assert Reservation.from_doc(docs[f"res:{ticket.value}"]).state is ResState.UNKNOWN
+    assert world.store.transactions == committed + 1
+    month = _month(docs)
+    assert (month.enabled, month.disabled_reason, month.switch_seq) == (
+        False, "model_mismatch", seq + 1,
+    )  # fmt: skip
+
+
+async def test_stop_after_the_reconciler_made_it_unknown_still_disables_the_month() -> None:
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    ledger = world.ledger()
+    await ledger.unknown(ticket.value)  # the reconciler got there first
+    before = Reservation.from_doc(world.docs()[f"res:{ticket.value}"])
+    assert before.state is ResState.UNKNOWN
+    assert await ledger.stop_for_mismatch(ticket.value, until=world.clock() + timedelta(seconds=90))
+    docs = world.docs()
+    after = Reservation.from_doc(docs[f"res:{ticket.value}"])
+    assert (after.state, after.max_cost) == (ResState.UNKNOWN, before.max_cost)  # no second hold
+    month = _month(docs)
+    assert (month.enabled, month.disabled_reason) == (False, "model_mismatch")
+
+
+async def test_persistent_stop_failure_returns_unconfirmed_within_the_deadline() -> None:
+    world = await opened()
+    scope = await running(world)
+    gate = world.gate()
+    async with spend_scope(scope):
+        ticket = await gate.reserve(chat())
+        assert await gate.mark_sent(ticket)
+    ledger = world.ledger()
+    world.store.unavailable = True
+    assert not await ledger.stop_for_mismatch(
+        ticket.value, until=world.clock() + timedelta(seconds=90)
+    )
+    world.store.unavailable = False
+    # At the deadline no attempt starts at all.
+    committed = world.store.transactions
+    assert not await ledger.stop_for_mismatch(ticket.value, until=world.clock())
+    assert world.store.transactions == committed
+    assert _month(world.docs()).enabled  # never reported stopped, and never written

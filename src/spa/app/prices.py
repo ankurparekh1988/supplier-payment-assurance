@@ -64,6 +64,12 @@ def chat_identity(version: str) -> str:
     return f"{model}-{release}"
 
 
+REASONING_EFFORT: Final[dict[str, str]] = {"v2": "low"}
+"""The reasoning effort pinned per price version's chat model. For gpt-5.4-mini, Microsoft's
+reasoning-model page lists ``none`` for other models only and rules out ``minimal`` from
+gpt-5.1 on, so ``low`` is the lowest documented value it allows."""
+
+
 PRICE_VERSION: Final = "v2"
 """The version new months are opened with: the deployed chat model's (infra/stacks/platform)."""
 

@@ -105,9 +105,10 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the real runner, database reads and citation validator run in
-CI with a scripted model. The worker does not run the agent yet. A run that starts ends
-`INCOMPLETE` without producing a draft.
+Implemented (tested offline): the real runner, database reads, metered adapters and citation
+validator run in CI with a scripted model. The worker runs the agent only for one approved
+request at a time; none has been approved, so a run that starts ends `INCOMPLETE` without
+a draft.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |
@@ -201,9 +202,9 @@ Duplicate detection at the design cap: 11 monthly versions of 100,000 synthetic 
 
 Every pull request runs the same gates
 ([latest results](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml?query=branch%3Amain)).
-Counts are from [this `main` run](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/51507140272):
+Counts are from [the CI run on `c3f3df6`](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/51793718770):
 
-- **Tests:** 3,362 Python tests, 1,081 of them integration cases on PostgreSQL 16 and
+- **Tests:** 3,484 Python tests, 1,118 of them integration cases on PostgreSQL 16 and
   Azurite, plus 124 web unit tests. A skipped Python test fails the run.
 - **Review screen:** 108 browser tests drive the built UI against the real API as each role.
 - **Code and migrations:** Ruff, strict mypy and import contracts; each migration upgrades,

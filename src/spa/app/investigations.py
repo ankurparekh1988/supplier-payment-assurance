@@ -40,6 +40,7 @@ from spa.app.spend import Refused
 from spa.app.spend_runs import (
     Claimed,
     ClaimUnavailableError,
+    Closed,
     Deferred,
     Runs,
     Takeover,
@@ -61,6 +62,8 @@ RUN: Final = "investigation_run"
 """The second event: take the run over, run it (no agent before SPA-24), close it."""
 MAX_RETRIES: Final = 2
 """Transient claim failures retried before ``FAILED(ledger_unavailable)``."""
+CLOSE_RETRIES: Final = 2
+"""Retries of a run close lost to a transient storage failure (design §8.6)."""
 SEVERITY_RANK: Final = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 _V = InvestigationState
@@ -250,17 +253,59 @@ class RunResult:
     Attributes:
         outcome (str): ``DRAFTED`` (its candidate is written), ``INCOMPLETE`` or ``FAILED``.
         reason (str | None): The safe reason code; None for ``DRAFTED``.
+        stop_unverified (bool): A mismatch stop wasn't read back: after the close the
+            delivery ends as a counted failure, so it shows as failed (design §6.4).
     """
 
     outcome: str
     reason: str | None
+    stop_unverified: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RunRequest:
+    """The trusted request fields of a started run, as the handler read them under its lock.
+
+    Attributes:
+        tenant_id (UUID): The tenant.
+        case_id (UUID): The case.
+        run_no (int): The run number the request created.
+        requester_directory (UUID): The requester's directory.
+        requester_oid (UUID): The requester's object id.
+    """
+
+    tenant_id: UUID
+    case_id: UUID
+    run_no: int
+    requester_directory: UUID
+    requester_oid: UUID
+
+    @classmethod
+    def of(cls, row: Investigation) -> "RunRequest":
+        """The request fields of a locked investigation row.
+
+        Args:
+            row (Investigation): The row ``prepare`` locked.
+
+        Returns:
+            RunRequest: Its tenant, case, run number and requester.
+        """
+        return cls(row.tenant_id, row.case_id, row.run_no, row.requester_directory,
+                   row.requester_oid)  # fmt: skip
 
 
 class AgentRunner(Protocol):
-    """Runs the agent for one started run, in ``prepare``. Implemented in ``spa.agent``."""
+    """Runs the agent for one started run, in ``prepare``. Composed by ``spa.jobs``."""
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
-        """Run the investigation; its candidate, if any, is written by a fenced step."""
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
+        """Run the investigation; its candidate, if any, is written by a fenced step.
+
+        ``request`` holds the locked row's trusted fields; ``runs`` is this delivery's
+        ledger, the only one whose gate and run authority the run may use.
+        """
 
 
 class Publisher(Protocol):
@@ -666,14 +711,16 @@ class InvestigationHandlers:
         rid = run_id(task.envelope.tenant_id, row.id, row.run_no, row.attempt)
         try:
             async with self._open_runs() as runs:
-                return await self._run(runs, rid, task, lease)
+                return await self._run(runs, rid, task, lease, RunRequest.of(row))
         except LedgerUnavailableError as exc:
             # Claimed, and the ledger (or the close) can't be reached now: a counted
             # failure, so a lasting outage ends DEAD, which frees the slot. The run keeps
             # its liability and recorded outcome for the next delivery or the reconciler.
             raise HandlerFailedError("ledger unavailable after the claim") from exc
 
-    async def _run(self, runs: Runs, rid: UUID, task: Task, lease: Lease) -> object:
+    async def _run(
+        self, runs: Runs, rid: UUID, task: Task, lease: Lease, request: RunRequest
+    ) -> object:
         tenant, outbox_id = task.envelope.tenant_id, task.envelope.outbox_id
         try:
             taken = await runs.take_over(rid, tenant, outbox_id, lease.gen)
@@ -689,19 +736,50 @@ class InvestigationHandlers:
             return self._recorded(rid, taken.outcome, taken.reason)  # replay, never the agent
         if taken.kind is TakeoverKind.MISSING:
             return INTERRUPTED
+        unverified = False
         if taken.kind is TakeoverKind.STARTED and self._runner is not None:
-            result = await self._runner.run(task, rid, lease, taken)
-            outcome, reason = result.outcome, result.reason
+            result = await self._runner.run(task, rid, lease, taken, request, runs)
+            outcome, reason, unverified = result.outcome, result.reason, result.stop_unverified
         elif taken.kind is TakeoverKind.STARTED:
             # No agent composed: close with nothing spent, so the whole encumbrance returns.
             outcome, reason = _V.INCOMPLETE.value, "agent_not_available"
         else:
             # Interrupted or closing: finish the close; the first recorded outcome wins.
             outcome, reason = _V.FAILED.value, "run_interrupted"
-        closed = await runs.close(rid, outcome, reason, outbox_id=outbox_id, lease_gen=lease.gen)
+        # An unverified stop gets exactly one close: no renewal or retry extends its run.
+        retries = 0 if unverified else CLOSE_RETRIES
+        closed = await self._close(runs, rid, outcome, reason, task, lease, taken, retries)
         if not closed.done:
             raise LedgerUnavailableError("sent work still open")
+        if unverified:
+            # Closed once, but the month may still be enabled: never an ordinary outcome.
+            raise HandlerFailedError("mismatch stop unverified")
         return self._recorded(rid, closed.outcome, closed.reason)
+
+    @staticmethod
+    async def _close(
+        runs: Runs, rid: UUID, outcome: str, reason: str | None, task: Task, lease: Lease,
+        taken: Takeover, retries: int,
+    ) -> Closed:  # fmt: skip
+        """Close, retrying a transient storage failure of the close itself (design §8.6).
+
+        At most ``retries`` more attempts, each after a successful same-lease renewal
+        and only before the run's original cleanup deadline. A refusal (lost binding) and
+        a lost lease propagate; a close still waiting on sent work is not retried here.
+        """
+        deadline = taken.cleanup_deadline
+        for attempt in range(retries + 1):
+            try:
+                return await runs.close(
+                    rid, outcome, reason, outbox_id=task.envelope.outbox_id, lease_gen=lease.gen
+                )
+            except LedgerUnavailableError:
+                if attempt == retries or deadline is None or runs.now() >= deadline:
+                    raise
+                await lease.renew()  # LeaseLostError ends it: another delivery owns the run
+                if runs.now() >= deadline:
+                    raise  # the renewal used up the time: no close begins at the deadline
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _recorded(rid: UUID, outcome: str | None, reason: str | None) -> object:

@@ -40,7 +40,7 @@ from spa.app.ai import (
     screening_plan,
 )
 from spa.app.case_file import Candidate, Registration, RunUsage
-from spa.app.prices import PRICE_VERSION, chat_identity
+from spa.app.prices import PRICE_VERSION, REASONING_EFFORT, chat_identity
 from spa.app.spend import Refused
 from spa.domain.evidence import Evidence
 from spa.domain.ledger import CLEANUP_GRACE
@@ -48,8 +48,10 @@ from spa.domain.states import InvestigationState
 
 DRAFT_CAP: Final = 1_000
 """The draft call's output cap, before the run's remaining output."""
-LOOKUP_CAP: Final = 200
-"""A5 call 1 returns one tool call only."""
+LOOKUP_CAP: Final = 1_000
+"""A5 call 1 returns one tool call; reasoning tokens count inside this cap too."""
+EFFORT: Final = REASONING_EFFORT[PRICE_VERSION]
+"""The pinned reasoning effort, sent on every chat request."""
 MODEL_MALFORMED: Final = "model_malformed"
 CITATION_INVALID: Final = "citation_invalid"
 MODEL_MISMATCH: Final = "model_mismatch"
@@ -234,7 +236,7 @@ class _Run:
         remaining = self.limits.output_tokens - self.gate.used_output
         return ChatRequest(
             self.prompt, screened, max(1, min(DRAFT_CAP, remaining)),
-            response_format=RESPONSE_FORMAT, facts=built.facts,
+            response_format=RESPONSE_FORMAT, facts=built.facts, reasoning_effort=EFFORT,
         )  # fmt: skip
 
     def _lookup_ref(self, result: ChatResult) -> str:
@@ -273,7 +275,7 @@ class _Run:
             return self._validated(result, {1: first}, 1)
         call_1 = ChatRequest(
             self.prompt, screened, LOOKUP_CAP, tools=(MEMBER_DETAIL,), facts=built.facts,
-            tool_choice=LOOKUP, parallel_tool_calls=False,
+            tool_choice=LOOKUP, parallel_tool_calls=False, reasoning_effort=EFFORT,
         )  # fmt: skip
         ref = self._lookup_ref(await self._chat(call_1))
         args = json.dumps({"template": LOOKUP, "payment_ref": ref})

@@ -25,9 +25,9 @@ from spa.app.case_file import (
     RunUsage,
     StepOutcome,
 )
-from spa.app.investigations import RUN, RunResult
+from spa.app.investigations import RUN, RunRequest, RunResult
 from spa.app.queue import QueueMessage
-from spa.app.spend_runs import Takeover
+from spa.app.spend_runs import Runs, Takeover
 from spa.app.tasks import Consumer, Handler, HandlerFailedError, Lease, LeaseLostError, Task
 from spa.db.case_file import PostgresCaseFiles, lock_case_shared
 from spa.db.cases import case_lock_key
@@ -493,7 +493,10 @@ class Drafting:
     calls: int = 0
     draft: Candidate | None = None
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
         self.calls += 1
         rec = record(self.r)
         started = await lease.fenced_step(lambda s: STEPS.start(task, s, rec))
@@ -508,7 +511,10 @@ class Drafting:
 class _Refusing:
     """A runner that must never be called (replay)."""
 
-    async def run(self, task: Task, rid: UUID, lease: Lease, takeover: Takeover) -> RunResult:
+    async def run(
+        self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
+        runs: Runs,
+    ) -> RunResult:  # fmt: skip
         raise AssertionError("replay called the runner")
 
 
