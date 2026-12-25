@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import re
 from typing import Any
 from uuid import UUID
 
@@ -491,3 +492,50 @@ def test_the_tool_exits_non_zero_on_two_lines(
     summary.write_text(_summary(FULL) + "\n" + _summary(FULL) + "\n", encoding="utf-8")
     assert reconcile_calls.main(args) == 1
     assert "status=fail code=lines" in capsys.readouterr().out
+
+
+# --- Refusals never echo input (R230-04) ------------------------------------------------
+
+MARKER = "0123456789abcdef0123456789abcdeZ"  # synthetic: 32 characters, not quite a UUID
+RUN_VALUE = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "attempt": 0}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("run-ref", {**RUN_VALUE, "investigation": MARKER}),
+        ("run-ref", {**RUN_VALUE, "tenant": {"nested": MARKER}}),
+        ("run-ref", {**RUN_VALUE, "run_no": MARKER}),
+        ("approval", {**REQUEST, "requester_oid": MARKER}),
+        ("approval", {**REQUEST, "prompt": MARKER}),
+        ("approval", {**REQUEST, "prompt": [MARKER]}),
+        ("subject", {"tenant": MARKER}),
+        (MARKER, RUN_VALUE),
+    ],
+)
+def test_a_digest_refusal_is_a_fixed_code_on_both_streams(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str, value: Any
+) -> None:
+    code, out, err = _digest(kind, value, monkeypatch, capsys)
+    assert (code, out) == (2, "")
+    assert MARKER not in err and MARKER.lower() not in err
+    assert re.fullmatch(r"digests: refused \([a-z_]+\)\n", err), err
+
+
+def test_malformed_json_is_refused_without_echo(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"tenant": "' + MARKER))
+    assert digests.main(["run-ref"]) == 2
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "digests: refused (json)\n")
+
+
+def test_the_collector_allows_exactly_the_agents_refusal_codes() -> None:
+    from pathlib import Path
+
+    from spa.agent.ports import AgentRefusal
+
+    forms = Path("scripts/hosted/agent-check-forms.sh").read_text(encoding="utf-8")
+    [listed] = re.findall(r"^refusals='([a-z_|]+)'$", forms, re.MULTILINE)
+    assert set(listed.split("|")) == {r.value for r in AgentRefusal}

@@ -82,4 +82,36 @@ echo "ok: a crashed run fails with its class, sqlstate and step only"
 
 run 1 1 LOG_JSON='[{"Log_s":"INFO spa.jobs agent_check result=ok codes=subject,qualify case_ref=0123456789abcdef"}]'
 echo "ok: a truncated result line never passes"
+
+# A line with any field, code or format outside the known forms is refused unseen.
+marker="0123456789abcdef0123456789abcdef"
+unseen() {  # the synthetic marker reached neither stream nor the collected file
+  ! grep -q "$marker" "$stubs/stdout" || { echo "the marker was printed"; exit 1; }
+  [[ ! -e "$stubs/out" ]] || ! grep -q "$marker" "$stubs/out" \
+    || { echo "the marker was collected"; exit 1; }
+}
+for line in \
+  "agent_check result=fail codes=subject_count candidates=2 requester_oid=$marker" \
+  "agent_check result=ok codes=$codes $counts requester_oid=$marker" \
+  "agent_check result=fail codes=subject_$marker" \
+  "agent_check result=fail codes=qualify_$marker" \
+  "agent_check.no_subject $marker" \
+  "outbox.job_failed command=agent-check error=RuntimeError where=spa.jobs:_agent_check tenant=$marker"; do
+  rm -f "$stubs/out"
+  run 1 1 STATUS=Failed LOG_JSON="[{\"Log_s\":\"INFO spa.jobs $line\"}]"
+  unseen
+  grep -q '^::error::Refused an unexpected agent-check log line$' "$stubs/stdout" \
+    || { echo "not refused as unexpected: $line"; cat "$stubs/stdout"; exit 1; }
+done
+rm -f "$stubs/out"
+run 1 1 LOG_JSON="[{\"Log_s\":\"INFO spa.jobs $result\"},{\"Log_s\":\"INFO spa.jobs agent_check result=fail codes=members x=$marker\"}]"
+unseen
+echo "ok: an unexpected field, code or format is refused without being shown or kept"
+
+for code in window setup view_read foreign_fixture qualify_run_not_started reads_tool_failed; do
+  run 1 1 LOG_JSON="[{\"Log_s\":\"INFO spa.jobs agent_check result=fail codes=$code\"}]"
+  [[ "$(cat "$stubs/out")" == "agent_check result=fail codes=$code" ]] \
+    || { echo "a known failure wasn't kept: $code"; cat "$stubs/stdout"; exit 1; }
+done
+echo "ok: each known failure code is kept"
 echo "agent-check mode: ok"

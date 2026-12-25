@@ -41,8 +41,8 @@ ran="$(az containerapp job execution show --resource-group "$group" --name "$job
 bash "$here/agent-check-log.sh" "$group" "$execution" "$out"
 (( started == 0 )) || { echo "::error::The agent-check execution failed"; exit 1; }
 # A pass names all ten checks and all seven counts; a truncated line never passes.
-codes="subject,qualify,reads,members,scope,base_tables,functions,views_unset,views_auditor,views_other_tenant"
-keys="case_ref=[0-9a-f]{16} revision=[0-9]+ members=[0-9]+ flags=[0-9]+ distinct_names=[0-9]+ plain_names=[01] longest_name_bytes=[0-9]+"
-grep -qxE "agent_check result=ok codes=$codes $keys" "$out" \
+# shellcheck source=agent-check-forms.sh
+. "$here/agent-check-forms.sh"
+grep -qxE "$check_ok" "$out" \
   || { echo "::error::agent-check did not pass every check"; exit 1; }
 echo "agent-check: ok"
