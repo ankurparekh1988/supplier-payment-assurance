@@ -16,7 +16,9 @@ from spa.agent.ports import AgentRefusal, RunBinding
 from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
 from spa.app.ai import Ticket
+from spa.app.ledger_store import LedgerUnavailableError
 from spa.app.spend import Refused
+from spa.domain.ledger import Reservation, ResState
 from spa.domain.states import InvestigationState
 from tests.unit.agent.memory import MemoryReads
 from tests.unit.agent.rig import Rig, answer, calls, rig, tool_call
@@ -188,3 +190,34 @@ async def test_the_deadline_passing_during_a_token_wait_sends_nothing() -> None:
     out = await r.run(DIRECT)
     _closed(out, INCOMPLETE, "run_deadline")
     assert len(r.sent(CHAT_PATH)) == 0 and _chat_states(r) == ["RESERVED"]
+
+
+async def test_confirm_stop_uses_the_current_chat_ticket_after_a_failed_unknown_write() -> None:
+    wrong = answer(GOOD)
+    wrong["model"] = "gpt-4o-2024-08-06"  # another model: the month must stop
+    r = await rig(calls(tool_call()), wrong)
+    chats: list[int] = []
+
+    def on_send(request: Any) -> None:
+        if request.url.path.lstrip("/") == CHAT_PATH:
+            chats.append(1)
+            if len(chats) == 2:
+                # The transport's best-effort UNKNOWN write after this reply is lost.
+                def lost(ops: object) -> None:
+                    raise LedgerUnavailableError
+
+                r.world.store.before_transact = lost
+
+    r.on_send = on_send
+    out = await r.run(A5)
+    assert (out.code, out.stop_confirmed) == ("model_mismatch", True)
+    chat_rows = {
+        d["id"]: Reservation.from_doc(d) for d in r.reservations() if d["operation"] == "chat"
+    }
+    assert r.gate.chat_ticket is not None
+    current = chat_rows.pop(r.gate.chat_ticket.value)
+    [earlier] = chat_rows.values()
+    assert earlier.state is ResState.SETTLED  # the earlier A5 call keeps its settlement
+    assert current.state is ResState.UNKNOWN  # the stop moved the current ticket, not another
+    month = r.world.docs()["month:2026-12"]
+    assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")

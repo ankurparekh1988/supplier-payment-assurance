@@ -23,6 +23,7 @@ import httpx
 from spa.adapters.azure_identity import REFRESH_MARGIN_SECONDS, AsyncTokenCredential
 from spa.app.ai import (
     EMBEDDING_DIMENSIONS,
+    FINISH_CODES,
     PII_API_VERSION,
     SHIELD_API_VERSION,
     TASK_LIMIT,
@@ -30,6 +31,7 @@ from spa.app.ai import (
     AiPorts,
     Attempt,
     CallRecord,
+    CallTrace,
     ChatRequest,
     ChatResult,
     Embeddings,
@@ -47,7 +49,9 @@ from spa.app.ai import (
     ToolCall,
     Usage,
     Verdict,
+    call_ref,
     log_call,
+    trace_call,
 )
 from spa.app.ai_text import (
     PII_DOCS_PER_CALL,
@@ -185,6 +189,8 @@ class Interpreted[T]:
     usage: Usage | None
     outcome: T | Refusal
     pii_counts: Mapping[PiiCategory, int] | None = None
+    finish: str | None = None
+    """Chat only: the bounded finish code (:data:`spa.app.ai.FINISH_CODES` or ``other``)."""
 
 
 class _AttemptFailedError(Exception):
@@ -253,6 +259,9 @@ class MeteredTransport:
             return _refused(record, exc.reason, Stage.BEFORE_SENT)
         except Exception:
             return _refused(record, RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT)
+        ref = call_ref(ticket.value)
+        trace_call(CallTrace(ref, call.operation))
+        record = replace(record, call_ref=ref)
         try:
             token = await self._tokens.token(call.scope)
         except Exception:
@@ -281,6 +290,7 @@ class MeteredTransport:
             interpreted = interpret(reply.body)
         except Exception:
             interpreted = Interpreted(None, Refusal(RefusalReason.MALFORMED))
+        record = replace(record, finish=interpreted.finish)
         if interpreted.usage is None:
             await self._unknown(ticket, reply.request_id)
             reason = (
@@ -376,8 +386,9 @@ def _timed(record: CallRecord, started: float, outcome: RefusalReason | None) ->
 def _with_usage(record: CallRecord, usage: Usage) -> CallRecord:
     if isinstance(usage, TokenUsage):
         return replace(
-            record, prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens
-        )
+            record, prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens,
+            reasoning_tokens=usage.reasoning_tokens,
+        )  # fmt: skip
     return replace(record, text_records=usage.records)
 
 
@@ -772,6 +783,8 @@ class AzureChat:
                 payload["parallel_tool_calls"] = request.parallel_tool_calls
         if request.response_format is not None:
             payload["response_format"] = dict(request.response_format)
+        if request.reasoning_effort is not None:
+            payload["reasoning_effort"] = request.reasoning_effort
         call = Call(
             AiOperation.CHAT,
             self._url,
@@ -783,15 +796,27 @@ class AzureChat:
 
         def interpret(body: bytes) -> Interpreted[ChatResult]:
             parsed = _parse(body) or {}
+            finish = _finish_code(parsed)
             if parsed.get("model") != self._identity:
                 # Usage priced for another model can't be trusted: hold the maximum.
-                return Interpreted(None, Refusal(RefusalReason.MODEL_MISMATCH))
+                return Interpreted(None, Refusal(RefusalReason.MODEL_MISMATCH), finish=finish)
             usage = _chat_usage(parsed.get("usage"))
             if usage is None:
-                return Interpreted(None, Refusal(RefusalReason.MALFORMED))
-            return Interpreted(usage, _chat_result(parsed, usage, request))
+                return Interpreted(None, Refusal(RefusalReason.MALFORMED), finish=finish)
+            return Interpreted(usage, _chat_result(parsed, usage, request), finish=finish)
 
         return await self._transport.post_once(call, interpret)
+
+
+def _finish_code(parsed: dict[str, Any]) -> str | None:
+    """The first choice's finish reason, bounded: never free text in a log line."""
+    choices = parsed.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    finish = choices[0].get("finish_reason")
+    if finish is None:
+        return None
+    return finish if finish in FINISH_CODES else "other"
 
 
 def _chat_usage(usage: object) -> TokenUsage | None:
@@ -876,6 +901,54 @@ class AzureAiConfig:
 
 
 @asynccontextmanager
+async def azure_clients(
+    config: AzureAiConfig,
+    credential: AsyncTokenCredential,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[Callable[[SpendGate], AiPorts]]:
+    """Open one client and token cache; yield a factory of uncached ports per spend gate.
+
+    Each run gets its own :class:`MeteredTransport` over its own gate, so a run's
+    attempts are metered through that run's bounds (design §9.1).
+
+    Args:
+        config (AzureAiConfig): Validated endpoints, deployments and scopes.
+        credential (AsyncTokenCredential): The process identity, owned from here on.
+        transport (httpx.AsyncBaseTransport | None): Tests only.
+
+    Yields:
+        Callable[[SpendGate], AiPorts]: Builds the four adapters over a given gate.
+    """
+    client = httpx.AsyncClient(
+        transport=transport or httpx.AsyncHTTPTransport(retries=0),
+        timeout=_PHASE_TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,  # no proxy or .netrc from the environment
+    )
+    tokens = ScopedTokens(credential)
+
+    def ports_for(gate: SpendGate) -> AiPorts:
+        metered = MeteredTransport(client, tokens, gate)
+        return AiPorts(
+            AzureShield(metered, config.safety_endpoint, config.cognitive_scope),
+            AzurePii(metered, config.language_endpoint, config.cognitive_scope),
+            AzureEmbedder(
+                metered, config.openai_endpoint, config.openai_scope, config.embedding_deployment
+            ),
+            AzureChat(metered, config.openai_endpoint, config.openai_scope, config.chat_deployment),
+        )
+
+    try:
+        yield ports_for
+    finally:
+        try:
+            await client.aclose()
+        finally:
+            await tokens.close()
+
+
+@asynccontextmanager
 async def azure_ports(
     config: AzureAiConfig,
     gate: SpendGate,
@@ -894,25 +967,5 @@ async def azure_ports(
     Yields:
         AiPorts: The four adapters, uncached.
     """
-    client = httpx.AsyncClient(
-        transport=transport or httpx.AsyncHTTPTransport(retries=0),
-        timeout=_PHASE_TIMEOUT,
-        follow_redirects=False,
-        trust_env=False,  # no proxy or .netrc from the environment
-    )
-    tokens = ScopedTokens(credential)
-    metered = MeteredTransport(client, tokens, gate)
-    try:
-        yield AiPorts(
-            AzureShield(metered, config.safety_endpoint, config.cognitive_scope),
-            AzurePii(metered, config.language_endpoint, config.cognitive_scope),
-            AzureEmbedder(
-                metered, config.openai_endpoint, config.openai_scope, config.embedding_deployment
-            ),
-            AzureChat(metered, config.openai_endpoint, config.openai_scope, config.chat_deployment),
-        )
-    finally:
-        try:
-            await client.aclose()
-        finally:
-            await tokens.close()
+    async with azure_clients(config, credential, transport=transport) as ports_for:
+        yield ports_for(gate)
