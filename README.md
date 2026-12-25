@@ -105,9 +105,10 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the real runner, database reads and citation validator run in
-CI with a scripted model. The worker does not run the agent yet. A run that starts ends
-`INCOMPLETE` without producing a draft.
+Implemented (tested offline): the real runner, database reads, metered adapters and citation
+validator run in CI with a scripted model. The worker runs the agent only for one approved
+request at a time; none has been approved, so a run that starts ends `INCOMPLETE` without
+a draft.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |

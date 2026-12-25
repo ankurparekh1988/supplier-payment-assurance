@@ -5,6 +5,8 @@ reads, fenced steps, ledger, handler and consumer are the real ones under ``spa_
 """
 
 import asyncio
+import contextlib
+import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
@@ -12,12 +14,15 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+import httpx
 import pytest
 
+from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH, azure_clients
 from spa.agent.ports import AgentRefusal, RunAuthority, RunBinding
-from spa.agent.prompts import DIRECT
+from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
 from spa.app.ai import AiPorts
+from spa.app.call_evidence import match_calls, traced
 from spa.app.case_file import RunUsage
 from spa.app.investigations import RUN, RunRequest
 from spa.app.ledger_store import LedgerUnavailableError
@@ -38,7 +43,7 @@ from spa.live import (
 )
 from spa.testing.ai_fake import FakeEmbedder, FakePii, FakeShield
 from spa.worker.consume import consume
-from tests.e2e.worker import _STEPS, MODEL, FixtureChat
+from tests.e2e.worker import _STEPS, MODEL, FixtureChat, _draft
 from tests.integration.db.case_file_env import Running
 from tests.integration.db.checkpoint_env import target
 from tests.integration.db.ingest_env import DATABASE, ingest_db  # noqa: F401
@@ -55,6 +60,10 @@ from tests.integration.db.test_case_file_publication import (  # noqa: F401
     start,
 )
 from tests.integration.db.test_investigations import KEY, Inv, inv  # noqa: F401
+from tests.unit.agent.rig import answer, calls, tool_call
+from tests.unit.ai import fixtures
+from tests.unit.ai.support import FakeCredential
+from tests.unit.ledger.mismatch import CONFIG
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -371,3 +380,147 @@ def _failing_close(runs: Runs) -> Runs:
 
     runs.close = close  # type: ignore[method-assign]
     return runs
+
+
+# --- Real reads, the real metered adapters and the memory ledger, joined -----------------
+
+
+def _facts(payload: dict[str, Any]) -> Any:
+    user = payload["messages"][1]["content"]
+    return json.loads(user[len("<facts>") : user.index("</facts>")])
+
+
+class _Provider:
+    """The offline Azure endpoints, scripted per scenario; records every request path."""
+
+    def __init__(self, scenario: str) -> None:
+        self.scenario, self.chats = scenario, 0
+        self.paths: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.lstrip("/")
+        self.paths.append(path)
+        payload = json.loads(request.content)
+        if path == SHIELD_PATH:
+            docs = payload["documents"]
+            attack = self.scenario == "attack"
+            return httpx.Response(200, content=fixtures.body(
+                fixtures.shield_body(False, [attack] * len(docs))))  # fmt: skip
+        if path == PII_PATH:
+            docs = payload["analysisInput"]["documents"]
+            return httpx.Response(200, content=fixtures.body(
+                fixtures.pii_body([(d["id"], []) for d in docs])))  # fmt: skip
+        assert path == CHAT_PATH
+        self.chats += 1
+        if self.scenario.isdigit():
+            return httpx.Response(int(self.scenario), content=b"{}")
+        facts = _facts(payload)
+        if self.chats == 1 and payload.get("tool_choice"):
+            later = facts["flags"][-1]["later"]
+            body = calls(tool_call(arguments=json.dumps({"payment_ref": later})))
+        else:
+            body = answer(_draft(facts))
+        if self.scenario == "mismatch":
+            body["model"] = "gpt-4o-2024-08-06"
+        if self.scenario == "truncated":
+            body["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, content=fixtures.body(body))
+
+
+@pytest.fixture
+async def metered(cf: Inv) -> AsyncIterator[Callable[[str], Any]]:  # noqa: F811
+    """Compose the live runner over the real metered adapters, scripted per scenario."""
+    engine = agent_engine(target(cf.cluster, "spa_worker", DATABASE))
+    stack = contextlib.AsyncExitStack()
+
+    async def compose(scenario: str) -> tuple[_Provider, ExecutionBound]:
+        provider = _Provider(scenario)
+        ports_for = await stack.enter_async_context(
+            azure_clients(CONFIG, FakeCredential([]), transport=httpx.MockTransport(provider))
+        )
+        bound = ExecutionBound(asyncio.Event())
+        prompt = DIRECT if scenario in ("attack", "truncated") or scenario.isdigit() else A5
+        cf.runner = LiveRunner(
+            lambda runs: PostgresAgentReads(engine, runs, clock=cf.ledger.clock), ports_for,
+            EveryRun(prompt), bound, _STEPS, deployment="chat", clock=cf.ledger.clock,
+        )  # fmt: skip
+        return provider, bound
+
+    try:
+        yield compose
+    finally:
+        await stack.aclose()
+        await engine.dispose()
+
+
+def _states(cf: Inv, operation: str) -> list[str]:  # noqa: F811
+    return sorted(d["state"] for d in _reservations(cf) if d["operation"] == operation)
+
+
+def _closes(cf: Inv) -> int:  # noqa: F811
+    docs = cf.ledger.docs().items()
+    return sum(1 for k, d in docs if k.startswith("audit:") and d["action"] == "run_closed")
+
+
+async def test_a5_drafts_through_real_reads_metered_adapters_and_the_ledger(
+    cf: Inv,  # noqa: F811
+    metered: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="spa.agent")
+    # One unambiguous pair: a case whose current revision cites exactly one flag.
+    single = await cf.sql(
+        "SELECT f.case_id FROM spa.case_flag f JOIN spa.review_case c "
+        "ON c.id = f.case_id AND c.revision_no = f.revision_no "
+        "GROUP BY f.case_id HAVING count(*) = 1"
+    )
+    case = next(c for c in cf.cases_a if c.id in {row.case_id for row in single})
+    r = await claimed(cf, case.id)
+    provider, bound = await metered("drafted")
+    assert await _run_event(cf, r.row.case_id) == ["done"]
+    assert await _state(cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(cf, r)] == ["PUBLISHED"]
+    assert provider.paths.count(CHAT_PATH) == 2
+    assert PII_PATH in provider.paths and SHIELD_PATH in provider.paths  # names were screened
+    assert _states(cf, "chat") == ["SETTLED", "SETTLED"]
+    assert set(_states(cf, "shield")) == {"SETTLED"} and set(_states(cf, "pii")) == {"SETTLED"}
+    assert _closes(cf) == 1
+    [line] = [m for m in caplog.messages if m.startswith("agent.run_summary ")]
+    assert " lookup_member=flag_later " in line and " request2_binds_lookup=true " in line
+    calls_ = traced(line)
+    matches = match_calls(_reservations(cf), calls_)
+    assert [m.status for m in matches] == ["matched"] * len(calls_)
+    assert [c.request_no for c in calls_ if c.operation == "chat"] == [1, 2]
+    assert not bound.stop_unverified
+
+
+@pytest.mark.parametrize(
+    ("scenario", "code", "chat"),
+    [
+        ("mismatch", "model_mismatch", ["UNKNOWN"]),
+        ("truncated", "model_malformed", ["SETTLED"]),
+        ("attack", "screening_attack_detected", []),
+        ("400", "model_unavailable", ["UNKNOWN"]),
+        ("429", "model_unavailable", ["UNKNOWN"]),
+        ("500", "model_unavailable", ["UNKNOWN"]),
+    ],
+)
+async def test_live_runner_failures_close_once_with_the_right_reservations(
+    cf: Inv,  # noqa: F811
+    metered: Callable[[str], Any],
+    scenario: str,
+    code: str,
+    chat: list[str],
+) -> None:
+    r = await claimed(cf)
+    _, bound = await metered(scenario)
+    delivered = await _run_event(cf, r.row.case_id)
+    state = await _state(cf, r)
+    assert (state[0], state[1]) == ("INCOMPLETE", code), (delivered, state)
+    assert _states(cf, "chat") == chat
+    assert _closes(cf) == 1
+    assert await cf.sql("SELECT 1 FROM spa.agent_run") != []  # the approval was used
+    if scenario == "mismatch":
+        month = cf.ledger.docs()["month:2026-12"]
+        assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")
+        assert not bound.stop_unverified  # the stop was read back
