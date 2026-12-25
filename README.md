@@ -204,7 +204,7 @@ Every pull request runs the same gates
 ([latest results](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml?query=branch%3Amain)).
 Counts are from [the CI run on `bbe8181`](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/51817685516):
 
-- **Tests:** 3,547 Python tests, 1,134 of them integration cases on PostgreSQL 16 and
+- **Tests:** 3,597 Python tests, 1,144 of them integration cases on PostgreSQL 16 and
   Azurite, plus 145 web unit tests. A skipped Python test fails the run.
 - **Review screen:** 108 browser tests drive the built UI against the real API as each role.
 - **Code and migrations:** Ruff, strict mypy and import contracts; each migration upgrades,
