@@ -139,3 +139,12 @@ variable "ai_control_plane" {
   type        = bool
   default     = false
 }
+
+variable "agent_approval" {
+  description = "One live investigation's approval, from TERRAFORM_SETTINGS as TF_VAR_agent_approval; null (the default) keeps consume fake. Reset by removing the setting, never by blanking it."
+  type = object({
+    digest = string
+    prompt = string
+  })
+  default = null
+}

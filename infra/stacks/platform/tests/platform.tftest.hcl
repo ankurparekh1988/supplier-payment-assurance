@@ -653,3 +653,106 @@ run "ai_control_plane" {
     error_message = "The endpoints and deployment names are published for the first-call work."
   }
 }
+
+# --- One live approval, for the consume job only (first live investigation) -----------------
+
+run "approval_reaches_consume_only" {
+  command = apply
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+    ledger = {
+      table_endpoint         = "https://stspaldgabc123.table.core.windows.net"
+      table_name             = "spendledger"
+      snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
+      owner_object_id        = "00000000-0000-0000-0000-000000000003"
+    }
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate-a5/2"
+    }
+  }
+
+  assert {
+    condition = {
+      for e in azurerm_container_app_job.this["worker"].template[0].container[0].env :
+      e.name => e.value if startswith(e.name, "SPA_AI_") || startswith(e.name, "SPA_AGENT_")
+      } == {
+      SPA_AI_MODE                 = "azure"
+      SPA_AI_OPENAI_ENDPOINT      = "https://oai-mock.cognitiveservices.azure.com/"
+      SPA_AI_SAFETY_ENDPOINT      = "https://cs-mock.cognitiveservices.azure.com/"
+      SPA_AI_LANGUAGE_ENDPOINT    = "https://lang-mock.cognitiveservices.azure.com/"
+      SPA_AI_CHAT_DEPLOYMENT      = "chat"
+      SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
+      SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
+      SPA_AGENT_APPROVAL          = "1111111111111111111111111111111111111111111111111111111111111111"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/2"
+    }
+    error_message = "Consume carries exactly the nine AI and approval settings, with the worker's client ID."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this : name == "worker" || alltrue([
+        for e in job.template[0].container[0].env :
+        !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+      ])
+    ])
+    error_message = "No job but consume gets AI or approval settings."
+  }
+
+  assert {
+    condition = alltrue([
+      for e in azurerm_container_app.api[0].template[0].container[0].env :
+      !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+    ])
+    error_message = "The API never gets AI or approval settings."
+  }
+}
+
+run "no_approval_no_ai" {
+  command = apply
+
+  variables {
+    image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    ai_control_plane = true
+  }
+
+  assert {
+    condition = alltrue([
+      for job in azurerm_container_app_job.this : alltrue([
+        for e in job.template[0].container[0].env :
+        !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
+      ])
+    ])
+    error_message = "Without an approval no job gets AI settings: consume stays fake."
+  }
+}
+
+run "approval_needs_the_control_plane_and_ledger" {
+  command = plan
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111111"
+      prompt = "dup-investigate/2"
+    }
+  }
+
+  expect_failures = [azurerm_container_app_job.this]
+}
+
+run "approval_digest_is_validated" {
+  command = plan
+
+  variables {
+    agent_approval = {
+      digest = "1111111111111111111111111111111111111111111111111111111111111ABC"
+      prompt = "dup-investigate/1"
+    }
+  }
+
+  expect_failures = [var.agent_approval]
+}
