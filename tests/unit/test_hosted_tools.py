@@ -1,0 +1,275 @@
+"""The owner's local tools: digests, the worst-case request size and call reconciliation."""
+
+import asyncio
+import io
+import json
+from typing import Any
+from uuid import UUID
+
+import pytest
+from scripts.hosted import digests, reconcile_calls, size_check
+
+from spa.agent_check import subject_digest
+from spa.app.ai import call_ref, run_ref
+from spa.app.investigations import RunRequest
+from spa.domain.ledger import run_id
+from spa.live import approval_digest
+
+TENANT, INV, CASE, DIRECTORY, OID = (UUID(int=n) for n in range(1, 6))
+REQUEST = {
+    "tenant": str(TENANT),
+    "case": str(CASE),
+    "run_no": 2,
+    "requester_directory": str(DIRECTORY),
+    "requester_oid": str(OID),
+    "prompt": "dup-investigate-a5/2",
+}
+
+
+def _digest(
+    kind: str, value: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[int, str, str]:
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(value)))
+    code = digests.main([kind])
+    out = capsys.readouterr()
+    return code, out.out.strip(), out.err
+
+
+def test_approval_digest_tool_matches_spa_live(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _digest("approval", REQUEST, monkeypatch, capsys)
+    assert (code, out) == (
+        0,
+        approval_digest(RunRequest(TENANT, CASE, 2, DIRECTORY, OID), "dup-investigate-a5/2"),
+    )
+
+
+def test_subject_digest_tool_matches_agent_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    value = {
+        "tenant": str(TENANT),
+        "investigation": str(INV),
+        "case": str(CASE),
+        "requester_directory": str(DIRECTORY),
+        "requester_oid": str(OID),
+    }
+    code, out, _ = _digest("subject", value, monkeypatch, capsys)
+    assert (code, out) == (0, subject_digest(TENANT, INV, CASE, DIRECTORY, OID))
+
+
+def test_run_ref_tool_matches_the_ledger_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    value = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "attempt": 0}
+    code, out, _ = _digest("run-ref", value, monkeypatch, capsys)
+    assert (code, out) == (0, run_ref(run_id(TENANT, INV, 2, 0)))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {**REQUEST, "extra": 1},
+        {k: v for k, v in REQUEST.items() if k != "prompt"},
+        {**REQUEST, "prompt": "dup-investigate/1"},
+        {**REQUEST, "run_no": "2"},
+        {**REQUEST, "tenant": "not-a-uuid"},
+        ["a list"],
+    ],
+)
+def test_digest_tools_never_echo_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Any
+) -> None:
+    code, out, err = _digest("approval", value, monkeypatch, capsys)
+    assert (code, out) == (2, "")
+    for secret in (str(TENANT), str(CASE), str(OID), "not-a-uuid"):
+        assert secret not in err
+
+
+# --- The worst-case size of the supported shape -------------------------------------------
+
+
+def test_size_check_fits_the_planted_shape(capsys: pytest.CaptureFixture[str]) -> None:
+    code = size_check.main(
+        [
+            "--case-ref",
+            "0123456789abcdef",
+            "--revision",
+            "3",
+            "--members",
+            "2",
+            "--flags",
+            "1",
+            "--distinct-names",
+            "1",
+            "--longest-bytes",
+            "34",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0, out
+    fields = dict(f.split("=") for f in out.split()[1:])
+    assert (fields["case_ref"], fields["revision"]) == ("0123456789abcdef", "3")  # bound evidence
+    assert int(fields["a5"]) == int(fields["call1"]) + int(fields["call2"]) <= 10_000
+    assert int(fields["direct"]) <= 10_000 and fields["fits"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("members", "flags", "names", "longest"),
+    [(2, 1, 2, 34), (3, 1, 1, 34), (2, 2, 1, 34), (2, 1, 1, 35), (2, 1, 0, 0), (6, 3, 3, 40)],
+)
+def test_size_check_refuses_an_unsupported_shape(
+    capsys: pytest.CaptureFixture[str], members: int, flags: int, names: int, longest: int
+) -> None:
+    code = size_check.main(
+        [
+            "--case-ref",
+            "r",
+            "--revision",
+            "1",
+            "--members",
+            str(members),
+            "--flags",
+            str(flags),
+            "--distinct-names",
+            str(names),
+            "--longest-bytes",
+            str(longest),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 1 and "supported=false fits=false" in out  # never an unconditional pass
+
+
+def test_size_check_counts_screening_expansion() -> None:
+    plain = asyncio.run(size_check.bound(34, redact=False))
+    redacted = asyncio.run(size_check.bound(34))
+    assert redacted["a5"] > plain["a5"] and redacted["direct"] > plain["direct"]
+
+
+def test_size_check_refuses_over_the_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(size_check, "TPM", 9_000)  # below the measured worst case
+    code = size_check.main(
+        [
+            "--case-ref",
+            "r",
+            "--revision",
+            "1",
+            "--members",
+            "2",
+            "--flags",
+            "1",
+            "--distinct-names",
+            "1",
+            "--longest-bytes",
+            "34",
+        ]
+    )
+    assert code == 1 and "fits=false" in capsys.readouterr().out
+
+
+# --- Reconciliation: bound to the expected run, and never permission to continue ----------
+
+RID = run_id(TENANT, INV, 2, 0)
+REF = run_ref(RID)
+
+
+def _snapshot(*reservations: dict[str, Any], state: str = "CLOSED") -> dict[str, Any]:
+    run = {"id": str(RID), "state": state, "outcome": "DRAFTED"}
+    other = {"id": str(run_id(TENANT, INV, 1, 0)), "state": "CLOSED", "outcome": "INCOMPLETE"}
+    docs = {f"res:{r['id']}": {"run_id": str(RID), **r} for r in reservations}
+    return {"devrun:a": run, "devrun:b": other, "month:2026-12": {"enabled": False}, **docs}
+
+
+def _res(res_id: str, operation: str, state: str = "SETTLED") -> dict[str, Any]:
+    return {
+        "id": res_id,
+        "operation": operation,
+        "state": state,
+        "actual_cost": 1,
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+    }
+
+
+def _summary(calls: str, **overrides: str) -> str:
+    fields = {
+        "run_ref": REF,
+        "prompt": "dup-investigate-a5/2",
+        "outcome": "DRAFTED",
+        "code": "none",
+        "lookup": "released",
+        "lookup_member": "flag_later",
+        "registered": "committed",
+        "request2_binds_lookup": "true",
+        "calls": calls,
+    }
+    fields.update(overrides)
+    return "agent.run_summary " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+FULL = ",".join(
+    [
+        f"s:shield:{call_ref('s1')}",
+        f"s:pii:{call_ref('p1')}",
+        f"1:chat:{call_ref('c1')}",
+        f"2:chat:{call_ref('c2')}",
+    ]
+)
+RESERVATIONS = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"), _res("c2", "chat"))
+
+
+def _reconcile(entities: dict[str, Any], line: str, ref: str = REF) -> dict[str, Any]:
+    return reconcile_calls.reconcile(entities, line, ref, "dup-investigate-a5/2")
+
+
+def test_a_complete_run_reconciles() -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), _summary(FULL))
+    assert result["status"] == "complete" and result["matched"] == 4 and result["unverified"] == 0
+
+
+def test_evidence_for_another_run_is_refused() -> None:
+    assert _reconcile(_snapshot(*RESERVATIONS), _summary(FULL), ref="0" * 16)["code"] == "run_count"
+    line = _summary(FULL, run_ref="f" * 16)
+    assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
+    line = _summary(FULL, prompt="dup-investigate/2")
+    assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
+
+
+def test_missing_fields_or_no_line_are_refused() -> None:
+    cut = _summary(FULL).replace(" registered=committed", "")
+    assert _reconcile(_snapshot(*RESERVATIONS), cut)["code"] == "fields"
+    assert _reconcile(_snapshot(*RESERVATIONS), "")["code"] == "no_evidence"
+
+
+def test_empty_evidence_and_trails_are_diagnostics_never_success() -> None:
+    assert _reconcile(_snapshot(), _summary("none"))["status"] == "diagnostic"
+    trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/2 calls=none"
+    assert _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), trail)["status"] == "diagnostic"
+
+
+@pytest.mark.parametrize(("unknown", "operation"), [("c2", "chat"), ("p1", "pii")])
+def test_a_matched_unknown_stops_the_session(unknown: str, operation: str) -> None:
+    reservations = [
+        _res(r["id"], r["operation"], "UNKNOWN" if r["id"] == unknown else "SETTLED")
+        for r in RESERVATIONS
+    ]
+    result = _reconcile(_snapshot(*reservations), _summary(FULL))
+    assert (result["status"], result["code"], result["unknown"]) == ("stop", "unknown_or_sent", 1)
+    assert result["unverified"] == 0  # matched, and still a stop
+
+
+def test_an_untraced_reservation_is_unverified_and_an_open_run_stops() -> None:
+    extra = (*RESERVATIONS, _res("c3", "chat"))
+    assert _reconcile(_snapshot(*extra), _summary(FULL))["code"] == "unverified"
+    open_run = _reconcile(_snapshot(*RESERVATIONS, state="CLOSING"), _summary(FULL))
+    assert (open_run["status"], open_run["code"]) == ("stop", "run_open")
+
+
+def test_an_unexpected_outcome_stops_the_session() -> None:
+    line = _summary(FULL, outcome="INCOMPLETE", code="model_malformed")
+    result = _reconcile(_snapshot(*RESERVATIONS), line)
+    assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
