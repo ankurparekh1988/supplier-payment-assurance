@@ -78,16 +78,20 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from spa.adapters.azure_identity import managed_identity
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
+from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.adapters.storage_queue import queue_opener
+from spa.agent.prompts import PROMPTS
+from spa.app.case_file import CaseFileSteps
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher, FastPath
 from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
 from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
-from spa.app.investigations import OpenRuns
+from spa.app.investigations import AgentRunner, OpenRuns
 from spa.app.ledger_store import LedgerStore, LedgerUnavailableError, SnapshotStore
 from spa.app.lifecycle import Gate, Job, RunMode, WindowClosedError, window_provider
 from spa.app.normalize import Normalizer, NormalizeResult, SourceMapping, VersionState
@@ -100,18 +104,22 @@ from spa.app.staging import StagingPruner
 from spa.app.suppliers import Outcome as Resolution
 from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Timings
+from spa.db.agent_session import PostgresAgentReads, agent_engine
+from spa.db.auth import database_target
 from spa.db.campaign import PostgresCampaignStore
+from spa.db.case_file import PostgresCaseFiles
 from spa.db.cases import PostgresCaseStore
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import identity_engine, require_identity
 from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
-from spa.db.investigations import investigation_handlers
+from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
+from spa.live import ExecutionBound, FixedApproval, LiveRunner, consume_exit
 from spa.main import ledger_stores, log_to_stderr
-from spa.settings import DatabaseJobSettings, JobSettings, LedgerSettings
+from spa.settings import AgentSettings, AiSettings, DatabaseJobSettings, JobSettings, LedgerSettings
 from spa.worker.consume import consume
 
 # Named, not __name__: run as ``python -m spa.jobs`` the module is ``__main__``, outside
@@ -848,8 +856,74 @@ async def ledger_first(
     return verdict.status
 
 
+def live_runner_enabled(ai: AiSettings, ledger: LedgerSettings, agent: AgentSettings) -> bool:
+    """Whether the consume job composes the live runner (design §9.4).
+
+    Args:
+        ai (AiSettings): The AI settings.
+        ledger (LedgerSettings): The ledger settings.
+        agent (AgentSettings): The approval, validated.
+
+    Returns:
+        bool: True only for an approval in azure mode with the ledger configured.
+
+    Raises:
+        ValueError: For an approval without azure mode or the ledger: it never runs fake.
+    """
+    if not agent.approved:
+        return False
+    if ai.mode != "azure" or not ledger.configured:
+        raise ValueError("an approval needs azure mode and the ledger")
+    return True
+
+
+@asynccontextmanager
+async def _live_runner(
+    settings: JobSettings, agent: AgentSettings, stop: asyncio.Event, mode: RunMode
+) -> AsyncIterator[tuple[AgentRunner | None, ExecutionBound | None]]:
+    """The approved live runner and its execution bound, or neither (fake close)."""
+    ai, ledger = AiSettings(), LedgerSettings()
+    if not live_runner_enabled(ai, ledger, agent) or agent.prompt is None:
+        yield None, None
+        return
+    config = AzureAiConfig(
+        openai_endpoint=ai.openai_endpoint or "",
+        safety_endpoint=ai.safety_endpoint or "",
+        language_endpoint=ai.language_endpoint or "",
+        chat_deployment=ai.chat_deployment or "",
+        embedding_deployment=ai.embedding_deployment or "",
+        openai_scope=ai.openai_scope,
+        cognitive_scope=ai.cognitive_scope,
+    )
+    bound = ExecutionBound(stop)
+    async with (
+        database_target(settings.database_url.get_secret_value(), settings.auth()) as target,
+        azure_clients(config, managed_identity(ai.azure_client_id)) as ports_for,
+    ):
+        engine = agent_engine(target, admission=_admission(settings.window_state, mode))
+        try:
+            runner = LiveRunner(
+                lambda runs: PostgresAgentReads(engine, runs), ports_for,
+                FixedApproval(agent.approval or "", PROMPTS[agent.prompt]), bound,
+                CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of),
+                deployment=config.chat_deployment,
+            )  # fmt: skip
+            yield runner, bound
+        finally:
+            await engine.dispose()
+
+
 async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
+    agent: AgentSettings | None = None
+    if command == "consume":
+        # Checked before any receive: a bad approval stops the job, never runs fake.
+        try:
+            agent = AgentSettings()
+            live_runner_enabled(AiSettings(), LedgerSettings(), agent)
+        except ValueError:  # pydantic's ValidationError included
+            logger.error("agent.approval_refused")
+            return 2
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
     connection = settings.queue_connection.get_secret_value() if settings.queue_connection else None
@@ -884,14 +958,20 @@ async def _queue_job(args: argparse.Namespace) -> int:
         if args.drain:
             # Stop taking messages well inside the execution's 300 s, so the last one ends.
             loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)
-        async with queue(settings.queue_work) as work:
+        async with (
+            queue(settings.queue_work) as work,
+            _live_runner(settings, agent or AgentSettings(), stop, mode) as (runner, bound),
+        ):
             store = PostgresWorkerStore(engine)
-            handlers = investigation_handlers(store, ledger_runs(), FastPath(work, key).publish)
-            consumer = Consumer(store, work, key, handlers, gate, timings)
+            handlers = investigation_handlers(
+                store, ledger_runs(), FastPath(work, key).publish, runner=runner
+            )
+            admit = bound.admits if bound is not None else None
+            consumer = Consumer(store, work, key, handlers, gate, timings, admit=admit)
             await consume(
                 consumer, work, stop, timings.visibility, once=args.once, drain=args.drain
             )
-        return 0
+        return consume_exit(bound)
 
 
 async def _run(args: argparse.Namespace) -> int:

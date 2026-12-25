@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Literal, Protocol, TypeVar
+from typing import Final, Literal, Protocol, TypeVar
 from uuid import UUID
 
 from spa.app.authz import MATRIX, Permission, Role
@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 MAX_FAILURES = 5
 """Recorded handler failures before a task goes DEAD (delivery counts never count)."""
 DEFER_MARGIN = timedelta(seconds=30)
+CUTOFF_HIDE: Final = timedelta(seconds=300)
+"""How long a task this execution may not take stays hidden: past its whole execution."""
 """Added to a live lease's remaining time when a duplicate delivery is deferred."""
 DELIVERY_ALERT = 10
 """Deliveries without a recorded failure before an alert."""
@@ -579,6 +581,8 @@ class Consumer:
         handlers: Mapping[str, Handler],
         gate: Gate,
         timings: Timings | None = None,
+        *,
+        admit: Callable[[Task], bool] | None = None,
     ) -> None:
         """Wire the ports.
 
@@ -589,6 +593,8 @@ class Consumer:
             handlers (Mapping[str, Handler]): Handlers by event type.
             gate (Gate): The startup gate.
             timings (Timings | None): Lease and visibility timings.
+            admit (Callable[[Task], bool] | None): Whether this execution may acquire a
+                task (the live execution bound); a refused one is hidden, never leased.
         """
         self._store = store
         self._queue = queue
@@ -596,6 +602,7 @@ class Consumer:
         self._handlers = handlers
         self._gate = gate
         self._timings = timings or Timings()
+        self._admit = admit
 
     async def handle(self, message: QueueMessage) -> Outcome:
         """Process one delivery.
@@ -659,10 +666,14 @@ class Consumer:
             elif action == "defer" and row is not None and row.lease_remaining is not None:
                 await delivery.hide(row.lease_remaining + DEFER_MARGIN)
             return outcome
+        task = row.task
+        if self._admit is not None and not self._admit(task):
+            # Not this execution's to take: visible again once it has ended (design §9.3).
+            await delivery.hide(CUTOFF_HIDE)
+            return "deferred"
         # The window may have closed since receipt: then no new lease, and no ack.
         if not await self.admitted():
             return "closed"
-        task = row.task
         owner = secrets.token_hex(16)
         async with self._store.transaction() as tx:
             # The compare-and-set re-checks everything the triage read.

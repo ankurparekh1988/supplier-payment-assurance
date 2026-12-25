@@ -80,6 +80,7 @@ class MemoryQueue:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.fail_sends = False
+        self.hidden: list[timedelta] = []
 
     async def send(self, body: str, ttl: timedelta) -> None:
         if self.fail_sends:
@@ -91,6 +92,7 @@ class MemoryQueue:
         return [QueueMessage(str(uuid4()), "r", body, 1) for body in taken]
 
     async def hide(self, message: QueueMessage, visibility: timedelta) -> QueueMessage:
+        self.hidden.append(visibility)
         return message
 
     async def delete(self, message: QueueMessage) -> None:
@@ -118,6 +120,8 @@ class Inv:
     wrap: Callable[[Handler], Handler] | None = None
     runner: AgentRunner | None = None
     """The agent runner for STARTED runs; None keeps today's fake close."""
+    admit: Callable[[Task], bool] | None = None
+    """The consumer's acquisition check (the live execution bound); None admits all."""
     people: dict[UUID, Person] = field(default_factory=dict)
 
     async def sql(self, statement: str, **params: Any) -> list[Any]:
@@ -180,7 +184,9 @@ class Inv:
 
     def consumer(self) -> Consumer:
         store = _GuardedStore(self.data.worker)
-        return Consumer(store, self.queue, KEY, self.handlers(), GATE, NO_HEARTBEAT)
+        return Consumer(
+            store, self.queue, KEY, self.handlers(), GATE, NO_HEARTBEAT, admit=self.admit
+        )
 
     async def deliver(self, envelope: Envelope | None = None) -> list[str]:
         """Handle one delivery: the given event, or everything currently queued."""

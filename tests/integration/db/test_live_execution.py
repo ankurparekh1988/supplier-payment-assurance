@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -19,16 +20,29 @@ from spa.agent.runner import RunOutput
 from spa.app.ai import AiPorts
 from spa.app.case_file import RunUsage
 from spa.app.investigations import RUN, RunRequest
-from spa.app.spend_runs import Takeover
-from spa.app.tasks import Handler, Task
+from spa.app.ledger_store import LedgerUnavailableError
+from spa.app.spend_runs import Runs, Takeover
+from spa.app.tasks import CUTOFF_HIDE, Handler, Task
 from spa.db.agent_session import PostgresAgentReads, agent_engine
+from spa.domain.envelope import seal
 from spa.domain.states import InvestigationState
-from spa.live import Approval, EveryRun, ExecutionBound, FixedApproval, LiveRunner, approval_digest
+from spa.live import (
+    AGENT_START_CUTOFF,
+    Approval,
+    EveryRun,
+    ExecutionBound,
+    FixedApproval,
+    LiveRunner,
+    approval_digest,
+    consume_exit,
+)
 from spa.testing.ai_fake import FakeEmbedder, FakePii, FakeShield
+from spa.worker.consume import consume
 from tests.e2e.worker import _STEPS, MODEL, FixtureChat
 from tests.integration.db.case_file_env import Running
 from tests.integration.db.checkpoint_env import target
 from tests.integration.db.ingest_env import DATABASE, ingest_db  # noqa: F401
+from tests.integration.db.people import ANALYST
 from tests.integration.db.support import require_database
 from tests.integration.db.test_case_file_outcomes import _run_event, cf  # noqa: F401
 from tests.integration.db.test_case_file_publication import (  # noqa: F401
@@ -40,7 +54,7 @@ from tests.integration.db.test_case_file_publication import (  # noqa: F401
     drive,
     start,
 )
-from tests.integration.db.test_investigations import Inv, inv  # noqa: F401
+from tests.integration.db.test_investigations import KEY, Inv, inv  # noqa: F401
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -273,3 +287,87 @@ async def test_summary_marks_registration_only_after_the_candidate_commits(
     assert await _run_event(cf, r.row.case_id) == ["retry"]
     [line] = [m for m in caplog.messages if m.startswith("agent.run_summary ")]
     assert " registered=none " in line
+
+
+# --- The execution bound and the exit (design §9.3, plan Task 9) ------------------------
+
+
+async def test_a_run_after_the_cutoff_is_hidden_without_a_lease(cf: Inv) -> None:  # noqa: F811
+    r = await claimed(cf)
+    clock = [0.0]
+    bound = ExecutionBound(asyncio.Event(), clock=lambda: clock[0])
+    clock[0] = AGENT_START_CUTOFF.total_seconds() + 1
+    cf.admit = bound.admits
+    event = await cf.selected(r.row.case_id)
+    [before] = await cf.sql("SELECT lease_gen FROM spa.outbox WHERE id = :i", i=event.outbox_id)
+    assert await _run_event(cf, r.row.case_id) == ["deferred"]
+    [after] = await cf.sql("SELECT lease_gen FROM spa.outbox WHERE id = :i", i=event.outbox_id)
+    assert after.lease_gen == before.lease_gen  # never acquired
+    assert cf.queue.hidden == [CUTOFF_HIDE]
+    assert (await cf.row(r.row.case_id)).state == "RUNNING"  # the next execution runs it
+
+
+async def test_requested_events_are_handled_until_a_run_enters(cf: Inv, live: Compose) -> None:  # noqa: F811
+    first, second = cf.cases_a[0], cf.cases_a[1]
+    _, _, bound = live()
+    cf.admit = bound.admits
+    r = await claimed(cf, first.id)  # a requested event, handled before any run
+    assert await _run_event(cf, r.row.case_id) == ["done"]  # the run enters and ends
+    assert await cf.request(ANALYST, second.id) is not None
+    waiting = await cf.selected(second.id)
+    assert await cf.deliver(waiting) == ["deferred"]  # nothing more in this execution
+
+
+async def test_one_run_per_execution(cf: Inv, live: Compose) -> None:  # noqa: F811
+    r = await claimed(cf)
+    stop = asyncio.Event()
+    _, _, bound = live()
+    bound._stop = stop
+    cf.admit = bound.admits
+    run_event = await cf.selected(r.row.case_id)
+    cf.queue.sent[:] = [seal(run_event, KEY), seal(run_event, KEY)]
+    handled = await consume(cf.consumer(), cf.queue, stop, timedelta(seconds=30))
+    assert handled == 1  # the run entered, so the loop stopped
+    assert len(cf.queue.sent) == 1  # the second message was never received
+
+
+async def test_stop_unverified_exits_non_zero_through_consume_even_if_close_fails(
+    cf: Inv,  # noqa: F811
+    live: Compose,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = await claimed(cf)
+    _, _, bound = live()
+
+    async def mismatched(*args: Any, **kwargs: Any) -> RunOutput:
+        usage = RunUsage(None, 1, 3, None, None, None, None, None, None)
+        return RunOutput(InvestigationState.INCOMPLETE, "model_mismatch", (), None, None, None,
+                         usage, False)  # fmt: skip
+
+    monkeypatch.setattr("spa.live.run_investigation", mismatched)
+    cf.runs_wrap = _failing_close
+    try:
+        assert await _run_event(cf, r.row.case_id) == ["failed"]  # the close never finished
+    finally:
+        cf.runs_wrap = None
+    assert consume_exit(bound) == 1
+
+
+async def test_ordinary_counted_failure_keeps_its_current_exit(cf: Inv, live: Compose) -> None:  # noqa: F811
+    r = await claimed(cf)
+    _, _, bound = live()
+    cf.runs_wrap = _failing_close
+    try:
+        assert await _run_event(cf, r.row.case_id) == ["failed"]
+    finally:
+        cf.runs_wrap = None
+    assert consume_exit(bound) == 0
+    assert consume_exit(None) == 0  # fake mode: no bound at all
+
+
+def _failing_close(runs: Runs) -> Runs:
+    async def close(*args: Any, **kwargs: Any) -> Any:
+        raise LedgerUnavailableError("down")
+
+    runs.close = close  # type: ignore[method-assign]
+    return runs

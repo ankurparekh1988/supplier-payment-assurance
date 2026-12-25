@@ -201,6 +201,18 @@ class ExecutionBound:
         self._stop.set()
 
 
+def consume_exit(bound: ExecutionBound | None) -> int:
+    """The consume process's exit status: non-zero whenever a stop wasn't read back.
+
+    Args:
+        bound (ExecutionBound | None): The execution's bound; None in fake mode.
+
+    Returns:
+        int: 1 after an unverified stop, even if the run's close then failed; else 0.
+    """
+    return 1 if bound is not None and bound.stop_unverified else 0
+
+
 LookupMember = Literal["flag_later", "flag_earlier", "other", "ambiguous", "none"]
 
 
