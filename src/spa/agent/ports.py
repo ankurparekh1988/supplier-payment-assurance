@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID
 
 from spa.agent.seal import SEAL
@@ -21,7 +21,11 @@ if TYPE_CHECKING:  # the ledger and task types import this module
     from spa.app.tasks import Task
 
 SYNTHETIC = "SYNTHETIC"
-"""The only provenance class whose rows the agent may read (D1-A)."""
+"""Generated, labelled test data."""
+PUBLISHED = "PUBLISHED"
+"""Council data published under a recorded open licence (``docs/data-sources.md``)."""
+ELIGIBLE: Final = frozenset({SYNTHETIC, PUBLISHED})
+"""The classes the agent may read (D1-A): a case wholly of one, never ``MIXED`` or ``UNKNOWN``."""
 
 
 def utcnow() -> datetime:

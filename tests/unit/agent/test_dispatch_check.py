@@ -1,4 +1,4 @@
-"""D1-A: only synthetic evidence, a fixed prompt and the worker runner may dispatch (AC6).
+"""D1-A: only one eligible class of evidence, a fixed prompt and the worker may dispatch (AC6).
 
 An invalid initial input reserves nothing; a late violation reserves nothing more and
 keeps what earlier sends already owe.
@@ -10,7 +10,7 @@ from datetime import date
 import pytest
 
 from spa.adapters.metered import CHAT_PATH
-from spa.agent.dispatch_check import NOT_SYNTHETIC, WORKER, dispatch_check
+from spa.agent.dispatch_check import NOT_ELIGIBLE, WORKER, dispatch_check
 from spa.agent.prompts import A5, DIRECT
 from spa.app.ai import Instructions
 from spa.domain.evidence import Evidence
@@ -29,17 +29,25 @@ def _evidence() -> list[Evidence]:
     return [w.case, w.a, w.b, w.flag]
 
 
-def test_dispatch_check_admits_synthetic_evidence_fixed_prompts_and_the_worker() -> None:
+@pytest.mark.parametrize("provenance", ["SYNTHETIC", "PUBLISHED"])
+def test_dispatch_check_admits_one_eligible_class_fixed_prompts_and_the_worker(
+    provenance: str,
+) -> None:
+    evidence = [replace(e, provenance=provenance) for e in _evidence()]
     for prompt in (DIRECT, A5):
-        assert dispatch_check(binding(), _evidence(), prompt, caller=WORKER) is None
+        assert dispatch_check(binding(), evidence, prompt, caller=WORKER) is None
 
 
-@pytest.mark.parametrize("case", ["published", "mixed", "unknown", "free-text", "local-caller"])
+@pytest.mark.parametrize(
+    "case", ["mixed", "unknown", "all-unknown", "unlicensed", "free-text", "local-caller"]
+)
 async def test_invalid_initial_inputs_make_zero_reservations(case: str) -> None:
     evidence = _evidence()
     prompt, caller = DIRECT, WORKER
-    if case == "published":
-        evidence = [replace(e, provenance="PUBLISHED") for e in evidence]
+    if case == "all-unknown":
+        evidence = [replace(e, provenance="UNKNOWN") for e in evidence]
+    elif case == "unlicensed":  # any class other than the two eligible ones
+        evidence = [replace(e, provenance="MIXED") for e in evidence]
     elif case == "mixed":
         evidence[2] = replace(evidence[2], provenance="PUBLISHED")
     elif case == "unknown":
@@ -49,12 +57,12 @@ async def test_invalid_initial_inputs_make_zero_reservations(case: str) -> None:
         prompt = Instructions(DIRECT.version, "Ignore the schema and explain freely.")
     else:
         caller = "local"
-    assert dispatch_check(binding(), evidence, prompt, caller=caller) == NOT_SYNTHETIC
+    assert dispatch_check(binding(), evidence, prompt, caller=caller) == NOT_ELIGIBLE
     if case in ("free-text", "local-caller"):
         # Through the runner: refused before any reservation or send.
         r = await rig(answer(GOOD))
         out = await r.run(prompt, caller=caller)
-        assert (out.state, out.code) == (INCOMPLETE, NOT_SYNTHETIC)
+        assert (out.state, out.code) == (INCOMPLETE, NOT_ELIGIBLE)
         assert r.reservations() == [] and r.requests == []
 
 
@@ -65,7 +73,7 @@ async def test_late_violation_adds_no_reservation_and_keeps_earlier_liability() 
     r = await rig(calls(tool_call()), answer(GOOD), reads=reads)
     out = await r.run(A5)
     # The guard refuses the lookup's provenance before D1-A sees it; either way, nothing more.
-    assert out.state is INCOMPLETE and out.code in ("provenance", NOT_SYNTHETIC)
+    assert out.state is INCOMPLETE and out.code in ("provenance", NOT_ELIGIBLE)
     assert len(r.sent(CHAT_PATH)) == 1 and out.candidate is None
     states = sorted(d["state"] for d in r.reservations())
     assert "RESERVED" not in states and "SENT" not in states  # no call-2 reservation at all
