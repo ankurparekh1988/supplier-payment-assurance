@@ -116,15 +116,17 @@ request at a time.
 ## Data boundary
 
 - **Real data:** historical supplier-payment files published by UK councils under the
-  Open Government Licence v3.0 (Leeds today). Contains public sector information licensed
-  under the Open Government Licence v3.0. No live or private council data is used.
+  Open Government Licence v3.0. Leeds months are ingested and normalized locally; Kent's
+  monthly CSV, also under OGL v3.0, is planned. Contains public sector information
+  licensed under the Open Government Licence v3.0. No live or private council data is used.
 - **Synthetic data:** invoices and demo records are generated and labelled as synthetic
   in the app. Invoice OCR is tested on synthetic invoices and the public FATURA dataset.
 - **AI processing:** case data sent to the model is limited to the case being
-  investigated. The model (GPT-5.4 mini) runs on Azure OpenAI Global Standard (UK South
-  resource), so processing may occur outside the UK; Microsoft does not use prompts or
-  outputs to train its models. Mixed or unknown cases are refused before sending, and no
-  published case has been sent yet ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md), [DPIA](docs/dpia.md)).
+  investigated; a published supplier name stays local, shown only as a reference. The
+  model (GPT-5.4 mini) runs on Azure OpenAI Global Standard (UK South resource), so
+  processing may occur outside the UK; Microsoft does not use prompts or outputs to train
+  its models. Mixed or unknown cases are refused before sending, and no published case has
+  been sent yet ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md), [DPIA](docs/dpia.md)).
 - **Personal data:** published files can include sole traders' names. The project makes
   no decision about any person and contacts no one. It is designed around UK GDPR
   principles and handles no special category data (such as health data).

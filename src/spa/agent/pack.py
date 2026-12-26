@@ -5,7 +5,8 @@ string is a closed code, a ref or a period, nothing else. Untrusted text (today 
 supplier names) travels separately, one :class:`TextSlot` per distinct name, through
 ``screen_untrusted``. The :class:`ModelInputManifest` records, for one request, every
 ref, path, type, unit and the exact value the model was shown, bound to its evidence
-id: the only things a draft from that request may cite.
+id: the only things a draft from that request may cite. A published case's names get
+their refs but no slots: the model sees only which members share a name (ADR 0020).
 """
 
 import re
@@ -16,7 +17,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from spa.agent.ports import AgentRefusal
+from spa.agent.ports import TEXT_SENT, AgentRefusal
 from spa.app.ai import ScreenedContext
 from spa.domain.evidence import Evidence
 from spa.domain.facts import REF
@@ -193,10 +194,9 @@ def pack(
 
     Returns:
         Pack | AgentRefusal: The pack, or ``untrusted_limit`` for more distinct supplier
-        names than one request may screen.
+        names than one request may carry.
     """
     names: dict[str, TextSlot] = {}
-    texts: list[str] = []
     for member in members:
         name = supplier_name(member.fields)
         if name is None:
@@ -204,9 +204,12 @@ def pack(
         if name not in names:
             if len(names) == MAX_NAMES:
                 return AgentRefusal.UNTRUSTED_LIMIT
-            ref = refs.issue("t", name)  # one slot per distinct name, across the run
+            ref = refs.issue("t", name)  # one ref per distinct name, across the run
             names[name] = TextSlot(ref, member.evidence_id, "supplier_name")
-            texts.append(name)
+    # Only a class that allows its text has it screened and shown; the refs stand either way.
+    sent = case.provenance in TEXT_SENT
+    slots = tuple(names.values()) if sent else ()
+    texts = tuple(names) if sent else ()
     b = _Builder()
     c = refs.issue("c", case.evidence_id)
     f = case.fields
@@ -266,7 +269,7 @@ def pack(
             }
         )
     facts = TypedFacts({"case": case_facts, "members": member_facts, "flags": flag_facts})
-    return Pack(facts, tuple(names.values()), tuple(texts), tuple(b.entries), tuple(relations))
+    return Pack(facts, slots, texts, tuple(b.entries), tuple(relations))
 
 
 def manifest(

@@ -83,6 +83,8 @@ class MemoryReads:
     delay: float = 0.0
     status: str = "REVIEW_REQUIRED"
     provenance: str = SYNTHETIC
+    lookup_provenance: str | None = None
+    """The case class ``member_detail`` reports, if not ``provenance``."""
     reads: list[tuple[str | None, dict[str, Any]]] = field(default_factory=list)
     at_once: int = 0
     most_at_once: int = 0
@@ -108,9 +110,11 @@ class MemoryReads:
         if self.refusal is not None:
             return self.refusal
         found = self.rows.get(template or "", [])
+        provenance = self.provenance
         if template == "member_detail":
             found = [r for r in found if r["payment_id"] == args["payment_id"]]
-        return Rows(rows=tuple(found), status=self.status, provenance=self.provenance)
+            provenance = self.lookup_provenance or provenance
+        return Rows(rows=tuple(found), status=self.status, provenance=provenance)
 
     def with_rows(self, template: str, rows: list[dict[str, Any]]) -> "MemoryReads":
         return replace(self, rows={**self.rows, template: rows})

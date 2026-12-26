@@ -159,7 +159,7 @@ Nothing is left assigned to a principal that no longer exists.
 
 ### AI control plane (SPA-39-CP)
 
-Off by default, and applied only with its own authorization; it is applied in the current deployment, where the app still runs with fake AI services. With `ai_control_plane` set, the platform adds, in UK South:
+Off by default, and applied only with its own authorization; it is applied in the current deployment. The apps run with fake AI services by default; only the worker, during a separately authorized run, calls them ([first live investigation](#first-live-investigation-each-step-separately-authorized)). With `ai_control_plane` set, the platform adds, in UK South:
 
 - **A Content Safety and a Language account,** both F0: the free tier's monthly quota is a hard stop with no overage.
 - **An Azure OpenAI account** (S0, pay per token, no standing charge) with two deployments, each pinned with no automatic upgrade:
@@ -171,7 +171,7 @@ Off by default, and applied only with its own authorization; it is applied in th
 
 Every account has local (key) authentication disabled and a custom subdomain for Entra tokens, so there are no usable keys and nothing reads them. The provider is set not to purge a deleted account (a purge needs subscription-wide rights the pipeline doesn't have); Azure purges it 48 hours after deletion.
 
-**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment one case at a time, wholly synthetic or wholly published under a recorded open licence, under a fixed question ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The check that enforces this before sending is built and tested offline; no chat request is allowed yet, and the app stays in fake AI mode. Global Standard is GPT-5.4 mini's only synchronous pay-per-token deployment type in UK South. Embeddings use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography); both safety services are F0 resources in UK South.
+**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment one case at a time, wholly synthetic or wholly published under a recorded open licence, under a fixed question ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The check that enforces this before sending is built and tested offline. Chat requests come only from the worker, during a separately authorized run bound to one approval on a synthetic test tenant; otherwise the app stays in fake AI mode, and no published case has been sent. Global Standard is GPT-5.4 mini's only synchronous pay-per-token deployment type in UK South. Embeddings use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography); both safety services are F0 resources in UK South.
 
 **Rollout** (each step authorized separately; the guards are the ledger's):
 

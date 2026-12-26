@@ -12,9 +12,10 @@ The payment data that matters is already public. Councils publish historical sup
 
 - **Eligible input:** a case that is wholly `SYNTHETIC` (generated, licence `synthetic`), or wholly `PUBLISHED`: every payment, and every linked credit, from a manifest recording the Open Government Licence v3.0 with an `https` evidence page. Migration 0012 already classifies each payment this way.
 - **Refused before the affected reservation or send:** `MIXED` and `UNKNOWN` cases, any row whose class differs from its case's, free text, and anything that isn't one of the fixed prompts from the worker. Private, live, unpublished, unlicensed and special-category data have no eligible class.
-- **One class throughout.** The same rule applies when the run is bound, to each tool result and member credit, at dispatch, and again on a follow-up read (the A5 lookup).
+- **One class throughout.** The same rule applies when the run is bound, to each tool result and member credit, at dispatch, and again before a follow-up request (the A5 lookup), over the whole request the lookup changed.
 - **Minimised to the case.** The licence class isn't minimisation. The model sees only the one pinned case's facts that the evidence mapping names, inside a fixed schema. Other source columns (service area, purpose, expense type) never leave.
-- **Unchanged:** the deployment, embeddings on regional Standard, Prompt Shields and personal-data detection on F0, untrusted-text wrapping, the spend ledger and human decisions. No residency or data-use approval step is added.
+- **Published supplier names stay local.** A licence records where data came from, not what a text field holds, so a published name could carry content the licence doesn't cover. A published case's names are never screened or sent. Each payment shows only the run's reference for its name, the same reference for the same name, so the model can still say whether two payments share a supplier name and cite it. A request that would carry published text is refused before its reservation or send. Synthetic names are screened, redacted and wrapped as before.
+- **Unchanged:** the deployment, embeddings on regional Standard, Prompt Shields and personal-data detection on F0 with untrusted-text wrapping for synthetic text, the spend ledger and human decisions. No residency or data-use approval step is added.
 
 ## Consequences
 

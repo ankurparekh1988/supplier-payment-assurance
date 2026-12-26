@@ -26,6 +26,9 @@ PUBLISHED = "PUBLISHED"
 """Council data published under a recorded open licence (``docs/data-sources.md``)."""
 ELIGIBLE: Final = frozenset({SYNTHETIC, PUBLISHED})
 """The classes the agent may read (D1-A): a case wholly of one, never ``MIXED`` or ``UNKNOWN``."""
+TEXT_SENT: Final = frozenset({SYNTHETIC})
+"""The classes whose supplier text may be screened and sent. A licence says nothing about
+what a published text field holds, so a published name leaves only as its per-run ref."""
 
 
 def utcnow() -> datetime:
