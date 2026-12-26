@@ -5,6 +5,8 @@ R155 #3: reordered PII ids and shuffled embedding indexes succeed, matched by id
 """
 
 import json
+import logging
+import re
 from typing import Any
 
 import httpx
@@ -18,13 +20,16 @@ from spa.app.ai import (
     PiiSpan,
     Refusal,
     RefusalReason,
+    ScreenedContext,
     ShieldResult,
     Stage,
     TextRecords,
     TokenUsage,
     ToolCall,
     Verdict,
+    screen_untrusted,
 )
+from spa.testing.ai_fake import FakePii
 from tests.unit.ai import fixtures
 from tests.unit.ai.support import Harness, harness
 
@@ -101,6 +106,95 @@ async def test_shield_clean_needs_an_explicit_false(body: Any, expected: ShieldR
     h = harness(returning(body))
     assert await shield(h).screen("q", ["d"]) == expected
     assert settled(h) == TextRecords(2)
+
+
+_NO_QUESTION = {"documentsAnalysis": [{"attackDetected": False}]}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_NO_QUESTION, ShieldResult(Verdict.CLEAN, (Verdict.CLEAN,))),
+        (
+            {"userPromptAnalysis": None} | _NO_QUESTION,
+            ShieldResult(Verdict.CLEAN, (Verdict.CLEAN,)),
+        ),
+        # A verdict that is there but malformed is still doubt, empty question or not.
+        (
+            {"userPromptAnalysis": {}} | _NO_QUESTION,
+            ShieldResult(Verdict.UNCHECKED, (Verdict.CLEAN,)),
+        ),
+        (fixtures.shield_body(True, [False]), ShieldResult(Verdict.ATTACK, (Verdict.CLEAN,))),
+        # Every document still needs its own explicit false.
+        ({"documentsAnalysis": [{}]}, ShieldResult(Verdict.CLEAN, (Verdict.UNCHECKED,))),
+        ({}, ShieldResult(Verdict.UNCHECKED, (Verdict.UNCHECKED,))),
+    ],
+)
+async def test_an_empty_question_needs_no_verdict_but_every_document_does(
+    body: Any, expected: ShieldResult
+) -> None:
+    h = harness(returning(body))
+    assert await shield(h).screen("", ["d"]) == expected
+    assert settled(h) == TextRecords(2)
+
+
+@pytest.mark.parametrize(
+    ("question", "body", "expected"),
+    [
+        ("", {}, ShieldResult(Verdict.CLEAN, ())),
+        ("", {"documentsAnalysis": None}, ShieldResult(Verdict.CLEAN, ())),
+        ("q", fixtures.shield_body(False, []) | {"documentsAnalysis": None},
+         ShieldResult(Verdict.CLEAN, ())),
+        ("q", {}, ShieldResult(Verdict.UNCHECKED, ())),  # the question was submitted
+        ("", {"documentsAnalysis": "x"}, ShieldResult(Verdict.UNCHECKED, ())),
+    ],
+)  # fmt: skip
+async def test_with_no_documents_their_analysis_may_be_absent(
+    question: str, body: Any, expected: ShieldResult
+) -> None:
+    # A published case submits neither a question nor a document: nothing needs a verdict.
+    assert await shield(harness(returning(body))).screen(question, []) == expected
+
+
+async def test_the_agent_screening_shape_passes_the_gate_without_a_question_verdict() -> None:
+    # The agent screens one supplier name under an empty question (the first live A5 run).
+    screened = await screen_untrusted(
+        shield(harness(returning(_NO_QUESTION))), FakePii(), TENANT, "", ["Synthetic Ltd"]
+    )
+    assert isinstance(screened, ScreenedContext)
+    asked = await screen_untrusted(
+        shield(harness(returning(_NO_QUESTION))), FakePii(), TENANT, "q", ["Synthetic Ltd"]
+    )
+    assert asked == Refusal(RefusalReason.CHECK_UNAVAILABLE)  # a real question needs one
+
+
+@pytest.mark.parametrize(
+    ("body", "documents", "shape"),
+    [
+        (fixtures.shield_body(False, [False]), 1, "prompt:clean,documents:clean"),
+        (_NO_QUESTION, 1, "prompt:absent,documents:clean"),
+        (
+            {
+                "userPromptAnalysis": {"attackDetected": "no"},
+                "documentsAnalysis": [{"attackDetected": None}, {"attackDetected": True}],
+            },
+            2,
+            "prompt:malformed,documents:attack+malformed",
+        ),  # fmt: skip
+        ({"userPromptAnalysis": {"attackDetected": False}}, 1, "prompt:clean,documents:absent"),
+        (fixtures.shield_body(False, [False, False]), 1, "prompt:clean,documents:count"),
+        ({"documentsAnalysis": "x"}, 1, "prompt:absent,documents:malformed"),
+        (fixtures.shield_body(False, []), 0, "prompt:clean,documents:none"),
+    ],
+)
+async def test_the_call_log_names_the_shield_reply_shape_in_codes(
+    caplog: pytest.LogCaptureFixture, body: Any, documents: int, shape: str
+) -> None:
+    # The reply body is never kept, so its shape is how a refused screening is explained.
+    caplog.set_level(logging.INFO, logger="spa.ai")
+    await shield(harness(returning(body))).screen("q", ["d"] * documents)
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ai.call ")]
+    assert dict(re.findall(r"(\w+)=(\S+)", line))["shield"] == shape
 
 
 async def test_unparseable_shield_body_is_refused_but_settled() -> None:

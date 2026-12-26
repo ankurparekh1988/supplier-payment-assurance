@@ -344,8 +344,9 @@ fakes and hand-written provider responses; no real AI service has been called ye
 - **Prompt Shields.** The question is screened as the user prompt on every call, even
   when there is no evidence. Evidence is cut into pieces of at most 9,500 characters that
   overlap by 500, and each distinct piece is screened. Only an explicit "no attack" for
-  the question and every piece passes; a missing, extra or malformed answer counts as
-  unchecked. A question over 10,000 characters is refused, never truncated.
+  every piece, and for the question, passes; a missing, extra or malformed answer counts
+  as unchecked. The one exception is what wasn't submitted: an empty question, or the
+  document list of a call with no documents, may come back without a verdict. The call log records which verdicts came back, as codes only. A question over 10,000 characters is refused, never truncated.
 - **Personal data.** The question and the evidence are checked for people's names,
   contact details, addresses, and bank and identity numbers, in overlapping pieces, and
   each finding is replaced with a label such as `[EMAIL]`. Supplier organisations, dates

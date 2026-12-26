@@ -191,6 +191,8 @@ class Interpreted[T]:
     pii_counts: Mapping[PiiCategory, int] | None = None
     finish: str | None = None
     """Chat only: the bounded finish code (:data:`spa.app.ai.FINISH_CODES` or ``other``)."""
+    shield: str | None = None
+    """Prompt Shields only: the reply's shape, in closed codes (:func:`_shield_shape`)."""
 
 
 class _AttemptFailedError(Exception):
@@ -290,7 +292,7 @@ class MeteredTransport:
             interpreted = interpret(reply.body)
         except Exception:
             interpreted = Interpreted(None, Refusal(RefusalReason.MALFORMED))
-        record = replace(record, finish=interpreted.finish)
+        record = replace(record, finish=interpreted.finish, shield=interpreted.shield)
         if interpreted.usage is None:
             await self._unknown(ticket, reply.request_id)
             reason = (
@@ -476,7 +478,8 @@ class AzureShield:
             documents (Sequence[str]): At most 5 pieces, 10,000 characters together.
 
         Returns:
-            ShieldResult | Refusal: CLEAN only for an explicit ``attackDetected: false``.
+            ShieldResult | Refusal: CLEAN only for an explicit ``attackDetected: false``,
+            except where nothing was submitted: an empty question, or no documents.
         """
         payload = self._payload(user_prompt, documents)
         records = text_records(user_prompt) + sum(text_records(d) for d in documents)
@@ -496,7 +499,8 @@ class AzureShield:
             parsed = _parse(body)
             if parsed is None:
                 return Interpreted(TextRecords(records), Refusal(RefusalReason.MALFORMED))
-            return Interpreted(TextRecords(records), _shield_result(parsed, count))
+            result = _shield_result(parsed, count, empty_prompt=not user_prompt)
+            return Interpreted(TextRecords(records), result, shield=_shield_shape(parsed, count))
 
         return await self._transport.post_once(call, interpret)
 
@@ -510,11 +514,35 @@ def _shield_verdict(analysis: object) -> Verdict:
     return Verdict.CLEAN if detected is False else Verdict.UNCHECKED
 
 
-def _shield_result(parsed: dict[str, Any], count: int) -> ShieldResult:
-    prompt = _shield_verdict(parsed.get("userPromptAnalysis"))
+def _analysis_code(analysis: object) -> str:
+    if analysis is None:
+        return "absent"
+    verdict = _shield_verdict(analysis)
+    return {Verdict.ATTACK: "attack", Verdict.CLEAN: "clean"}.get(verdict, "malformed")
+
+
+def _shield_shape(parsed: dict[str, Any], count: int) -> str:
+    """The reply's shape as closed codes, never its text: ``prompt:<code>,documents:<code>``."""
     analyses = parsed.get("documentsAnalysis")
+    if not isinstance(analyses, list):
+        documents = "absent" if analyses is None else "malformed"
+    elif len(analyses) != count:
+        documents = "count"
+    else:
+        documents = "+".join(sorted({_analysis_code(a) for a in analyses})) or "none"
+    return f"prompt:{_analysis_code(parsed.get('userPromptAnalysis'))},documents:{documents}"
+
+
+def _shield_result(parsed: dict[str, Any], count: int, *, empty_prompt: bool) -> ShieldResult:
+    analysis = parsed.get("userPromptAnalysis")
+    # Only what wasn't submitted may come back without a verdict: an empty question, or
+    # the analysis list of a call with no documents. Anything submitted needs its own.
+    prompt = Verdict.CLEAN if empty_prompt and analysis is None else _shield_verdict(analysis)
+    analyses = parsed.get("documentsAnalysis")
+    if count == 0 and analyses is None:
+        analyses = []
     if not isinstance(analyses, list) or len(analyses) != count:
-        # A missing or extra analysis leaves the whole call unchecked, even with no documents.
+        # A malformed or extra analysis leaves the whole call unchecked.
         verdict = Verdict.ATTACK if prompt is Verdict.ATTACK else Verdict.UNCHECKED
         return ShieldResult(verdict, (Verdict.UNCHECKED,) * count)
     return ShieldResult(prompt, tuple(_shield_verdict(a) for a in analyses))
