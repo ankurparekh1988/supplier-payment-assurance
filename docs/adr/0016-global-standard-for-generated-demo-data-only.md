@@ -1,6 +1,6 @@
 # ADR 0016: Global Standard for generated demo data only
 
-**Status:** Accepted design. The deployment exists in Azure, the app still runs with fake AI services, and no model has been called.
+**Status:** Superseded by [ADR 0020](0020-model-input-synthetic-or-open-licensed-published-data.md), which keeps this deployment and widens what it may be sent.
 
 ## Context
 

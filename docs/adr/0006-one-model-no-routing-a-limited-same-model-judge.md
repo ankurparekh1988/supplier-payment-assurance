@@ -1,6 +1,6 @@
 # ADR 0006: One model, no routing, a limited same-model judge
 
-**Status:** Accepted design (planned). Where the chat model is processed is amended by [ADR 0016](0016-global-standard-for-generated-demo-data-only.md).
+**Status:** Accepted design (planned). Where the chat model is processed is amended by [ADR 0016](0016-global-standard-for-generated-demo-data-only.md), now [ADR 0020](0020-model-input-synthetic-or-open-licensed-published-data.md).
 
 ## Context
 

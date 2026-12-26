@@ -66,6 +66,20 @@ async def test_invalid_initial_inputs_make_zero_reservations(case: str) -> None:
         assert r.reservations() == [] and r.requests == []
 
 
+async def test_a_published_case_sends_only_the_mapped_case_facts() -> None:
+    # Licence metadata isn't minimisation: a view column outside the evidence mapping never
+    # leaves, to the safety services or the model.
+    extra = "UNMAPPED-SOURCE-COLUMN"
+    rows = {
+        k: [r | {"provenance": "PUBLISHED", "service_detail": extra} for r in v]
+        for k, v in example_rows().items()
+    }
+    r = await rig(answer(GOOD), reads=MemoryReads(rows=rows, provenance="PUBLISHED"))
+    await r.run(DIRECT)
+    assert r.sent(CHAT_PATH), "the published case reached the model"
+    assert all(extra not in req.content.decode() for req in r.requests)
+
+
 async def test_late_violation_adds_no_reservation_and_keeps_earlier_liability() -> None:
     rows = example_rows()
     published = member_row(P_B, 342, payment_date=date(2026, 11, 10), provenance="PUBLISHED")

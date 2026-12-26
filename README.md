@@ -1,6 +1,6 @@
 # Supplier Payment Assurance
 
-**Detect risk. Verify evidence. Protect payments.**
+**Code calculates, AI explains, people decide.**
 
 [![ci](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-1b2a41)
@@ -105,23 +105,30 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the real runner, database reads, metered adapters and citation
+Implemented (tested offline): the runner, database reads, metered adapters and citation
 validator run in CI with a scripted model. The worker runs the agent only for one approved
-request at a time; none has been approved, so a run that starts ends `INCOMPLETE` without
-a draft.
+request at a time.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |
 | not yet measured | not yet measured | not yet measured | not yet measured |
 
-- **Where it runs:** Global Standard may process prompts and responses in any Azure geography
-  where the model is deployed; Microsoft keeps covered data at rest in the UK.
-- **Model:** GPT-5.4 mini (`2026-03-17`) in a UK South resource, chosen for its tool support
-  and service life (scheduled to retire 21 September 2027). Global Standard is its only synchronous
-  pay-per-token deployment type there.
-- **What it may be sent:** generated payment records and fixed demo questions only. A check
-  built and tested offline refuses anything else before sending
-  ([ADR 0016](docs/adr/0016-global-standard-for-generated-demo-data-only.md), [DPIA](docs/dpia.md)).
+## Data boundary
+
+- **Real data:** historical supplier-payment files published by UK councils under the
+  Open Government Licence v3.0 (Leeds today). Contains public sector information licensed
+  under the Open Government Licence v3.0. No live or private council data is used.
+- **Synthetic data:** invoices and demo records are generated and labelled as synthetic
+  in the app. Invoice OCR is tested on synthetic invoices and the public FATURA dataset.
+- **AI processing:** case data sent to the model is limited to the case being
+  investigated. The model (GPT-5.4 mini) runs on Azure OpenAI Global Standard (UK South
+  resource), so processing may occur outside the UK; Microsoft does not use prompts or
+  outputs to train its models. Mixed or unknown cases are refused before sending, and no
+  published case has been sent yet ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md), [DPIA](docs/dpia.md)).
+- **Personal data:** published files can include sole traders' names. The project makes
+  no decision about any person and contacts no one. It is designed around UK GDPR
+  principles and handles no special category data (such as health data).
+- **No endorsement:** councils are data sources, not customers or endorsers.
 
 ## Implementation status
 
@@ -140,7 +147,7 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented (tested offline)**; no AI service has been called |
 | AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Deployed**, with a daily snapshot; no model call made |
 | Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No AI draft is produced. |
-| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)** |
+| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)) |
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app still uses fakes |
@@ -160,8 +167,6 @@ Recorded on one laptop with local PostgreSQL 16; these aren't hosted throughput.
   <img alt="Seconds per month version, real Leeds month (19,043 records) then synthetic design-cap file (100,000 records, slowest run). Staging: 0.75 s and 3.1 s. Normalization: 0.91 s and 6.12 s. Supplier resolution: 0.49 s and 0.82 s, the typical cap workload with 5,000 new suppliers" src="docs/media/stage-timings-light.svg">
 </picture>
 
-- **One real month** (Leeds, September 2026, 19,043 records): staging, normalization and
-  resolution were timed separately and add up to about two seconds.
 - **A missed target:** at the 100,000-record design cap every transaction stays inside its
   10-second deadline, but normalization's slowest run, 6.12 s, misses its 6-second target.
 
@@ -202,7 +207,7 @@ Duplicate detection at the design cap: 11 monthly versions of 100,000 synthetic 
 
 Every pull request runs the same gates
 ([latest results](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/workflows/ci.yml?query=branch%3Amain)).
-Counts are from [the CI run on `bbe8181`](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/51817685516):
+Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/supplier-payment-assurance/actions/runs/51832673242):
 
 - **Tests:** 3,597 Python tests, 1,144 of them integration cases on PostgreSQL 16 and
   Azurite, plus 145 web unit tests. A skipped Python test fails the run.
@@ -215,7 +220,7 @@ Counts are from [the CI run on `bbe8181`](https://github.com/ankurparekh1988/sup
 
 ## Limitations and trade-offs
 
-- The hosted environment and the demo use synthetic records, labelled as such on screen.
+- The hosted environment and the demo use synthetic records, labelled as such on screen; real Leeds months are local only.
 - The AI investigation has run only with a scripted model; real-model quality and cost are unmeasured.
 - Duplicate detection hasn't run on real months; its candidates are leads, with no labelled duplicates to score against.
 - Size limits are [declared assumptions](docs/evidence/detect-full-size-local.md#declared-limits) with safe refusals, not capacities proven under load.
