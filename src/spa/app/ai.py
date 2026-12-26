@@ -520,6 +520,7 @@ class CallRecord:
         call_ref (str | None): The masked reference of the attempt's reservation.
         reasoning_tokens (int | None): Reported reasoning tokens; None when not reported.
         finish (str | None): The chat finish code (:data:`FINISH_CODES`), if any.
+        shield (str | None): Prompt Shields: the reply's shape in closed codes, if read.
     """
 
     operation: AiOperation
@@ -538,6 +539,7 @@ class CallRecord:
     call_ref: str | None = None
     reasoning_tokens: int | None = None
     finish: str | None = None
+    shield: str | None = None
 
 
 def log_call(record: CallRecord) -> None:
@@ -555,12 +557,12 @@ def log_call(record: CallRecord) -> None:
     logger.info(
         "ai.call operation=%s outcome=%s sent=%s cache_hit=%s documents=%d characters=%d "
         "text_records=%d prompt_tokens=%s completion_tokens=%s latency_ms=%s stage=%s "
-        "request_id=%s pii=%s call_ref=%s reasoning_tokens=%s finish=%s",
+        "request_id=%s pii=%s call_ref=%s reasoning_tokens=%s finish=%s shield=%s",
         record.operation.value, str(record.outcome), record.sent, record.cache_hit,
         record.documents, record.characters, record.text_records, record.prompt_tokens,
         record.completion_tokens, record.latency_ms,
         record.stage.value if record.stage else None, request_id, counts or None,
-        record.call_ref, record.reasoning_tokens, record.finish,
+        record.call_ref, record.reasoning_tokens, record.finish, record.shield,
     )  # fmt: skip
 
 
