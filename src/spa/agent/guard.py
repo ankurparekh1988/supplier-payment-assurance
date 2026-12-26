@@ -16,7 +16,7 @@ from types import MappingProxyType
 from uuid import UUID
 
 from spa.agent.pack import MAX_NAMES, Refs, TextSlot, supplier_name
-from spa.agent.ports import SYNTHETIC, AgentReads, AgentRefusal, RunBinding, utcnow
+from spa.agent.ports import ELIGIBLE, AgentReads, AgentRefusal, RunBinding, utcnow
 from spa.agent.tools import TOOLS, Draft, draft, parse, scoped_args
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.evidence import Evidence, EvidenceKind, canonical_json, sealed
@@ -225,7 +225,8 @@ class ToolGuard:
         if any(d.restricted_class != self._binding.restricted_class for d in drafts):
             return AgentRefusal.CLASS_MISMATCH
         classes = [case_provenance, *(c for d in drafts for c in (d.provenance, *d.extra))]
-        if any(c != SYNTHETIC for c in classes):
+        # One eligible class for the case and every row it releases: never mixed.
+        if case_provenance not in ELIGIBLE or any(c != case_provenance for c in classes):
             return AgentRefusal.PROVENANCE
         new = [n for n in _names(drafts) if n not in self._slots]
         if len(self._slots) + len(new) > MAX_NAMES:

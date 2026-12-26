@@ -184,8 +184,10 @@ class _Run:
             self.released.setdefault(e.evidence_id, []).append(self.tool_calls)
         return result.evidence
 
-    def _check(self, evidence: Sequence[Evidence]) -> None:
-        refused = dispatch_check(self.binding, evidence, self.prompt, caller=self.caller)
+    def _check(self, evidence: Sequence[Evidence], built: Pack) -> None:
+        refused = dispatch_check(
+            self.binding, evidence, self.prompt, caller=self.caller, texts=built.texts
+        )
         if refused is not None:
             raise _StoppedError(refused)
 
@@ -267,7 +269,7 @@ class _Run:
         members = list(await self._tool("query_payments", '{"template":"case_members"}'))
         flags = await self._tool("list_case_flags", "{}")
         built = self._built(case, members, flags)
-        self._check([case, *members, *flags])
+        self._check([case, *members, *flags], built)
         screened = await self._screen(built)
         first = manifest(self.binding.run_id, 1, built, screened)
         if self.prompt.version != A5.version:
@@ -280,11 +282,12 @@ class _Run:
         ref = self._lookup_ref(await self._chat(call_1))
         args = json.dumps({"template": LOOKUP, "payment_ref": ref})
         found = await self._one("query_payments", args)
-        self._check([found])
         self.lookup = found
         payment = found.source_binding["payment_id"]
         final = [found if m.source_binding["payment_id"] == payment else m for m in members]
         built_2 = self._built(case, final, flags)
+        # The whole second request, so the lookup can't change the case's class mid-run.
+        self._check([case, *final, *flags], built_2)
         # The same slots need no new screening; a new one is screened and admitted first.
         screened_2 = screened if built_2.texts == built.texts else await self._screen(built_2)
         second = manifest(self.binding.run_id, 2, built_2, screened_2)

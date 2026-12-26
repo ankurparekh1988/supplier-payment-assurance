@@ -119,9 +119,10 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
 The resource is in UK South, and Microsoft keeps covered data at rest in its designated
 geography, the UK. Global Standard is GPT-5.4 mini's only synchronous pay-per-token
 deployment type in UK South; its batch and provisioned-throughput types don't fit an
-interactive agent on a pay-per-use budget. Because chat may run outside the UK, the design limits it to generated
-payment data and fixed demo questions on every turn, with anything else refused before it
-is sent or reserved, local runs included ([ADR 0016](adr/0016-global-standard-for-generated-demo-data-only.md),
+interactive agent on a pay-per-use budget. Chat may run outside the UK, so it is sent one
+case at a time, wholly synthetic or wholly published under a recorded open licence, under a
+fixed question; anything else is refused before it is sent or reserved, local runs included
+([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md),
 [DPIA](dpia.md)). That check is built and tested offline. The
 deployments exist, but no model has been called, and payment-case quality is unmeasured. The
 regionally processed alternative, GPT-4.1 mini, is deprecated, and this subscription's

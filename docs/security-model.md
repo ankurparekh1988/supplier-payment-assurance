@@ -357,6 +357,10 @@ fakes and hand-written provider responses; no real AI service has been called ye
   marks, and the text is wrapped in `<untrusted-question>` and `<untrusted-data>`
   blocks. The application's own instructions travel separately. Delimiters reduce
   injection risk; they don't prevent it.
+- **Published names stay local.** In a case of published council data, supplier names
+  are never screened or sent; the model sees only the run's reference for each name
+  ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The
+  steps above apply to synthetic text.
 - **Caches.** Screening verdicts and personal-data positions are kept in memory, at most
   2,000 of each. A verdict is reused only for the same question, pieces and versions;
   positions are kept per organisation and text, never the text itself. Failures are

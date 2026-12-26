@@ -19,7 +19,7 @@ from spa.agent.seal import SEAL
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
 from tests.unit.agent.example import P_A, P_B, RUN, world
-from tests.unit.agent.memory import MemoryReads, binding, case_row, member_row
+from tests.unit.agent.memory import MemoryReads, binding, case_row, example_rows, member_row
 
 R = AgentRefusal
 MEMBERS = '{"template":"case_members"}'
@@ -111,6 +111,30 @@ async def test_order_of_checks_and_codes() -> None:
     assert isinstance(await _members(rows(3)), ToolResult)
     long_name = [member_row(P_A, 1, supplier_name="x" * 10_001)]  # over 10,000 UTF-16 units
     assert _code(await _members(long_name)) is R.UNTRUSTED_LIMIT
+
+
+def _published(**member: Any) -> MemoryReads:
+    """The example case wholly published, with ``member`` changes on its first member."""
+    rows = {
+        k: [r | {"provenance": "PUBLISHED"} if "provenance" in r else r for r in v]
+        for k, v in example_rows().items()
+    }
+    rows["case_members"][0] |= member
+    return MemoryReads(rows=rows, provenance="PUBLISHED")
+
+
+async def test_a_wholly_published_case_releases_only_published_rows() -> None:
+    # D1-A admits a case wholly published under a recorded open licence, like a synthetic one.
+    for tool, raw in (("get_case", "{}"), ("query_payments", MEMBERS), ("list_case_flags", "{}")):
+        assert isinstance(await _guard(_published()).call(tool, raw), ToolResult), tool
+    # One class throughout: a synthetic row or credit in a published case is mixed, refused.
+    synthetic_row = _published(provenance="SYNTHETIC")
+    assert _code(await _guard(synthetic_row).call("query_payments", MEMBERS)) is R.PROVENANCE
+    credit = _published(credit_payment_id=uuid4(), credit_provenance="SYNTHETIC")
+    assert _code(await _guard(credit).call("query_payments", MEMBERS)) is R.PROVENANCE
+    for unlicensed in ("UNKNOWN", "MIXED"):
+        reads = MemoryReads(provenance=unlicensed)
+        assert _code(await _guard(reads).call("get_case", "{}")) is R.PROVENANCE, unlicensed
 
 
 async def test_a_refused_result_registers_nothing() -> None:
