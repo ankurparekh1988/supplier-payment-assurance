@@ -180,7 +180,7 @@ async def test_the_agent_screening_shape_passes_the_gate_without_a_question_verd
             },
             2,
             "prompt:malformed,documents:attack+malformed",
-        ),  # fmt: skip
+        ),
         ({"userPromptAnalysis": {"attackDetected": False}}, 1, "prompt:clean,documents:absent"),
         (fixtures.shield_body(False, [False, False]), 1, "prompt:clean,documents:count"),
         ({"documentsAnalysis": "x"}, 1, "prompt:absent,documents:malformed"),
