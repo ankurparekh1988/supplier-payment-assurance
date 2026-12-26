@@ -138,7 +138,7 @@ class Draft:
         fields (dict[str, Any]): The fields, money in minor units.
         provenance (str): Its own class (a flag takes the whole case's).
         restricted_class (str): Its restricted class.
-        extra (tuple[str | None, ...]): Other classes that must also be SYNTHETIC (a
+        extra (tuple[str | None, ...]): Other classes that must match the case's (a
             member's linked credit).
     """
 

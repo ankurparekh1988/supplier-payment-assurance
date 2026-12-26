@@ -28,8 +28,8 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from spa.agent.ports import (
+    ELIGIBLE,
     OPEN_STATUSES,
-    SYNTHETIC,
     AgentRefusal,
     QualificationScope,
     Rows,
@@ -590,7 +590,7 @@ def _released(read: _Read, cap: int) -> Rows | AgentRefusal:
     [(provenance, case_class)] = read.provenance
     if case_class != pinned:
         return AgentRefusal.CLASS_MISMATCH
-    if provenance != SYNTHETIC:
+    if provenance not in ELIGIBLE:
         return AgentRefusal.PROVENANCE
     if len(read.rows) > cap:
         return AgentRefusal.ROW_LIMIT

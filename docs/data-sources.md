@@ -2,13 +2,16 @@
 
 No source data is stored in this repository. Each source keeps its own licence. Coverage
 statements below are each publisher's **own words**; they are not generalized across
-sources.
+sources. Only a source whose licence is recorded here can reach the model, one case at a
+time ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)).
+
+Contains public sector information licensed under the Open Government Licence v3.0.
 
 | Source | Publisher | Licence and attribution | Status in this project |
 | --- | --- | --- | --- |
-| [Council spending (Leeds)](https://datamillnorth.org/dataset/council-spending-2gpp0) | Leeds City Council, via Data Mill North | Open Government Licence v3.0. Attribution: "Council spending, (c) Leeds City Council, [year], [link]. This information is licensed under the terms of the Open Government Licence." | **Ingested into private staging** by an operator-triggered job ([local evidence](evidence/ingest-leeds-2026-09.md)); normalization planned |
+| [Council spending (Leeds)](https://datamillnorth.org/dataset/council-spending-2gpp0) | Leeds City Council, via Data Mill North | Open Government Licence v3.0. Attribution: "Council spending, (c) Leeds City Council, [year], [link]. This information is licensed under the terms of the Open Government Licence." | **Ingested and normalized** locally by an operator-triggered job ([evidence](evidence/normalize-leeds-2026-09.md)) |
 | [Camden Council Spend Over 500 GBP](https://opendata.camden.gov.uk/d/3ixw-qvb8) | London Borough of Camden | UK Open Government Licence v3.0; attribution "London Borough Of Camden" | Format verified; ingestion planned |
-| [Invoices over £250 (Kent)](https://www.kent.gov.uk/about-the-council/finance-and-budget/spending/invoices-over-250) | Kent County Council | **No licence stated on the publication page; reuse terms requested from the council** | **Not used** until terms are confirmed |
+| [Invoices over £250 (Kent)](https://www.kent.gov.uk/about-the-council/finance-and-budget/spending/invoices-over-250) | Kent County Council | Open Government Licence: the publication page states none, but the council's [Data about the council](https://www.kent.gov.uk/about-the-council/information-and-data/data-about-the-council) page lets anyone reuse its published datasets under the OGL without asking permission | Format verified: one CSV a month (about 5–9 MB), alongside an XLSM; the adapter will read the official CSV only |
 | [UK Sanctions List](https://www.gov.uk/government/publications/the-uk-sanctions-list) | Foreign, Commonwealth & Development Office | Recorded with the screening work item | Format verified (XML, XSD 4.33.3); ingestion planned |
 | [Companies House Public Data API](https://developer.company-information.service.gov.uk/) | Companies House | Recorded with the Companies House work item | Access verified; integration planned |
 | [FATURA invoice dataset](https://zenodo.org/records/10371464) | Zenodo record 10371464 | CC BY 4.0 (the dataset; the accompanying paper has its own licence) | Benchmark split frozen; extraction planned |
@@ -33,7 +36,7 @@ payment and do not reflect any subsequent corrections."
 | --- | --- |
 | Leeds | All transactions; some details redacted for commercial or data-protection reasons |
 | Camden | Transactions over £500 |
-| Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections. **Not used until reuse terms are confirmed.** |
+| Kent | Invoices and credits over £250 net of VAT; excludes payments relating to children and vulnerable adults; original payments without later corrections |
 
 So the common £500 view isn't complete or like-for-like across councils.
 

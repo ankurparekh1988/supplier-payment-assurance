@@ -7,6 +7,7 @@ so a test that moves a case's head or rebuilds changes nothing for the next.
 # The fixtures are imported from the investigation tests; each test names them.
 # ruff: noqa: F811
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
@@ -19,6 +20,7 @@ from spa.adapters.councils.leeds import SPEC as LEEDS
 from spa.adapters.councils.synthetic import SPEC as SYNTHETIC
 from spa.agent.ports import AgentRefusal, Rows, RunBinding, RunningRun
 from spa.agent.seal import SEAL
+from spa.app.ingest import SourceSpec
 from spa.app.spend_runs import Runs, Takeover, TakeoverKind
 from spa.app.tasks import HumanActor, ServiceActor, Task
 from spa.db import agent_session
@@ -330,10 +332,19 @@ async def test_binding_checks_whole_case_provenance_under_the_agent_role(
     mixed = await _mixed(inv)
     s = await _started(inv, mixed)
     assert await _bind(inv, s) is AgentRefusal.PROVENANCE
+    # Both months published under the recorded open licence: one class, so it binds.
+    whole = await _two_months(inv, lambda _: LEEDS)
+    s = await _started(inv, whole)
+    assert isinstance(await _bind(inv, s), RunBinding)
 
 
 async def _mixed(inv: Inv) -> UUID:
     """Rebuild the world as one case across a published and a synthetic month."""
+    return await _two_months(inv, lambda p: LEEDS if p == OCTOBER else SYNTHETIC)
+
+
+async def _two_months(inv: Inv, spec_of: Callable[[date], SourceSpec]) -> UUID:
+    """Rebuild the world as one case across September and October, sourced by ``spec_of``."""
     await inv.data.clear()
     async with connect(inv.cluster, "admin", database=DATABASE) as admin, admin.begin():
         await admin.exec_driver_sql("SET LOCAL session_replication_role = replica")
@@ -345,7 +356,7 @@ async def _mixed(inv: Inv) -> UUID:
         [line(1, "Acme Widgets Ltd", "1250.00", "29/09/2026")],
         TENANT_A,
         others={OCTOBER: [line(2, "Acme Widgets Ltd", "1250.00", "02/10/2026")]},
-        spec_of=lambda p: LEEDS if p == OCTOBER else SYNTHETIC,
+        spec_of=spec_of,
     )
     assert (await builder(inv.data).run(TENANT_A)).outcome.value == "SEALED"
     [case] = await inv.sql("SELECT id FROM spa.review_case WHERE tenant_id = :t", t=TENANT_A)
