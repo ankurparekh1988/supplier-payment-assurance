@@ -44,7 +44,8 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
 | `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; investigation requests are its business task |
 | `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker doesn't run it yet |
-| `spa.mcp`, `spa.ml`, `spa.eval` | MCP server, anomaly model, evaluation | Planned |
+| `spa.eval` | Evaluation: the frozen development cases, the offline scorer and its report | Implemented, tested offline; no hosted run scored yet |
+| `spa.mcp`, `spa.ml` | MCP server, anomaly model | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page, sign-in, the recovery queue, case evidence and decisions |
 
 Package boundaries are enforced in CI by import-linter contracts and an AST check.

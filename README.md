@@ -13,9 +13,9 @@ lets a payment-assurance analyst decide each one. An AI investigation drafts the
 file, and the model never writes a number: it picks typed claims, and the server checks
 each one against the evidence and writes the sentence itself.
 
-> **Status:** the pipeline, review screen, spend ledger and AI investigation are built.
-> The AI runs with a scripted model in tests; it hasn't been called with the real model
-> yet. Screening, invoice holds, evaluation and MCP are planned.
+> **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
+> scoring are built. The AI runs with a scripted model in tests; it hasn't been called with the
+> real model yet. Screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -105,9 +105,8 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the runner, database reads, metered adapters and citation
-validator run in CI with a scripted model. The worker runs the agent only for one approved
-request at a time.
+Implemented (tested offline): the runner, database reads, metered adapters and citation validator
+run in CI with a scripted model. The worker runs the agent only for one approved request at a time.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |
@@ -153,7 +152,8 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app still uses fakes |
-| Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, AI evaluation, auditor evidence export, read-only MCP server | **Planned** |
+| AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Implemented (tested offline)**; not yet measured |
+| Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
 
