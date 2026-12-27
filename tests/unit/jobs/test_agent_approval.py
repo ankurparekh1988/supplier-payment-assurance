@@ -14,7 +14,7 @@ from spa.live import FixedApproval, LiveRunner
 from spa.settings import AgentSettings, AiSettings
 
 DIGEST = "a" * 64
-PROMPT: Final = "dup-investigate/2"
+PROMPT: Final = "dup-investigate/3"
 
 
 def _ai(mode: str) -> AiSettings:
@@ -34,7 +34,7 @@ def test_fake_mode_or_no_approval_composes_no_runner(
     mode: str, ledger: bool, approved: bool, enabled: bool
 ) -> None:
     agent = (
-        AgentSettings(approval=DIGEST, prompt="dup-investigate/2") if approved else AgentSettings()
+        AgentSettings(approval=DIGEST, prompt="dup-investigate/3") if approved else AgentSettings()
     )
     assert jobs.live_runner_enabled(_ai(mode), _ledger(ledger), agent) is enabled
 
@@ -104,7 +104,7 @@ def composed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Stub every outside dependency of consume; keep what it composed."""
     seen: dict[str, Any] = {}
     env = {
-        "SPA_AGENT_APPROVAL": DIGEST, "SPA_AGENT_PROMPT": "dup-investigate-a5/2",
+        "SPA_AGENT_APPROVAL": DIGEST, "SPA_AGENT_PROMPT": "dup-investigate-a5/3",
         "SPA_AI_MODE": "azure", "SPA_AI_OPENAI_ENDPOINT": "https://synthetic-aoai.openai.azure.com",
         "SPA_AI_SAFETY_ENDPOINT": "https://synthetic-safety.cognitiveservices.azure.com",
         "SPA_AI_LANGUAGE_ENDPOINT": "https://synthetic-lang.cognitiveservices.azure.com",
@@ -162,7 +162,7 @@ def test_consume_composes_the_approved_runner_with_its_bound(composed: dict[str,
     runner = composed["runner"]
     assert isinstance(runner, LiveRunner)
     assert isinstance(runner._approval, FixedApproval)
-    assert runner._approval.prompt is PROMPTS["dup-investigate-a5/2"]
+    assert runner._approval.prompt is PROMPTS["dup-investigate-a5/3"]
     bound = runner._bound
     assert composed["admit"] == bound.admits  # the consumer asks the bound before leasing
     assert bound._stop is composed["stop"]  # entering a run stops this loop

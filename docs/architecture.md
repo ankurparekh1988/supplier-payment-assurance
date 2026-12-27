@@ -113,7 +113,7 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
 
 | Service | Deployment | Processing |
 | --- | --- | --- |
-| Chat (investigation agent, evaluation judge) | GPT-5.4 mini `2026-03-17`, Global Standard, 10K tokens a minute | May be processed in any Azure geography where the model is deployed |
+| Chat (investigation agent, evaluation judge) | GPT-5.4 mini `2026-03-17`, Global Standard, 20K tokens a minute | May be processed in any Azure geography where the model is deployed |
 | Embeddings | `text-embedding-3-large` v1, regional Standard, 10K tokens a minute | Within the UK geography; Microsoft may process across regions in it |
 | Prompt Shields, personal-data detection | Content Safety and Language, F0 | Resources in UK South |
 

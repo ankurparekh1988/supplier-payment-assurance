@@ -176,7 +176,7 @@ variable "agent_approval" {
   validation {
     condition = var.agent_approval == null ? true : (
       can(regex("^[0-9a-f]{64}$", var.agent_approval.digest))
-      && contains(["dup-investigate/2", "dup-investigate-a5/2"], var.agent_approval.prompt)
+      && contains(["dup-investigate/3", "dup-investigate-a5/3"], var.agent_approval.prompt)
     )
     error_message = "agent_approval needs a 64 lower-case hex digest and one of the two fixed prompts."
   }

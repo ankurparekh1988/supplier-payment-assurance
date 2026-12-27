@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.hosted.reconcile_calls --snapshot SNAPSHOT.json --summary LINE.txt \\
-        --run-ref REF --prompt dup-investigate-a5/2
+        --run-ref REF --prompt dup-investigate-a5/3
 
 The run is bound first: exactly one ``devrun:`` entity whose masked reference is the one the
 owner computed (``scripts.hosted.digests run-ref``), closed, with the evidence line for the
@@ -28,20 +28,23 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
+from spa.agent.citations import FAILURES
 from spa.agent.prompts import A5, DIRECT
 from spa.app.ai import run_ref
 from spa.app.call_evidence import TracedCall, match_calls, traced
 
 SUMMARY_FIELDS = (
-    "run_ref", "prompt", "outcome", "code", "lookup", "lookup_member", "registered",
-    "request2_binds_lookup", "calls",
+    "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
+    "registered", "request2_binds_lookup", "calls",
 )  # fmt: skip
 TRAIL_FIELDS = ("run_ref", "prompt", "calls")
 _REF = r"[0-9a-f]{16}"
+_FAILURE = "|".join(FAILURES)
 _CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
 FORMATS = {
     "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
-    "outcome": "[A-Z_]+", "code": "[a-z_]+", "lookup": "released|refused|none",
+    "outcome": "[A-Z_]+", "code": "[a-z_]+", "failures": rf"none|{_FAILURE}(,{_FAILURE})*",
+    "lookup": "released|refused|none",
     "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
     "registered": "committed|none", "request2_binds_lookup": "true|false",
     "calls": rf"none|{_CALL}(,{_CALL})*",

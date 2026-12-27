@@ -613,7 +613,7 @@ run "ai_control_plane" {
     condition = (
       azurerm_cognitive_deployment.chat[0].cognitive_account_id == azurerm_cognitive_account.ai["openai"].id
       && [azurerm_cognitive_deployment.chat[0].model[0].format, azurerm_cognitive_deployment.chat[0].model[0].name, azurerm_cognitive_deployment.chat[0].model[0].version] == ["OpenAI", "gpt-5.4-mini", "2026-03-17"]
-      && [azurerm_cognitive_deployment.chat[0].sku[0].name, azurerm_cognitive_deployment.chat[0].sku[0].capacity] == ["GlobalStandard", 10]
+      && [azurerm_cognitive_deployment.chat[0].sku[0].name, azurerm_cognitive_deployment.chat[0].sku[0].capacity] == ["GlobalStandard", 20]
       && azurerm_cognitive_deployment.chat[0].version_upgrade_option == "NoAutoUpgrade"
     )
     error_message = "The chat deployment is exactly the approved model, version and SKU at 10K tokens a minute."
@@ -668,7 +668,7 @@ run "approval_reaches_consume_only" {
     }
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111111"
-      prompt = "dup-investigate-a5/2"
+      prompt = "dup-investigate-a5/3"
     }
   }
 
@@ -685,7 +685,7 @@ run "approval_reaches_consume_only" {
       SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
       SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
       SPA_AGENT_APPROVAL          = "1111111111111111111111111111111111111111111111111111111111111111"
-      SPA_AGENT_PROMPT            = "dup-investigate-a5/2"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/3"
     }
     error_message = "Consume carries exactly the nine AI and approval settings, with the worker's client ID."
   }
@@ -741,7 +741,7 @@ run "approval_needs_the_control_plane" {
     }
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111111"
-      prompt = "dup-investigate/2"
+      prompt = "dup-investigate/3"
     }
   }
 
@@ -756,7 +756,7 @@ run "approval_needs_the_ledger" {
     ai_control_plane = true
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111111"
-      prompt = "dup-investigate/2"
+      prompt = "dup-investigate/3"
     }
   }
 
@@ -769,7 +769,7 @@ run "approval_digest_is_validated" {
   variables {
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111ABC"
-      prompt = "dup-investigate/2"
+      prompt = "dup-investigate/3"
     }
   }
 
@@ -831,7 +831,7 @@ run "agent_check_subject_only_there_and_no_ai_or_ledger" {
     }
     agent_approval = {
       digest = "1111111111111111111111111111111111111111111111111111111111111111"
-      prompt = "dup-investigate/2"
+      prompt = "dup-investigate/3"
     }
   }
 

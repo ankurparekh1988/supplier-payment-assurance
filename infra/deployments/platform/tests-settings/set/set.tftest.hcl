@@ -151,7 +151,7 @@ run "the_exported_setting_reaches_consume" {
   assert {
     condition = var.agent_approval == {
       digest = "3333333333333333333333333333333333333333333333333333333333333333"
-      prompt = "dup-investigate-a5/2"
+      prompt = "dup-investigate-a5/3"
     }
     error_message = "The exported object parses as the approval, unchanged."
   }

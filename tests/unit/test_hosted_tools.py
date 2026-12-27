@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import re
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -23,7 +24,7 @@ REQUEST = {
     "run_no": 2,
     "requester_directory": str(DIRECTORY),
     "requester_oid": str(OID),
-    "prompt": "dup-investigate-a5/2",
+    "prompt": "dup-investigate-a5/3",
 }
 
 
@@ -42,7 +43,7 @@ def test_approval_digest_tool_matches_spa_live(
     code, out, _ = _digest("approval", REQUEST, monkeypatch, capsys)
     assert (code, out) == (
         0,
-        approval_digest(RunRequest(TENANT, CASE, 2, DIRECTORY, OID), "dup-investigate-a5/2"),
+        approval_digest(RunRequest(TENANT, CASE, 2, DIRECTORY, OID), "dup-investigate-a5/3"),
     )
 
 
@@ -116,8 +117,8 @@ def test_size_check_fits_the_planted_shape(capsys: pytest.CaptureFixture[str]) -
     assert code == 0, out
     fields = dict(f.split("=") for f in out.split()[1:])
     assert (fields["case_ref"], fields["revision"]) == ("0123456789abcdef", "3")  # bound evidence
-    assert int(fields["a5"]) == int(fields["call1"]) + int(fields["call2"]) <= 10_000
-    assert int(fields["direct"]) <= 10_000 and fields["fits"] == "true"
+    assert int(fields["a5"]) == int(fields["call1"]) + int(fields["call2"]) <= size_check.TPM
+    assert int(fields["direct"]) <= size_check.TPM and fields["fits"] == "true"
     assert "prompt" not in fields  # the default line reads as it always has
 
 
@@ -160,10 +161,10 @@ def test_size_check_bounds_a_long_name_for_the_direct_prompt_only(
 ) -> None:
     assert size_check.main(_labelled(["--prompt", "direct"], 128)) == 0
     out = capsys.readouterr().out
-    assert "direct=6723 limit=10000 fits=true" in out  # "none" is one byte longer than "low"
+    assert "direct=7588 limit=20000 fits=true" in out
     fields = dict(f.split("=") for f in out.split()[1:])
     assert fields["prompt"] == "direct" and fields["fits"] == "true"
-    assert int(fields["direct"]) <= 10_000 and "a5" not in fields  # A5 isn't bounded here
+    assert int(fields["direct"]) <= size_check.TPM and "a5" not in fields  # A5 isn't bounded here
 
 
 @pytest.mark.parametrize(
@@ -233,9 +234,10 @@ def _res(res_id: str, operation: str, state: str = "SETTLED") -> dict[str, Any]:
 def _summary(calls: str, **overrides: str) -> str:
     fields = {
         "run_ref": REF,
-        "prompt": "dup-investigate-a5/2",
+        "prompt": "dup-investigate-a5/3",
         "outcome": "DRAFTED",
         "code": "none",
+        "failures": "none",
         "lookup": "released",
         "lookup_member": "flag_later",
         "registered": "committed",
@@ -258,7 +260,7 @@ RESERVATIONS = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"), _re
 
 
 def _reconcile(entities: dict[str, Any], line: str, ref: str = REF) -> dict[str, Any]:
-    return reconcile_calls.reconcile(entities, line, ref, "dup-investigate-a5/2")
+    return reconcile_calls.reconcile(entities, line, ref, "dup-investigate-a5/3")
 
 
 def test_a_complete_run_reconciles() -> None:
@@ -270,7 +272,7 @@ def test_evidence_for_another_run_is_refused() -> None:
     assert _reconcile(_snapshot(*RESERVATIONS), _summary(FULL), ref="0" * 16)["code"] == "run_count"
     line = _summary(FULL, run_ref="f" * 16)
     assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
-    line = _summary(FULL, prompt="dup-investigate/2")
+    line = _summary(FULL, prompt="dup-investigate/3")
     assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
 
 
@@ -282,7 +284,7 @@ def test_missing_fields_or_no_line_are_refused() -> None:
 
 def test_empty_evidence_and_trails_are_diagnostics_never_success() -> None:
     assert _reconcile(_snapshot(), _summary("none"))["status"] == "diagnostic"
-    trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/2 calls=none"
+    trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/3 calls=none"
     assert _reconcile(_snapshot(), trail)["status"] == "diagnostic"
     # A reservation the evidence doesn't name is never explained away as a diagnostic.
     untraced = _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), trail)
@@ -307,13 +309,25 @@ def test_an_untraced_reservation_is_unverified_and_an_open_run_stops() -> None:
     assert (open_run["status"], open_run["code"]) == ("stop", "run_open")
 
 
+def test_a_refused_draft_stops_with_the_validators_code_kept() -> None:
+    line = _summary(FULL, outcome="INCOMPLETE", code="citation_invalid", failures="binding")
+    result = _reconcile(_snapshot(*RESERVATIONS), line)
+    assert (result["status"], result["code"]) == ("stop", "outcome_citation_invalid")
+
+
+def test_the_size_check_limit_is_the_deployed_chat_capacity() -> None:
+    ai = (Path(__file__).parents[2] / "infra/stacks/platform/ai.tf").read_text(encoding="utf-8")
+    capacity = re.search(r"chat_model\s*=\s*\{[^}]*capacity = (\d+)", ai)
+    assert capacity is not None and int(capacity.group(1)) * 1_000 == size_check.TPM == 20_000
+
+
 def test_an_unexpected_outcome_stops_the_session() -> None:
     line = _summary(FULL, outcome="INCOMPLETE", code="model_malformed")
     result = _reconcile(_snapshot(*RESERVATIONS), line)
     assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
 
 
-TRAIL = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/2 calls=1:chat:{call_ref('c1')}"
+TRAIL = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/3 calls=1:chat:{call_ref('c1')}"
 
 
 @pytest.mark.parametrize("state", ["UNKNOWN", "SENT"])
@@ -393,13 +407,13 @@ def test_only_the_synthetic_character_set_is_plain(name: str, plain: bool) -> No
 
 
 def _direct(entities: dict[str, Any], line: str) -> dict[str, Any]:
-    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate/2")
+    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate/3")
 
 
 DIRECT_CALLS = ",".join([f"s:shield:{call_ref('s1')}", f"s:pii:{call_ref('p1')}",
                          f"1:chat:{call_ref('c1')}"])  # fmt: skip
 DIRECT_RES = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"))
-DIRECT_FIELDS = {"prompt": "dup-investigate/2", "lookup": "none", "lookup_member": "none",
+DIRECT_FIELDS = {"prompt": "dup-investigate/3", "lookup": "none", "lookup_member": "none",
                  "request2_binds_lookup": "false"}  # fmt: skip
 DIRECT_LINE = _summary(DIRECT_CALLS, **DIRECT_FIELDS)
 
@@ -426,6 +440,8 @@ def test_more_than_one_evidence_line_is_refused() -> None:
         _summary(FULL, lookup="maybe"),
         _summary(FULL, outcome="drafted"),
         _summary(FULL, code="Bad-Code"),
+        _summary(FULL, failures="spelling"),
+        _summary(FULL, failures="binding,"),
         _summary(FULL.replace(":chat:", ":chat:x", 1)),
         _summary(FULL.replace("s:shield:", "s:other:", 1)),
     ],
@@ -514,7 +530,7 @@ def test_the_tool_exits_non_zero_on_two_lines(
     snapshot.write_text(json.dumps({"entities": _snapshot(*RESERVATIONS)}), encoding="utf-8")
     summary = tmp_path / "line.txt"
     args = ["--snapshot", str(snapshot), "--summary", str(summary), "--run-ref", REF,
-            "--prompt", "dup-investigate-a5/2"]  # fmt: skip
+            "--prompt", "dup-investigate-a5/3"]  # fmt: skip
     summary.write_text(_summary(FULL) + "\n", encoding="utf-8")
     assert reconcile_calls.main(args) == 0
     summary.write_text(_summary(FULL) + "\n" + _summary(FULL) + "\n", encoding="utf-8")

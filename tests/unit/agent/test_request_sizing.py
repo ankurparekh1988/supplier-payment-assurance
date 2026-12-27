@@ -1,7 +1,7 @@
-"""The exact A5 and smoke requests fit the 10K TPM deployment (design §11).
+"""The exact A5 and smoke requests fit the 20K TPM deployment (design §11).
 
 For the calls one run makes within a minute, counted units plus ``max_completion_tokens``
-stay within 10,000. Counted bytes overstate tokens, so this is a sufficient check. The
+stay within 20,000. Counted bytes overstate tokens, so this is a sufficient check. The
 bodies are serialized by the real adapter, so the pinned reasoning effort and the caps
 are counted exactly as they would be sent.
 """
@@ -19,12 +19,11 @@ from tests.unit.agent.memory import MemoryReads, case_row, flag_row, member_row
 from tests.unit.agent.rig import answer, calls, rig, tool_call
 from tests.unit.agent.test_citations import GOOD
 
-TPM = 10_000
+TPM = 20_000
 # The synthetic source's longest supplier name format ("Synthetic Boundary YYYY-MM nnn
 # Ltd", 34 characters); quotes stand in for its digits so JSON escaping is counted too.
 LONGEST = 'Synthetic Boundary "2026"-"12" "9" Ltd'
-# A planted synthetic case: 2 members and 1 flag. A larger case doesn't fit 10K at any
-# lookup cap (6 members and 3 flags need about 7,000 units for the draft alone), so a
+# A planted synthetic case: 2 members and 1 flag. A larger case isn't sized here, so a
 # hosted case's own shape is checked against this before the month is enabled.
 MEMBERS, FLAGS = 2, 1
 
@@ -42,7 +41,7 @@ async def _sized(
     ]
 
 
-async def test_a5_and_smoke_requests_fit_the_10k_tpm_check() -> None:
+async def test_a5_and_smoke_requests_fit_the_20k_tpm_check() -> None:
     effort = REASONING_EFFORT[PRICE_VERSION]
     a5 = await _sized(A5, (calls(tool_call()), answer(GOOD)))
     direct = await _sized(DIRECT, (answer(GOOD),))

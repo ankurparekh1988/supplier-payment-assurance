@@ -163,7 +163,7 @@ Off by default, and applied only with its own authorization; it is applied in th
 
 - **A Content Safety and a Language account,** both F0: the free tier's monthly quota is a hard stop with no overage.
 - **An Azure OpenAI account** (S0, pay per token, no standing charge) with two deployments, each pinned with no automatic upgrade:
-  - `chat`: GPT-5.4 mini `2026-03-17` on **Global Standard**, 10K tokens a minute;
+  - `chat`: GPT-5.4 mini `2026-03-17` on **Global Standard**, 20K tokens a minute;
   - `embeddings`: `text-embedding-3-large` version 1 on regional Standard, 10K tokens a minute.
 
   The model, version, SKU and rate are fixed in `infra/stacks/platform/ai.tf`, not settings; changing any of them is a reviewed change.

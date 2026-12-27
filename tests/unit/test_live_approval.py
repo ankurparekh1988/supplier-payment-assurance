@@ -32,13 +32,13 @@ def test_digest_is_sha256_of_canonical_json() -> None:
             "run_no": 3,
             "requester_directory": str(REQUEST.requester_directory),
             "requester_oid": str(REQUEST.requester_oid),
-            "prompt": "dup-investigate-a5/2",
+            "prompt": "dup-investigate-a5/3",
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     expected = hashlib.sha256(canonical.encode()).hexdigest()
-    assert approval_digest(REQUEST, "dup-investigate-a5/2") == expected
+    assert approval_digest(REQUEST, "dup-investigate-a5/3") == expected
 
 
 def test_digest_uses_lowercase_hyphenated_uuids() -> None:
@@ -93,18 +93,18 @@ def test_settings_unset_are_not_approved(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_settings_with_both_are_approved(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SPA_AGENT_APPROVAL", "a" * 64)
-    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/2")
+    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/3")
     settings = AgentSettings()
-    assert settings.approved and settings.prompt == "dup-investigate/2"
+    assert settings.approved and settings.prompt == "dup-investigate/3"
 
 
 @pytest.mark.parametrize(
     ("approval", "prompt"),
     [
         ("a" * 64, None),
-        (None, "dup-investigate/2"),
-        ("A" * 64, "dup-investigate/2"),
-        ("a" * 63, "dup-investigate/2"),
+        (None, "dup-investigate/3"),
+        ("A" * 64, "dup-investigate/3"),
+        ("a" * 63, "dup-investigate/3"),
         ("a" * 64, "dup-investigate/1"),
     ],
 )

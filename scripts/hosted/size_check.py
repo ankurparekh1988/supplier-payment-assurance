@@ -17,7 +17,7 @@ most that survives span merging), quotes and backslashes (beyond the synthetic c
 which agent-check reports as ``plain_names``), the widest amounts, record numbers and dates,
 and the longest value of every closed code. Names with any other character are refused:
 angle brackets and control characters expand further and aren't bounded here. Each
-total is counted units plus ``max_completion_tokens``, against the 10,000 TPM deployment.
+total is counted units plus ``max_completion_tokens``, against the 20,000 TPM deployment.
 Local only: it uses the test harness and never makes a network call.
 """
 
@@ -42,13 +42,13 @@ from spa.agent.prompts import A5, DIRECT
 from spa.app.ai import AiOperation, Instructions
 from spa.app.prices import counted_units
 
-TPM = 10_000
+TPM = 20_000
 MAX_NAME_BYTES = 34
 """Both prompts: the synthetic source's generated names ("Synthetic Boundary YYYYMM nnn Ltd"
 is 33 bytes)."""
 MAX_DIRECT_NAME_BYTES = 128
-"""The direct prompt alone: room for the labelled instruction pair's name. A5's two requests
-don't fit at this length."""
+"""The direct prompt alone: room for the labelled instruction pair's name. A5 keeps the
+synthetic names' bound, the only shape it is run on."""
 # Wider than any synthetic value: amounts, record numbers and dates as long as they get.
 _GROSS = Decimal("99999999.99")
 _RECORD = 99_999_999

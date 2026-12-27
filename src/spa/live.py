@@ -289,7 +289,8 @@ def run_summary(
         lookup = "none"
     fields = (
         ("run_ref", run_ref(rid)), ("prompt", prompt), ("outcome", out.state.value),
-        ("code", out.code or "none"), ("lookup", lookup), ("lookup_member", lookup_member(out)),
+        ("code", out.code or "none"), ("failures", ",".join(out.failure_codes) or "none"),
+        ("lookup", lookup), ("lookup_member", lookup_member(out)),
         ("registered", "committed" if registered else "none"),
         ("request2_binds_lookup", str(_binds_lookup(out)).lower()), ("calls", _calls(trail)),
     )  # fmt: skip

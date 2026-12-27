@@ -3,7 +3,7 @@
 locals {
   # Approved together: a different model, version, SKU or rate is a reviewed change, never a
   # setting. Global Standard may process prompts outside the UK, so only generated data is sent.
-  chat_model      = { name = "gpt-5.4-mini", version = "2026-03-17", sku = "GlobalStandard", capacity = 10 }
+  chat_model      = { name = "gpt-5.4-mini", version = "2026-03-17", sku = "GlobalStandard", capacity = 20 }
   embedding_model = { name = "text-embedding-3-large", version = "1", sku = "Standard", capacity = 10 }
 
   # F0 quota is a hard stop with no overage; the worker is the only principal with data rights.
