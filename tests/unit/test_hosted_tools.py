@@ -159,7 +159,9 @@ def test_size_check_bounds_a_long_name_for_the_direct_prompt_only(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert size_check.main(_labelled(["--prompt", "direct"], 128)) == 0
-    fields = dict(f.split("=") for f in capsys.readouterr().out.split()[1:])
+    out = capsys.readouterr().out
+    assert "direct=6723 limit=10000 fits=true" in out  # "none" is one byte longer than "low"
+    fields = dict(f.split("=") for f in out.split()[1:])
     assert fields["prompt"] == "direct" and fields["fits"] == "true"
     assert int(fields["direct"]) <= 10_000 and "a5" not in fields  # A5 isn't bounded here
 
