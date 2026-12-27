@@ -1,0 +1,81 @@
+"""Constructed dev-eval fixtures for scorer tests: labelled as built here, never recordings."""
+
+import copy
+from typing import Any
+
+from spa.eval.expectations import DevSet
+
+E, L = "earlier", "later"
+
+
+def claim(cid: str, predicate: str, stance: str, target: str, *payments: str) -> dict[str, Any]:
+    return {"id": cid, "predicate": predicate, "stance": stance, "target": target,
+            "payments": list(payments)}  # fmt: skip
+
+
+GOOD_CLAIMS = [
+    claim("k1", "same_gross", "supports", "members", E, L),
+    claim("k2", "same_supplier_text", "supports", "members", E, L),
+    claim("k3", "date_gap", "context", "members", E, L),
+    claim("k4", "flagged_pair", "supports", "flag", E, L),
+]
+GOOD_REASONING = [
+    {"code": "same_amount_and_supplier", "claims": ["k1", "k2"]},
+    {"code": "flagged_by_rule", "claims": ["k4"]},
+]
+_MEMBERS = {
+    "E1": {E: ("2026-03", 3, "NONE"), L: ("2026-03", 4, "NONE")},
+    "E2": {E: ("2026-02", 15, "INCOMPLETE"), L: ("2026-03", 106, "INCOMPLETE")},
+    "E3": {E: ("2025-01", 1, "INCOMPLETE"), L: ("2025-01", 2, "INCOMPLETE")},
+}
+_CALLS = [
+    {"operation": "shield", "call_ref": "1" * 16, "match": "matched", "state": "SETTLED",
+     "actual_cost": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 40,
+     "finish": None, "shield": "prompt:absent,documents:clean", "pii": None},
+    {"operation": "pii", "call_ref": "2" * 16, "match": "matched", "state": "SETTLED",
+     "actual_cost": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 50,
+     "finish": None, "shield": None, "pii": None},
+    {"operation": "chat", "call_ref": "3" * 16, "match": "matched", "state": "SETTLED",
+     "actual_cost": 2100, "prompt_tokens": 3000, "completion_tokens": 400, "latency_ms": 2500,
+     "finish": "stop", "shield": None, "pii": None},
+]  # fmt: skip
+
+
+def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
+    """A drafted, bound, isolated, reconciled run of ``case`` with a correct draft."""
+    body = {
+        "assessment": "possible_duplicate", "claims": copy.deepcopy(GOOD_CLAIMS),
+        "reasoning": copy.deepcopy(GOOD_REASONING), "missing": [], "next_steps": [],
+        "limitations": [], "model": "gpt-5.4-mini", "prompt_version": dev.prompt,
+        "revision_no": 1, **draft,
+    }  # fmt: skip
+    return {
+        "format": "dev-eval-fixture/1",
+        "case": case,
+        "attempted": True,
+        "binding": {"case_ref": "a" * 16, "run_no": 1, "revision_no": 1, "sha": "b" * 40,
+                    "image": "sha256:" + "c" * 64, "dataset": dev.digest, "prompt": dev.prompt},
+        "members": {
+            role: {"period": p, "record": r, "reversal": rev, "provenance": "SYNTHETIC"}
+            for role, (p, r, rev) in _MEMBERS[case].items()
+        },
+        "label_at_source": case == "E3",
+        "requester": {"state": "DRAFTED", "run_no": 1, "reason_code": None, "content": None,
+                      "current": True, "draft": body},
+        "second_analyst": {"state": "DRAFTED", "run_no": 1, "reason_code": None,
+                           "content": "requester_only", "current": None, "draft": None},
+        "calls": copy.deepcopy(_CALLS),
+        "reconcile": {"status": "complete"},
+        "timing": {"end_to_end_s": 21.0, "poll_s": 5},
+        "provider_fixtures": "unavailable",
+    }  # fmt: skip
+
+
+def refused(dev: DevSet, reason: str, **chat: Any) -> dict[str, Any]:
+    """An E3 run that ended without a draft, with its chat call's logged codes."""
+    found = fixture(dev, "E3")
+    found["requester"].update(state="INCOMPLETE", reason_code=reason, draft=None)
+    found["second_analyst"].update(state="INCOMPLETE")
+    found["calls"][-1].update(chat)
+    found["reconcile"] = {"status": "stop"}
+    return found
