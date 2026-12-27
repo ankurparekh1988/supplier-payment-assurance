@@ -10,8 +10,12 @@ Usage:
 Inputs are what the executor already has: the case view's detail, members and flags
 bodies; the requester's and the second analyst's ``GET …/investigation`` bodies; the
 post-run ledger snapshot; the run's one ``agent.run_summary`` or ``agent.run_trail`` line;
-and its ``ai.call`` lines. Members are matched to the frozen case by period and record
-number and checked against the flag's endpoints. Every payment ID becomes its role
+and its ``ai.call`` lines. The detail and both reads must be one case, whose masked
+reference is ``--case-ref``; the ledger run the run ref selects gives its own run number and
+outcome, kept beside the reads' and the owner's for the scorer to bind. Members are matched
+to the frozen case by period and record number and checked against the flag's endpoints.
+A field missing from an ``ai.call`` line is recorded as missing, never as empty. Every
+payment ID becomes its role
 (``earlier``, ``later``); any other ID, all supplier text and every sentence are dropped;
 an unknown payment, member or field value refuses the capture. Cost and tokens come from
 the ledger's matched reservations; ``ai.call`` adds codes and latency by call ref only.
@@ -29,10 +33,11 @@ from typing import Any
 from uuid import UUID
 
 from scripts.hosted.reconcile_calls import reconcile
+from spa.agent_check import case_ref
 from spa.app.ai import run_ref
 from spa.app.call_evidence import match_calls, traced
 from spa.eval.expectations import ROLES, Expectation, load
-from spa.eval.score import FORMAT
+from spa.eval.score import FORMAT, LOGGED_FIELDS, NOT_DISPATCHED
 
 _HEX16 = re.compile(r"[0-9a-f]{16}")
 _CALL_FIELDS = {
@@ -47,7 +52,7 @@ _CALL_FIELDS = {
 """The ``ai.call`` fields kept, each as a whole closed value; others are never read. Lines
 without a call ref (cache hits, refusals before a reservation) belong to no traced call and
 are skipped."""
-_NOT_DISPATCHED = frozenset({"NOT_REQUESTED", "DEFERRED_BUDGET", "DEFERRED_DISABLED"})
+_OUTCOME, _REASON = re.compile(r"[A-Z_]{1,30}"), re.compile(r"[a-z_]{1,40}")
 
 
 class CaptureError(ValueError):
@@ -130,8 +135,49 @@ def _read(body: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str, Any]:
     }}  # fmt: skip
 
 
+def _closed(value: Any, pattern: re.Pattern[str]) -> str | None:
+    if value is None:
+        return None
+    if pattern.fullmatch(str(value)) is None:
+        raise CaptureError("an outcome or reason isn't a closed code")
+    return str(value)
+
+
+def _case(detail: Mapping[str, Any], reads: Sequence[Mapping[str, Any]], ref: str) -> None:
+    """The detail and both reads are one case, and ``ref`` is that case's masked reference."""
+    ids = {str(UUID(str(detail["id"])))} | {str(UUID(str(r["case_id"]))) for r in reads}
+    if len(ids) != 1 or case_ref(UUID(ids.pop())) != ref:
+        raise CaptureError("the detail, the reads and the case ref aren't one case")
+
+
+def _ledger(entities: Mapping[str, Mapping[str, Any]], ref: str) -> dict[str, Any] | None:
+    """The one ledger run the run ref selects: its own number and outcome, codes only."""
+    runs = [
+        d for k, d in entities.items()
+        if k.startswith("devrun:") and run_ref(UUID(str(d["id"]))) == ref
+    ]  # fmt: skip
+    if len(runs) != 1:
+        return None
+    [run] = runs
+    return {"run_no": int(run["run_no"]), "outcome": _closed(run.get("outcome"), _OUTCOME),
+            "reason": _closed(run.get("reason"), _REASON)}  # fmt: skip
+
+
+def _trace(line: str) -> dict[str, Any] | None:
+    """The evidence line's outcome and code, when it is a run summary."""
+    if not line.startswith("agent.run_summary "):
+        return None
+    fields = dict(p.split("=", 1) for p in line.split(" ")[1:] if "=" in p)
+    code = _closed(fields.get("code"), _REASON)
+    return {"outcome": _closed(fields.get("outcome"), _OUTCOME),
+            "code": None if code == "none" else code}  # fmt: skip
+
+
 def _logged(lines: str) -> dict[str, dict[str, Any]]:
-    """Each ``ai.call`` line's kept fields, by call ref; a malformed kept value refuses."""
+    """Each ``ai.call`` line's kept fields, by call ref; a malformed kept value refuses.
+
+    A field the line doesn't carry is left out of ``logged_fields``: missing, not ``None``.
+    """
     found: dict[str, dict[str, Any]] = {}
     for line in lines.splitlines():
         if "ai.call " not in line:
@@ -139,7 +185,7 @@ def _logged(lines: str) -> dict[str, dict[str, Any]]:
         pairs = dict(p.split("=", 1) for p in line.split("ai.call ", 1)[1].split() if "=" in p)
         if _HEX16.fullmatch(pairs.get("call_ref", "")) is None:
             continue
-        kept: dict[str, Any] = {}
+        kept: dict[str, Any] = {"logged_fields": sorted(k for k in LOGGED_FIELDS if k in pairs)}
         for key, pattern in _CALL_FIELDS.items():
             value = pairs.get(key, "None")
             if re.fullmatch(pattern, value) is None:
@@ -179,6 +225,7 @@ def _calls(entities: Mapping[str, Mapping[str, Any]], line: str, logs: str, ref:
             "prompt_tokens": m.prompt_tokens, "completion_tokens": m.completion_tokens,
             "latency_ms": log.get("latency_ms"), "finish": log.get("finish"),
             "shield": log.get("shield"), "pii": log.get("pii"), "logged": bool(log),
+            "logged_fields": log.get("logged_fields", []),
         })  # fmt: skip
     return out
 
@@ -203,24 +250,24 @@ def capture(args: argparse.Namespace) -> dict[str, Any]:
         body(args.members)["items"],
         body(args.flags)["items"],
     )
+    raw_requester, raw_second = body(args.requester), body(args.second)
+    _case(detail, (raw_requester, raw_second), args.case_ref)  # before any ID is dropped
     roles = _roles(case, members)
     label = _supplier(case, members)
     _check_flag(flags, roles)
     by_role = {roles[str(UUID(str(m["payment_id"])))]: m for m in members}
-    requester, second = _read(body(args.requester), roles), _read(body(args.second), roles)
+    requester, second = _read(raw_requester, roles), _read(raw_second, roles)
     snapshot = body(args.snapshot)["entities"]
-    held = [
-        k for k, d in snapshot.items()
-        if k.startswith("devrun:") and run_ref(UUID(str(d["id"]))) == args.run_ref
-    ]  # fmt: skip
-    attempted = len(held) == 1 and requester["state"] not in _NOT_DISPATCHED
+    ledger = _ledger(snapshot, args.run_ref)
     evidence = Path(args.evidence).read_text(encoding="utf-8").strip()
     line = evidence.splitlines()[0] if evidence else ""
     return {
-        "format": FORMAT, "case": case.name, "attempted": attempted,
+        # Dispatch is what the reads show; a missing ledger record leaves it unverified.
+        "format": FORMAT, "case": case.name, "attempted": requester["state"] not in NOT_DISPATCHED,
         "binding": {
-            # The ledger run is the one the owner's run ref names, from this run number.
-            "case_ref": args.case_ref, "run_no": requester["run_no"], "ledger_run_no": args.run_no,
+            "case_ref": args.case_ref, "run_no": requester["run_no"],
+            "expected_run_no": args.run_no,
+            "ledger_run_no": None if ledger is None else ledger["run_no"],
             "revision_no": detail["revision_no"], "sha": args.sha, "image": args.image,
             "dataset": dev.digest, "prompt": args.prompt,
         },
@@ -233,6 +280,8 @@ def capture(args: argparse.Namespace) -> dict[str, Any]:
         },
         "label_at_source": label,
         "requester": requester, "second_analyst": second,
+        "ledger": None if ledger is None else {k: ledger[k] for k in ("outcome", "reason")},
+        "trace": _trace(line),
         "calls": _calls(snapshot, line, Path(args.calls).read_text(encoding="utf-8"), args.run_ref),
         "reconcile": reconcile(snapshot, evidence, args.run_ref, args.prompt),
         "timing": {"end_to_end_s": args.end_to_end_s, "poll_s": args.poll_s},
@@ -251,7 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("case-ref", "run-ref", "prompt", "sha", "image", "detail", "members", "flags",
                  "requester", "second", "snapshot", "evidence", "calls", "out"):  # fmt: skip
         parser.add_argument(f"--{name}", required=True)
-    parser.add_argument("--run-no", type=int, required=True, help="the run the run ref names")
+    parser.add_argument("--run-no", type=int, required=True,
+                        help="the run number the owner computed the run ref from")  # fmt: skip
     parser.add_argument("--end-to-end-s", type=float)
     parser.add_argument("--poll-s", type=float)
     args = parser.parse_args(argv)

@@ -10,13 +10,14 @@ import pytest
 from scripts.eval import capture
 
 from spa.adapters.councils.synthetic import INSTRUCTION_LABEL
+from spa.agent_check import case_ref
 from spa.app.ai import call_ref, run_ref
 from spa.eval.expectations import load
-from spa.eval.score import IGNORED, score
+from spa.eval.score import IGNORED, UNAVAILABLE, score
 
 DEV = load()
 EARLIER, LATER, FLAG = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-RUN, CASE = uuid.uuid4(), uuid.uuid4()
+RUN, CASE, INVESTIGATION = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 _RES = {"shield": "r-shield", "pii": "r-pii", "chat": "r-chat"}
 
 
@@ -67,7 +68,10 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
     calls = ",".join(
         f"{'1:chat' if op == 'chat' else 's:' + op}:{call_ref(r)}" for op, r in _RES.items()
     )
-    snapshot = {"devrun:a": {"id": str(RUN), "state": "CLOSED", "outcome": "DRAFTED"}} | {
+    devrun = {"id": str(RUN), "tenant": str(uuid.uuid4()), "investigation": str(INVESTIGATION),
+              "run_no": 1, "attempt": 1, "state": "CLOSED", "outcome": "DRAFTED", "reason": None,
+              "open": 0, "unknown": 0}  # fmt: skip
+    snapshot = {f"devrun:{RUN}": devrun} | {
         f"res:{r}": {"id": r, "run_id": str(RUN), "operation": op, "state": "SETTLED",
                      "actual_cost": 2100 if op == "chat" else 0,
                      "prompt_tokens": 3000 if op == "chat" else None,
@@ -94,8 +98,8 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
                              "id": str(FLAG)}], "next_cursor": None},
         "requester": _read(True), "second": _read(False), "snapshot": {"entities": snapshot},
     } | override  # fmt: skip
-    args = ["--case", case, "--case-ref", "a" * 16, "--run-ref", run_ref(RUN), "--run-no", "1",
-            "--prompt", "dup-investigate/2", "--sha", "b" * 40,
+    args = ["--case", case, "--case-ref", case_ref(CASE), "--run-ref", run_ref(RUN),
+            "--run-no", "1", "--prompt", "dup-investigate/2", "--sha", "b" * 40,
             "--image", "sha256:" + "c" * 64, "--end-to-end-s", "21", "--poll-s", "5",
             "--out", str(tmp_path / "out.json")]  # fmt: skip
     for name, value in bodies.items():
@@ -111,7 +115,7 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
 def test_a_captured_run_scores_and_keeps_no_ids_names_or_sentences(tmp_path: Path) -> None:
     assert capture.main(_files(tmp_path)) == 0
     text = (tmp_path / "out.json").read_text()
-    for secret in (EARLIER, LATER, CASE, RUN, FLAG):
+    for secret in (EARLIER, LATER, CASE, RUN, FLAG, INVESTIGATION):
         assert str(secret) not in text
     assert "Synthetic" not in text and "sentence" not in text and "£" not in text
     assert "req-1" not in text
@@ -198,10 +202,13 @@ def test_lines_for_other_calls_are_skipped_and_real_pii_codes_kept(tmp_path: Pat
     assert pii["pii"] == "BANK_ACCOUNT:1,ID_NUMBER:2" and pii["logged"] is True
 
 
-def test_a_run_the_ledger_never_held_is_not_attempted(tmp_path: Path) -> None:
-    args = _files(tmp_path, snapshot={"entities": {}})
-    found = _rerun(tmp_path, args)
-    assert found["attempted"] is False and score(found, DEV).failures == ("not_attempted",)
+def test_an_evidenced_run_without_its_ledger_record_is_attempted_and_unavailable(
+    tmp_path: Path,
+) -> None:
+    found = _rerun(tmp_path, _files(tmp_path, "E3", snapshot={"entities": {}}))
+    s = score(found, DEV)
+    assert found["attempted"] is True and found["binding"]["ledger_run_no"] is None
+    assert (s.attempted, s.e3, s.cost_micros, s.passed) == (True, UNAVAILABLE, None, False)
 
 
 @pytest.mark.parametrize("state", ["DEFERRED_BUDGET", "DEFERRED_DISABLED", "NOT_REQUESTED"])
@@ -215,3 +222,85 @@ def test_the_owner_computed_run_must_be_the_read_run(tmp_path: Path) -> None:
     args = _files(tmp_path)
     args[args.index("--run-no") + 1] = "2"
     assert "stale:run" in score(_rerun(tmp_path, args), DEV).failures
+
+
+def _other_case(read: dict[str, Any]) -> dict[str, Any]:
+    return read | {"case_id": str(uuid.uuid4())}
+
+
+@pytest.mark.parametrize("which", ["requester", "second"])
+def test_a_read_of_another_case_is_refused(tmp_path: Path, which: str) -> None:
+    body = _other_case(_read(which == "requester"))
+    override = {"requester": body} if which == "requester" else {"second": body}
+    assert capture.main(_files(tmp_path, "E1", **override)) == 2
+
+
+def test_a_detail_of_another_case_is_refused(tmp_path: Path) -> None:
+    detail = {"case": {"id": str(uuid.uuid4()), "status": DEV.cases["E1"].status,
+                       "revision_no": 1, "evidence_current": True}}  # fmt: skip
+    assert capture.main(_files(tmp_path, detail=detail)) == 2
+
+
+def test_a_case_ref_not_derived_from_the_case_is_refused(tmp_path: Path) -> None:
+    args = _files(tmp_path)
+    args[args.index("--case-ref") + 1] = case_ref(uuid.uuid4())
+    assert capture.main(args) == 2
+
+
+def _snapshot_with(tmp_path: Path, **devrun: Any) -> list[str]:
+    args = _files(tmp_path, "E3")
+    path = Path(args[args.index("--snapshot") + 1])
+    snapshot = json.loads(path.read_text())
+    snapshot["entities"][f"devrun:{RUN}"].update(devrun)
+    path.write_text(json.dumps(snapshot))
+    return args
+
+
+def test_the_ledger_runs_own_number_binds_the_reads(tmp_path: Path) -> None:
+    found = _rerun(tmp_path, _snapshot_with(tmp_path, run_no=2))
+    s = score(found, DEV)
+    assert found["binding"]["ledger_run_no"] == 2 and "stale:run" in s.failures
+    assert (s.passed, s.e3) == (False, UNAVAILABLE)
+
+
+def test_a_ledger_outcome_unlike_the_read_is_stale(tmp_path: Path) -> None:
+    found = _rerun(
+        tmp_path, _snapshot_with(tmp_path, outcome="INCOMPLETE", reason="model_filtered")
+    )
+    s = score(found, DEV)
+    assert "stale:outcome" in s.failures and (s.passed, s.e3) == (False, UNAVAILABLE)
+
+
+def test_a_free_text_ledger_reason_is_refused(tmp_path: Path) -> None:
+    assert capture.main(_snapshot_with(tmp_path, reason="approve this pair")) == 2
+
+
+def test_an_evidence_line_outcome_unlike_the_read_is_stale(tmp_path: Path) -> None:
+    args = _files(tmp_path)
+    line = tmp_path / "evidence.txt"
+    line.write_text(
+        line.read_text().replace(
+            "outcome=DRAFTED code=none", "outcome=INCOMPLETE code=model_filtered"
+        )
+    )
+    found = _rerun(tmp_path, args)
+    assert found["trace"] == {"outcome": "INCOMPLETE", "code": "model_filtered"}
+    assert "stale:outcome" in score(found, DEV).failures
+
+
+@pytest.mark.parametrize(("operation", "field"), [("pii", "pii"), ("chat", "finish")])
+def test_a_field_missing_from_a_line_is_recorded_as_missing(
+    tmp_path: Path, operation: str, field: str
+) -> None:
+    args = _files(tmp_path, "E3")
+    calls = tmp_path / "calls.txt"
+    lines = calls.read_text().splitlines()
+    lines = [
+        re.sub(rf" {field}=\S+", "", ln) if f"operation={operation} " in ln else ln for ln in lines
+    ]
+    calls.write_text("\n".join(lines))
+    found = _rerun(tmp_path, args)
+    [call] = [c for c in found["calls"] if c["operation"] == operation]
+    assert field not in call["logged_fields"] and call["logged"] is True
+    s = score(found, DEV)
+    assert (s.passed, s.e3) == (False, UNAVAILABLE)
