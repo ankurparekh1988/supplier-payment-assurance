@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.eval.capture --case E1 --case-ref REF --run-ref REF --run-no N \\
-        --prompt dup-investigate/2 --sha SHA \\
+        --prompt dup-investigate/3 --sha SHA \\
         --image sha256:DIGEST --detail case.json --members members.json --flags flags.json \\
         --requester read.json --second second.json --snapshot SNAPSHOT.json \\
         --evidence LINE.txt --calls ai-call.log --end-to-end-s 21 --poll-s 5 --out E1.json
@@ -33,6 +33,7 @@ from typing import Any
 from uuid import UUID
 
 from scripts.hosted.reconcile_calls import reconcile
+from spa.agent.citations import FAILURES
 from spa.agent_check import case_ref
 from spa.app.ai import run_ref
 from spa.app.call_evidence import match_calls, traced
@@ -164,13 +165,17 @@ def _ledger(entities: Mapping[str, Mapping[str, Any]], ref: str) -> dict[str, An
 
 
 def _trace(line: str) -> dict[str, Any] | None:
-    """The evidence line's outcome and code, when it is a run summary."""
+    """The evidence line's outcome, code and validator codes, when it is a run summary."""
     if not line.startswith("agent.run_summary "):
         return None
     fields = dict(p.split("=", 1) for p in line.split(" ")[1:] if "=" in p)
     code = _closed(fields.get("code"), _REASON)
+    failures = fields.get("failures", "")
+    codes = [] if failures == "none" else failures.split(",")
+    if not failures or not all(c in FAILURES for c in codes):
+        raise CaptureError("the validator codes aren't closed codes")
     return {"outcome": _closed(fields.get("outcome"), _OUTCOME),
-            "code": None if code == "none" else code}  # fmt: skip
+            "code": None if code == "none" else code, "failures": codes}  # fmt: skip
 
 
 def _logged(lines: str) -> dict[str, dict[str, Any]]:

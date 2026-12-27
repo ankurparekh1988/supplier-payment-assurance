@@ -47,7 +47,7 @@ def _read(draft: bool) -> dict[str, Any]:
         "missing": [{"code": "invoice_reference", "label": "Invoice reference",
                      "payment": str(LATER), "payments": [str(LATER)]}],
         "next_steps": [], "limitations": [], "model": "gpt-5.4-mini",
-        "prompt_version": "dup-investigate/2", "generated_at": "2026-12-28T10:00:00Z",
+        "prompt_version": "dup-investigate/3", "generated_at": "2026-12-28T10:00:00Z",
         "revision_no": 1,
     }  # fmt: skip
     other = {} if draft else {"content": "requester_only"}
@@ -78,8 +78,9 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
                      "completion_tokens": 400 if op == "chat" else None}
         for op, r in _RES.items()
     }  # fmt: skip
-    summary = (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate/2 "
-               "outcome=DRAFTED code=none lookup=none lookup_member=none registered=committed "
+    summary = (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate/3 "
+               "outcome=DRAFTED code=none failures=none lookup=none lookup_member=none "
+               "registered=committed "
                f"request2_binds_lookup=false calls={calls}")  # fmt: skip
     logs = "\n".join(
         f"2026-12-28 spa.ai ai.call operation={op} outcome=ok sent=True cache_hit=False "
@@ -99,7 +100,7 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
         "requester": _read(True), "second": _read(False), "snapshot": {"entities": snapshot},
     } | override  # fmt: skip
     args = ["--case", case, "--case-ref", case_ref(CASE), "--run-ref", run_ref(RUN),
-            "--run-no", "1", "--prompt", "dup-investigate/2", "--sha", "b" * 40,
+            "--run-no", "1", "--prompt", "dup-investigate/3", "--sha", "b" * 40,
             "--image", "sha256:" + "c" * 64, "--end-to-end-s", "21", "--poll-s", "5",
             "--out", str(tmp_path / "out.json")]  # fmt: skip
     for name, value in bodies.items():
@@ -284,8 +285,29 @@ def test_an_evidence_line_outcome_unlike_the_read_is_stale(tmp_path: Path) -> No
         )
     )
     found = _rerun(tmp_path, args)
-    assert found["trace"] == {"outcome": "INCOMPLETE", "code": "model_filtered"}
+    assert found["trace"] == {"outcome": "INCOMPLETE", "code": "model_filtered", "failures": []}
     assert "stale:outcome" in score(found, DEV).failures
+
+
+@pytest.mark.parametrize("case", ["E1", "E3"])
+def test_a_drafted_line_naming_validator_failures_never_scores(tmp_path: Path, case: str) -> None:
+    # A draft can't have been both shown and refused: the evidence contradicts itself.
+    args = _files(tmp_path, case)
+    line = tmp_path / "evidence.txt"
+    line.write_text(line.read_text().replace("failures=none", "failures=binding"))
+    found = _rerun(tmp_path, args)
+    assert found["trace"]["failures"] == ["binding"]
+    s = score(found, DEV)
+    assert "stale:outcome" in s.failures and not s.passed and not s.verified
+    assert s.e3 == (UNAVAILABLE if case == "E3" else None)
+
+
+@pytest.mark.parametrize("failures", ["reasoningbinding", "binding,", "Binding", "x" * 20])
+def test_a_failure_code_outside_the_validators_is_refused(tmp_path: Path, failures: str) -> None:
+    args = _files(tmp_path)
+    line = tmp_path / "evidence.txt"
+    line.write_text(line.read_text().replace("failures=none", f"failures={failures}"))
+    assert capture.main(args) == 2
 
 
 @pytest.mark.parametrize(("operation", "field"), [("pii", "pii"), ("chat", "finish")])

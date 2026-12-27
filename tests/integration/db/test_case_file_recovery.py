@@ -29,6 +29,8 @@ from tests.integration.db.test_case_file_publication import (  # noqa: F401
     _state,
     built,
     claimed,
+    drive,
+    start,
 )
 from tests.integration.db.test_investigations import Inv, inv  # noqa: F401
 from tests.unit.ledger.support import chat
@@ -81,6 +83,12 @@ class _Closes:
                 taken = int(step.removeprefix("edge"))
                 closes.renewals.on_renew = lambda: clock.advance(seconds=taken)
                 raise LedgerUnavailableError("lost just before the deadline")
+            if step == "published":  # an integrity anomaly: published before apply ran
+                await closes.cf.sql(
+                    "UPDATE spa.case_file_draft SET status = 'PUBLISHED', published_at = now() "
+                    "WHERE run_id = :r",
+                    r=args[0],
+                )
             if step == "late":
                 closes.cf.ledger.clock.advance(minutes=10)  # past the cleanup deadline
                 raise LedgerUnavailableError("lost")
@@ -166,9 +174,18 @@ async def test_a_close_failing_every_time_stops_after_two_retries(rec: Rec) -> N
     assert [d.status for d in await _drafts(rec.cf, r)] == ["PENDING"]
 
 
+async def test_a_publication_that_updates_no_row_is_a_counted_failure(rec: Rec) -> None:
+    # Missing evidence is FAILED(run_interrupted); an already published candidate on a
+    # RUNNING investigation is an integrity failure, counted until the worker ends it DEAD.
+    r, _, _, seen = await rec.drafted_with(["published"])
+    assert seen == ["failed"]
+    state = await _state(rec.cf, r)
+    assert state != ("FAILED", "run_interrupted", False) and state[0] != "DRAFTED", state
+
+
 async def test_close_after_takeover_is_refused_and_not_retried(rec: Rec) -> None:
     r, _, closes, seen = await rec.drafted_with(["refused"])
-    assert seen != ["done"]
+    assert seen == ["retry"]  # uncounted: the new lease owner closes the run
     assert len(closes.calls) == 1
     assert [d.status for d in await _drafts(rec.cf, r)] == ["PENDING"]
 
@@ -222,6 +239,27 @@ class _ReserveThenCrash:
             ticket = await self.cf.ledger.gate().reserve(chat())
         self.tickets.append(ticket.value)
         raise RuntimeError("worker lost")  # uncounted: the run event stays live
+
+
+async def test_a_bound_run_closed_drafted_without_a_candidate_fails_interrupted(
+    cf: Inv,  # noqa: F811
+) -> None:
+    # The binding exists but no draft was written: missing evidence, not an integrity failure.
+    r = await claimed(cf)
+    cf.runner = _Drafted()
+    started: list[object] = []
+    seen = await drive(cf, r, start(r, started))
+    assert [getattr(o, "name", o) for o in started] == ["STARTED"]
+    assert seen.delivered == ["done"]
+    assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
+    assert await _drafts(cf, r) == []
+
+
+async def test_a_valid_pending_candidate_publishes(rec: Rec) -> None:
+    r, _, _, seen = await rec.drafted_with([])
+    assert seen == ["done"]
+    assert await _state(rec.cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(rec.cf, r)] == ["PUBLISHED"]
 
 
 async def test_interrupt_before_send_releases_and_fails_interrupted(cf: Inv) -> None:  # noqa: F811

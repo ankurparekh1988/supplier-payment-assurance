@@ -9,7 +9,7 @@ import base64
 import binascii
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -742,20 +742,23 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
     return f"https://{host}" + (f"/{segments[0]}" if path else "")
 
 
-AgentPrompt = Literal["dup-investigate/2", "dup-investigate-a5/2"]
+AgentPrompt = Literal["dup-investigate/3", "dup-investigate-a5/3"]
 """The fixed prompts a live approval may name (``spa.agent.prompts.PROMPTS``)."""
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+MAX_APPROVALS: Final = 4
+"""The runs one approval may name: a UTC day's fresh claims."""
 
 
 class AgentSettings(BaseSettings):
-    """One live request's approval (``SPA_AGENT_*``), set on the consume job only.
+    """The owner's live approval (``SPA_AGENT_*``), set on the consume job only.
 
     Both are absent (fake) or both are set; anything else fails before any message is
     received, so a bad approval never quietly falls back to fake or spends.
 
     Attributes:
-        approval (str | None): The owner's SHA-256 digest, 64 lower-case hex characters.
-        prompt (AgentPrompt | None): The prompt the digest covers.
+        approval (str | None): One to four distinct comma-separated SHA-256 digests, each
+            64 lower-case hex characters and each naming one run.
+        prompt (AgentPrompt | None): The prompt every listed run uses.
     """
 
     model_config = SettingsConfigDict(
@@ -768,8 +771,18 @@ class AgentSettings(BaseSettings):
     @field_validator("approval")
     @classmethod
     def _approval_is_a_digest(cls, value: str | None) -> str | None:
-        if value is not None and not _DIGEST.fullmatch(value):
-            raise ValueError("SPA_AGENT_APPROVAL must be 64 lower-case hex characters")
+        if value is None:
+            return None
+        digests = value.split(",")
+        if (
+            not all(_DIGEST.fullmatch(d) for d in digests)
+            or len(set(digests)) != len(digests)
+            or len(digests) > MAX_APPROVALS
+        ):
+            raise ValueError(
+                "SPA_AGENT_APPROVAL must be 1 to 4 distinct comma-separated digests of 64 "
+                "lower-case hex characters"
+            )
         return value
 
     @model_validator(mode="after")
@@ -786,6 +799,15 @@ class AgentSettings(BaseSettings):
             bool: True when both settings are present.
         """
         return self.approval is not None
+
+    @property
+    def approvals(self) -> tuple[str, ...]:
+        """The approved runs' digests.
+
+        Returns:
+            tuple[str, ...]: In the configured order; empty when not approved.
+        """
+        return () if self.approval is None else tuple(self.approval.split(","))
 
 
 class LedgerSettings(BaseSettings):

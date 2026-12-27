@@ -218,7 +218,7 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
 def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
     # Validation still refuses a reversed pair; the prompt now says which way round it goes.
     for prompt in (DIRECT, A5):
-        assert PAIR_ORDER in prompt.text and prompt.version.endswith("/2")
+        assert PAIR_ORDER in prompt.text and prompt.version.endswith("/3")
     assert "earlier payment" in PAIR_ORDER and "later payment" in PAIR_ORDER
 
 

@@ -143,7 +143,7 @@ async def test_unapproved_run_closes_agent_not_available_with_zero_reads_and_spe
 ) -> None:
     r = await claimed(cf)
     other = approval_digest(_request(r, run_no=r.row.run_no + 1), DIRECT.version)
-    _, chat, bound = live(FixedApproval(other, DIRECT))
+    _, chat, bound = live(FixedApproval((other,), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     assert _CountingReads.binds == 0  # never bound, so no agent read at all
@@ -154,7 +154,7 @@ async def test_unapproved_run_closes_agent_not_available_with_zero_reads_and_spe
 
 async def test_the_approved_run_starts_and_publishes(cf: Inv, live: Compose) -> None:  # noqa: F811
     r = await claimed(cf)
-    live(FixedApproval(approval_digest(_request(r), DIRECT.version), DIRECT))
+    live(FixedApproval((approval_digest(_request(r), DIRECT.version),), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("DRAFTED", None, False)
     [run] = await cf.sql("SELECT approval_digest, prompt_version FROM spa.agent_run")
@@ -175,7 +175,7 @@ async def test_one_approval_one_start_across_redeliveries(cf: Inv, live: Compose
     assert [getattr(o, "name", o) for o in seen] == ["STARTED"]
     r = await claimed(cf, second.id)
     assert _request(r) == target
-    _, chat, _ = live(FixedApproval(digest, DIRECT))
+    _, chat, _ = live(FixedApproval((digest,), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     assert chat.calls == 0
@@ -460,15 +460,18 @@ class _Provider:
 
 
 @pytest.fixture
-async def metered(cf: Inv) -> AsyncIterator[Callable[[str], Any]]:  # noqa: F811
+async def metered(cf: Inv) -> AsyncIterator[Callable[..., Any]]:  # noqa: F811
     """Compose the live runner over the real metered adapters, scripted per scenario."""
     engine = agent_engine(target(cf.cluster, "spa_worker", DATABASE))
     stack = contextlib.AsyncExitStack()
 
-    async def compose(scenario: str) -> tuple[_Provider, ExecutionBound]:
+    async def compose(
+        scenario: str, credential: FakeCredential | None = None
+    ) -> tuple[_Provider, ExecutionBound]:
         provider = _Provider(scenario)
+        identity = credential or FakeCredential([])
         ports_for = await stack.enter_async_context(
-            azure_clients(CONFIG, FakeCredential([]), transport=httpx.MockTransport(provider))
+            azure_clients(CONFIG, identity, transport=httpx.MockTransport(provider))
         )
         bound = ExecutionBound(asyncio.Event())
         prompt = DIRECT if scenario in ("attack", "truncated") or scenario.isdigit() else A5
@@ -630,3 +633,32 @@ async def test_a_confirmed_mismatch_stays_an_ordinary_outcome(
     assert await _state(cf, r) == ("INCOMPLETE", "model_mismatch", False)
     assert not bound.stop_unverified and consume_exit(bound) == 0
     assert not [m for m in caplog.messages if m.startswith("agent.stop_unverified")]
+
+
+async def test_a_run_that_loses_its_lease_sends_and_publishes_nothing_more(
+    cf: Inv,  # noqa: F811
+    metered: Callable[..., Any],
+) -> None:
+    r = await claimed(cf)
+    taken: list[object] = []
+
+    class _TakenOverAfterReserving(FakeCredential):
+        """A second worker takes the run over between the first send's reserve and dispatch."""
+
+        async def get_token(self, *scopes: str, **kwargs: Any) -> Any:
+            if not taken:
+                assert [d["state"] for d in _reservations(cf)] == ["RESERVED"]
+                await _expire(cf, r)
+                taken.extend(await _run_event(cf, r.row.case_id))
+            return await super().get_token(*scopes, **kwargs)
+
+    provider, _ = await metered("takeover", _TakenOverAfterReserving([]))
+    first = await _run_event(cf, r.row.case_id)
+    assert taken == ["done"]  # the successor closed the run it took over
+    assert first != ["done"], first  # the old owner finishes nothing
+    assert provider.paths == []  # no provider request was ever sent
+    assert [(d["operation"], d["state"]) for d in _reservations(cf)] == [("shield", "RELEASED")]
+    assert await _drafts(cf, r) == []
+    assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
+    [run] = await cf.sql("SELECT runner_outcome FROM spa.agent_run")
+    assert run.runner_outcome is None

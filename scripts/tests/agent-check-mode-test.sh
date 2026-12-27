@@ -50,6 +50,11 @@ run 0 1
 ! grep -q '0b0e2c4a' "$stubs/out" || { echo "an identifier was copied"; exit 1; }
 echo "ok: a passing run keeps only the result line"
 
+# The same output path again, with no log at all: the earlier success must not survive.
+run 1 1 LOG_JSON='[]'
+[[ ! -s "$stubs/out" ]] || { echo "an earlier result survived an empty log"; cat "$stubs/out"; exit 1; }
+echo "ok: an empty log fails and clears an earlier result"
+
 run 1 2
 ! started || { echo "a rerun started the job"; exit 1; }
 echo "ok: a rerun is refused before any start"

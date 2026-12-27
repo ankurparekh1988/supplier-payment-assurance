@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.hosted.reconcile_calls --snapshot SNAPSHOT.json --summary LINE.txt \\
-        --run-ref REF --prompt dup-investigate-a5/2
+        --run-ref REF --prompt dup-investigate-a5/3
 
 The run is bound first: exactly one ``devrun:`` entity whose masked reference is the one the
 owner computed (``scripts.hosted.digests run-ref``), closed, with the evidence line for the
@@ -28,20 +28,23 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
+from spa.agent.citations import FAILURES
 from spa.agent.prompts import A5, DIRECT
 from spa.app.ai import run_ref
 from spa.app.call_evidence import TracedCall, match_calls, traced
 
 SUMMARY_FIELDS = (
-    "run_ref", "prompt", "outcome", "code", "lookup", "lookup_member", "registered",
-    "request2_binds_lookup", "calls",
+    "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
+    "registered", "request2_binds_lookup", "calls",
 )  # fmt: skip
 TRAIL_FIELDS = ("run_ref", "prompt", "calls")
 _REF = r"[0-9a-f]{16}"
+_FAILURE = "(?:" + "|".join(FAILURES) + ")"  # grouped, so each code is matched whole
 _CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
 FORMATS = {
     "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
-    "outcome": "[A-Z_]+", "code": "[a-z_]+", "lookup": "released|refused|none",
+    "outcome": "[A-Z_]+", "code": "[a-z_]+", "failures": rf"none|{_FAILURE}(,{_FAILURE})*",
+    "lookup": "released|refused|not_released|none",
     "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
     "registered": "committed|none", "request2_binds_lookup": "true|false",
     "calls": rf"none|{_CALL}(,{_CALL})*",
@@ -54,6 +57,8 @@ EXPECTED = {
                            "request2_binds_lookup": "false"}),
 }  # fmt: skip
 """Per prompt: the chat ordinals and the lookup fields of the supported shape."""
+OPERATIONS = frozenset({"shield", "pii", "chat"})
+"""The only operations either prompt's run makes."""
 SESSION_RULE = (
     "session: any UNKNOWN, mismatch, unconfirmed stop, truncation or unexpected outcome "
     "ends the session; no automatic retry and no next approval"
@@ -76,6 +81,8 @@ def _fields(line: str) -> tuple[str, dict[str, str]] | None:
 
 def _evidence(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> str | None:
     """The first way the drafted run differs from the supported shape, or None."""
+    if any(c.operation not in OPERATIONS for c in calls):
+        return "evidence_operations"  # neither prompt makes any other call
     chats, lookup = EXPECTED[fields["prompt"]]
     first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
     screened = {c.operation for c in calls[:first_chat]}
@@ -158,6 +165,8 @@ def reconcile(
         return {"status": "diagnostic", **counts}
     if (fields["outcome"], fields["code"], run.get("outcome")) != ("DRAFTED", "none", "DRAFTED"):
         return {"status": "stop", "code": f"outcome_{fields['code']}", **counts}
+    if fields["failures"] != "none":
+        return {"status": "stop", "code": "evidence_failures", **counts}  # shown and refused
     if counts["settled"] != len(reservations):
         return {"status": "stop", "code": "evidence_settled", **counts}
     unexpected = _evidence(fields, calls)

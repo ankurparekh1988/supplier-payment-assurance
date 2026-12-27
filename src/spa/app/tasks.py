@@ -41,9 +41,9 @@ logger = logging.getLogger(__name__)
 MAX_FAILURES = 5
 """Recorded handler failures before a task goes DEAD (delivery counts never count)."""
 DEFER_MARGIN = timedelta(seconds=30)
+"""Added to a live lease's remaining time when a duplicate delivery is deferred."""
 CUTOFF_HIDE: Final = timedelta(seconds=300)
 """How long a task this execution may not take stays hidden: past its whole execution."""
-"""Added to a live lease's remaining time when a duplicate delivery is deferred."""
 DELIVERY_ALERT = 10
 """Deliveries without a recorded failure before an alert."""
 

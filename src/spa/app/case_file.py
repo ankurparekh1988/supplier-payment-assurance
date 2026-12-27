@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from spa.app.investigations import Investigation, RowsFor, owns
-from spa.app.tasks import EffectScope, Task
+from spa.app.tasks import EffectScope, HandlerFailedError, Task
 from spa.domain.ledger import run_id
 from spa.domain.states import InvestigationState
 
@@ -242,6 +242,9 @@ class CaseFileRows(Protocol):
     ) -> None:
         """Write the runner's outcome, its code and the validator's codes, once."""
 
+    async def draft_status(self, tenant_id: UUID, rid: UUID) -> str | None:
+        """The run's draft status, or None when no draft was written."""
+
     async def publish(self, tenant_id: UUID, rid: UUID) -> bool:
         """Publish the run's ``PENDING`` candidate; False if there was none."""
 
@@ -382,7 +385,11 @@ class CaseFileSteps:
 
         Returns:
             tuple[InvestigationState, str | None]: ``DRAFTED``, ``INCOMPLETE(case_changed)``
-            or ``FAILED(run_interrupted)``.
+            or ``FAILED(run_interrupted)`` for a missing or foreign binding, or no candidate.
+
+        Raises:
+            HandlerFailedError: For an already published candidate, or a publication that
+                updates no row: an integrity failure, counted.
         """
         files = self._files_for(scope)
         record = await files.run(row.tenant_id, rid)
@@ -397,6 +404,9 @@ class CaseFileSteps:
         ) and await files.head_matches(record)
         if not current:
             return InvestigationState.INCOMPLETE, "case_changed"  # the candidate stays private
-        if not await files.publish(record.tenant_id, rid):
-            return InvestigationState.FAILED, "run_interrupted"
+        status = await files.draft_status(record.tenant_id, rid)
+        if status is None:
+            return InvestigationState.FAILED, "run_interrupted"  # missing evidence
+        if status != "PENDING" or not await files.publish(record.tenant_id, rid):
+            raise HandlerFailedError("publication found no pending candidate")
         return InvestigationState.DRAFTED, None
