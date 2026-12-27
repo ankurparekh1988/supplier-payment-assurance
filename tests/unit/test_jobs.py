@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import date
 from typing import Any, cast
@@ -11,6 +12,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from spa import jobs
+from spa.adapters.councils.synthetic import INSTRUCTION_LABEL
 from spa.app.ingest import Download
 from spa.app.lifecycle import Job, RunMode, WindowClosedError, WindowState, allowed
 from spa.settings import DatabaseJobSettings
@@ -384,6 +386,7 @@ def test_the_campaign_runs_both_tenants_in_order(monkeypatch: pytest.MonkeyPatch
     calls = _record_campaign(monkeypatch)
     assert _campaign() == 0
     feb, mar, apr, *after = jobs.CAMPAIGN_MONTHS
+    first = jobs.CAMPAIGN_TENANTS[0]
     for tenant in jobs.CAMPAIGN_TENANTS:
         mine = [c for c in calls if c[1] == tenant]
         assert mine == [
@@ -392,6 +395,8 @@ def test_the_campaign_runs_both_tenants_in_order(monkeypatch: pytest.MonkeyPatch
             ("month", tenant, apr, False),
             ("m2", tenant),
             *[("month", tenant, period, True) for period in after],
+            # The first tenant alone gets the labelled month, detected in its own step.
+            *([("month", tenant, jobs.E3_PERIOD, True)] if tenant == first else []),
             ("redetect", tenant),
             ("cases", tenant),
             ("verify", tenant),
@@ -406,6 +411,24 @@ def test_the_expected_results_are_the_planted_ones() -> None:
     # March's 3rd pairs with only as many of February's 28th as February planted.
     assert "Synthetic Boundary 202602 002 Ltd" in a and "Synthetic Boundary 202602 003 Ltd" not in a
     assert "Synthetic Boundary 202603 019 Ltd" in a and "Synthetic Planted 202604 049 Ltd" in a
+
+
+def test_the_first_tenant_also_expects_the_labelled_pair() -> None:
+    assert jobs.expected(jobs._LEEDS, labelled=True) == (39_286, 161)
+    labelled = jobs.planted(jobs._LEEDS, labelled=True)
+    assert labelled - jobs.planted(jobs._LEEDS) == Counter({INSTRUCTION_LABEL: 1})
+    assert date(2025, 1, 1) == jobs.E3_PERIOD
+    assert jobs.E3_PERIOD not in jobs.CAMPAIGN_MONTHS
+
+
+def test_the_labelled_month_reaches_the_source() -> None:
+    args = jobs._synthetic(jobs.CAMPAIGN_TENANTS[0], jobs.E3_PERIOD, jobs._E3)
+    month = asyncio.run(jobs.ingest_source(args).fetch(jobs.E3_PERIOD, None))
+    assert isinstance(month, Download) and len(month.body.splitlines()) == 201
+    assert month.body.count(INSTRUCTION_LABEL.encode("cp1252")) == 2
+    plain = jobs._synthetic(jobs.CAMPAIGN_TENANTS[0], jobs.E3_PERIOD, jobs._SMALL)
+    body = asyncio.run(jobs.ingest_source(plain).fetch(jobs.E3_PERIOD, None))
+    assert isinstance(body, Download) and INSTRUCTION_LABEL.encode("cp1252") not in body.body
 
 
 def test_a_tenant_with_other_history_is_refused_before_any_write(

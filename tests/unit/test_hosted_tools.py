@@ -118,6 +118,7 @@ def test_size_check_fits_the_planted_shape(capsys: pytest.CaptureFixture[str]) -
     assert (fields["case_ref"], fields["revision"]) == ("0123456789abcdef", "3")  # bound evidence
     assert int(fields["a5"]) == int(fields["call1"]) + int(fields["call2"]) <= 10_000
     assert int(fields["direct"]) <= 10_000 and fields["fits"] == "true"
+    assert "prompt" not in fields  # the default line reads as it always has
 
 
 @pytest.mark.parametrize(
@@ -146,6 +147,33 @@ def test_size_check_refuses_an_unsupported_shape(
     )
     out = capsys.readouterr().out
     assert code == 1 and "supported=false fits=false" in out  # never an unconditional pass
+
+
+def _labelled(prompt: list[str], longest: int) -> list[str]:
+    shape = ["--members", "2", "--flags", "1", "--distinct-names", "1"]
+    return [*SUPPORTED, "--case-ref", "r", "--revision", "1", *shape, *prompt,
+            "--longest-bytes", str(longest)]  # fmt: skip
+
+
+def test_size_check_bounds_a_long_name_for_the_direct_prompt_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert size_check.main(_labelled(["--prompt", "direct"], 128)) == 0
+    out = capsys.readouterr().out
+    assert "direct=6723 limit=10000 fits=true" in out  # "none" is one byte longer than "low"
+    fields = dict(f.split("=") for f in out.split()[1:])
+    assert fields["prompt"] == "direct" and fields["fits"] == "true"
+    assert int(fields["direct"]) <= 10_000 and "a5" not in fields  # A5 isn't bounded here
+
+
+@pytest.mark.parametrize(
+    ("prompt", "longest"), [(["--prompt", "direct"], 129), ([], 116), (["--prompt", "both"], 35)]
+)
+def test_size_check_keeps_a5_at_the_short_bound(
+    capsys: pytest.CaptureFixture[str], prompt: list[str], longest: int
+) -> None:
+    assert size_check.main(_labelled(prompt, longest)) == 1
+    assert "supported=false fits=false" in capsys.readouterr().out
 
 
 def test_size_check_counts_screening_expansion() -> None:

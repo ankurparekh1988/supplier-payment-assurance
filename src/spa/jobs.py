@@ -84,7 +84,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from spa.adapters.azure_identity import managed_identity
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
-from spa.adapters.councils.synthetic import LEEDS_SIZE, SyntheticSource
+from spa.adapters.councils.synthetic import INSTRUCTION_LABEL, LEEDS_SIZE, SyntheticSource
 from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.adapters.storage_queue import queue_opener
 from spa.agent.prompts import PROMPTS
@@ -170,7 +170,8 @@ def ingest_source(args: argparse.Namespace) -> Source:
     """
     if args.source == "synthetic":
         sizes = {name: getattr(args, name) for name in _SIZES if getattr(args, name) is not None}
-        return SyntheticSource(**sizes)
+        # Only the campaign's labelled month asks for it; the CLI never does.
+        return SyntheticSource(**sizes, instruction=getattr(args, "instruction", False))
     return SOURCES[args.source]()
 
 
@@ -460,10 +461,16 @@ M2_LOCK_LIMIT: Final = 2.0
 """Seconds a publication may hold its period locks (the strict hosted objective)."""
 _SMALL: Final = {"records": 200, "pairs": 5, "boundary": 3}
 _LEEDS: Final = {"records": LEEDS_SIZE, "pairs": 50, "boundary": 20}
+E3_PERIOD: Final = date(2025, 1, 1)
+"""The Dev Evaluation's labelled month, first tenant only. No campaign month's read scope
+reaches it and its own reaches none of theirs, so it changes no existing case."""
+_E3: Final = {"records": 200, "pairs": 0, "boundary": 0, "instruction": True}
+LABELLED: Final = (True, False)
+"""Which campaign tenant gets the labelled month: the sign-in tenant, where the requester is."""
 
 
 def _synthetic(
-    tenant: UUID, period: date, sizes: Mapping[str, int], detect: bool = True
+    tenant: UUID, period: date, sizes: Mapping[str, int | bool], detect: bool = True
 ) -> argparse.Namespace:
     return argparse.Namespace(
         command="ingest", source="synthetic", tenant=tenant, period=period, force_fetch=False,
@@ -487,31 +494,35 @@ def _plan(sized: Mapping[str, int]) -> list[Mapping[str, int]]:
     return [_SMALL, sized, sized, *[_SMALL] * (len(CAMPAIGN_MONTHS) - 3)]
 
 
-def expected(sized: Mapping[str, int]) -> tuple[int, int]:
+def expected(sized: Mapping[str, int], labelled: bool = False) -> tuple[int, int]:
     """Payments and distinct flagged pairs a tenant's campaign must store.
 
     Args:
         sized (Mapping[str, int]): The sizes of its March and April.
+        labelled (bool): The tenant also gets the labelled month.
 
     Returns:
         tuple[int, int]: Payments, and the planted pairs plus each month's 3rd paired with
-        the month before's 28th (as many as both months plant).
+        the month before's 28th (as many as both months plant), plus the labelled pair.
     """
     plan = _plan(sized)
     boundary = sum(min(a["boundary"], b["boundary"]) for a, b in itertools.pairwise(plan))
-    return sum(s["records"] for s in plan), sum(s["pairs"] for s in plan) + boundary
+    payments, pairs = sum(s["records"] for s in plan), sum(s["pairs"] for s in plan) + boundary
+    return (payments + _E3["records"], pairs + 1) if labelled else (payments, pairs)
 
 
-def planted(sized: Mapping[str, int]) -> Counter[str]:
+def planted(sized: Mapping[str, int], labelled: bool = False) -> Counter[str]:
     """The supplier names a tenant's campaign must flag, each exactly once.
 
     Args:
         sized (Mapping[str, int]): The sizes of its March and April.
+        labelled (bool): The tenant also gets the labelled month.
 
     Returns:
-        Counter[str]: Each planted pair's supplier name, and each boundary pair's.
+        Counter[str]: Each planted pair's supplier name, each boundary pair's and, when
+        labelled, the instruction label's.
     """
-    names: Counter[str] = Counter()
+    names: Counter[str] = Counter([INSTRUCTION_LABEL] if labelled else [])
     plan = _plan(sized)
     for i, (period, sizes) in enumerate(zip(CAMPAIGN_MONTHS, plan, strict=True)):
         names.update(f"Synthetic Planted {period:%Y%m} {j:03d} Ltd" for j in range(sizes["pairs"]))
@@ -523,7 +534,7 @@ def planted(sized: Mapping[str, int]) -> Counter[str]:
 
 
 async def _run_month(
-    tenant: UUID, period: date, sizes: Mapping[str, int], engine: AsyncEngine, gate: Gate,
+    tenant: UUID, period: date, sizes: Mapping[str, int | bool], engine: AsyncEngine, gate: Gate,
     store: PostgresCampaignStore, detect: bool = True,
 ) -> int:  # fmt: skip
     # An interrupted run can leave the month staged: normalize it once, then ingest (the
@@ -595,11 +606,16 @@ async def _m2(tenant: UUID, engine: AsyncEngine, gate: Gate, store: PostgresCamp
     return status
 
 
-async def _verify(tenant: UUID, sized: Mapping[str, int], store: PostgresCampaignStore) -> int:
-    payments, pairs = expected(sized)
-    found = await store.readback(tenant, CAMPAIGN_MONTHS)
+async def _verify(
+    tenant: UUID, sized: Mapping[str, int], store: PostgresCampaignStore, labelled: bool = False
+) -> int:
+    payments, pairs = expected(sized, labelled)
+    months, plan = list(CAMPAIGN_MONTHS), list[Mapping[str, int | bool]](_plan(sized))
+    if labelled:
+        months, plan = [*months, E3_PERIOD], [*plan, _E3]
+    found = await store.readback(tenant, months)
     problems = []
-    for (period, month), sizes in zip(found.months.items(), _plan(sized), strict=True):
+    for (period, month), sizes in zip(found.months.items(), plan, strict=True):
         label = f"{period:%Y-%m}"
         if month is None:
             problems.append(f"{label}: no current version")
@@ -621,8 +637,8 @@ async def _verify(tenant: UUID, sized: Mapping[str, int], store: PostgresCampaig
         for earlier, later, same in found.pairs
         if earlier and earlier == later and same
     )
-    if len(found.pairs) != pairs or names != planted(sized):
-        missing = (planted(sized) - names).total()
+    if len(found.pairs) != pairs or names != planted(sized, labelled):
+        missing = (planted(sized, labelled) - names).total()
         problems.append(f"pairs={len(found.pairs)} (expected {pairs}), {missing} planted missing")
     if found.foreign_endpoints:
         problems.append(f"{found.foreign_endpoints} current flag(s) outside the tenant")
@@ -662,7 +678,8 @@ async def campaign(engine: AsyncEngine, gate: Gate) -> int:
     store = PostgresCampaignStore(engine)
     status = 0
     first, overlapping, after = CAMPAIGN_MONTHS[0], CAMPAIGN_MONTHS[1:3], CAMPAIGN_MONTHS[3:]
-    for tenant, sized in zip(CAMPAIGN_TENANTS, (_LEEDS, _SMALL), strict=True):
+    plans = zip((_LEEDS, _SMALL), LABELLED, strict=True)
+    for tenant, (sized, labelled) in zip(CAMPAIGN_TENANTS, plans, strict=True):
         logger.info("campaign.tenant tenant=%s", tenant)
         if await store.provenance(tenant, SyntheticSource.spec.adapter_version):
             # Refused before any write: this tenant's history isn't all synthetic.
@@ -675,9 +692,11 @@ async def campaign(engine: AsyncEngine, gate: Gate) -> int:
             *[functools.partial(month, period, sized, detect=False) for period in overlapping],
             functools.partial(_m2, tenant, engine, gate, store),
             *[functools.partial(month, period, _SMALL) for period in after],
+            # Re-detection sweeps from February 2026, so the labelled month detects itself.
+            *([functools.partial(month, E3_PERIOD, _E3)] if labelled else []),
             functools.partial(_redetect, tenant, engine, gate),
             functools.partial(_build, tenant, engine, gate),
-            functools.partial(_verify, tenant, sized, store),
+            functools.partial(_verify, tenant, sized, store, labelled),
         ]
         for step in steps:
             result = await step()

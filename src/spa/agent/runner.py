@@ -49,7 +49,7 @@ from spa.domain.states import InvestigationState
 DRAFT_CAP: Final = 1_000
 """The draft call's output cap, before the run's remaining output."""
 LOOKUP_CAP: Final = 1_000
-"""A5 call 1 returns one tool call; reasoning tokens count inside this cap too."""
+"""A5 call 1 returns one tool call."""
 EFFORT: Final = REASONING_EFFORT[PRICE_VERSION]
 """The pinned reasoning effort, sent on every chat request."""
 MODEL_MALFORMED: Final = "model_malformed"
@@ -273,6 +273,7 @@ class _Run:
         screened = await self._screen(built)
         first = manifest(self.binding.run_id, 1, built, screened)
         if self.prompt.version != A5.version:
+            self.shown = first  # kept even if the draft fails: the request it was sent
             result = await self._chat(self._draft_request(built, screened))
             return self._validated(result, {1: first}, 1)
         call_1 = ChatRequest(
@@ -291,6 +292,7 @@ class _Run:
         # The same slots need no new screening; a new one is screened and admitted first.
         screened_2 = screened if built_2.texts == built.texts else await self._screen(built_2)
         second = manifest(self.binding.run_id, 2, built_2, screened_2)
+        self.shown = second  # so a failed draft still shows which payment was looked up
         result = await self._chat(self._draft_request(built_2, screened_2))
         return self._validated(result, {1: first, 2: second}, 2)
 

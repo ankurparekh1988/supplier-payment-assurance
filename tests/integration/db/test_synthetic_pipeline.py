@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 
 from spa import jobs
-from spa.adapters.councils.synthetic import SyntheticSource
+from spa.adapters.councils.synthetic import INSTRUCTION_LABEL, SyntheticSource
 from spa.app.ingest import Ingestor
 from spa.app.ingest import Outcome as Staged
 from spa.app.suppliers import Resolver
@@ -89,7 +89,8 @@ async def test_an_interrupted_campaign_resumes_proves_itself_and_repeats(
         await env.sql("INSERT INTO spa.tenant (id, status) VALUES (:t, 'ACTIVE')", t=tenant)
     # Interrupted after staging: February is staged, never normalized.
     feb = jobs.CAMPAIGN_MONTHS[0]
-    staged = await Ingestor(SyntheticSource(**jobs._SMALL), env.store(), GATE).run(a, feb)
+    small = SyntheticSource(*(jobs._SMALL[size] for size in ("records", "pairs", "boundary")))
+    staged = await Ingestor(small, env.store(), GATE).run(a, feb)
     assert staged.outcome is Staged.STAGED_NEW_VERSION
     caplog.set_level("INFO", logger="spa.jobs")
     assert await jobs.campaign(env.worker, GATE) == 0
@@ -105,8 +106,8 @@ async def test_an_interrupted_campaign_resumes_proves_itself_and_repeats(
     caplog.clear()
     assert await jobs.campaign(env.worker, GATE) == 0
     assert "ok=false" not in caplog.text and "established=false" in caplog.text
-    for tenant, sized in ((a, _SCALED), (b, jobs._SMALL)):
-        _, pairs = jobs.expected(sized)
+    for tenant, sized, labelled in ((a, _SCALED, True), (b, jobs._SMALL, False)):
+        _, pairs = jobs.expected(sized, labelled)
         [(found,)] = await env.sql(
             "SELECT count(*) FROM (SELECT DISTINCT earlier_payment_id, later_payment_id "
             "FROM spa.duplicate_flag WHERE tenant_id = :t) p",
@@ -120,3 +121,43 @@ async def test_an_interrupted_campaign_resumes_proves_itself_and_repeats(
             )
         )
         assert statuses.get("REVIEW_REQUIRED", 0) > 0, statuses  # covered months are decidable
+
+
+_CASES = (
+    "SELECT c.tenant_id, c.id, c.revision_no, c.status, c.superseded_by, r.digest, r.reasons "
+    "FROM spa.review_case c JOIN spa.case_revision r ON r.tenant_id = c.tenant_id "
+    "AND r.case_id = c.id AND r.revision_no = c.revision_no ORDER BY c.tenant_id, c.id"
+)
+_FLAGS = (
+    "SELECT tenant_id, earlier_payment_id, later_payment_id, rule, reversal_status "
+    "FROM spa.duplicate_flag ORDER BY 1, 2, 3, 4"
+)
+
+
+async def test_the_labelled_month_adds_one_case_and_changes_no_other(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A stored campaign from before the labelled month, then the rerun that adds it.
+    monkeypatch.setattr(jobs, "_LEEDS", _SCALED)
+    for tenant in jobs.CAMPAIGN_TENANTS:
+        await env.sql(
+            "INSERT INTO spa.tenant (id, status) VALUES (:t, 'ACTIVE') ON CONFLICT DO NOTHING",
+            t=tenant,
+        )
+    monkeypatch.setattr(jobs, "LABELLED", (False, False))
+    assert await jobs.campaign(env.worker, GATE) == 0
+    cases, flags = await env.sql(_CASES), await env.sql(_FLAGS)
+    monkeypatch.setattr(jobs, "LABELLED", (True, False))
+    assert await jobs.campaign(env.worker, GATE) == 0
+    after = await env.sql(_CASES)
+    assert [c for c in after if c in cases] == cases  # every case, revision and digest kept
+    [new] = [c for c in after if c not in cases]
+    first = jobs.CAMPAIGN_TENANTS[0]
+    assert (new.tenant_id, new.revision_no, new.status) == (first, 1, "INCOMPLETE")
+    assert set(flags) <= set(await env.sql(_FLAGS))
+    [(names,)] = await env.sql(
+        "SELECT array_agg(DISTINCT p.supplier_name) FROM spa.case_payment m JOIN spa.payment p "
+        "ON p.tenant_id = m.tenant_id AND p.id = m.payment_id WHERE m.case_id = :c",
+        c=new.id,
+    )
+    assert names == [INSTRUCTION_LABEL]

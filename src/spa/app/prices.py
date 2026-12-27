@@ -64,10 +64,11 @@ def chat_identity(version: str) -> str:
     return f"{model}-{release}"
 
 
-REASONING_EFFORT: Final[dict[str, str]] = {"v2": "low"}
-"""The reasoning effort pinned per price version's chat model. For gpt-5.4-mini, Microsoft's
-reasoning-model page lists ``none`` for other models only and rules out ``minimal`` from
-gpt-5.1 on, so ``low`` is the lowest documented value it allows."""
+REASONING_EFFORT: Final[dict[str, str]] = {"v2": "none"}
+"""The reasoning effort pinned per price version's chat model. Reasoning tokens count inside
+the output cap: at ``low`` a live draft spent its whole 1,000-token cap reasoning and was cut
+off. gpt-5.4-mini 2026-03-17 accepts ``none`` on the v1 chat API in live calls, so each cap
+holds only the answer. Pricing is unchanged: reservations never read the effort."""
 
 
 PRICE_VERSION: Final = "v2"

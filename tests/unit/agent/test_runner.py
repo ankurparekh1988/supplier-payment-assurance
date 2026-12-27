@@ -220,3 +220,36 @@ def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
     for prompt in (DIRECT, A5):
         assert PAIR_ORDER in prompt.text and prompt.version.endswith("/2")
     assert "earlier payment" in PAIR_ORDER and "later payment" in PAIR_ORDER
+
+
+async def test_every_chat_call_asks_for_no_reasoning() -> None:
+    # With reasoning on, a live draft spent its whole output cap reasoning and was cut off.
+    a5 = await rig(calls(tool_call()), answer(GOOD))
+    _closed(await a5.run(A5), DRAFTED, None)
+    direct = await rig(answer(GOOD))
+    _closed(await direct.run(DIRECT), DRAFTED, None)
+    bodies = [*a5.sent(CHAT_PATH), *direct.sent(CHAT_PATH)]
+    assert [b["reasoning_effort"] for b in bodies] == ["none", "none", "none"]
+    assert [b["max_completion_tokens"] for b in bodies] == [1_000, 1_000, 1_000]
+
+
+def _truncated() -> dict[str, Any]:
+    usage = {"prompt_tokens": 872, "completion_tokens": 1_000, "total_tokens": 1_872}
+    return fixtures.chat_body(content="", finish="length", usage=usage)
+
+
+async def test_a_truncated_a5_draft_still_shows_which_payment_was_looked_up() -> None:
+    from spa.live import _binds_lookup, lookup_member
+
+    r = await rig(calls(tool_call()), _truncated())
+    out = await r.run(A5)
+    _closed(out, INCOMPLETE, "model_malformed")
+    assert out.candidate is None and out.manifest is not None and out.manifest.request_no == 2
+    assert lookup_member(out) == "flag_later" and _binds_lookup(out)
+
+
+async def test_a_truncated_direct_draft_keeps_the_request_it_was_sent() -> None:
+    r = await rig(_truncated())
+    out = await r.run(DIRECT)
+    _closed(out, INCOMPLETE, "model_malformed")
+    assert out.manifest is not None and out.manifest.request_no == 1 and out.lookup is None
