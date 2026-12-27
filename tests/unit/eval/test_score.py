@@ -121,11 +121,15 @@ def _stale(found: dict[str, Any], where: str) -> None:
         found["binding"]["dataset"] = "0" * 64
     elif where == "member":
         found["members"]["later"]["record"] = 5
+    elif where == "case":
+        found["case_view"]["status"] = "SUPERSEDED"
     else:
         found["binding"]["image"] = ""
 
 
-@pytest.mark.parametrize("where", ["current", "revision", "run", "dataset", "member", "image"])
+@pytest.mark.parametrize(
+    "where", ["current", "revision", "run", "dataset", "member", "case", "image"]
+)
 def test_a_stale_or_unbound_response_fails(where: str) -> None:
     found = fixture(DEV)
     _stale(found, where)

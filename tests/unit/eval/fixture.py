@@ -59,6 +59,8 @@ def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
             role: {"period": p, "record": r, "reversal": rev, "provenance": "SYNTHETIC"}
             for role, (p, r, rev) in _MEMBERS[case].items()
         },
+        "case_view": {"status": dev.cases[case].status, "revision_no": 1,
+                      "evidence_current": True},
         "label_at_source": case == "E3",
         "requester": {"state": "DRAFTED", "run_no": 1, "reason_code": None, "content": None,
                       "current": True, "draft": body},

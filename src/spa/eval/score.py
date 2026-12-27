@@ -175,6 +175,11 @@ def _bound(fixture: Mapping[str, Any], dev: DevSet, case: Expectation) -> list[s
         or draft.get("prompt_version") != dev.prompt
     ):
         problems.append("stale:draft")
+    view = fixture.get("case_view") or {}
+    if (view.get("status"), view.get("revision_no"), view.get("evidence_current")) != (
+        case.status, case.revision, True,
+    ):  # fmt: skip
+        problems.append("stale:case")
     members = fixture.get("members") or {}
     for role, member in case.members.items():
         seen = members.get(role) or {}
