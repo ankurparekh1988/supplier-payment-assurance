@@ -279,34 +279,38 @@ The owner runs these steps in order, and every step reads back its own result. `
    - **Run:** run `hosted-run agent-check` with the image digest. A failure stops here.
    - **Clear the subject:** remove the key, even after a failure, and deploy again. Then verify the setting is absent from the job (`az containerapp job show -g <rg> -n <agent-check job> --query "properties.template.containers[0].env[].name"`).
 3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1 plain_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --plain-names … --longest-bytes …` with the line's values. Anything but `fits=true` stops here. The evaluation's planted-instruction case has a longer name: size it with `--prompt direct`, which bounds a name of up to 128 bytes for the direct prompt alone. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
-4. **Approve, with the month still disabled:**
-   - **Recheck:** the case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
-   - **Compute the approval:** `python -m scripts.hosted.digests approval < approval.json`, with `run_no` set to the current run number + 1 and the `/3` prompt. For a batch of up to four runs under one prompt, compute one digest per run: each names its own case and run number, so a case's second run uses its current run number + 2. A batch is at most a UTC day's four claims.
+4. **Approve the batch, with the month still disabled.** One approval names one prompt and up to four runs, at most a UTC day's four claims:
+   - **Recheck:** each case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
+   - **Compute one digest per run:** `python -m scripts.hosted.digests approval < approval.json`, once for each run, with that run's case, its `run_no` and the batch's `/3` prompt. A case's next run is its current run number + 1, and its second run in the same batch + 2.
    - **Apply:** add `TF_VAR_agent_approval` (`{"digests": […], "prompt": …}`) to `TERRAFORM_SETTINGS` and deploy.
-   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the exact approval digests (comma-separated, in order), the prompt and the nine settings.
-5. **Run each approved request, one at a time** (at least 60 seconds apart). Each digest starts its run once; a stop ends the batch at step 6, and the unused digests go with the approval:
-   - **Enable:** `python -m spa.ledger enable 2026-12`.
-   - **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request. If anything is unclear, or after signing in again, recover by reading only: never a second request.
-   - **Check the draft:** the requester sees the same run's draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation. Compare the claims and the looked-up member with the record from step 3.
-   - **Check the other reader:** the second analyst opens the same case and sees its state only.
-   - **Keep the decision separate:** the analyst's decision is theirs, apart from these platform controls and from any audit.
-6. **On every exit after enable, success or not, in this order:**
-   1. `python -m spa.ledger disable`, keeping its output;
-   2. remove `TF_VAR_agent_approval` and deploy;
-   3. verify the consume template has no AI or approval setting, **even if the disable couldn't be confirmed**.
+   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the batch's digests (comma-separated, in order), the prompt and the nine settings.
+5. **Enable once:** `python -m spa.ledger enable 2026-12`, keeping its output. The month stays enabled only while every run so far has reconciled `complete`.
+6. **Run the batch in order, one run at a time.** For each run:
+   1. **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request for that run's case. If anything is unclear, or after signing in again, recover by reading only: never a second request.
+   2. **Check the draft:** the requester sees the same run's draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation, and compare the claims and the looked-up member with the record from step 3. The second analyst opens the same case and sees its state only. The analyst's decision is theirs, apart from these platform controls and from any audit.
+   3. **Reconcile it before the next request:**
+      - **Snapshot:** run `ledger-snapshot` and download the snapshot.
+      - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused.
+      - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
+      - **Read the status:** only `status=complete` is a clean run. It needs every field once and well formed, `failures=none`, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one), no other operation and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, recorded in `failures`. `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run. `stop` and `fail` end the batch.
+      - **Also check:** quotas, holds and actual cost against the estimate.
+   4. **Wait at least 60 seconds** after this run's close before the next request, so two runs never share a minute's token limit.
 
-   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it.
-7. **Reconcile, even after a failure:**
-   - **Snapshot:** run `ledger-snapshot` and download the snapshot.
-   - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused.
-   - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
-   - **Read the status:**
-     - only `status=complete` is a clean run. It needs every field once and well formed, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one) and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, not this one;
-     - `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run;
-     - `stop` and `fail` end the session.
-   - **Also check:** reconcile quotas, holds and actual cost against the estimate.
-   - **Session stops:** any UNKNOWN, an outstanding SENT, a mismatch, an unconfirmed stop, a truncation, any unexpected outcome or unexpected evidence ends the session. There's no automatic retry or next approval, and a clean result grants none either.
-8. **Direct smoke runs:** only after a successful A5 run, run two or three direct runs, at least 60 seconds apart. Each one repeats steps 4–7 with its own approval and shows settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
+   **Stop at once:** anything but `status=complete`, any UNKNOWN, an outstanding SENT, a mismatch, a truncation, an unexpected outcome or unexpected evidence, or any doubt, goes straight to step 7. The batch's remaining digests are never used, and a clean run grants no further run.
+7. **On every exit after enable, at the end of the batch or at a stop, in this order:**
+   1. `python -m spa.ledger disable`, keeping its output;
+   2. remove `TF_VAR_agent_approval`, with every digest of the batch, used or not, and deploy;
+   3. verify the consume template is fake and has no AI or approval setting, **even if the disable couldn't be confirmed**.
+
+   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it. A run that ended in the stop is still reconciled as in step 6.3 after the reset.
+8. **Example: a batch of two A5 runs.** Case A was requested 4 times, case B never:
+   1. **Approve:** compute digest a5 for case A with `run_no` 5 and digest b1 for case B with `run_no` 1, both with `dup-investigate-a5/3`. Set `TF_VAR_agent_approval` to `{"digests": ["<a5>", "<b1>"], "prompt": "dup-investigate-a5/3"}`, deploy, and read back `<a5>,<b1>`.
+   2. **Enable** December.
+   3. **Run A:** request case A, check its draft, then snapshot and reconcile run 5. `status=complete` continues; anything else goes straight to the exit, with b1 unused.
+   4. **Run B:** at least 60 seconds after run A closed, request case B, check its draft, then snapshot and reconcile run 1.
+   5. **Exit:** disable, remove both digests and deploy, verify the template is fake, and check the month.
+
+   **Direct smoke runs** are a batch of their own under `dup-investigate/3`, run the same way only after a clean A5 run: two or three runs, each showing settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
 
 ## 6. Teardown (`teardown`, owner-dispatched)
 

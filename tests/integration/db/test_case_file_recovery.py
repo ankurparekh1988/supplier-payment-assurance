@@ -29,6 +29,8 @@ from tests.integration.db.test_case_file_publication import (  # noqa: F401
     _state,
     built,
     claimed,
+    drive,
+    start,
 )
 from tests.integration.db.test_investigations import Inv, inv  # noqa: F401
 from tests.unit.ledger.support import chat
@@ -237,6 +239,27 @@ class _ReserveThenCrash:
             ticket = await self.cf.ledger.gate().reserve(chat())
         self.tickets.append(ticket.value)
         raise RuntimeError("worker lost")  # uncounted: the run event stays live
+
+
+async def test_a_bound_run_closed_drafted_without_a_candidate_fails_interrupted(
+    cf: Inv,  # noqa: F811
+) -> None:
+    # The binding exists but no draft was written: missing evidence, not an integrity failure.
+    r = await claimed(cf)
+    cf.runner = _Drafted()
+    started: list[object] = []
+    seen = await drive(cf, r, start(r, started))
+    assert [getattr(o, "name", o) for o in started] == ["STARTED"]
+    assert seen.delivered == ["done"]
+    assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
+    assert await _drafts(cf, r) == []
+
+
+async def test_a_valid_pending_candidate_publishes(rec: Rec) -> None:
+    r, _, _, seen = await rec.drafted_with([])
+    assert seen == ["done"]
+    assert await _state(rec.cf, r) == ("DRAFTED", None, False)
+    assert [d.status for d in await _drafts(rec.cf, r)] == ["PUBLISHED"]
 
 
 async def test_interrupt_before_send_releases_and_fails_interrupted(cf: Inv) -> None:  # noqa: F811

@@ -74,7 +74,7 @@ def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
         "second_analyst": {"state": "DRAFTED", "run_no": 1, "reason_code": None,
                            "content": "requester_only", "current": None, "draft": None},
         "ledger": {"outcome": "DRAFTED", "reason": None},
-        "trace": {"outcome": "DRAFTED", "code": None},
+        "trace": {"outcome": "DRAFTED", "code": None, "failures": []},
         "calls": copy.deepcopy(_CALLS),
         "reconcile": {"status": "complete"},
         "timing": {"end_to_end_s": 21.0, "poll_s": 5},
@@ -89,7 +89,7 @@ def refused(dev: DevSet, reason: str, **chat: Any) -> dict[str, Any]:
     found["second_analyst"].update(state="INCOMPLETE", content=None)  # as the API reads it
     found["calls"][-1].update(chat)
     found["ledger"] = {"outcome": "INCOMPLETE", "reason": reason}
-    found["trace"] = {"outcome": "INCOMPLETE", "code": reason}
+    found["trace"] = {"outcome": "INCOMPLETE", "code": reason, "failures": []}
     found["reconcile"] = {"status": "stop", "code": f"outcome_{reason}"}  # the expected stop
     return found
 

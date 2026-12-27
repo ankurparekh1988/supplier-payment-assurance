@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -461,15 +460,18 @@ class _Provider:
 
 
 @pytest.fixture
-async def metered(cf: Inv) -> AsyncIterator[Callable[[str], Any]]:  # noqa: F811
+async def metered(cf: Inv) -> AsyncIterator[Callable[..., Any]]:  # noqa: F811
     """Compose the live runner over the real metered adapters, scripted per scenario."""
     engine = agent_engine(target(cf.cluster, "spa_worker", DATABASE))
     stack = contextlib.AsyncExitStack()
 
-    async def compose(scenario: str) -> tuple[_Provider, ExecutionBound]:
+    async def compose(
+        scenario: str, credential: FakeCredential | None = None
+    ) -> tuple[_Provider, ExecutionBound]:
         provider = _Provider(scenario)
+        identity = credential or FakeCredential([])
         ports_for = await stack.enter_async_context(
-            azure_clients(CONFIG, FakeCredential([]), transport=httpx.MockTransport(provider))
+            azure_clients(CONFIG, identity, transport=httpx.MockTransport(provider))
         )
         bound = ExecutionBound(asyncio.Event())
         prompt = DIRECT if scenario in ("attack", "truncated") or scenario.isdigit() else A5
@@ -635,29 +637,28 @@ async def test_a_confirmed_mismatch_stays_an_ordinary_outcome(
 
 async def test_a_run_that_loses_its_lease_sends_and_publishes_nothing_more(
     cf: Inv,  # noqa: F811
-    live: Compose,
-    monkeypatch: pytest.MonkeyPatch,
+    metered: Callable[..., Any],
 ) -> None:
     r = await claimed(cf)
     taken: list[object] = []
 
-    class _TakenOverWhileScreening(FakeShield):
-        """A second worker takes the run over while the first waits on its screening call."""
+    class _TakenOverAfterReserving(FakeCredential):
+        """A second worker takes the run over between the first send's reserve and dispatch."""
 
-        async def screen(self, user_prompt: str, documents: Any) -> Any:
+        async def get_token(self, *scopes: str, **kwargs: Any) -> Any:
             if not taken:
+                assert [d["state"] for d in _reservations(cf)] == ["RESERVED"]
                 await _expire(cf, r)
                 taken.extend(await _run_event(cf, r.row.case_id))
-            return await super().screen(user_prompt, documents)
+            return await super().get_token(*scopes, **kwargs)
 
-    monkeypatch.setattr(sys.modules[__name__], "FakeShield", _TakenOverWhileScreening)
-    _, chat, _ = live()
+    provider, _ = await metered("takeover", _TakenOverAfterReserving([]))
     first = await _run_event(cf, r.row.case_id)
-    assert taken == ["done"]  # the new owner closes the run it took over
+    assert taken == ["done"]  # the successor closed the run it took over
     assert first != ["done"], first  # the old owner finishes nothing
-    assert chat.calls == 0  # its next send was refused
-    assert await _drafts(cf, r) == []  # no candidate saved or published
+    assert provider.paths == []  # no provider request was ever sent
+    assert [(d["operation"], d["state"]) for d in _reservations(cf)] == [("shield", "RELEASED")]
+    assert await _drafts(cf, r) == []
     assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
     [run] = await cf.sql("SELECT runner_outcome FROM spa.agent_run")
-    assert run.runner_outcome is None  # and no outcome recorded by the old owner
-    assert all(d.get("state") in ("RELEASED", "SETTLED") for d in _reservations(cf))
+    assert run.runner_outcome is None

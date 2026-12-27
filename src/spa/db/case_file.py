@@ -71,6 +71,7 @@ _OUTCOME = text(
     "WHERE tenant_id = :t AND run_id = :r AND runner_outcome IS NULL"
 )
 
+_DRAFT_STATUS = text("SELECT status FROM spa.case_file_draft WHERE tenant_id = :t AND run_id = :r")
 _PUBLISH = text(
     "UPDATE spa.case_file_draft SET status = 'PUBLISHED', published_at = clock_timestamp() "
     "WHERE tenant_id = :t AND run_id = :r AND status = 'PENDING'"
@@ -274,6 +275,19 @@ class PostgresCaseFiles:
         }  # fmt: skip
         if (await self._run(_OUTCOME, params)).rowcount != 1:
             raise HandlerFailedError("the run's outcome is missing or already recorded")
+
+    async def draft_status(self, tenant_id: UUID, rid: UUID) -> str | None:
+        """The run's draft status.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            rid (UUID): The run.
+
+        Returns:
+            str | None: ``PENDING`` or ``PUBLISHED``; None when no draft was written.
+        """
+        row = (await self._run(_DRAFT_STATUS, {"t": tenant_id, "r": rid})).first()
+        return None if row is None else str(row.status)
 
     async def publish(self, tenant_id: UUID, rid: UUID) -> bool:
         """Publish the run's ``PENDING`` candidate.

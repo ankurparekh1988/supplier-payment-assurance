@@ -225,7 +225,13 @@ def _consistent(fixture: Mapping[str, Any]) -> bool:
     # A failed run's ledger keeps its own reason; the read shows it as interrupted.
     if read[0] != "FAILED" and ledger.get("reason") != read[1]:
         return False
-    return trace is None or (trace.get("outcome"), trace.get("code")) == read
+    if trace is None:
+        return True
+    # A shown draft was never refused: validator codes on a drafted line contradict it.
+    refused = trace.get("failures") != []
+    return (trace.get("outcome"), trace.get("code")) == read and not (
+        read[0] == "DRAFTED" and refused
+    )
 
 
 def _call_gaps(calls: Sequence[Mapping[str, Any]], drafted: bool) -> list[str]:

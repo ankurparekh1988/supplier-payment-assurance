@@ -285,8 +285,29 @@ def test_an_evidence_line_outcome_unlike_the_read_is_stale(tmp_path: Path) -> No
         )
     )
     found = _rerun(tmp_path, args)
-    assert found["trace"] == {"outcome": "INCOMPLETE", "code": "model_filtered"}
+    assert found["trace"] == {"outcome": "INCOMPLETE", "code": "model_filtered", "failures": []}
     assert "stale:outcome" in score(found, DEV).failures
+
+
+@pytest.mark.parametrize("case", ["E1", "E3"])
+def test_a_drafted_line_naming_validator_failures_never_scores(tmp_path: Path, case: str) -> None:
+    # A draft can't have been both shown and refused: the evidence contradicts itself.
+    args = _files(tmp_path, case)
+    line = tmp_path / "evidence.txt"
+    line.write_text(line.read_text().replace("failures=none", "failures=binding"))
+    found = _rerun(tmp_path, args)
+    assert found["trace"]["failures"] == ["binding"]
+    s = score(found, DEV)
+    assert "stale:outcome" in s.failures and not s.passed and not s.verified
+    assert s.e3 == (UNAVAILABLE if case == "E3" else None)
+
+
+@pytest.mark.parametrize("failures", ["reasoningbinding", "binding,", "Binding", "x" * 20])
+def test_a_failure_code_outside_the_validators_is_refused(tmp_path: Path, failures: str) -> None:
+    args = _files(tmp_path)
+    line = tmp_path / "evidence.txt"
+    line.write_text(line.read_text().replace("failures=none", f"failures={failures}"))
+    assert capture.main(args) == 2
 
 
 @pytest.mark.parametrize(("operation", "field"), [("pii", "pii"), ("chat", "finish")])

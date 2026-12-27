@@ -321,6 +321,17 @@ def test_a_lookup_that_was_never_released_is_a_known_value() -> None:
     assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
 
 
+def test_a_drafted_summary_naming_validator_failures_never_completes() -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), _summary(FULL, failures="binding"))
+    assert (result["status"], result["code"]) == ("stop", "evidence_failures")
+
+
+def test_a_refused_draft_keeps_every_validator_code() -> None:
+    line = _summary(FULL, outcome="INCOMPLETE", code="citation_invalid", failures="binding,truth")
+    result = _reconcile(_snapshot(*RESERVATIONS), line)
+    assert (result["status"], result["code"]) == ("stop", "outcome_citation_invalid")
+
+
 def test_a_refused_draft_stops_with_the_validators_code_kept() -> None:
     line = _summary(FULL, outcome="INCOMPLETE", code="citation_invalid", failures="binding")
     result = _reconcile(_snapshot(*RESERVATIONS), line)
@@ -454,6 +465,7 @@ def test_more_than_one_evidence_line_is_refused() -> None:
         _summary(FULL, code="Bad-Code"),
         _summary(FULL, failures="spelling"),
         _summary(FULL, failures="binding,"),
+        _summary(FULL, failures="reasoningbinding"),  # two codes run together
         _summary(FULL.replace(":chat:", ":chat:x", 1)),
         _summary(FULL.replace("s:shield:", "s:other:", 1)),
     ],

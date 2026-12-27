@@ -39,7 +39,7 @@ SUMMARY_FIELDS = (
 )  # fmt: skip
 TRAIL_FIELDS = ("run_ref", "prompt", "calls")
 _REF = r"[0-9a-f]{16}"
-_FAILURE = "|".join(FAILURES)
+_FAILURE = "(?:" + "|".join(FAILURES) + ")"  # grouped, so each code is matched whole
 _CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
 FORMATS = {
     "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
@@ -165,6 +165,8 @@ def reconcile(
         return {"status": "diagnostic", **counts}
     if (fields["outcome"], fields["code"], run.get("outcome")) != ("DRAFTED", "none", "DRAFTED"):
         return {"status": "stop", "code": f"outcome_{fields['code']}", **counts}
+    if fields["failures"] != "none":
+        return {"status": "stop", "code": "evidence_failures", **counts}  # shown and refused
     if counts["settled"] != len(reservations):
         return {"status": "stop", "code": "evidence_settled", **counts}
     unexpected = _evidence(fields, calls)
