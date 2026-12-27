@@ -2,11 +2,13 @@
 
 Usage:
     python -m scripts.hosted.size_check --case-ref REF --revision N --members 2 --flags 1 \\
-        --distinct-names 1 --longest-bytes 34
+        --distinct-names 1 --longest-bytes 34 [--prompt direct]
 
 The counts come from the agent-check line of the same case and revision. Only the known
 synthetic pair shape is supported: two members, one flag and one distinct nonblank name of
-at most 34 bytes (planted pairs share their name). Anything else is refused, never guessed.
+at most 34 bytes (planted pairs share their name), for both prompts; or, with
+``--prompt direct``, a name of at most 128 bytes (the Dev Evaluation's labelled pair) for the
+direct prompt alone. Anything else is refused, never guessed.
 
 For that shape it builds the A5 pair of requests and the direct smoke request through the
 real pack, prompts, pinned effort, caps and chat payload code, over a mock transport, with
@@ -42,7 +44,11 @@ from spa.app.prices import counted_units
 
 TPM = 10_000
 MAX_NAME_BYTES = 34
-"""The synthetic source's longest supplier name ("Synthetic Boundary YYYY-MM nnn Ltd")."""
+"""Both prompts: the synthetic source's generated names ("Synthetic Boundary YYYYMM nnn Ltd"
+is 33 bytes)."""
+MAX_DIRECT_NAME_BYTES = 128
+"""The direct prompt alone: room for the labelled instruction pair's name. A5's two requests
+don't fit at this length."""
 # Wider than any synthetic value: amounts, record numbers and dates as long as they get.
 _GROSS = Decimal("99999999.99")
 _RECORD = 99_999_999
@@ -140,16 +146,23 @@ async def bound(
 
 
 def supported(
-    members: int, flags: int, distinct_names: int, longest_bytes: int, plain_names: int
+    members: int,
+    flags: int,
+    distinct_names: int,
+    longest_bytes: int,
+    plain_names: int,
+    prompt: str = "both",
 ) -> bool:
     """Whether the case has the one shape this bound covers.
 
     Returns:
-        bool: Two members, one flag, one distinct nonblank name of 1 to 34 bytes, written
-        only in the synthetic source's characters.
+        bool: Two members, one flag, one distinct nonblank name written only in the
+        synthetic source's characters: 1 to 34 bytes for both prompts, or 1 to 128 for the
+        direct prompt alone.
     """
     shape = (members, flags, distinct_names, plain_names) == (2, 1, 1, 1)
-    return shape and 1 <= longest_bytes <= MAX_NAME_BYTES
+    limit = MAX_DIRECT_NAME_BYTES if prompt == "direct" else MAX_NAME_BYTES
+    return shape and 1 <= longest_bytes <= limit
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,15 +179,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--distinct-names", type=int, required=True)
     parser.add_argument("--longest-bytes", type=int, required=True)
     parser.add_argument("--plain-names", type=int, required=True)
+    parser.add_argument("--prompt", choices=("both", "direct"), default="both")
     args = parser.parse_args(argv)
-    head = f"size case_ref={args.case_ref} revision={args.revision}"
+    head = f"size case_ref={args.case_ref} revision={args.revision} prompt={args.prompt}"
     if not supported(
-        args.members, args.flags, args.distinct_names, args.longest_bytes, args.plain_names
-    ):
+        args.members, args.flags, args.distinct_names, args.longest_bytes, args.plain_names,
+        args.prompt,
+    ):  # fmt: skip
         print(f"{head} supported=false fits=false")
         return 1
     totals = asyncio.run(bound(args.longest_bytes))
-    fits = all(totals[k] <= TPM for k in ("a5", "direct"))
+    if args.prompt == "direct":
+        totals = {"direct": totals["direct"]}  # A5 isn't bounded at this length
+    fits = all(totals[k] <= TPM for k in ("a5", "direct") if k in totals)
     shown = " ".join(f"{k}={v}" for k, v in totals.items())
     print(f"{head} supported=true {shown} limit={TPM} fits={str(fits).lower()}")
     return 0 if fits else 1
