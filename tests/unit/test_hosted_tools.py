@@ -309,6 +309,18 @@ def test_an_untraced_reservation_is_unverified_and_an_open_run_stops() -> None:
     assert (open_run["status"], open_run["code"]) == ("stop", "run_open")
 
 
+def test_a_drafted_run_with_an_operation_neither_prompt_makes_stops() -> None:
+    extra = FULL + f",s:embeddings:{call_ref('e1')}"
+    result = _reconcile(_snapshot(*RESERVATIONS, _res("e1", "embeddings")), _summary(extra))
+    assert (result["status"], result["code"]) == ("stop", "evidence_operations")
+
+
+def test_a_lookup_that_was_never_released_is_a_known_value() -> None:
+    line = _summary(FULL, outcome="INCOMPLETE", code="model_malformed", lookup="not_released")
+    result = _reconcile(_snapshot(*RESERVATIONS), line)
+    assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
+
+
 def test_a_refused_draft_stops_with_the_validators_code_kept() -> None:
     line = _summary(FULL, outcome="INCOMPLETE", code="citation_invalid", failures="binding")
     result = _reconcile(_snapshot(*RESERVATIONS), line)

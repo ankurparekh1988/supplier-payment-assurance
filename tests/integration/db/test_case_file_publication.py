@@ -381,6 +381,21 @@ async def test_start_step_persists_the_binding_with_case_version_and_approval(cf
     assert await cf.sql("SELECT 1 FROM spa.agent_run WHERE run_id = :r", r=again.rid) == []
 
 
+async def test_the_same_runs_start_cannot_spend_its_approval_twice(cf: Inv) -> None:
+    # A batch names several runs; each digest still starts exactly one run, once.
+    r = await claimed(cf)
+    outcomes: list[object] = []
+
+    async def twice(task: Task, lease: Lease) -> None:
+        rec = record(r)
+        for _ in range(2):
+            outcomes.append(await lease.fenced_step(lambda scope: STEPS.start(task, scope, rec)))
+
+    await drive(cf, r, twice)
+    assert outcomes == [StepOutcome.STARTED, StepOutcome.APPROVAL_USED]
+    assert len(await cf.sql("SELECT 1 FROM spa.agent_run WHERE run_id = :r", r=r.rid)) == 1
+
+
 async def test_candidate_step_writes_pending_only_when_the_head_and_version_match(
     cf: Inv,
 ) -> None:

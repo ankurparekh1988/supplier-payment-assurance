@@ -54,7 +54,7 @@ refused_case() {  # settings JSON that Terraform's own validation must refuse
 
 cd "$deployment"
 terraform init -backend=false -input=false >/dev/null
-set_json='{"TF_VAR_agent_approval": {"digest": "3333333333333333333333333333333333333333333333333333333333333333", "prompt": "dup-investigate-a5/3"}}'
+set_json='{"TF_VAR_agent_approval": {"digests": ["3333333333333333333333333333333333333333333333333333333333333333"], "prompt": "dup-investigate-a5/3"}}'
 run_case "$set_json" set
 run_case '{}' unset
 run_case '{"TF_VAR_agent_approval": ""}' unset

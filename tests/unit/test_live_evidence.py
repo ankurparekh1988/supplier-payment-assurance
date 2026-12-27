@@ -81,3 +81,14 @@ def test_a_refused_draft_names_the_validators_codes() -> None:
     line = run_summary(RUN, A5.version, refused, [], registered=False)
     fields = dict(f.split("=", 1) for f in line.split(" ")[1:])
     assert (fields["code"], fields["failures"]) == ("citation_invalid", "binding")
+
+
+def test_an_a5_lookup_that_was_never_released_is_not_called_a_refusal() -> None:
+    # Call 1 answered without a usable tool call: nothing was refused, nothing was released.
+    unreleased = replace(_out(None), state=InvestigationState.INCOMPLETE, code="model_malformed")
+    refused = replace(_out(None), state=InvestigationState.INCOMPLETE, code="out_of_scope")
+    lookups = []
+    for out in (unreleased, refused):
+        line = run_summary(RUN, A5.version, out, [], registered=False)
+        lookups.append(dict(f.split("=", 1) for f in line.split(" ")[1:])["lookup"])
+    assert lookups == ["not_released", "refused"]

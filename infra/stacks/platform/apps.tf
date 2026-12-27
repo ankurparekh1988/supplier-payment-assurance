@@ -49,7 +49,7 @@ locals {
     SPA_AI_CHAT_DEPLOYMENT      = azurerm_cognitive_deployment.chat[0].name
     SPA_AI_EMBEDDING_DEPLOYMENT = azurerm_cognitive_deployment.embeddings[0].name
     SPA_AI_AZURE_CLIENT_ID      = azurerm_user_assigned_identity.runtime["worker"].client_id
-    SPA_AGENT_APPROVAL          = var.agent_approval.digest
+    SPA_AGENT_APPROVAL          = join(",", var.agent_approval.digests)
     SPA_AGENT_PROMPT            = var.agent_approval.prompt
   }
 

@@ -143,7 +143,7 @@ async def test_unapproved_run_closes_agent_not_available_with_zero_reads_and_spe
 ) -> None:
     r = await claimed(cf)
     other = approval_digest(_request(r, run_no=r.row.run_no + 1), DIRECT.version)
-    _, chat, bound = live(FixedApproval(other, DIRECT))
+    _, chat, bound = live(FixedApproval((other,), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     assert _CountingReads.binds == 0  # never bound, so no agent read at all
@@ -154,7 +154,7 @@ async def test_unapproved_run_closes_agent_not_available_with_zero_reads_and_spe
 
 async def test_the_approved_run_starts_and_publishes(cf: Inv, live: Compose) -> None:  # noqa: F811
     r = await claimed(cf)
-    live(FixedApproval(approval_digest(_request(r), DIRECT.version), DIRECT))
+    live(FixedApproval((approval_digest(_request(r), DIRECT.version),), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("DRAFTED", None, False)
     [run] = await cf.sql("SELECT approval_digest, prompt_version FROM spa.agent_run")
@@ -175,7 +175,7 @@ async def test_one_approval_one_start_across_redeliveries(cf: Inv, live: Compose
     assert [getattr(o, "name", o) for o in seen] == ["STARTED"]
     r = await claimed(cf, second.id)
     assert _request(r) == target
-    _, chat, _ = live(FixedApproval(digest, DIRECT))
+    _, chat, _ = live(FixedApproval((digest,), DIRECT))
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     assert chat.calls == 0

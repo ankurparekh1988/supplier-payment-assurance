@@ -931,7 +931,7 @@ async def _live_runner(
         try:
             runner = LiveRunner(
                 lambda runs: PostgresAgentReads(engine, runs), ports_for,
-                FixedApproval(agent.approval or "", PROMPTS[agent.prompt]), bound,
+                FixedApproval(agent.approvals, PROMPTS[agent.prompt]), bound,
                 CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of),
                 deployment=config.chat_deployment,
             )  # fmt: skip

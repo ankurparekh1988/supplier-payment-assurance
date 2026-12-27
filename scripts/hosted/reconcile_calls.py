@@ -44,7 +44,7 @@ _CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
 FORMATS = {
     "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
     "outcome": "[A-Z_]+", "code": "[a-z_]+", "failures": rf"none|{_FAILURE}(,{_FAILURE})*",
-    "lookup": "released|refused|none",
+    "lookup": "released|refused|not_released|none",
     "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
     "registered": "committed|none", "request2_binds_lookup": "true|false",
     "calls": rf"none|{_CALL}(,{_CALL})*",
@@ -57,6 +57,8 @@ EXPECTED = {
                            "request2_binds_lookup": "false"}),
 }  # fmt: skip
 """Per prompt: the chat ordinals and the lookup fields of the supported shape."""
+OPERATIONS = frozenset({"shield", "pii", "chat"})
+"""The only operations either prompt's run makes."""
 SESSION_RULE = (
     "session: any UNKNOWN, mismatch, unconfirmed stop, truncation or unexpected outcome "
     "ends the session; no automatic retry and no next approval"
@@ -79,6 +81,8 @@ def _fields(line: str) -> tuple[str, dict[str, str]] | None:
 
 def _evidence(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> str | None:
     """The first way the drafted run differs from the supported shape, or None."""
+    if any(c.operation not in OPERATIONS for c in calls):
+        return "evidence_operations"  # neither prompt makes any other call
     chats, lookup = EXPECTED[fields["prompt"]]
     first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
     screened = {c.operation for c in calls[:first_chat]}

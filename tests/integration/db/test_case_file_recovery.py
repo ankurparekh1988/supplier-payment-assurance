@@ -168,7 +168,7 @@ async def test_a_close_failing_every_time_stops_after_two_retries(rec: Rec) -> N
 
 async def test_close_after_takeover_is_refused_and_not_retried(rec: Rec) -> None:
     r, _, closes, seen = await rec.drafted_with(["refused"])
-    assert seen != ["done"]
+    assert seen == ["retry"]  # uncounted: the new lease owner closes the run
     assert len(closes.calls) == 1
     assert [d.status for d in await _drafts(rec.cf, r)] == ["PENDING"]
 

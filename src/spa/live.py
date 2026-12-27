@@ -18,7 +18,7 @@ from uuid import UUID
 
 from spa.agent.gate import RunGate
 from spa.agent.guard import ToolGuard, ToolLimits
-from spa.agent.ports import AgentReads, RunAuthority, RunBinding, utcnow
+from spa.agent.ports import AgentReads, AgentRefusal, RunAuthority, RunBinding, utcnow
 from spa.agent.prompts import A5
 from spa.agent.runner import RunOutput, limits_for, run_investigation
 from spa.app.ai import (
@@ -97,16 +97,19 @@ class Approval(Protocol):
 
 
 class FixedApproval:
-    """The configured approval: exactly one request, under exactly one prompt."""
+    """The configured approval: a fixed set of requests, each once, under one prompt.
 
-    def __init__(self, digest: str, prompt: Instructions) -> None:
-        """Keep the owner's digest and the prompt it names.
+    Each digest names one run; the start step's per-tenant unique digest spends it once.
+    """
+
+    def __init__(self, digests: tuple[str, ...], prompt: Instructions) -> None:
+        """Keep the owner's digests and the prompt they name.
 
         Args:
-            digest (str): ``SPA_AGENT_APPROVAL``.
+            digests (tuple[str, ...]): ``SPA_AGENT_APPROVAL``'s digests.
             prompt (Instructions): The prompt ``SPA_AGENT_PROMPT`` names.
         """
-        self._digest = digest
+        self._digests = frozenset(digests)
         self._prompt = prompt
 
     @property
@@ -128,7 +131,7 @@ class FixedApproval:
             str | None: The digest, or None for any other request.
         """
         computed = approval_digest(request, self._prompt.version)
-        return computed if computed == self._digest else None
+        return computed if computed in self._digests else None
 
 
 class EveryRun:
@@ -223,6 +226,8 @@ def consume_exit(bound: ExecutionBound | None) -> int:
     return 1 if bound is not None and bound.stop_unverified else 0
 
 
+REFUSALS: Final = frozenset(r.value for r in AgentRefusal)
+"""The guard's refusal codes: an A5 run closed by one had its lookup refused."""
 LookupMember = Literal["flag_later", "flag_earlier", "other", "ambiguous", "none"]
 
 
@@ -284,7 +289,7 @@ def run_summary(
     if out.lookup is not None:
         lookup = "released"
     elif prompt == A5.version and out.usage.model_calls:
-        lookup = "refused"
+        lookup = "refused" if out.code in REFUSALS else "not_released"
     else:
         lookup = "none"
     fields = (
