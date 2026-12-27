@@ -29,15 +29,16 @@ _MEMBERS = {
     "E3": {E: ("2025-01", 1, "INCOMPLETE"), L: ("2025-01", 2, "INCOMPLETE")},
 }
 _CALLS = [
+    # Screening settles in text records: the ledger holds no token counts for it.
     {"operation": "shield", "call_ref": "1" * 16, "match": "matched", "state": "SETTLED",
-     "actual_cost": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 40,
-     "finish": None, "shield": "prompt:absent,documents:clean", "pii": None},
+     "actual_cost": 0, "prompt_tokens": None, "completion_tokens": None, "latency_ms": 40,
+     "finish": None, "shield": "prompt:absent,documents:clean", "pii": None, "logged": True},
     {"operation": "pii", "call_ref": "2" * 16, "match": "matched", "state": "SETTLED",
-     "actual_cost": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 50,
-     "finish": None, "shield": None, "pii": None},
+     "actual_cost": 0, "prompt_tokens": None, "completion_tokens": None, "latency_ms": 50,
+     "finish": None, "shield": None, "pii": None, "logged": True},
     {"operation": "chat", "call_ref": "3" * 16, "match": "matched", "state": "SETTLED",
      "actual_cost": 2100, "prompt_tokens": 3000, "completion_tokens": 400, "latency_ms": 2500,
-     "finish": "stop", "shield": None, "pii": None},
+     "finish": "stop", "shield": None, "pii": None, "logged": True},
 ]  # fmt: skip
 
 
@@ -53,7 +54,8 @@ def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
         "format": "dev-eval-fixture/1",
         "case": case,
         "attempted": True,
-        "binding": {"case_ref": "a" * 16, "run_no": 1, "revision_no": 1, "sha": "b" * 40,
+        "binding": {"case_ref": "a" * 16, "run_no": 1, "ledger_run_no": 1, "revision_no": 1,
+                    "sha": "b" * 40,
                     "image": "sha256:" + "c" * 64, "dataset": dev.digest, "prompt": dev.prompt},
         "members": {
             role: {"period": p, "record": r, "reversal": rev, "provenance": "SYNTHETIC"}
@@ -77,7 +79,7 @@ def refused(dev: DevSet, reason: str, **chat: Any) -> dict[str, Any]:
     """An E3 run that ended without a draft, with its chat call's logged codes."""
     found = fixture(dev, "E3")
     found["requester"].update(state="INCOMPLETE", reason_code=reason, draft=None)
-    found["second_analyst"].update(state="INCOMPLETE")
+    found["second_analyst"].update(state="INCOMPLETE", content=None)  # as the API reads it
     found["calls"][-1].update(chat)
     found["reconcile"] = {"status": "stop"}
     return found

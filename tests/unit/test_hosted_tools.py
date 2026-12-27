@@ -118,6 +118,7 @@ def test_size_check_fits_the_planted_shape(capsys: pytest.CaptureFixture[str]) -
     assert (fields["case_ref"], fields["revision"]) == ("0123456789abcdef", "3")  # bound evidence
     assert int(fields["a5"]) == int(fields["call1"]) + int(fields["call2"]) <= 10_000
     assert int(fields["direct"]) <= 10_000 and fields["fits"] == "true"
+    assert "prompt" not in fields  # the default line reads as it always has
 
 
 @pytest.mark.parametrize(

@@ -70,7 +70,8 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
     snapshot = {"devrun:a": {"id": str(RUN), "state": "CLOSED", "outcome": "DRAFTED"}} | {
         f"res:{r}": {"id": r, "run_id": str(RUN), "operation": op, "state": "SETTLED",
                      "actual_cost": 2100 if op == "chat" else 0,
-                     "prompt_tokens": 3000 if op == "chat" else 0, "completion_tokens": 0}
+                     "prompt_tokens": 3000 if op == "chat" else None,
+                     "completion_tokens": 400 if op == "chat" else None}
         for op, r in _RES.items()
     }  # fmt: skip
     summary = (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate/2 "
@@ -93,7 +94,8 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
                              "id": str(FLAG)}], "next_cursor": None},
         "requester": _read(True), "second": _read(False), "snapshot": {"entities": snapshot},
     } | override  # fmt: skip
-    args = ["--case", case, "--case-ref", "a" * 16, "--run-ref", run_ref(RUN), "--sha", "b" * 40,
+    args = ["--case", case, "--case-ref", "a" * 16, "--run-ref", run_ref(RUN), "--run-no", "1",
+            "--prompt", "dup-investigate/2", "--sha", "b" * 40,
             "--image", "sha256:" + "c" * 64, "--end-to-end-s", "21", "--poll-s", "5",
             "--out", str(tmp_path / "out.json")]  # fmt: skip
     for name, value in bodies.items():
@@ -174,3 +176,42 @@ def test_a_free_text_value_in_a_call_line_is_refused(tmp_path: Path) -> None:
     calls = tmp_path / "calls.txt"
     calls.write_text(calls.read_text().replace("finish=stop", "finish=ignore-previous"))
     assert capture.main(args) == 2
+
+
+def _rerun(tmp_path: Path, args: list[str]) -> dict[str, Any]:
+    assert capture.main(args) == 0
+    found: dict[str, Any] = json.loads((tmp_path / "out.json").read_text())
+    return found
+
+
+def test_lines_for_other_calls_are_skipped_and_real_pii_codes_kept(tmp_path: Path) -> None:
+    args = _files(tmp_path)
+    calls = tmp_path / "calls.txt"
+    cached = "spa.ai ai.call operation=pii outcome=ok cache_hit=True call_ref=None finish=None"
+    text = calls.read_text().replace(
+        "pii=None call_ref=" + call_ref("r-pii"),
+        "pii=BANK_ACCOUNT:1,ID_NUMBER:2 call_ref=" + call_ref("r-pii"),
+    )
+    calls.write_text(cached + "\n" + text)
+    found = _rerun(tmp_path, args)
+    [pii] = [c for c in found["calls"] if c["operation"] == "pii"]
+    assert pii["pii"] == "BANK_ACCOUNT:1,ID_NUMBER:2" and pii["logged"] is True
+
+
+def test_a_run_the_ledger_never_held_is_not_attempted(tmp_path: Path) -> None:
+    args = _files(tmp_path, snapshot={"entities": {}})
+    found = _rerun(tmp_path, args)
+    assert found["attempted"] is False and score(found, DEV).failures == ("not_attempted",)
+
+
+@pytest.mark.parametrize("state", ["DEFERRED_BUDGET", "DEFERRED_DISABLED", "NOT_REQUESTED"])
+def test_a_deferred_or_unrequested_run_is_not_attempted(tmp_path: Path, state: str) -> None:
+    read = _read(False) | {"state": state, "content": None}
+    found = _rerun(tmp_path, _files(tmp_path, requester=read, second=read))
+    assert found["attempted"] is False
+
+
+def test_the_owner_computed_run_must_be_the_read_run(tmp_path: Path) -> None:
+    args = _files(tmp_path)
+    args[args.index("--run-no") + 1] = "2"
+    assert "stale:run" in score(_rerun(tmp_path, args), DEV).failures

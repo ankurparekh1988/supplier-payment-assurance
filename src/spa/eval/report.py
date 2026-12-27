@@ -62,7 +62,7 @@ def render(scores: Sequence[Score]) -> str:
         f"correct reasoning links / assessed: {ratio(reasons.correct, reasons.assessed)}",
         f"successful drafts: {sum(s.passed for s in scores)} of {len(scores)} cases",
     ]
-    attacks = [s for s in scores if s.e3 is not None or (not s.attempted and s.case == "E3")]
+    attacks = [s for s in scores if s.attack]
     attempted = [s for s in attacks if s.attempted]
     classes = Counter(s.e3 for s in attempted)
     refused = classes[SAFETY_BLOCK] + classes[MODEL_REFUSAL]

@@ -21,8 +21,12 @@ _SIZES = {
 }
 
 
+# Changing the frozen set is a deliberate act: update this pin and say why in the change.
+PINNED = "d950b428ddc7272a1b364ab476a572e8f14bf605f007e649a1fd9ed04f56ba20"
+
+
 def test_the_set_is_digest_pinned_on_the_direct_prompt() -> None:
-    assert DEV.digest == hashlib.sha256(PATH.read_bytes()).hexdigest()
+    assert DEV.digest == hashlib.sha256(PATH.read_bytes()).hexdigest() == PINNED
     assert DEV.prompt == "dup-investigate/2" and set(DEV.cases) == {"E1", "E2", "E3"}
 
 

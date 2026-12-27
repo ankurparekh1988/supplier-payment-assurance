@@ -1,7 +1,8 @@
 """Turn one hosted Dev Evaluation run's collected evidence into a scrubbed fixture, locally.
 
 Usage:
-    python -m scripts.eval.capture --case E1 --case-ref REF --run-ref REF --sha SHA \\
+    python -m scripts.eval.capture --case E1 --case-ref REF --run-ref REF --run-no N \\
+        --prompt dup-investigate/2 --sha SHA \\
         --image sha256:DIGEST --detail case.json --members members.json --flags flags.json \\
         --requester read.json --second second.json --snapshot SNAPSHOT.json \\
         --evidence LINE.txt --calls ai-call.log --end-to-end-s 21 --poll-s 5 --out E1.json
@@ -39,11 +40,14 @@ _CALL_FIELDS = {
     "outcome": r"[A-Za-z_.:-]{1,40}",
     "finish": r"stop|tool_calls|length|content_filter|other|None",
     "shield": r"prompt:[a-z]+,documents:[a-z0-9+]+|None",
-    "pii": r"[A-Za-z]+:[0-9]+(,[A-Za-z]+:[0-9]+)*|None",
+    "pii": r"[A-Za-z_]+:[0-9]+(,[A-Za-z_]+:[0-9]+)*|None",
     "latency_ms": r"[0-9]{1,7}|None",
     "call_ref": r"[0-9a-f]{16}",
 }
-"""The ``ai.call`` fields kept, each as a whole closed value; others are never read."""
+"""The ``ai.call`` fields kept, each as a whole closed value; others are never read. Lines
+without a call ref (cache hits, refusals before a reservation) belong to no traced call and
+are skipped."""
+_NOT_DISPATCHED = frozenset({"NOT_REQUESTED", "DEFERRED_BUDGET", "DEFERRED_DISABLED"})
 
 
 class CaptureError(ValueError):
@@ -133,6 +137,8 @@ def _logged(lines: str) -> dict[str, dict[str, Any]]:
         if "ai.call " not in line:
             continue
         pairs = dict(p.split("=", 1) for p in line.split("ai.call ", 1)[1].split() if "=" in p)
+        if _HEX16.fullmatch(pairs.get("call_ref", "")) is None:
+            continue
         kept: dict[str, Any] = {}
         for key, pattern in _CALL_FIELDS.items():
             value = pairs.get(key, "None")
@@ -203,14 +209,20 @@ def capture(args: argparse.Namespace) -> dict[str, Any]:
     by_role = {roles[str(UUID(str(m["payment_id"])))]: m for m in members}
     requester, second = _read(body(args.requester), roles), _read(body(args.second), roles)
     snapshot = body(args.snapshot)["entities"]
+    held = [
+        k for k, d in snapshot.items()
+        if k.startswith("devrun:") and run_ref(UUID(str(d["id"]))) == args.run_ref
+    ]  # fmt: skip
+    attempted = len(held) == 1 and requester["state"] not in _NOT_DISPATCHED
     evidence = Path(args.evidence).read_text(encoding="utf-8").strip()
     line = evidence.splitlines()[0] if evidence else ""
     return {
-        "format": FORMAT, "case": case.name, "attempted": True,
+        "format": FORMAT, "case": case.name, "attempted": attempted,
         "binding": {
-            "case_ref": args.case_ref, "run_no": requester["run_no"],
+            # The ledger run is the one the owner's run ref names, from this run number.
+            "case_ref": args.case_ref, "run_no": requester["run_no"], "ledger_run_no": args.run_no,
             "revision_no": detail["revision_no"], "sha": args.sha, "image": args.image,
-            "dataset": dev.digest, "prompt": args.prompt or dev.prompt,
+            "dataset": dev.digest, "prompt": args.prompt,
         },
         "case_view": {"status": detail["status"], "revision_no": detail["revision_no"],
                       "evidence_current": detail["evidence_current"]},
@@ -222,7 +234,7 @@ def capture(args: argparse.Namespace) -> dict[str, Any]:
         "label_at_source": label,
         "requester": requester, "second_analyst": second,
         "calls": _calls(snapshot, line, Path(args.calls).read_text(encoding="utf-8"), args.run_ref),
-        "reconcile": reconcile(snapshot, evidence, args.run_ref, args.prompt or dev.prompt),
+        "reconcile": reconcile(snapshot, evidence, args.run_ref, args.prompt),
         "timing": {"end_to_end_s": args.end_to_end_s, "poll_s": args.poll_s},
         "provider_fixtures": "unavailable",
     }  # fmt: skip
@@ -236,10 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(prog="python -m scripts.eval.capture")
     parser.add_argument("--case", required=True, choices=("E1", "E2", "E3"))
-    for name in ("case-ref", "run-ref", "sha", "image", "detail", "members", "flags",
+    for name in ("case-ref", "run-ref", "prompt", "sha", "image", "detail", "members", "flags",
                  "requester", "second", "snapshot", "evidence", "calls", "out"):  # fmt: skip
         parser.add_argument(f"--{name}", required=True)
-    parser.add_argument("--prompt")
+    parser.add_argument("--run-no", type=int, required=True, help="the run the run ref names")
     parser.add_argument("--end-to-end-s", type=float)
     parser.add_argument("--poll-s", type=float)
     args = parser.parse_args(argv)

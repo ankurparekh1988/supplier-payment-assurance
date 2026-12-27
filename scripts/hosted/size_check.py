@@ -181,7 +181,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plain-names", type=int, required=True)
     parser.add_argument("--prompt", choices=("both", "direct"), default="both")
     args = parser.parse_args(argv)
-    head = f"size case_ref={args.case_ref} revision={args.revision} prompt={args.prompt}"
+    head = f"size case_ref={args.case_ref} revision={args.revision}"
+    if args.prompt == "direct":
+        head += " prompt=direct"  # the default line reads as it always has
     if not supported(
         args.members, args.flags, args.distinct_names, args.longest_bytes, args.plain_names,
         args.prompt,
