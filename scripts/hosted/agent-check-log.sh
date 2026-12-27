@@ -39,8 +39,8 @@ while IFS= read -r line; do
     || { echo "::error::Refused an unexpected agent-check log line"; exit 1; }  # never echoed
   kept+=("$line")
 done <<< "$found"
-(( ${#kept[@]} == 0 )) || printf '%s\n' "${kept[@]}" > "$out"
-touch "$out"
+# Always rewritten, so a file left by an earlier run can never stand in for this one.
+if (( ${#kept[@]} )); then printf '%s\n' "${kept[@]}" > "$out"; else : > "$out"; fi
 cat "$out"
 # A refusal or a crash is the execution's last word: keep it and fail at once.
 if grep -qE '^(agent_check\.no_subject|outbox\.job_failed )' "$out"; then

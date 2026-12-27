@@ -1,7 +1,7 @@
 import { createServer as createHttpServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { createServer, type ViteDevServer } from 'vite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createServer, resolveConfig, type ViteDevServer } from 'vite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { azArgs, devApiTarget, LOOPBACK, proxyFor, serverOptions, type Lookup } from './dev-api.ts'
 
 const HOST = 'ca-spa-api.purplesky-1a2b3c4d.uksouth.azurecontainerapps.io'
@@ -142,5 +142,23 @@ describe('the dev proxy in front of a hosted API', () => {
   it('does not start when the hosted target is not verified', async () => {
     await expect(serverOptions({ ...HOSTED, SPA_DEV_API: 'https://other.azurecontainerapps.io' }, ingress()))
       .rejects.toThrow()
+  })
+})
+
+// Started the way `npm run dev` starts it: through vite.config.ts, not serverOptions alone.
+describe('the dev server started through vite.config.ts', () => {
+  const start = () => resolveConfig({ configFile: 'vite.config.ts', logLevel: 'silent' }, 'serve')
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('proxies the local API when nothing is set', async () => {
+    for (const name of Object.keys(HOSTED)) vi.stubEnv(name, undefined)
+    const { server } = await start()
+    expect(server.proxy).toEqual(proxyFor(LOOPBACK))
+    expect([server.port, server.strictPort]).toEqual([5174, true])
+  })
+
+  it('refuses to start on a partial hosted override', async () => {
+    vi.stubEnv('SPA_DEV_API', ORIGIN)
+    await expect(start()).rejects.toThrow()
   })
 })

@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from spa.app.investigations import Investigation, RowsFor, owns
-from spa.app.tasks import EffectScope, Task
+from spa.app.tasks import EffectScope, HandlerFailedError, Task
 from spa.domain.ledger import run_id
 from spa.domain.states import InvestigationState
 
@@ -382,7 +382,10 @@ class CaseFileSteps:
 
         Returns:
             tuple[InvestigationState, str | None]: ``DRAFTED``, ``INCOMPLETE(case_changed)``
-            or ``FAILED(run_interrupted)``.
+            or ``FAILED(run_interrupted)`` for a missing or foreign candidate.
+
+        Raises:
+            HandlerFailedError: When publication updates no row: a counted failure.
         """
         files = self._files_for(scope)
         record = await files.run(row.tenant_id, rid)
@@ -398,5 +401,6 @@ class CaseFileSteps:
         if not current:
             return InvestigationState.INCOMPLETE, "case_changed"  # the candidate stays private
         if not await files.publish(record.tenant_id, rid):
-            return InvestigationState.FAILED, "run_interrupted"
+            # Not missing evidence: an already published or vanished candidate is integrity.
+            raise HandlerFailedError("publication updated no candidate")
         return InvestigationState.DRAFTED, None

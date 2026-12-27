@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -630,3 +631,33 @@ async def test_a_confirmed_mismatch_stays_an_ordinary_outcome(
     assert await _state(cf, r) == ("INCOMPLETE", "model_mismatch", False)
     assert not bound.stop_unverified and consume_exit(bound) == 0
     assert not [m for m in caplog.messages if m.startswith("agent.stop_unverified")]
+
+
+async def test_a_run_that_loses_its_lease_sends_and_publishes_nothing_more(
+    cf: Inv,  # noqa: F811
+    live: Compose,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = await claimed(cf)
+    taken: list[object] = []
+
+    class _TakenOverWhileScreening(FakeShield):
+        """A second worker takes the run over while the first waits on its screening call."""
+
+        async def screen(self, user_prompt: str, documents: Any) -> Any:
+            if not taken:
+                await _expire(cf, r)
+                taken.extend(await _run_event(cf, r.row.case_id))
+            return await super().screen(user_prompt, documents)
+
+    monkeypatch.setattr(sys.modules[__name__], "FakeShield", _TakenOverWhileScreening)
+    _, chat, _ = live()
+    first = await _run_event(cf, r.row.case_id)
+    assert taken == ["done"]  # the new owner closes the run it took over
+    assert first != ["done"], first  # the old owner finishes nothing
+    assert chat.calls == 0  # its next send was refused
+    assert await _drafts(cf, r) == []  # no candidate saved or published
+    assert await _state(cf, r) == ("FAILED", "run_interrupted", False)
+    [run] = await cf.sql("SELECT runner_outcome FROM spa.agent_run")
+    assert run.runner_outcome is None  # and no outcome recorded by the old owner
+    assert all(d.get("state") in ("RELEASED", "SETTLED") for d in _reservations(cf))

@@ -81,6 +81,12 @@ class _Closes:
                 taken = int(step.removeprefix("edge"))
                 closes.renewals.on_renew = lambda: clock.advance(seconds=taken)
                 raise LedgerUnavailableError("lost just before the deadline")
+            if step == "published":  # an integrity anomaly: published before apply ran
+                await closes.cf.sql(
+                    "UPDATE spa.case_file_draft SET status = 'PUBLISHED', published_at = now() "
+                    "WHERE run_id = :r",
+                    r=args[0],
+                )
             if step == "late":
                 closes.cf.ledger.clock.advance(minutes=10)  # past the cleanup deadline
                 raise LedgerUnavailableError("lost")
@@ -164,6 +170,15 @@ async def test_a_close_failing_every_time_stops_after_two_retries(rec: Rec) -> N
     assert seen == ["failed"]  # today's counted failure; the reconciler finishes it
     assert len(closes.calls) == 3
     assert [d.status for d in await _drafts(rec.cf, r)] == ["PENDING"]
+
+
+async def test_a_publication_that_updates_no_row_is_a_counted_failure(rec: Rec) -> None:
+    # Missing evidence is FAILED(run_interrupted); an already published candidate on a
+    # RUNNING investigation is an integrity failure, counted until the worker ends it DEAD.
+    r, _, _, seen = await rec.drafted_with(["published"])
+    assert seen == ["failed"]
+    state = await _state(rec.cf, r)
+    assert state != ("FAILED", "run_interrupted", False) and state[0] != "DRAFTED", state
 
 
 async def test_close_after_takeover_is_refused_and_not_retried(rec: Rec) -> None:
