@@ -14,8 +14,9 @@ file, and the model never writes a number: it picks typed claims, and the server
 each one against the evidence and writes the sentence itself.
 
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
-> scoring are built. The AI runs with a scripted model in tests; it hasn't been called with the
-> real model yet. Screening, invoice holds and MCP are planned.
+> scoring are built. Earlier versions reached real Azure model calls on synthetic data, but no
+> live AI draft has been accepted yet; the current prompt has been tested offline only.
+> Screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -62,7 +63,7 @@ flowchart LR
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(deployed, not yet called)"]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(called on synthetic data)"]
   W --> CH["Companies House<br/>(planned)"]
   W --> UKSL["UK Sanctions List<br/>(planned)"]
   classDef planned stroke-dasharray: 5 5
@@ -225,7 +226,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 ## Limitations and trade-offs
 
 - The hosted environment and the demo use synthetic records, labelled as such on screen; real Leeds months are local only.
-- The AI investigation has run only with a scripted model; real-model quality and cost are unmeasured.
+- Earlier versions of the AI investigation reached real Azure model calls on synthetic data, but no live draft has been accepted yet. The current prompt has been tested offline only, and real-model quality is unmeasured.
 - Duplicate detection hasn't run on real months; its candidates are leads, with no labelled duplicates to score against.
 - Size limits are [declared assumptions](docs/evidence/detect-full-size-local.md#declared-limits) with safe refusals, not capacities proven under load.
 - Hosted checks are functional, on the smallest tiers: a cold start takes about 24 s, and no production readiness is claimed.
