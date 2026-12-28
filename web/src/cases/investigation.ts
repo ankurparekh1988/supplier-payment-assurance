@@ -72,15 +72,31 @@ export function reasonEvidence(reason: DraftReason, claims: readonly DraftClaim[
 /** Whether a run is still on its way, so there is an answer to check for. */
 export const isWaiting = (state: string): boolean => state === 'QUEUED' || state === 'RUNNING'
 
+const CHECK_EVERY = 3_000
+const CHECK_FOR = 5 * 60_000
+
+/**
+ * How long until a waiting run is checked again. Every check extends the server session, so
+ * checking ends after a few minutes: far longer than a run takes, and an unattended page
+ * still reaches its idle limit.
+ *
+ * Args:
+ *   waited: Milliseconds since this page began waiting.
+ *
+ * Returns:
+ *   number | null: Milliseconds to the next check, or null to stop checking.
+ */
+export const checkAgainIn = (waited: number): number | null => (waited < CHECK_FOR ? CHECK_EVERY : null)
+
 /** What a state without a draft means; an unknown state or reason is shown as it is. */
 export function statusText(state: string, reason: string | null): string {
   switch (state) {
     case 'NOT_REQUESTED':
       return 'No AI draft. Nobody has requested an investigation of this case.'
     case 'QUEUED':
-      return 'Queued. The investigation is waiting to start.'
+      return 'Queued. The investigation will start shortly.'
     case 'RUNNING':
-      return 'Running. The investigation has started.'
+      return 'Running. The AI is reviewing this case now.'
     case 'DRAFTED':
       return 'No AI draft to show. The investigation finished.'
     case 'DEFERRED_BUDGET':
