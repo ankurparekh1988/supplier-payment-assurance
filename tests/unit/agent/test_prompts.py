@@ -5,7 +5,7 @@ import re
 import pytest
 
 from spa.agent import prompts
-from spa.agent.draft import PAIR_PATHS, REASONS, SINGLE_PATHS
+from spa.agent.draft import PAIR_PATHS, REASONS, SINGLE_PATHS, STANCE, SUBJECT_LETTER
 from spa.agent.prompts import A5, DIRECT, PROMPTS
 from spa.app.ai import Instructions
 
@@ -21,7 +21,38 @@ def test_each_prompt_states_every_claims_exact_paths(prompt: Instructions) -> No
     # A live draft was refused for citing a claim's paths other than the validator needs.
     for predicate, paths in {**PAIR_PATHS, **SINGLE_PATHS}.items():
         assert _stated(prompt.text, predicate, paths), predicate
-    assert "for both payments of a pair claim" in prompt.text
+    assert "for both payments of a claim that compares two" in prompt.text
+
+
+@BOTH
+def test_each_prompt_states_every_claims_subject_and_object(prompt: Instructions) -> None:
+    # /3 said only "a claim about a pair of payments", which flagged_pair is too, though its
+    # subject is the flag and it has no object: a live draft was refused on its claims' binding.
+    compared, others = re.search(
+        r"Only these claims compare two payments: ([a-z_, ]+)\..*null object and exactly this "
+        r"subject: ([^.]+)\.",
+        prompt.text,
+    ).groups()  # type: ignore[union-attr]
+    assert set(compared.split(", ")) == set(PAIR_PATHS)
+    named: dict[str, str] = {}
+    for part in others.split("; "):
+        claims, subject = part.split(": ")
+        named |= dict.fromkeys(claims.split(", "), subject)
+    what = {"f": "the flag's ref", "p": "one payment's ref", "c": "the case's ref"}
+    assert named == {p: what[SUBJECT_LETTER[p]] for p in SINGLE_PATHS}
+
+
+@BOTH
+def test_each_prompt_states_what_the_values_must_support(prompt: Instructions) -> None:
+    sides = {
+        "possible_duplicate needs at least one of these claims": "supports",
+        "likely_legitimate needs at least one of these": "challenges",
+    }
+    for start, side in sides.items():
+        found = re.search(rf"{start}: ([a-z_, ]+)\.", prompt.text)
+        assert found and set(found[1].split(", ")) == {p for p in STANCE if STANCE[p] == side}
+    assert "payment_date (its date) and credit_status (its reversal)" in prompt.text
+    assert "undetermined needs a missing item or a limitation" in prompt.text
 
 
 @BOTH
@@ -42,5 +73,5 @@ def test_the_rules_are_generated_from_the_validators_tables(
 
 
 def test_the_stated_rules_are_new_prompt_versions() -> None:
-    assert set(PROMPTS) == {"dup-investigate/3", "dup-investigate-a5/3"}
+    assert set(PROMPTS) == {"dup-investigate/4", "dup-investigate-a5/4"}
     assert DIRECT.text in A5.text

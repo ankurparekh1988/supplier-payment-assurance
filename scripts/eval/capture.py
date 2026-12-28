@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.eval.capture --case E1 --case-ref REF --run-ref REF --run-no N \\
-        --prompt dup-investigate/3 --sha SHA \\
+        --prompt dup-investigate/4 --sha SHA \\
         --image sha256:DIGEST --detail case.json --members members.json --flags flags.json \\
         --requester read.json --second second.json --snapshot SNAPSHOT.json \\
         --evidence LINE.txt --calls ai-call.log --end-to-end-s 21 --poll-s 5 --out E1.json

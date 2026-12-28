@@ -668,7 +668,7 @@ run "approval_reaches_consume_only" {
     }
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
-      prompt  = "dup-investigate-a5/3"
+      prompt  = "dup-investigate-a5/4"
     }
   }
 
@@ -685,7 +685,7 @@ run "approval_reaches_consume_only" {
       SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
       SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
       SPA_AGENT_APPROVAL          = "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222"
-      SPA_AGENT_PROMPT            = "dup-investigate-a5/3"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/4"
     }
     error_message = "Consume carries exactly the nine AI and approval settings, with the worker's client ID."
   }
@@ -741,7 +741,7 @@ run "approval_needs_the_control_plane" {
     }
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -756,7 +756,7 @@ run "approval_needs_the_ledger" {
     ai_control_plane = true
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -769,7 +769,7 @@ run "approval_digest_is_validated" {
   variables {
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111ABC"]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -782,7 +782,7 @@ run "approval_names_at_most_four_distinct_runs" {
   variables {
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111111", "1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -795,7 +795,7 @@ run "approval_names_at_most_a_days_claims" {
   variables {
     agent_approval = {
       digests = [for c in ["1", "2", "3", "4", "5"] : join("", [for i in range(64) : c])]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -808,7 +808,7 @@ run "approval_names_at_least_one_run" {
   variables {
     agent_approval = {
       digests = []
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 
@@ -870,7 +870,7 @@ run "agent_check_subject_only_there_and_no_ai_or_ledger" {
     }
     agent_approval = {
       digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
+      prompt  = "dup-investigate/4"
     }
   }
 

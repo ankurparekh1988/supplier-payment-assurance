@@ -32,13 +32,13 @@ def test_digest_is_sha256_of_canonical_json() -> None:
             "run_no": 3,
             "requester_directory": str(REQUEST.requester_directory),
             "requester_oid": str(REQUEST.requester_oid),
-            "prompt": "dup-investigate-a5/3",
+            "prompt": "dup-investigate-a5/4",
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     expected = hashlib.sha256(canonical.encode()).hexdigest()
-    assert approval_digest(REQUEST, "dup-investigate-a5/3") == expected
+    assert approval_digest(REQUEST, "dup-investigate-a5/4") == expected
 
 
 def test_digest_uses_lowercase_hyphenated_uuids() -> None:
@@ -87,7 +87,7 @@ def test_a_batch_approval_matches_each_listed_request_and_no_other() -> None:
 def test_settings_take_up_to_four_distinct_digests(monkeypatch: pytest.MonkeyPatch) -> None:
     four = tuple(c * 64 for c in "abcd")
     monkeypatch.setenv("SPA_AGENT_APPROVAL", ",".join(four))
-    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/3")
+    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/4")
     assert AgentSettings().approvals == four
     assert MAX_APPROVALS == 4
 
@@ -109,23 +109,23 @@ def test_settings_unset_are_not_approved(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_settings_with_both_are_approved(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SPA_AGENT_APPROVAL", "a" * 64)
-    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/3")
+    monkeypatch.setenv("SPA_AGENT_PROMPT", "dup-investigate/4")
     settings = AgentSettings()
-    assert settings.approved and settings.prompt == "dup-investigate/3"
+    assert settings.approved and settings.prompt == "dup-investigate/4"
 
 
 @pytest.mark.parametrize(
     ("approval", "prompt"),
     [
         ("a" * 64, None),
-        (None, "dup-investigate/3"),
-        ("A" * 64, "dup-investigate/3"),
-        ("a" * 63, "dup-investigate/3"),
+        (None, "dup-investigate/4"),
+        ("A" * 64, "dup-investigate/4"),
+        ("a" * 63, "dup-investigate/4"),
         ("a" * 64, "dup-investigate/1"),
-        ("a" * 64 + "," + "a" * 64, "dup-investigate/3"),  # the same run twice
-        (",".join(c * 64 for c in "abcde"), "dup-investigate/3"),  # beyond a day's claims
-        ("a" * 64 + ",", "dup-investigate/3"),
-        ("a" * 64 + ", " + "b" * 64, "dup-investigate/3"),
+        ("a" * 64 + "," + "a" * 64, "dup-investigate/4"),  # the same run twice
+        (",".join(c * 64 for c in "abcde"), "dup-investigate/4"),  # beyond a day's claims
+        ("a" * 64 + ",", "dup-investigate/4"),
+        ("a" * 64 + ", " + "b" * 64, "dup-investigate/4"),
     ],
 )
 def test_malformed_approval_settings_fail_before_any_receive(

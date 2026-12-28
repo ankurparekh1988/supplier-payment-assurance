@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from spa.agent.citations import Invalid, Valid, validate
+from spa.agent.draft import DRAFT_SCHEMA, PREDICATES
 from spa.agent.pack import ModelInputManifest, Pack, Refs, manifest, pack
 from spa.agent.render import render
 from spa.app.ai import ScreenedContext, screen_untrusted
@@ -243,6 +244,59 @@ async def test_wrong_unit_path_and_relation_swap_fail() -> None:
     failed(await check(draft(claims=[swapped, SAME_NAME, FLAGGED, GAP])), "pair")
 
 
+async def test_a_single_claim_named_like_a_pair_fails_with_its_own_code() -> None:
+    # flagged_pair is about two payments, but its subject is the flag and it has no object.
+    for subject, obj, code in (("p1", "p2", "subject"), ("f1", "p2", "object")):
+        as_pair = {**FLAGGED, "subject": subject, "object": obj}
+        failed(await check(draft(claims=[SAME_GROSS, SAME_NAME, as_pair, GAP])), code)
+
+
+def _allowed(schema: dict[str, Any], value: Any) -> bool:
+    """Whether ``value`` fits the schema by what strict mode enforces: types, enums, anyOf."""
+    if "anyOf" in schema:
+        return any(_allowed(s, value) for s in schema["anyOf"])
+    if schema["type"] == "object":
+        props = schema["properties"]
+        return set(value) == set(props) and all(_allowed(props[k], v) for k, v in value.items())
+    if schema["type"] == "array":
+        return all(_allowed(schema["items"], v) for v in value)
+    if schema["type"] == "null":
+        return value is None
+    return isinstance(value, str) and value in schema.get("enum", [value])
+
+
+def test_the_offered_schema_refuses_a_claim_of_the_wrong_shape() -> None:
+    assert _allowed(DRAFT_SCHEMA, GOOD)
+    no_credit = claim("k5", "no_credit", "p2", None, "reversal")
+    severity = claim("k6", "case_severity", "c1", None, "severity")
+    assert _allowed(DRAFT_SCHEMA, draft(claims=[no_credit, severity]))
+    for wrong in (
+        {**FLAGGED, "object": "p2"},
+        {**SAME_GROSS, "object": None},
+        {**FLAGGED, "values": _pair("p1", "p2", "gross")},
+        {**SAME_GROSS, "values": _pair("p1", "p2", "reversal")},
+    ):
+        assert not _allowed(DRAFT_SCHEMA, draft(claims=[wrong])), wrong
+
+
+def test_the_offered_schema_covers_every_claim_within_azures_limits() -> None:
+    def walk(schema: dict[str, Any], depth: int) -> tuple[int, int]:
+        """Object properties in total, and the deepest object."""
+        inner = [(s, depth) for s in schema.get("anyOf", [])]
+        if schema.get("type") == "array":
+            inner.append((schema["items"], depth))
+        props = schema.get("properties", {})
+        inner += [(s, depth + 1) for s in props.values()]
+        found = [walk(s, d) for s, d in inner]
+        return len(props) + sum(n for n, _ in found), max([depth, *(d for _, d in found)])
+
+    properties, depth = walk(DRAFT_SCHEMA, 0)
+    assert properties <= 100 and depth <= 5
+    variants = DRAFT_SCHEMA["properties"]["claims"]["items"]["anyOf"]
+    offered = [p for v in variants for p in v["properties"]["predicate"]["enum"]]
+    assert sorted(offered) == sorted(PREDICATES)
+
+
 async def test_correct_citation_for_a_different_claim_fails() -> None:
     # Valid citations of the source and period, offered for a gross claim.
     misused = {**SAME_GROSS, "values": [*_pair("p1", "p2", "source"), *_pair("p1", "p2", "period")]}
@@ -399,7 +453,7 @@ async def test_supplier_non_comparison_limitation_beside_a_supplier_claim_fails(
 
 async def test_payment_missing_field_needs_a_payment_subject() -> None:
     for code, subject in (("payment_date", "c1"), ("credit_status", "f1")):
-        failed(await check(draft(missing=[{"code": code, "subject": subject}])), "binding")
+        failed(await check(draft(missing=[{"code": code, "subject": subject}])), "missing_subject")
     present = draft(missing=[{"code": "payment_date", "subject": "p2"}])
     failed(await check(present), "missing_present")
     assert isinstance(await check(GOOD), Valid)

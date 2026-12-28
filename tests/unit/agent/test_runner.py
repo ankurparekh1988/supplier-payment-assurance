@@ -14,7 +14,7 @@ import pytest
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
-from spa.agent.prompts import A5, DIRECT, PAIR_ORDER
+from spa.agent.prompts import A5, DIRECT, claim_shapes
 from spa.agent.runner import RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
@@ -216,10 +216,10 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
 
 
 def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
-    # Validation still refuses a reversed pair; the prompt now says which way round it goes.
+    # Validation still refuses a reversed pair; the prompt says which way round it goes.
     for prompt in (DIRECT, A5):
-        assert PAIR_ORDER in prompt.text and prompt.version.endswith("/3")
-    assert "earlier payment" in PAIR_ORDER and "later payment" in PAIR_ORDER
+        assert claim_shapes() in prompt.text and prompt.version.endswith("/4")
+    assert "earlier payment as its subject and the later payment as its object" in claim_shapes()
 
 
 async def test_every_chat_call_asks_for_no_reasoning() -> None:

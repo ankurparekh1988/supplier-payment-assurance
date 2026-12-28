@@ -175,24 +175,37 @@ def _array(items: dict[str, Any], key: str, minimum: int = 0) -> dict[str, Any]:
     return {"type": "array", "items": items, "minItems": minimum, "maxItems": BOUNDS.get(key, 2)}
 
 
+def _claims(letter: str, paired: bool) -> dict[str, Any]:
+    """The claims about one kind of subject: their predicates, object and paths.
+
+    ``enum``, ``null`` and ``anyOf`` are what strict mode documents; Azure lists ``pattern``
+    and array bounds as unsupported, so :func:`parse` and the validator still check those.
+    """
+    table = PAIR_PATHS if paired else SINGLE_PATHS
+    names = [p for p in table if SUBJECT_LETTER[p] == letter]
+    ref = {"type": "string", "pattern": f"^{letter}[0-9]{{1,3}}$"}
+    paths = dict.fromkeys(path for name in names for path in table[name])
+    return _object(
+        {
+            "id": _ID,
+            "predicate": _string(names),
+            "subject": ref,
+            "object": ref if paired else {"type": "null"},
+            "values": {
+                "type": "array",
+                "items": _object({"ref": ref, "path": _string(paths)}),
+                "minItems": 1,
+                "maxItems": 4,
+            },
+        }
+    )
+
+
 DRAFT_SCHEMA: Final = _object(
     {
         "assessment": _string(ASSESSMENTS),
         "claims": _array(
-            _object(
-                {
-                    "id": _ID,
-                    "predicate": _string(PREDICATES),
-                    "subject": _REF,
-                    "object": {"anyOf": [_REF, {"type": "null"}]},
-                    "values": {
-                        "type": "array",
-                        "items": _object({"ref": _REF, "path": _string(PATHS)}),
-                        "minItems": 1,
-                        "maxItems": 4,
-                    },
-                }
-            ),
+            {"anyOf": [_claims("p", True), *(_claims(x, False) for x in ("f", "p", "c"))]},
             "claims",
         ),
         "missing": _array(_object({"code": _string(MISSING), "subject": _REF}), "missing"),

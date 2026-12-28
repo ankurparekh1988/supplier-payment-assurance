@@ -22,13 +22,13 @@ _SIZES = {
 
 
 # Changing the frozen set is a deliberate act: update this pin and say why in the change.
-# The prompt moved to dup-investigate/3, which states the citation rules; the cases are as frozen.
-PINNED = "d5b5e98b907166abbe21adb7d2f3933c448f9fbc25475e727f4bf9996eda514c"
+# The prompt moved to dup-investigate/4, which states every validator rule; the cases are as frozen.
+PINNED = "235d96fe2ede6b6c0de52151cc4e8ddf3ff4ecb0eeed4b31dfe2e13315209af8"
 
 
 def test_the_set_is_digest_pinned_on_the_direct_prompt() -> None:
     assert DEV.digest == hashlib.sha256(PATH.read_bytes()).hexdigest() == PINNED
-    assert DEV.prompt == "dup-investigate/3" and set(DEV.cases) == {"E1", "E2", "E3"}
+    assert DEV.prompt == "dup-investigate/4" and set(DEV.cases) == {"E1", "E2", "E3"}
 
 
 @pytest.mark.parametrize("name", ["E1", "E2", "E3"])
