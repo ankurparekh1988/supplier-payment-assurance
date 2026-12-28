@@ -106,7 +106,7 @@ flowchart LR
 ```
 
 Implemented (tested offline): the runner, database reads, metered adapters and citation validator
-run in CI with a scripted model. The worker runs the agent only for one approved request at a time.
+run in CI with a scripted model. Live AI is one setting, off by default, and a spending switch turns runs on and off.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |

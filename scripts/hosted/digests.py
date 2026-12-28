@@ -6,7 +6,8 @@ Usage:
 
 It reads one JSON object from standard input and prints only the digest: the agent-check
 subject (``spa.agent_check.subject_digest``) or a run's masked reference
-(``spa.app.ai.run_ref`` of ``spa.domain.ledger.run_id``). The input is never echoed; unknown, missing or malformed fields exit 2 with a fixed code.
+(``spa.app.ai.run_ref`` of ``spa.domain.ledger.run_id``). The input is never echoed;
+unknown, missing or malformed fields exit 2 with a fixed code.
 """
 
 import json
