@@ -1,7 +1,8 @@
 """The offer: only true claims and what they support, offered; the server completes the rest.
 
 Every draft the narrowed schema allows must complete into one the unchanged validator
-accepts, except an ``undetermined`` with nothing missing and no limitation.
+accepts, except a substantive assessment the model gave no claim or reason for: the server
+never chooses evidence on the model's behalf.
 """
 
 import itertools
@@ -9,9 +10,9 @@ import json
 from datetime import date
 from typing import Any
 
-from spa.agent.citations import Valid
-from spa.agent.draft import BOUNDS, Claim
-from spa.agent.offer import Offer, complete, offer, offered_schema
+from spa.agent.citations import Valid, pairs_of
+from spa.agent.draft import BOUNDS, STANCE, Claim
+from spa.agent.offer import SIDE, Offer, complete, offer, offered_schema
 from spa.agent.pack import ModelInputManifest
 from spa.domain.evidence import Evidence
 from tests.unit.agent.example import P_A, P_B, P_C, RUN, flag, member
@@ -122,7 +123,7 @@ async def test_a_valid_draft_with_its_own_ids_keeps_its_claims_and_reasons() -> 
     assert isinstance(result, Valid) and done == {**body, "limitations": STATED}
 
 
-async def test_every_draft_the_offered_schema_allows_completes_valid() -> None:
+async def test_every_draft_the_offered_schema_allows_completes_valid_unless_unsupported() -> None:
     later = [
         member(P_B, "COPY", DAY_B, 342, period=APRIL),
         member(P_B, "COPY", DAY_B, 342, gross=999900),
@@ -134,6 +135,7 @@ async def test_every_draft_the_offered_schema_allows_completes_valid() -> None:
     cases.append(await example(extra=[third], flags=[flag(), flag(P_A, P_C)]))
     for shown, registered in cases:
         o = _offer(shown, registered)
+        by_id = {c.id: c for c in o.claims}
         schema = offered_schema(o)
         picks: list[tuple[Claim, ...]] = [(), *((c,) for c in o.claims)]
         picks += list(itertools.combinations(o.claims, 2))
@@ -156,7 +158,15 @@ async def test_every_draft_the_offered_schema_allows_completes_valid() -> None:
             assert _allowed(schema, body), body
             raw = complete(json.dumps(body), o, shown)
             result = await check(raw, shown, registered)
-            assert isinstance(result, Valid), (assessment, reason, chosen, result)
+            selected = [*chosen, *(by_id[k] for k in (reason.claims if reason else ()))]
+            side = SIDE.get(assessment)
+            backed = side is None or any(
+                STANCE[c.predicate] == side and pairs_of(c, shown) for c in selected
+            )
+            if backed:
+                assert isinstance(result, Valid), (assessment, reason, chosen, result)
+            else:
+                assert not isinstance(result, Valid) and result.codes == ("completeness",)
 
 
 async def test_the_offered_schema_stays_within_azures_limits() -> None:
@@ -234,3 +244,61 @@ async def test_completion_always_states_what_the_published_records_never_hold() 
     done = json.loads(complete(json.dumps(body), _offer(shown, registered), shown))
     # The model's own come first, in its order; the rest follow.
     assert done["limitations"] == [*model, "no_invoice_data"]
+
+
+async def test_a_bare_substantive_assessment_is_not_completed_into_a_valid_draft() -> None:
+    # Five server-made claims would otherwise pass for the model's own evidence.
+    shown, registered = await example()
+    bare = draft(claims=[], missing=[], next_steps=[], reasoning=[], limitations=[])
+    done, result = await _completed(bare, shown, registered)
+    assert not isinstance(result, Valid) and result.codes == ("completeness",)
+    assert [c["predicate"] for c in done["claims"]] == ["date_gap"]
+
+
+async def test_a_selected_supporting_reason_still_completes_with_its_claims() -> None:
+    shown, registered = await example()
+    o = _offer(shown, registered)
+    [reason] = [r for r in o.reasons if r.code == "same_amount_and_supplier"]
+    body = draft(claims=[], reasoning=[{"code": reason.code, "claims": list(reason.claims)}])
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    by_id = {c["id"]: c["predicate"] for c in done["claims"]}
+    assert sorted(by_id[k] for k in done["reasoning"][0]["claims"]) == [
+        "same_gross", "same_supplier_text",
+    ]  # fmt: skip
+
+
+async def test_a_reason_about_the_second_flag_stays_on_that_flag() -> None:
+    third = member(P_C, "COPY", DAY_C, 501)
+    shown, registered = await example(extra=[third], flags=[flag(), flag(P_A, P_C)])
+    o = _offer(shown, registered)
+    [f2] = [c for c in o.claims if c.predicate == "flagged_pair" and c.subject == "f2"]
+    body = draft(assessment="undetermined", claims=[],
+                 reasoning=[{"code": "flagged_by_rule", "claims": [f2.id]}])  # fmt: skip
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    flags = [c for c in done["claims"] if c["predicate"] == "flagged_pair"]
+    assert [(c["id"], c["subject"]) for c in flags] == [(f2.id, "f2")]
+    assert done["reasoning"] == [{"code": "flagged_by_rule", "claims": [f2.id]}]
+
+
+async def test_a_valid_reason_keeps_the_payment_it_named() -> None:
+    shown, registered = await example()
+    body = draft(assessment="undetermined",
+                 claims=[claim("k1", "no_credit", "p2", None)],
+                 reasoning=[{"code": "no_offsetting_credit", "claims": ["k1"]}])  # fmt: skip
+    assert isinstance(await check(body, shown, registered), Valid)
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    assert done["reasoning"] == body["reasoning"]
+    assert [c["subject"] for c in done["claims"] if c["predicate"] == "no_credit"] == ["p2"]
+
+
+async def test_a_reason_two_payments_could_complete_is_left_for_the_validator() -> None:
+    # no_offsetting_credit holds for p1 and p2: a dangling id names neither, so none is guessed.
+    shown, registered = await example()
+    body = draft(assessment="undetermined", claims=[],
+                 reasoning=[{"code": "no_offsetting_credit", "claims": ["k99"]}])  # fmt: skip
+    done, result = await _completed(body, shown, registered)
+    assert done["reasoning"] == body["reasoning"]
+    assert not isinstance(result, Valid) and result.codes == ("identifiers",)

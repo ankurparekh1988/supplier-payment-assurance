@@ -64,8 +64,10 @@ async def test_a_refused_draft_reports_every_failing_check(
     argv = ["--cases", "same_month", "--prompt", "direct", "--runs", "2", "--out", str(out)]
     code, _ = await _loop(argv, [WRONG, GOOD])
     first, second = (json.loads(line) for line in out.read_text().splitlines())
-    # The server completed the reason from the offer; k1 itself is still false.
-    assert (first["outcome"], first["checks"]) == ("INCOMPLETE", ["truth:k1"])
+    # The reason still cites the false k1: completion never rewrites the model's choice.
+    assert (first["outcome"], first["checks"]) == (
+        "INCOMPLETE", ["truth:k1", "reasoning:reasoning[0]"],
+    )  # fmt: skip
     assert first["draft"]["claims"][0] == WRONG["claims"][0] and first["cost_usd"] > 0
     stated = {**GOOD, "limitations": ["no_invoice_data", "no_remittance_data"]}
     assert (second["outcome"], second["checks"], second["draft"]) == ("DRAFTED", [], stated)
@@ -122,3 +124,24 @@ def test_a_local_case_has_both_reversals_incomplete_like_e2_and_e3() -> None:
     assert (first["reversal_status"], second["reversal_status"]) == ("INCOMPLETE",) * 2
     assert reads.rows["list_case_flags"][0]["reversal_status"] == "INCOMPLETE"
     assert draft_loop.EXPECTED["reversal_incomplete"] == ("possible_duplicate", "undetermined")
+
+
+def test_the_documented_invocation_fits_its_default_maximum() -> None:
+    # Seven cases, two prompts, three runs: 42 attempts.
+    args = draft_loop.parse_args(["--endpoint", ENDPOINT, "--deployment", "chat"])
+    assert len(args.cases) * len(args.prompts) * args.runs == 42 <= args.max
+    with pytest.raises(SystemExit):
+        draft_loop.parse_args(["--endpoint", ENDPOINT, "--deployment", "chat", "--max", "41"])
+    small = ["--cases", "same_month", "--runs", "1", "--max", "2"]
+    assert draft_loop.parse_args(["--endpoint", ENDPOINT, "--deployment", "chat", *small])
+
+
+def test_an_unknown_call_is_never_reported_as_free() -> None:
+    unknown = {"operation": "chat", "state": "UNKNOWN", "max_cost": 500, "actual_cost": None}
+    settled = {"operation": "chat", "state": "SETTLED", "max_cost": 500, "actual_cost": 120}
+    assert draft_loop.costs([unknown]) == {"cost_usd": 0.0, "unsettled_calls": 1,
+                                           "cost_usd_max": 0.0005}  # fmt: skip
+    assert draft_loop.costs([settled, unknown]) == {
+        "cost_usd": 0.00012, "unsettled_calls": 1, "cost_usd_max": 0.00062,
+    }  # fmt: skip
+    assert draft_loop.costs([settled])["unsettled_calls"] == 0

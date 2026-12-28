@@ -3,7 +3,7 @@
 Usage:
     python -m scripts.hosted.draft_loop --endpoint https://NAME.openai.azure.com \\
         --deployment DEPLOYMENT [--cases all|NAME,...] [--prompt both|a5|direct] \\
-        [--runs 3] [--max 40] [--out FILE]
+        [--runs 3] [--max 42] [--out FILE]
 
 The development loop for prompt and draft-contract changes: edit, rerun, read the drafts,
 with no PR, deploy or hosted run in between. It runs the worker's own runner (pack, prompt,
@@ -122,20 +122,34 @@ class _Kept:
         return result
 
 
+def costs(reservations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Chat cost known so far, the calls not yet settled, and what they could still cost.
+
+    A call that isn't settled is never counted as free: its maximum is in the upper bound.
+    """
+    chats = [d for d in reservations if d["operation"] == "chat"]
+    known = sum(d.get("actual_cost") or 0 for d in chats if d["state"] == "SETTLED")
+    open_ = [d for d in chats if d["state"] not in ("SETTLED", "RELEASED")]
+    return {
+        "cost_usd": known / 1_000_000,
+        "unsettled_calls": len(open_),
+        "cost_usd_max": (known + sum(d["max_cost"] for d in open_)) / 1_000_000,
+    }
+
+
 def report(
     case: str, prompt: str, n: int, out: RunOutput, r: Rig, s: float, texts: list[str]
 ) -> dict[str, Any]:
     """One attempt's record: outcome, every failing check, judgement, tokens, cost, draft."""
     chats = [a for a in r.recorder.attempts if a.operation is AiOperation.CHAT]
     # Shield and PII are stand-ins here: only the chat reservations cost anything.
-    cost = sum(d.get("actual_cost") or 0 for d in r.reservations() if d["operation"] == "chat")
     record: dict[str, Any] = {
         "case": case, "prompt": prompt, "run": n, "outcome": out.state.value,
         "code": out.code, "checks": [], "chat_calls": len(chats),
         "prompt_tokens": out.usage.prompt_tokens,
         "completion_tokens": out.usage.completion_tokens,
         "reasoning_tokens": out.usage.reasoning_tokens,
-        "cost_usd": cost / 1_000_000, "seconds": round(s, 1),
+        **costs(r.reservations()), "seconds": round(s, 1),
         "expected": list(EXPECTED[case]), "judged": False,
     }  # fmt: skip
     if out.candidate is not None:
@@ -185,7 +199,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--cases", default="all", help=f"all, or some of {','.join(CASES)}")
     parser.add_argument("--prompt", choices=("both", *PROMPTS), default="both")
     parser.add_argument("--runs", type=int, default=3, help="runs per case and prompt")
-    parser.add_argument("--max", type=int, default=40, help="attempts in all, at most")
+    # The default covers every case on both prompts three times; a smaller --max still holds.
+    parser.add_argument("--max", type=int, default=42, help="attempts in all, at most")
     parser.add_argument("--out", type=Path, help="append each attempt as a JSON line here")
     args = parser.parse_args(argv)
     args.endpoint = _ai_origin(args.endpoint, "--endpoint")
@@ -221,7 +236,8 @@ async def loop(
     tokens = ScopedTokens(credential or AzureCliCredential())
     passed: Counter[tuple[str, str]] = Counter()
     judged = 0
-    cost = 0.0
+    cost = cost_max = 0.0
+    unsettled = 0
     try:
         for case in args.cases:
             for prompt in args.prompts:
@@ -230,6 +246,8 @@ async def loop(
                     passed[case, prompt] += record["outcome"] == InvestigationState.DRAFTED.value
                     judged += record["judged"]
                     cost += record["cost_usd"]
+                    cost_max += record["cost_usd_max"]
+                    unsettled += record["unsettled_calls"]
                     print(json.dumps({k: v for k, v in record.items() if k != "draft"},
                                      separators=(",", ":")))  # fmt: skip
                     if "draft" in record:
@@ -245,7 +263,8 @@ async def loop(
             print(f"draft_loop case={case} prompt={prompt} "
                   f"passed={passed[case, prompt]}/{args.runs}")  # fmt: skip
     total = len(args.cases) * len(args.prompts) * args.runs
-    print(f"draft_loop passed={sum(passed.values())}/{total} cost_usd={cost:.6f}")
+    print(f"draft_loop passed={sum(passed.values())}/{total} cost_usd={cost:.6f} "
+          f"unsettled_calls={unsettled} cost_usd_max={cost_max:.6f}")  # fmt: skip
     # Judgement is reported, not gated: whether it blocks is the owner's call.
     print(f"draft_loop judged={judged}/{total}")
     return 0 if sum(passed.values()) == total else 1

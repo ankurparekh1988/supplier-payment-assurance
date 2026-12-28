@@ -135,13 +135,13 @@ async def test_a_refused_synthetic_draft_keeps_the_draft_its_rule_and_where_it_f
     wrong = {**GOOD, "claims": [{**GOOD["claims"][0], "predicate": "different_gross"},
                                 *GOOD["claims"][1:]]}  # fmt: skip
     out = await (await rig(answer(wrong))).run(DIRECT)
-    # What is kept is the completed draft the validator refused: its reason now cites the
-    # offered same_gross, and k1 is still false.
+    # What is kept is the completed draft the validator refused: its reason still cites
+    # the false k1, since completion never rewrites a reason the model chose.
     assert out.refused is not None
     assert (out.refused.rule, out.refused.at, out.refused.checks) == (
         "truth",
         "k1",
-        (("truth", "k1"),),
+        (("truth", "k1"), ("reasoning", "reasoning[0]")),
     )
     assert out.refused.draft["claims"][0] == wrong["claims"][0]
 

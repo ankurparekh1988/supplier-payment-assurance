@@ -595,3 +595,25 @@ async def test_diagnosis_lists_every_failing_claim_item_and_rule_beyond_the_firs
     shown, registered = await example()
     assert diagnose(json.dumps(GOOD), run_id=RUN, request_no=1, manifests={1: shown},
                     registered=registered, status=STATUS) == ()  # fmt: skip
+
+
+async def test_diagnosis_reports_each_independent_reasoning_failure_at_its_index() -> None:
+    shown, registered = await example()
+    wrong = draft(reasoning=[
+        {"code": "amount_differs", "claims": ["k1"]},  # cites same_gross
+        {"code": "supplier_differs", "claims": ["k2"]},  # cites same_supplier_text
+    ])  # fmt: skip
+    checks = diagnose(json.dumps(wrong), run_id=RUN, request_no=1, manifests={1: shown},
+                      registered=registered, status=STATUS)  # fmt: skip
+    assert [c for c in checks if c[0] == "reasoning"] == [
+        ("reasoning", "reasoning[0]"), ("reasoning", "reasoning[1]"),
+    ]  # fmt: skip
+    # A dangling id in one reason doesn't hide the other's failure.
+    dangling = draft(reasoning=[
+        {"code": "flagged_by_rule", "claims": ["k99"]},
+        {"code": "supplier_differs", "claims": ["k2"]},
+    ])  # fmt: skip
+    checks = diagnose(json.dumps(dangling), run_id=RUN, request_no=1, manifests={1: shown},
+                      registered=registered, status=STATUS)  # fmt: skip
+    assert ("identifiers", "reasoning[0]") in checks
+    assert ("reasoning", "reasoning[1]") in checks

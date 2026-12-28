@@ -10,6 +10,7 @@ a chosen reason cites, and every claim on the other side of the pairs the draft 
 kept. The answer stays a ``draft/3``.
 """
 
+import itertools
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -97,10 +98,11 @@ def _reasons(claims: tuple[Claim, ...], shown: ModelInputManifest) -> tuple[Reas
     for pair in dict.fromkeys(pairs(shown).values()):
         about = [c for c in claims if pair in pairs_of(c, shown)]
         for code, (required, _) in REASONS.items():
-            cited = [next((c for c in about if c.predicate == p), None) for p in required]
-            if all(cited):
-                reason = Reason(code, tuple(c.id for c in cited if c is not None))
-                if reason not in found:
+            # Every way the pair's claims can back the code: a credit reason once per payment.
+            options = [[c for c in about if c.predicate == p] for p in required]
+            for cited in itertools.product(*options):
+                reason = Reason(code, tuple(c.id for c in cited))
+                if len(set(reason.claims)) == len(cited) and reason not in found:
                     found.append(reason)
     return tuple(found)
 
@@ -217,10 +219,52 @@ class _Claims:
         key = _key(c)
         if key not in self._ids:
             taken = {x.id for x in self.claims}
-            free = next(f"k{n}" for n in range(1, 100) if f"k{n}" not in taken)
+            # The offer's own id where it is free, so a reason's ids still name its claims.
+            free = (
+                c.id
+                if c.id not in taken
+                else next(f"k{n}" for n in range(1, 100) if f"k{n}" not in taken)
+            )
             self.claims.append(replace(c, id=free))
             self._ids[key] = free
         return self._ids[key]
+
+
+def _holds(r: Reason, claims: Mapping[str, Claim], shown: ModelInputManifest) -> bool:
+    """Whether a reason already cites exactly its code's claims, about one pair."""
+    if not all(k in claims for k in r.claims):
+        return False
+    cited = [claims[k] for k in r.claims]
+    common = set.intersection(*(pairs_of(c, shown) for c in cited)) if cited else set()
+    return sorted(c.predicate for c in cited) == sorted(REASONS[r.code][0]) and bool(common)
+
+
+def _resolved(
+    r: Reason, d: Draft, o: Offer, by_id: Mapping[str, Claim], shown: ModelInputManifest,
+    have: _Claims,
+) -> Reason:  # fmt: skip
+    """The reason with any claim it lacks added, or as it came if that would be a guess.
+
+    A reason that already holds is kept. Otherwise each cited id means the draft's claim,
+    or failing that the offer's claim with that id; only an offered reason of the same
+    code that contains all of them, and the only such one, completes it.
+    """
+    mine = {c.id: c for c in d.claims}
+    if _holds(r, mine, shown):
+        return r
+    meant: set[tuple[str, str, str | None]] = set()
+    for k in r.claims:
+        claim = mine.get(k) or by_id.get(k)
+        if claim is None:
+            return r  # a dangling id names nothing to complete from
+        meant.add(_key(claim))
+    fits = [
+        x for x in o.reasons
+        if x.code == r.code and meant <= {_key(by_id[k]) for k in x.claims}
+    ]  # fmt: skip
+    if len(fits) != 1:
+        return r  # none, or more than one: never guess the payment or pair
+    return Reason(r.code, tuple(have.need(by_id[k]) for k in fits[0].claims))
 
 
 def _named(claims: list[Claim], shown: ModelInputManifest) -> set[Pair]:
@@ -255,26 +299,14 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
         return raw
     have = _Claims(d.claims)
     by_id = {c.id: c for c in o.claims}
-    said = {c.id: _key(c) for c in d.claims}
     reasons: list[Reason] = []
     for r in d.reasoning:
-        # Matched by what the claims say, not their ids: the pair the draft meant wins.
-        meant = {said[k] for k in r.claims if k in said}
-        offered = [x for x in o.reasons if x.code == r.code]
-        chosen = max(
-            offered, key=lambda x: len(meant & {_key(by_id[k]) for k in x.claims}), default=None
-        )
-        fixed = r
-        if chosen is not None:
-            fixed = Reason(r.code, tuple(have.need(by_id[k]) for k in chosen.claims))
+        fixed = _resolved(r, d, o, by_id, shown, have)
         if fixed not in reasons:
             reasons.append(fixed)
     side = SIDE.get(d.assessment)
+    # Evidence for the assessment is the model's choice: a bare one stays bare and is refused.
     if side is not None:
-        if not any(STANCE[c.predicate] == side and pairs_of(c, shown) for c in have.claims):
-            for c in o.claims:
-                if STANCE[c.predicate] == side and pairs_of(c, shown):
-                    have.need(c)
         # Exactly the validator's one-sided rule: each opposing signal of a named pair.
         other = CHALLENGES if side == SUPPORTS else SUPPORTS
         owed = {x for pair in _named(have.claims, shown) for x in signals(pair, shown)}

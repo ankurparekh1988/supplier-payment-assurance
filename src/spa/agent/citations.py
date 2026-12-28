@@ -460,9 +460,9 @@ def diagnose(
 ) -> tuple[Check, ...]:
     """Every failing check, for diagnosis: :func:`validate` stops at the first and decides.
 
-    Each claim is checked alone up to its first failure, then each item, then the rules
-    about the whole draft. A refused draft can then be fixed in one pass, not one rule at a
-    time. Nothing here admits a draft.
+    Each claim is checked alone up to its first failure, then each item, the rules about
+    the whole draft, and each reason alone. A refused draft can then be fixed in one pass,
+    not one rule at a time. Nothing here admits a draft.
 
     Args:
         raw (str): The response text.
@@ -489,7 +489,7 @@ def diagnose(
     ):
         return tuple(found)  # fmt: skip
     assert shown is not None  # noqa: S101 - the visibility step required it
-    named = _first(found, lambda: _identifiers(draft))
+    _first(found, lambda: _identifiers(draft))
     empty = replace(draft, claims=(), missing=(), next_steps=(), reasoning=())
     for c in draft.claims:
         one = replace(empty, claims=(c,))
@@ -527,6 +527,21 @@ def diagnose(
     unmarked = not compared or "supplier_text_not_compared" not in draft.limitations
     _first(found, lambda: _require(unmarked, "truth"))
     _first(found, lambda: _completeness(draft, shown))
-    if named:  # reasons name claims by id: dangling ids were found above
-        _first(found, lambda: _reasoning(draft, shown))
+    by_id = {c.id: c for c in draft.claims}
+    for i, r in enumerate(draft.reasoning):
+        # Each reason alone, at its own index: one dangling id hides no other failure.
+        at = f"reasoning[{i}]"
+        if not all(k in by_id for k in r.claims):
+            found.append(("identifiers", at))
+            continue
+
+        only = replace(draft, reasoning=(r,))
+
+        def reason(one: Draft = only, at: str = at) -> None:
+            try:
+                _reasoning(one, shown)
+            except _FailedError as failed:
+                raise _FailedError(failed.code, at) from None
+
+        _first(found, reason)
     return tuple(found)
