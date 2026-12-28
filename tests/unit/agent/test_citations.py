@@ -14,7 +14,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from spa.agent.citations import Invalid, Valid, validate
-from spa.agent.draft import DRAFT_SCHEMA, PREDICATES
+from spa.agent.draft import BOUNDS, DRAFT_SCHEMA, PREDICATES
 from spa.agent.pack import ModelInputManifest, Pack, Refs, manifest, pack
 from spa.agent.render import render
 from spa.app.ai import ScreenedContext, screen_untrusted
@@ -121,6 +121,26 @@ async def test_free_text_sentences_are_refused_by_the_schema() -> None:
         failed(await check(as_code), "schema")
         as_predicate = draft(claims=[{**SAME_GROSS, "predicate": sentence}, SAME_NAME, FLAGGED])
         failed(await check(as_predicate), "schema")
+
+
+async def test_the_parser_enforces_the_forms_and_limits_the_schema_does_not_offer() -> None:
+    item = {"code": "invoice_reference", "subject": "p2"}
+    step = {"code": "request_invoice", "subject": "p2"}
+    reason = {"code": "flagged_by_rule", "claims": ["k3"]}
+    for wrong in (
+        {"claims": [{**SAME_GROSS, "id": "claim1"}]},
+        {"claims": [{**SAME_GROSS, "subject": "payment 1"}]},
+        {"claims": [{**SAME_GROSS, "values": []}]},
+        {"claims": [{**SAME_GROSS, "values": _pair("p1", "p2", "gross") * 3}]},
+        {"claims": [{**GAP, "id": f"k{n}"} for n in range(BOUNDS["claims"] + 1)]},
+        {"missing": [item] * (BOUNDS["missing"] + 1)},
+        {"next_steps": [step] * (BOUNDS["next_steps"] + 1)},
+        {"reasoning": [reason] * (BOUNDS["reasoning"] + 1)},
+        {"reasoning": [{**reason, "claims": []}]},
+        {"reasoning": [{**reason, "claims": ["k1", "k2", "k3"]}]},
+        {"limitations": ["no_invoice_data"] * (BOUNDS["limitations"] + 1)},
+    ):
+        failed(await check(draft(**wrong)), "schema")
 
 
 async def test_self_pair_comparison_fails() -> None:
@@ -294,7 +314,8 @@ def test_the_offered_schema_covers_every_claim_within_azures_limits() -> None:
     assert properties <= 100 and depth <= 5
     variants = DRAFT_SCHEMA["properties"]["claims"]["items"]["anyOf"]
     offered = [p for v in variants for p in v["properties"]["predicate"]["enum"]]
-    assert sorted(offered) == sorted(PREDICATES)
+    assert sorted(offered) == sorted(PREDICATES)  # each in exactly one variant
+    assert all(next(iter(v["properties"])) == "predicate" for v in variants)
 
 
 async def test_correct_citation_for_a_different_claim_fails() -> None:

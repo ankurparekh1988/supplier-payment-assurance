@@ -5,7 +5,15 @@ import re
 import pytest
 
 from spa.agent import prompts
-from spa.agent.draft import PAIR_PATHS, REASONS, SINGLE_PATHS, STANCE, SUBJECT_LETTER
+from spa.agent.draft import (
+    BOUNDS,
+    CLAIM_ID,
+    PAIR_PATHS,
+    REASONS,
+    SINGLE_PATHS,
+    STANCE,
+    SUBJECT_LETTER,
+)
 from spa.agent.prompts import A5, DIRECT, PROMPTS
 from spa.app.ai import Instructions
 
@@ -40,6 +48,16 @@ def test_each_prompt_states_every_claims_subject_and_object(prompt: Instructions
         named |= dict.fromkeys(claims.split(", "), subject)
     what = {"f": "the flag's ref", "p": "one payment's ref", "c": "the case's ref"}
     assert named == {p: what[SUBJECT_LETTER[p]] for p in SINGLE_PATHS}
+
+
+@BOTH
+def test_each_prompt_states_the_ids_refs_and_limits_the_schema_cannot(prompt: Instructions) -> None:
+    # Azure's strict mode has no patterns or array bounds; the parser still enforces them.
+    found = re.search(r"List at most ([0-9a-z_, ]+); a list may be empty\.", prompt.text)
+    assert found and found[1] == ", ".join(f"{n} {name}" for name, n in BOUNDS.items())
+    assert "k and a number, k1, k2 and so on" in prompt.text
+    assert CLAIM_ID.fullmatch("k1") and CLAIM_ID.fullmatch("k2")
+    assert "Copy each ref exactly as the facts show it" in prompt.text
 
 
 @BOTH
