@@ -31,7 +31,10 @@ _RULES = (
     "your own: the server adds the values each claim cites and writes the sentences. "
     "Choose the assessment the claims support best: possible_duplicate when they point to one "
     "payment made twice, likely_legitimate when they show the payments differ, undetermined "
-    "when the facts can't decide, with a missing item or a limitation. Include the claims your "
+    "when the facts can't decide, with a missing item or a limitation. The flag only means the "
+    "duplicate rule matched, so weigh every claim, not the flag alone: a matched credit or a "
+    "different supplier name points to likely_legitimate, and the same supplier and amount "
+    "in different periods may be a recurring payment. Include the claims your "
     "assessment rests on and the reasons that explain it. The server adds every claim a chosen "
     "reason cites and every claim on the other side of the pair, so the draft covers both. "
     "List what is missing rather than guessing. " + list_limits()

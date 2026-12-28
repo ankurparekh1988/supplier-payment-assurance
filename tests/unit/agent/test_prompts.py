@@ -31,6 +31,15 @@ def test_each_prompt_says_the_schema_offers_only_what_the_facts_support(
 
 
 @BOTH
+def test_each_prompt_says_the_flag_alone_does_not_decide(prompt: Instructions) -> None:
+    # Live drafts called a different supplier and a matched credit possible duplicates.
+    assert "The flag only means the duplicate rule matched" in prompt.text
+    assert "a matched credit or a different supplier name points to likely_legitimate" in (
+        prompt.text
+    )
+
+
+@BOTH
 def test_each_prompt_states_the_list_limits_the_schema_cannot(prompt: Instructions) -> None:
     # Azure's strict mode has no array bounds; the parser still enforces them.
     found = re.search(r"List at most ([0-9a-z_, ]+); a list may be empty\.", prompt.text)

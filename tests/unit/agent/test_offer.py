@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from spa.agent.citations import Valid
-from spa.agent.draft import Claim
+from spa.agent.draft import BOUNDS, Claim
 from spa.agent.offer import Offer, complete, offer, offered_schema
 from spa.agent.pack import ModelInputManifest
 from spa.domain.evidence import Evidence
@@ -170,3 +170,39 @@ async def test_the_offered_schema_stays_within_azures_limits() -> None:
         shown, registered = await example(b=b)
         properties, depth = walk(offered_schema(_offer(shown, registered)), 0)
         assert properties <= 100 and depth <= 5, (properties, depth)
+
+
+async def test_every_reason_a_matched_credit_offers_fits_in_one_draft() -> None:
+    # A live matched-credit draft was refused as off-schema: it had five offered reasons.
+    shown, registered = await example(b=member(P_B, "COPY", DAY_A, 342, reversal_status="MATCHED"))
+    o = _offer(shown, registered)
+    assert len(o.reasons) == 5
+    body = {
+        "assessment": "likely_legitimate",
+        "claims": [
+            {"id": c.id, "predicate": c.predicate, "subject": c.subject, "object": c.object}
+            for c in o.claims
+        ],
+        "missing": [],
+        "next_steps": [],
+        "reasoning": [{"code": r.code, "claims": list(r.claims)} for r in o.reasons],
+        "limitations": [],
+    }
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    assert len(done["reasoning"]) == 5
+
+
+async def test_completion_keeps_the_first_missing_items_and_steps_within_the_limits() -> None:
+    # The offer allows eight of each; a draft may list four, the first the model chose.
+    shown, registered = await example()
+    o = _offer(shown, registered)
+    items = [{"code": c, "subject": s} for c, subjects in o.missing for s in subjects]
+    steps = [{"code": c, "subject": s} for c in ("request_invoice", "check_remittance",
+             "confirm_bank_details", "contact_budget_holder") for s in o.payments]  # fmt: skip
+    body = draft(missing=items + items[:1], next_steps=steps)
+    assert len(items) > BOUNDS["missing"] and len(steps) > BOUNDS["next_steps"]
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    assert done["missing"] == items[: BOUNDS["missing"]]
+    assert done["next_steps"] == steps[: BOUNDS["next_steps"]]

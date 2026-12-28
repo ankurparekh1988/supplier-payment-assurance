@@ -14,8 +14,9 @@ Azure CLI identity, which needs the Cognitive Services OpenAI User role on the a
 Shield and PII answer clean locally; the hosted run screens for real. These calls bypass the
 app's spend ledger, so each attempt prints its own tokens and cost.
 
-Each attempt prints one line, with every failing check (not only the first), then its
-draft. The exit status is 0 only if every attempt drafted.
+Each attempt prints one line, with every failing check (not only the first) and whether
+its assessment is one expected for the case, then its draft, or the raw answer if none was
+kept. The exit status is 0 only if every attempt drafted; judgement is reported only.
 """
 
 import argparse
@@ -44,7 +45,7 @@ from spa.agent.gate import RunGate
 from spa.agent.ports import SYNTHETIC
 from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
-from spa.app.ai import AiOperation, AiPorts
+from spa.app.ai import AiOperation, AiPorts, ChatRequest, ChatResult, Refusal
 from spa.domain.states import InvestigationState
 from spa.settings import COGNITIVE_SCOPE, _ai_origin
 
@@ -81,9 +82,34 @@ CASES: dict[str, Callable[[], MemoryReads]] = {
 """Made-up cases: the same supplier and amount in one month or across two, a matched
 credit, a missing date and a different supplier."""
 
+EXPECTED: dict[str, tuple[str, ...]] = {
+    "same_month": ("possible_duplicate",),
+    "two_months": ("likely_legitimate", "undetermined"),  # may be a recurring payment
+    "matched_credit": ("likely_legitimate",),  # the credit already offsets the copy
+    "missing_date": ("possible_duplicate", "undetermined"),
+    "different_supplier": ("likely_legitimate",),
+}
+"""The assessments a reviewer would accept for each case: reported, never failing."""
 
-def report(case: str, prompt: str, n: int, out: RunOutput, r: Rig, s: float) -> dict[str, Any]:
-    """One attempt's record: outcome, every failing check, tokens, cost and the draft."""
+
+class _Kept:
+    """The chat adapter, keeping each answer's raw text so a refusal can be read."""
+
+    def __init__(self, inner: AzureChat) -> None:
+        self.inner = inner
+        self.texts: list[str] = []
+
+    async def complete(self, request: ChatRequest) -> ChatResult | Refusal:
+        result = await self.inner.complete(request)
+        if isinstance(result, ChatResult) and result.content is not None:
+            self.texts.append(result.content)
+        return result
+
+
+def report(
+    case: str, prompt: str, n: int, out: RunOutput, r: Rig, s: float, texts: list[str]
+) -> dict[str, Any]:
+    """One attempt's record: outcome, every failing check, judgement, tokens, cost, draft."""
     chats = [a for a in r.recorder.attempts if a.operation is AiOperation.CHAT]
     # Shield and PII are stand-ins here: only the chat reservations cost anything.
     cost = sum(d.get("actual_cost") or 0 for d in r.reservations() if d["operation"] == "chat")
@@ -94,14 +120,18 @@ def report(case: str, prompt: str, n: int, out: RunOutput, r: Rig, s: float) -> 
         "completion_tokens": out.usage.completion_tokens,
         "reasoning_tokens": out.usage.reasoning_tokens,
         "cost_usd": cost / 1_000_000, "seconds": round(s, 1),
+        "expected": list(EXPECTED[case]), "judged": False,
     }  # fmt: skip
     if out.candidate is not None:
         record["draft"] = out.candidate.draft
+        record["judged"] = out.candidate.draft["assessment"] in EXPECTED[case]
     elif out.refused is not None:
         record["checks"] = [f"{code}:{at or 'none'}" for code, at in out.refused.checks]
         record["draft"] = out.refused.draft
     elif out.failure_codes:
         record["checks"] = [f"{code}:none" for code in out.failure_codes]
+    if out.candidate is None and texts:
+        record["raw"] = texts[-1]  # synthetic cases only: the answer as the model sent it
     return record
 
 
@@ -116,16 +146,18 @@ async def attempt(
     """One run on a fresh memory ledger, with only chat sent to Azure."""
     r = await rig(reads=CASES[case]())
     stand_ins = r.ports
+    texts: list[str] = []
 
     def ports(gate: RunGate) -> AiPorts:
-        chat = AzureChat(MeteredTransport(client, tokens, gate), args.endpoint, args.scope,
-                         args.deployment)  # fmt: skip
+        chat = _Kept(AzureChat(MeteredTransport(client, tokens, gate), args.endpoint,
+                               args.scope, args.deployment))  # fmt: skip
+        chat.texts = texts
         return replace(stand_ins(gate), chat=chat)
 
     r.ports = ports  # type: ignore[method-assign]
     started = time.monotonic()
     out = await r.run(PROMPTS[prompt])
-    return report(case, prompt, n, out, r, time.monotonic() - started)
+    return report(case, prompt, n, out, r, time.monotonic() - started, texts)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -172,6 +204,7 @@ async def loop(
     )  # fmt: skip
     tokens = ScopedTokens(credential or AzureCliCredential())
     passed: Counter[tuple[str, str]] = Counter()
+    judged = 0
     cost = 0.0
     try:
         for case in args.cases:
@@ -179,6 +212,7 @@ async def loop(
                 for n in range(1, args.runs + 1):
                     record = await attempt(case, prompt, n, client, tokens, args)
                     passed[case, prompt] += record["outcome"] == InvestigationState.DRAFTED.value
+                    judged += record["judged"]
                     cost += record["cost_usd"]
                     print(json.dumps({k: v for k, v in record.items() if k != "draft"},
                                      separators=(",", ":")))  # fmt: skip
@@ -196,6 +230,8 @@ async def loop(
                   f"passed={passed[case, prompt]}/{args.runs}")  # fmt: skip
     total = len(args.cases) * len(args.prompts) * args.runs
     print(f"draft_loop passed={sum(passed.values())}/{total} cost_usd={cost:.6f}")
+    # Judgement is reported, not gated: whether it blocks is the owner's call.
+    print(f"draft_loop judged={judged}/{total}")
     return 0 if sum(passed.values()) == total else 1
 
 

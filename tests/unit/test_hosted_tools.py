@@ -140,7 +140,7 @@ def test_size_check_bounds_a_long_name_for_the_direct_prompt_only(
 ) -> None:
     assert size_check.main(_labelled(["--prompt", "direct"], 128)) == 0
     out = capsys.readouterr().out
-    assert "direct=9555 limit=20000 fits=true" in out
+    assert "direct=9802 limit=20000 fits=true" in out
     fields = dict(f.split("=") for f in out.split()[1:])
     assert fields["prompt"] == "direct" and fields["fits"] == "true"
     assert int(fields["direct"]) <= size_check.TPM and "a5" not in fields  # A5 isn't bounded here

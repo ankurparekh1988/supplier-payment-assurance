@@ -77,3 +77,29 @@ def test_a_token_is_never_sent_outside_an_azure_ai_origin() -> None:
                      "https://synthetic.openai.azure.com/openai"):  # fmt: skip
         with pytest.raises(ValueError, match="--endpoint"):
             draft_loop.parse_args(["--endpoint", endpoint, "--deployment", "chat"])
+
+
+async def test_each_attempt_names_the_expected_assessment_and_whether_it_matched(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # Judgement doesn't fail an attempt; it is reported beside the outcome.
+    out = tmp_path / "attempts.jsonl"
+    argv = ["--cases", "same_month,different_supplier", "--prompt", "direct", "--runs", "1",
+            "--out", str(out)]  # fmt: skip
+    await _loop(argv, [])
+    same, different = (json.loads(line) for line in out.read_text().splitlines())
+    assert (same["expected"], same["judged"]) == (["possible_duplicate"], True)
+    assert different["expected"] == ["likely_legitimate"]
+    assert different["judged"] is (
+        different.get("draft", {}).get("assessment") == "likely_legitimate"
+    )
+    assert "draft_loop judged=" in capsys.readouterr().out
+
+
+async def test_an_off_schema_answer_keeps_its_raw_text(tmp_path: Path) -> None:
+    out = tmp_path / "attempts.jsonl"
+    argv = ["--cases", "same_month", "--prompt", "direct", "--runs", "1", "--out", str(out)]
+    await _loop(argv, [{"assessment": "possible_duplicate"}])
+    [record] = (json.loads(line) for line in out.read_text().splitlines())
+    assert (record["outcome"], record["code"]) == ("INCOMPLETE", "model_malformed")
+    assert json.loads(record["raw"]) == {"assessment": "possible_duplicate"}

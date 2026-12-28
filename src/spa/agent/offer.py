@@ -11,7 +11,7 @@ kept. The answer stays a ``draft/3``.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -26,6 +26,7 @@ from spa.agent.citations import (
 )
 from spa.agent.draft import (
     ASSESSMENTS,
+    BOUNDS,
     CHALLENGES,
     DRAFT_SCHEMA,
     LIMITATIONS,
@@ -195,6 +196,10 @@ def _doc(d: Draft) -> dict[str, Any]:
     }
 
 
+def _first[T](items: Sequence[T], key: str) -> tuple[T, ...]:
+    return tuple(dict.fromkeys(items))[: BOUNDS[key]]
+
+
 def _key(c: Claim) -> tuple[str, str, str | None]:
     return (c.predicate, c.subject, c.object)
 
@@ -226,7 +231,8 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
     Each chosen reason cites the offered claims for its code, added if absent. A
     substantive assessment gets the offered claims on its own side if the draft has none,
     then each signal on the other side of a pair it names, so no draft is one-sided. A
-    limitation that supplier names weren't compared goes when a supplier claim is kept. A
+    limitation that supplier names weren't compared goes when a supplier claim is kept. Each
+    list keeps its first distinct items up to its limit, since the offer allows more. A
     draft the validator would accept keeps its claims and reasons; anything this can't
     read is returned as it came, for the validator to refuse.
 
@@ -239,7 +245,8 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
         str: The completed ``draft/3`` as JSON, or ``raw`` if it doesn't parse.
     """
     try:
-        d = parse(raw)
+        # The offer can hold more items than a draft may list: the limits apply below.
+        d = parse(raw, bounds={"claims": BOUNDS["claims"]})
     except SchemaError:
         return raw
     have = _Claims(d.claims)
@@ -274,7 +281,11 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
     limitations = tuple(
         x for x in d.limitations if not (compared and x == "supplier_text_not_compared")
     )
-    # Over the claims bound, the validator refuses it as off-schema: nothing is dropped here.
-    done = Draft(d.assessment, tuple(have.claims), d.missing, d.next_steps, tuple(reasons),
-                 limitations)  # fmt: skip
+    # Lists keep their first distinct items, in the model's order, up to each limit. Over
+    # the claims limit the validator refuses it as off-schema: a claim is never dropped.
+    done = Draft(
+        d.assessment, tuple(have.claims), _first(d.missing, "missing"),
+        _first(d.next_steps, "next_steps"), _first(reasons, "reasoning"),
+        _first(limitations, "limitations"),
+    )  # fmt: skip
     return json.dumps(_doc(done))
