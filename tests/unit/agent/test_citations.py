@@ -247,7 +247,7 @@ async def test_dangling_or_duplicate_claim_ids_fail() -> None:
 
 
 def test_the_server_derives_what_each_claim_cites() -> None:
-    # A live draft was refused for citing a field it was never shown: it no longer names any.
+    # The model names no field, so it can never cite one it wasn't shown.
     everything = [
         claim("k1", "different_source_period", "p1", "p2"), flagged("k2"),
         claim("k3", "no_credit", "p2", None), claim("k4", "credit_matched", "p1", None),

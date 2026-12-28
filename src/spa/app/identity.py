@@ -350,7 +350,8 @@ class SignInNonces:
     Before signing in there is no person to store a challenge for, so the server signs the
     nonce and its time instead and keeps nothing. It proves the sign-in was made for this
     server and since then; Microsoft's ID token binds it to the person. A proof still works
-    once: a session only ever starts from a sign-in newer than its last.
+    once: it is accepted only from a member of one tenant, whose session only ever starts
+    from a sign-in newer than its last.
     """
 
     def __init__(self, key: bytes) -> None:
@@ -547,6 +548,7 @@ class IdentityService:
 
         Raises:
             UnauthenticatedError: If the proof doesn't match, is stale, or was used before.
+            TenantRequiredError: If a sign-in's proof comes from a member of several tenants.
         """
         claims = await self._verify_access(token)
         self._limiter.take((claims.tid, claims.oid))
@@ -563,14 +565,18 @@ class IdentityService:
         if proof.auth_time != claims.replay_auth_time:
             raise UnauthenticatedError("access and id tokens are from different sign-ins")
         async with self._store.transaction() as tx:
-            principal, mine = await self._enter(tx, claims, tenant_header)
+            now = await tx.now()
+            issued_at = self._nonces.issued_at(proof.nonce, now)
+            # A sign-in nonce names no tenant, so its proof can't choose one: it would work
+            # once in each. Someone with several needs a challenge, which is bound to its own.
+            principal, mine = await self._enter(
+                tx, claims, tenant_header, only_tenant=issued_at is not None
+            )
             await self._recheck_locked(tx, mine)
             key = SessionKey(principal.tenant_id, _human(principal))
             # The proof's sid already equals the completing token's; the challenge may
             # name the sign-in session that requested it, which a forced sign-in replaces.
-            now = await tx.now()
             rebound = None
-            issued_at = self._nonces.issued_at(proof.nonce, now)
             if issued_at is None:  # not a sign-in's nonce, so a stored challenge's
                 consumed = await tx.consume_challenge(key, _hash(proof.nonce))
                 if consumed is None:
@@ -623,10 +629,17 @@ class IdentityService:
             raise ServiceUnavailableError("signing keys unavailable") from None
 
     async def _enter(
-        self, tx: AuthTransaction, claims: AccessClaims, tenant_header: str | None
+        self,
+        tx: AuthTransaction,
+        claims: AccessClaims,
+        tenant_header: str | None,
+        *,
+        only_tenant: bool = False,
     ) -> tuple[Principal, list[MembershipRow]]:
         identity = HumanIdentity(claims.oid, claims.tid, claims.sid)
         rows = await tx.memberships(identity)
+        if only_tenant and len({row.tenant_id for row in rows}) > 1:
+            raise TenantRequiredError("several tenants for one sign-in proof")
         tenant_id = _select_tenant(rows, tenant_header)
         mine = [row for row in rows if row.tenant_id == tenant_id]
         roles = _roles(mine)

@@ -43,7 +43,7 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
 | `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; investigation requests are its business task |
-| `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker doesn't run it yet |
+| `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker runs it only with live AI set, and no live draft has been accepted yet |
 | `spa.eval` | Evaluation: the frozen development cases, the offline scorer and its report | Implemented, tested offline; no hosted run scored yet |
 | `spa.mcp`, `spa.ml` | MCP server, anomaly model | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page, sign-in, the recovery queue, case evidence and decisions |

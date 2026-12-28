@@ -89,7 +89,9 @@ export function App({ source, config }: Props) {
       if (finishing.current !== null) {
         try {
           await finishing.current
-        } catch {
+        } catch (error) {
+          const code = error instanceof ApiError ? error.code : 'unexpected'
+          if (code === 'tenant_required' || code === 'forbidden') return setSignIn({ kind: 'refused', text: REFUSALS[code] })
           return setSignIn({ kind: 'needs-session', note: "Sign-in couldn't finish. Try again." })
         }
       }

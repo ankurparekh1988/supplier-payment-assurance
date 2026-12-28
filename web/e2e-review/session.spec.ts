@@ -185,3 +185,19 @@ test("a sign-in that can't start says so and can be tried again", async ({ page 
   await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
 })
+
+for (const [status, code, text] of [
+  [400, 'tenant_required', "You belong to several organisations; choosing one isn't available yet."],
+  [403, 'forbidden', "Your role can't use this service."],
+] as const) {
+  test(`a sign-in refused with ${code} says why`, async ({ page }) => {
+    await reset(page)
+    await page.route('**/api/v1/step-up/complete', (route) =>
+      route.fulfill({ status, contentType: 'application/problem+json', body: JSON.stringify({ type: 'about:blank', title: 'x', status, code }) }),
+    )
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+    await expect(page.getByRole('heading', { name: 'Access not available' })).toBeVisible()
+    await expect(page.getByText(text)).toBeVisible()
+  })
+}

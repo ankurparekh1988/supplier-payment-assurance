@@ -651,6 +651,43 @@ async def test_concurrent_sign_in_completion_has_exactly_one_winner(env: Env) ->
     assert sorted(r.status_code for r in results) == [204, 401, 401, 401]
 
 
+async def _sessions(env: Env, who: Person) -> int:
+    ((count,),) = await env.sql("SELECT count(*) FROM spa.user_session WHERE sid = :s", s=who.sid)
+    return int(count)
+
+
+async def test_a_sign_in_proof_never_chooses_between_tenants(env: Env) -> None:
+    # The nonce names no tenant, so one proof could otherwise start a fresh session in each.
+    analyst = person(env, ANALYST)  # a member of tenants A and B
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    for tenant in (None, TENANT_A, TENANT_B, TENANT_A):
+        assert_problem(await analyst.complete(nonce, now, tenant), 400, "tenant_required")
+    results = await asyncio.gather(
+        *(analyst.complete(nonce, now, t) for t in (TENANT_A, TENANT_B) * 2)
+    )
+    assert [r.status_code for r in results] == [400] * 4
+    assert await _sessions(env, analyst) == 0
+
+
+async def test_several_tenants_each_start_from_their_own_challenge(env: Env) -> None:
+    analyst = person(env, ANALYST)
+    nonce, auth_time = await analyst.challenge(TENANT_A), await env.db_now()
+    # Tenant A's challenge starts tenant A alone.
+    assert_problem(await analyst.complete(nonce, auth_time, TENANT_B), 401, "unauthenticated")
+    assert (await analyst.complete(nonce, auth_time, TENANT_A)).status_code == 204
+    assert await _sessions(env, analyst) == 1
+    assert_problem(await analyst.get("/api/v1/me", TENANT_B), 401, "reauth_required")
+
+
+async def test_a_sign_in_proof_for_one_tenant_accepts_only_that_tenant(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    assert_problem(await clerk.complete(nonce, now, TENANT_B), 404, "not_found")
+    assert (await clerk.complete(nonce, now, TENANT_A)).status_code == 204
+    nobody = person(env, NOBODY)
+    assert_problem(await nobody.complete(await _sign_in_nonce(env), now), 403, "forbidden")
+
+
 async def test_a_sign_in_nonce_proves_nothing_about_an_older_sign_in(env: Env) -> None:
     clerk = await new_clerk(env)
     nonce, now = await _sign_in_nonce(env), await env.db_now()

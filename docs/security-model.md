@@ -106,7 +106,7 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 
 **Creating or renewing a session.** Only a completed sign-in that carried a server nonce creates or renews a session; an ordinary request never does.
 1. The server issues the nonce, in one of two ways:
-   - **Signing in:** `POST /api/v1/sign-in/nonce` needs no token, because nobody has signed in yet. The nonce holds its own time and an HMAC signature under a labelled use of `SPA_PSEUDONYM_KEY`, lives ten minutes, and nothing is stored. So one trip to Microsoft both signs the person in and starts the session.
+   - **Signing in:** `POST /api/v1/sign-in/nonce` needs no token, because nobody has signed in yet. The nonce holds its own time and an HMAC signature under a labelled use of `SPA_PSEUDONYM_KEY`, lives ten minutes, and nothing is stored. So one trip to Microsoft both signs the person in and starts the session. The nonce names no tenant, so its proof is accepted only from a person with a live membership in exactly one: with several, the answer is `tenant_required`, whatever `X-Tenant` says, and each tenant's session needs its own challenge.
    - **A fresh sign-in for a decision:** `POST /api/v1/step-up/challenge` needs a valid access token and a live membership. The rest of this step is about this challenge.
    - It returns a 256-bit random nonce once.
    - Only the nonce's SHA-256 hash is stored, bound to the person and tenant (and recorded against the sign-in session that asked for it).
@@ -120,7 +120,7 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 3. In one transaction, the API locks the person's membership, consumes the challenge (if there was one), starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
 
 **Replay protection:**
-- A sign-in nonce isn't stored, so it isn't what makes a proof single-use. The session is: it only starts or renews from an `auth_time` strictly newer than its last, so the same proof never works twice, even sent at the same moment.
+- A sign-in nonce isn't stored, so it isn't what makes a proof single-use. That comes from the session: it only starts or renews from an `auth_time` strictly newer than its last. With only one tenant's session to start, the same proof never works twice, even sent at the same moment.
 - Session rows are never deleted. An expired session keeps its last fresh sign-in time, so replaying the same proof can't revive it.
 - An access token whose `auth_time` is older than the session's latest fresh sign-in can't use the session. The two provider markers are compared exactly, with no tolerance.
   - **Why `auth_time` and not `iat`:** Entra backdates `iat` by about five minutes, so `iat` can't tell an earlier token from a new one.
@@ -345,7 +345,8 @@ Tokens are never logged.
 Council text and a person's question are untrusted: either may carry instructions aimed
 at a model. Before any of it can reach a model it passes one gate, and any doubt refuses
 the request rather than dropping a part of it. This part is tested with deterministic
-fakes and hand-written provider responses; no real AI service has been called yet.
+fakes and hand-written provider responses. Hosted runs have also called the real services,
+on synthetic data only.
 
 - **Prompt Shields.** The question is screened as the user prompt on every call, even
   when there is no evidence. Evidence is cut into pieces of at most 9,500 characters that

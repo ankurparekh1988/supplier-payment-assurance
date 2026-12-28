@@ -272,7 +272,7 @@ The owner runs these steps in order, and every step reads back its own result. `
 1. **Before anything:**
    - **Image and schema:** main is deployed in **fake** mode on its attested image, with migrations 0014/0015 and the deployment tuple (gpt-5.4-mini 2026-03-17, Global Standard, the worker as the only AI caller).
    - **Ledger month:** `python -m spa.ledger status 2026-12` shows December open and **disabled**. Health and snapshot are fresh.
-   - **Room:** daily capacity, the run's US$0.072 of worst-case room and its run count against the US$1 / 20-run allowance remain, and the claim cut-off is still ahead.
+   - **Room:** daily capacity, the run's US$0.072 of worst-case room under the month's cap and one of the day's four runs remain, and the claim cut-off is still ahead.
    - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before live AI is set. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
 2. **Qualify the AC8 case:**
    - **Set the subject:** compute it privately with `python -m scripts.hosted.digests subject < subject.json`, from the five AC8 fields. Add it to `TERRAFORM_SETTINGS` as `TF_VAR_agent_check_subject` and deploy.
@@ -282,8 +282,11 @@ The owner runs these steps in order, and every step reads back its own result. `
 4. **Turn live AI on once, with the month still disabled:**
    - **Set it:** add `TF_VAR_ai_mode=azure` to `TERRAFORM_SETTINGS`, with `TF_VAR_agent_prompt` for the A5 route (`dup-investigate-a5/5`) or without it for the direct route, and deploy. It stays set between runs.
    - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the prompt and the eight settings.
-   - **Nothing runs yet:** while the month is disabled, a request ends `DEFERRED_DISABLED` with nothing sent, and that request is over: ask again after enabling.
-5. **Enable once:** `python -m spa.ledger enable 2026-12`, keeping its output. This is the switch: from here any analyst's request is a live run, within the caps. The month stays enabled only while every run so far has reconciled `complete`.
+   - **What a request does now:** the worker checks the month when it claims a request, not when the request is made. `QUEUED` is still pending, and runs if the month is enabled first. Only a confirmed `DEFERRED_DISABLED` has ended without a run; ask again after enabling.
+5. **Enable once:**
+   - **Account for pending requests first:** every case requested so far must show an ended state in its investigation tab (not queued or running), and no worker execution may be running. If one can't be accounted for, leave the month disabled.
+   - **Enable:** `python -m spa.ledger enable 2026-12`, keeping its output. This is the switch, and it covers every eligible request, from any analyst and including any already queued, within the caps.
+   - The month stays enabled only while every run so far has reconciled `complete`.
 6. **Run one request at a time.** For each run:
    1. **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request for that run's case. If anything is unclear, or after signing in again, recover by reading only: never a second request.
    2. **Check the draft:** the tab follows the run and shows the draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation, and compare the claims and the looked-up member with the record from step 3. The second analyst opens the same case and sees its state only. The analyst's decision is theirs, apart from these platform controls and from any audit.
@@ -299,6 +302,12 @@ The owner runs these steps in order, and every step reads back its own result. `
 7. **On every exit after enable, at the end or at a stop:** `python -m spa.ledger disable`, keeping its output, then check the month with `python -m spa.ledger status 2026-12`. No deploy is needed.
    - If the disable can't be confirmed, remove `TF_VAR_ai_mode` and deploy: the worker then has no AI settings at all.
    - A run that ended in the stop is still reconciled as in step 6.3.
+
+**Changing the prompt**, from the A5 route to the direct one:
+   1. Disable the month and check it, as in step 7.
+   2. Account for pending requests, as in step 5: a queued one would run under the new prompt.
+   3. Set `TF_VAR_agent_prompt` and apply it: deploy, or, where the owner allows it, update that one setting on the worker job directly. `TERRAFORM_SETTINGS` holds the same value either way, so the next deploy keeps it.
+   4. Read the worker's settings back as in step 4: the new prompt, and nothing else changed. Then enable again.
 
 A clean A5 run comes first, then direct runs. Planted attacks, embeddings and the evaluation are separate.
 

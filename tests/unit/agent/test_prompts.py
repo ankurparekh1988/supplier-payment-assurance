@@ -26,7 +26,7 @@ def _stated(text: str, key: str, values: tuple[str, ...]) -> bool:
 
 @BOTH
 def test_no_prompt_asks_for_the_fields_a_claim_cites(prompt: Instructions) -> None:
-    # The server derives them: a live draft was refused for citing a field it wasn't shown.
+    # The server derives them, so the model is never asked to name one.
     assert "path" not in prompt.text and "credit," not in prompt.text
     assert "the server adds the values each claim cites" in prompt.text
 
