@@ -230,11 +230,12 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
 
     Each chosen reason cites the offered claims for its code, added if absent. A
     substantive assessment gets the offered claims on its own side if the draft has none,
-    then each signal on the other side of a pair it names, so no draft is one-sided. A
-    limitation that supplier names weren't compared goes when a supplier claim is kept. Each
-    list keeps its first distinct items up to its limit, since the offer allows more. A
-    draft the validator would accept keeps its claims and reasons; anything this can't
-    read is returned as it came, for the validator to refuse.
+    then each signal on the other side of a pair it names, so no draft is one-sided. Each
+    pair's date gap is added whenever both dates are shown. A limitation that supplier names
+    weren't compared goes when a supplier claim is kept. Each list keeps its first distinct
+    items up to its limit, since the offer allows more. A draft the validator would accept
+    keeps its claims, gaining only a date gap, and its reasons; anything this can't read is
+    returned as it came, for the validator to refuse.
 
     Args:
         raw (str): The model's answer.
@@ -277,6 +278,10 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
         for c in o.claims:
             if STANCE[c.predicate] == other and _key(c) in owed:
                 have.need(c)
+    # The gap tells a copy days later from a payment a month on: it is always stated.
+    for c in o.claims:
+        if c.predicate == "date_gap":
+            have.need(c)
     compared = any(c.predicate in SUPPLIER_COMPARISONS for c in have.claims)
     limitations = tuple(
         x for x in d.limitations if not (compared and x == "supplier_text_not_compared")

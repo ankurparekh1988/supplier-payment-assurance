@@ -37,6 +37,10 @@ def test_each_prompt_says_the_flag_alone_does_not_decide(prompt: Instructions) -
     assert "a matched credit or a different supplier name points to likely_legitimate" in (
         prompt.text
     )
+    # The gap, not the period: the hosted A5 pair is days apart across a month end.
+    assert "payments days apart suggest a duplicate" in prompt.text
+    assert "about a month apart suggest a recurring payment" in prompt.text
+    assert "different periods" not in prompt.text
 
 
 @BOTH

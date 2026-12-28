@@ -1,6 +1,7 @@
 """The local draft loop: the worker's runner on made-up cases, with only chat sent."""
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -103,3 +104,12 @@ async def test_an_off_schema_answer_keeps_its_raw_text(tmp_path: Path) -> None:
     [record] = (json.loads(line) for line in out.read_text().splitlines())
     assert (record["outcome"], record["code"]) == ("INCOMPLETE", "model_malformed")
     assert json.loads(record["raw"]) == {"assessment": "possible_duplicate"}
+
+
+def test_a_local_case_mirrors_the_hosted_a5_pair_across_a_month_end() -> None:
+    reads = draft_loop.CASES["month_end"]()
+    first, second = reads.rows["case_members"]
+    assert (first["payment_date"], second["payment_date"]) == (date(2026, 3, 28), date(2026, 4, 3))
+    assert (first["period"], second["period"]) == (date(2026, 3, 1), date(2026, 4, 1))
+    assert first["gross"] == second["gross"] and first["supplier_name"] == second["supplier_name"]
+    assert draft_loop.EXPECTED["month_end"] == ("possible_duplicate", "undetermined")

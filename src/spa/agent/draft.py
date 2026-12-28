@@ -100,7 +100,7 @@ LIMITATIONS: Final = {
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
 }
-BOUNDS: Final = {"claims": 12, "missing": 4, "next_steps": 4, "reasoning": 6, "limitations": 4}
+BOUNDS: Final = {"claims": 16, "missing": 4, "next_steps": 4, "reasoning": 6, "limitations": 4}
 
 
 @dataclass(frozen=True, slots=True)

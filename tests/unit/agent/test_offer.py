@@ -206,3 +206,17 @@ async def test_completion_keeps_the_first_missing_items_and_steps_within_the_lim
     assert isinstance(result, Valid), result
     assert done["missing"] == items[: BOUNDS["missing"]]
     assert done["next_steps"] == steps[: BOUNDS["next_steps"]]
+
+
+async def test_completion_always_adds_the_date_gap_when_both_dates_are_shown() -> None:
+    # The gap is what tells a copy days later from a payment a month on.
+    shown, registered = await example()
+    body = draft(claims=GOOD["claims"][:3])  # GOOD without its date_gap
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    gaps = [c for c in done["claims"] if c["predicate"] == "date_gap"]
+    assert [(c["subject"], c["object"]) for c in gaps] == [("p1", "p2")]
+    undated, reg = await example(b=member(P_B, "COPY", None, 342))  # type: ignore[arg-type]
+    done, result = await _completed(body, undated, reg)
+    assert isinstance(result, Valid), result
+    assert not [c for c in done["claims"] if c["predicate"] == "date_gap"]
