@@ -743,7 +743,7 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
     return f"https://{host}" + (f"/{segments[0]}" if path else "")
 
 
-AgentPrompt = Literal["dup-investigate/5", "dup-investigate-a5/5"]
+AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6"]
 """The fixed prompts a live run may use (``spa.agent.prompts.PROMPTS``)."""
 
 
@@ -759,7 +759,7 @@ class AgentSettings(BaseSettings):
         env_prefix="SPA_AGENT_", env_ignore_empty=True, extra="ignore", hide_input_in_errors=True
     )
 
-    prompt: AgentPrompt = "dup-investigate/5"
+    prompt: AgentPrompt = "dup-investigate/6"
 
 
 class LedgerSettings(BaseSettings):

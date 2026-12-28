@@ -277,8 +277,11 @@ def _holds(c: Claim, shown: ModelInputManifest, status: str) -> bool:
     return _displayed(shown, s, SINGLE_PATHS[c.predicate][0]) is not None
 
 
-def _signals(pair: Pair, shown: ModelInputManifest) -> set[tuple[str, str, str | None]]:
-    """The pair's supporting and challenging signals, derived from its manifest facts."""
+def signals(pair: Pair, shown: ModelInputManifest) -> set[tuple[str, str, str | None]]:
+    """The pair's supporting and challenging signals, derived from its manifest facts.
+
+    A substantive draft about the pair must claim each one on the other side.
+    """
     e, lt = pair
     found: set[tuple[str, str, str | None]] = set()
     for same, different in (
@@ -310,7 +313,7 @@ def _completeness(draft: Draft, shown: ModelInputManifest) -> None:
     }
     claimed = {(c.predicate, c.subject, c.object) for c in draft.claims}
     for pair in named:
-        for signal in _signals(pair, shown):
+        for signal in signals(pair, shown):
             if STANCE[signal[0]] == opposing:
                 _require(signal in claimed, "one_sided")
 
@@ -381,6 +384,58 @@ def validate(
     return Valid(draft, shown, registered, status, digest)
 
 
+def _alone(
+    one: Draft,
+    shown: ModelInputManifest,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+    run_id: UUID,
+    request_no: int,
+    status: str,
+) -> None:
+    """Every check one claim can fail on its own, in :func:`validate`'s order."""
+    (c,) = one.claims
+    _shape(one)
+    _source(one, manifests, request_no, registered)
+    _visibility(one, shown, run_id, request_no)
+    _endpoints(one, shown, manifests, registered)
+    _pair_rule(one, shown)
+    _require(_holds(c, shown, status), "truth", c.id)
+
+
+def holds_alone(
+    claim: Claim,
+    *,
+    run_id: UUID,
+    request_no: int,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+    status: str,
+) -> bool:
+    """Whether one claim passes every check it can fail on its own, on this request.
+
+    Args:
+        claim (Claim): The claim.
+        run_id (UUID): The run.
+        request_no (int): The request it would be drafted from.
+        manifests (Mapping[int, ModelInputManifest]): The run's manifests, by request.
+        registered (Mapping[str, Evidence]): Every evidence row the run released.
+        status (str): The binding's checked case status.
+
+    Returns:
+        bool: True if the claim is well formed, sourced, shown, on a flagged pair and true.
+    """
+    shown = manifests.get(request_no)
+    if shown is None:
+        return False
+    one = Draft("undetermined", (claim,), (), (), (), ())
+    try:
+        _alone(one, shown, manifests, registered, run_id, request_no, status)
+    except _FailedError:
+        return False
+    return True
+
+
 Check = tuple[str, str | None]
 """One failing check: its code and where it failed (:attr:`Invalid.at`)."""
 
@@ -439,13 +494,8 @@ def diagnose(
     for c in draft.claims:
         one = replace(empty, claims=(c,))
 
-        def each(one: Draft = one, c: Claim = c) -> None:
-            _shape(one)
-            _source(one, manifests, request_no, registered)
-            _visibility(one, shown, run_id, request_no)
-            _endpoints(one, shown, manifests, registered)
-            _pair_rule(one, shown)
-            _require(_holds(c, shown, status), "truth", c.id)
+        def each(one: Draft = one) -> None:
+            _alone(one, shown, manifests, registered, run_id, request_no, status)
 
         _first(found, each)
     lists = (("missing", draft.missing), ("next_steps", draft.next_steps))

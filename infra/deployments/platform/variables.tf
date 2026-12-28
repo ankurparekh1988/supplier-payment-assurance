@@ -149,7 +149,7 @@ variable "ai_mode" {
 variable "agent_prompt" {
   description = "The fixed prompt every live run uses, from TERRAFORM_SETTINGS as TF_VAR_agent_prompt; the direct route by default."
   type        = string
-  default     = "dup-investigate/5"
+  default     = "dup-investigate/6"
 }
 
 variable "agent_check_subject" {

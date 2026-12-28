@@ -149,7 +149,7 @@ run "the_exported_setting_reaches_consume" {
   command = apply
 
   assert {
-    condition     = var.ai_mode == "azure" && var.agent_prompt == "dup-investigate-a5/5"
+    condition     = var.ai_mode == "azure" && var.agent_prompt == "dup-investigate-a5/6"
     error_message = "The exported settings arrive unchanged."
   }
 

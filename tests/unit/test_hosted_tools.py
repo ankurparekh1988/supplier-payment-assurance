@@ -140,7 +140,7 @@ def test_size_check_bounds_a_long_name_for_the_direct_prompt_only(
 ) -> None:
     assert size_check.main(_labelled(["--prompt", "direct"], 128)) == 0
     out = capsys.readouterr().out
-    assert "direct=8106 limit=20000 fits=true" in out
+    assert "direct=9555 limit=20000 fits=true" in out
     fields = dict(f.split("=") for f in out.split()[1:])
     assert fields["prompt"] == "direct" and fields["fits"] == "true"
     assert int(fields["direct"]) <= size_check.TPM and "a5" not in fields  # A5 isn't bounded here
@@ -213,7 +213,7 @@ def _res(res_id: str, operation: str, state: str = "SETTLED") -> dict[str, Any]:
 def _summary(calls: str, **overrides: str) -> str:
     fields = {
         "run_ref": REF,
-        "prompt": "dup-investigate-a5/5",
+        "prompt": "dup-investigate-a5/6",
         "outcome": "DRAFTED",
         "code": "none",
         "failures": "none",
@@ -239,7 +239,7 @@ RESERVATIONS = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"), _re
 
 
 def _reconcile(entities: dict[str, Any], line: str, ref: str = REF) -> dict[str, Any]:
-    return reconcile_calls.reconcile(entities, line, ref, "dup-investigate-a5/5")
+    return reconcile_calls.reconcile(entities, line, ref, "dup-investigate-a5/6")
 
 
 def test_a_complete_run_reconciles() -> None:
@@ -251,7 +251,7 @@ def test_evidence_for_another_run_is_refused() -> None:
     assert _reconcile(_snapshot(*RESERVATIONS), _summary(FULL), ref="0" * 16)["code"] == "run_count"
     line = _summary(FULL, run_ref="f" * 16)
     assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
-    line = _summary(FULL, prompt="dup-investigate/5")
+    line = _summary(FULL, prompt="dup-investigate/6")
     assert _reconcile(_snapshot(*RESERVATIONS), line)["code"] == "wrong_run"
 
 
@@ -263,7 +263,7 @@ def test_missing_fields_or_no_line_are_refused() -> None:
 
 def test_empty_evidence_and_trails_are_diagnostics_never_success() -> None:
     assert _reconcile(_snapshot(), _summary("none"))["status"] == "diagnostic"
-    trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/5 calls=none"
+    trail = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/6 calls=none"
     assert _reconcile(_snapshot(), trail)["status"] == "diagnostic"
     # A reservation the evidence doesn't name is never explained away as a diagnostic.
     untraced = _reconcile(_snapshot(_res("c1", "chat", "RELEASED")), trail)
@@ -329,7 +329,7 @@ def test_an_unexpected_outcome_stops_the_session() -> None:
     assert (result["status"], result["code"]) == ("stop", "outcome_model_malformed")
 
 
-TRAIL = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/5 calls=1:chat:{call_ref('c1')}"
+TRAIL = f"agent.run_trail run_ref={REF} prompt=dup-investigate-a5/6 calls=1:chat:{call_ref('c1')}"
 
 
 @pytest.mark.parametrize("state", ["UNKNOWN", "SENT"])
@@ -380,10 +380,13 @@ def test_size_check_refuses_names_outside_the_synthetic_character_set(
     assert code == 1 and "supported=false fits=false" in capsys.readouterr().out
 
 
-def test_the_bound_uses_the_longest_closed_codes() -> None:
+def test_the_bound_takes_the_larger_of_the_longest_codes_and_the_largest_offer() -> None:
+    # The longest codes lengthen the facts; the usual ones let every claim hold, which makes
+    # the offered schema largest. Call 1 has no schema, so the longest codes win there.
     plain = asyncio.run(size_check.bound(34, redact=False, longest_codes=False))
-    longest = asyncio.run(size_check.bound(34, redact=False))
-    assert longest["a5"] > plain["a5"] and longest["direct"] > plain["direct"]
+    both = asyncio.run(size_check.bound(34, redact=False))
+    assert both["call1"] > plain["call1"]
+    assert all(both[k] >= plain[k] for k in ("call2", "a5", "direct"))
 
 
 def test_the_bound_covers_quotes_with_the_longest_codes_and_still_fits() -> None:
@@ -409,13 +412,13 @@ def test_only_the_synthetic_character_set_is_plain(name: str, plain: bool) -> No
 
 
 def _direct(entities: dict[str, Any], line: str) -> dict[str, Any]:
-    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate/5")
+    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate/6")
 
 
 DIRECT_CALLS = ",".join([f"s:shield:{call_ref('s1')}", f"s:pii:{call_ref('p1')}",
                          f"1:chat:{call_ref('c1')}"])  # fmt: skip
 DIRECT_RES = (_res("s1", "shield"), _res("p1", "pii"), _res("c1", "chat"))
-DIRECT_FIELDS = {"prompt": "dup-investigate/5", "lookup": "none", "lookup_member": "none",
+DIRECT_FIELDS = {"prompt": "dup-investigate/6", "lookup": "none", "lookup_member": "none",
                  "request2_binds_lookup": "false"}  # fmt: skip
 DIRECT_LINE = _summary(DIRECT_CALLS, **DIRECT_FIELDS)
 
@@ -533,7 +536,7 @@ def test_the_tool_exits_non_zero_on_two_lines(
     snapshot.write_text(json.dumps({"entities": _snapshot(*RESERVATIONS)}), encoding="utf-8")
     summary = tmp_path / "line.txt"
     args = ["--snapshot", str(snapshot), "--summary", str(summary), "--run-ref", REF,
-            "--prompt", "dup-investigate-a5/5"]  # fmt: skip
+            "--prompt", "dup-investigate-a5/6"]  # fmt: skip
     summary.write_text(_summary(FULL) + "\n", encoding="utf-8")
     assert reconcile_calls.main(args) == 0
     summary.write_text(_summary(FULL) + "\n" + _summary(FULL) + "\n", encoding="utf-8")

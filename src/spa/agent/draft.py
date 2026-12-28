@@ -98,7 +98,7 @@ LIMITATIONS: Final = {
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
 }
-BOUNDS: Final = {"claims": 8, "missing": 4, "next_steps": 4, "reasoning": 4, "limitations": 4}
+BOUNDS: Final = {"claims": 12, "missing": 4, "next_steps": 4, "reasoning": 4, "limitations": 4}
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +139,8 @@ class Draft:
     limitations: tuple[str, ...]
 
 
-def _string(enum: Any) -> dict[str, Any]:
+def enum_of(enum: Any) -> dict[str, Any]:
+    """A strict string schema allowing only these values."""
     return {"type": "string", "enum": list(enum)}
 
 
@@ -148,7 +149,8 @@ def _string(enum: Any) -> dict[str, Any]:
 _TEXT = {"type": "string"}
 
 
-def _object(properties: dict[str, Any]) -> dict[str, Any]:
+def closed_object(properties: dict[str, Any]) -> dict[str, Any]:
+    """A strict object schema: every property required, no others."""
     return {
         "type": "object",
         "properties": properties,
@@ -157,7 +159,8 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _array(items: dict[str, Any]) -> dict[str, Any]:
+def array_of(items: dict[str, Any]) -> dict[str, Any]:
+    """An array schema, unbounded: strict mode offers no bounds."""
     return {"type": "array", "items": items}
 
 
@@ -166,21 +169,23 @@ def _claims(table: dict[str, tuple[str, ...]], other: dict[str, Any]) -> dict[st
 
     The predicate comes first, and no two variants share one, so it alone picks the variant.
     """
-    return _object({"predicate": _string(table), "id": _TEXT, "subject": _TEXT, "object": other})
+    return closed_object(
+        {"predicate": enum_of(table), "id": _TEXT, "subject": _TEXT, "object": other}
+    )
 
 
-DRAFT_SCHEMA: Final = _object(
+DRAFT_SCHEMA: Final = closed_object(
     {
-        "assessment": _string(ASSESSMENTS),
-        "claims": _array(
+        "assessment": enum_of(ASSESSMENTS),
+        "claims": array_of(
             {"anyOf": [_claims(PAIR_PATHS, _TEXT), _claims(SINGLE_PATHS, {"type": "null"})]}
         ),
-        "missing": _array(_object({"code": _string(MISSING), "subject": _TEXT})),
-        "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _TEXT})),
-        "reasoning": _array(
-            _object({"code": _string(REASONS), "claims": _array(_TEXT)}),
+        "missing": array_of(closed_object({"code": enum_of(MISSING), "subject": _TEXT})),
+        "next_steps": array_of(closed_object({"code": enum_of(NEXT_STEPS), "subject": _TEXT})),
+        "reasoning": array_of(
+            closed_object({"code": enum_of(REASONS), "claims": array_of(_TEXT)}),
         ),
-        "limitations": _array(_string(LIMITATIONS)),
+        "limitations": array_of(enum_of(LIMITATIONS)),
     }
 )
 """The strict response format offered to the model."""

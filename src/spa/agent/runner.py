@@ -20,9 +20,9 @@ from typing import Any, Final, Protocol
 
 from spa.agent.citations import Check, Invalid, Valid, diagnose, validate
 from spa.agent.dispatch_check import WORKER, dispatch_check
-from spa.agent.draft import DRAFT_SCHEMA
 from spa.agent.gate import RunGate, RunLimits, refusal_code
 from spa.agent.guard import ToolGuard, ToolRefusal, closes
+from spa.agent.offer import Offer, complete, offer, offered_schema
 from spa.agent.pack import ModelInputManifest, Pack, manifest, pack
 from spa.agent.ports import SYNTHETIC, AgentRefusal, RunBinding, utcnow
 from spa.agent.prompts import A5
@@ -58,10 +58,16 @@ CITATION_INVALID: Final = "citation_invalid"
 MODEL_MISMATCH: Final = "model_mismatch"
 TOOL_FAILED: Final = AgentRefusal.TOOL_FAILED.value
 LOOKUP: Final = "member_detail"
-RESPONSE_FORMAT: Final = {
-    "type": "json_schema",
-    "json_schema": {"name": "draft_3", "strict": True, "schema": DRAFT_SCHEMA},
-}
+
+
+def response_format(o: Offer) -> dict[str, Any]:
+    """The strict response format of one drafting request: the offered ``draft/3`` schema."""
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "draft_3", "strict": True, "schema": offered_schema(o)},
+    }
+
+
 MEMBER_DETAIL: Final = {
     "type": "function",
     "function": {
@@ -193,6 +199,8 @@ class _Run:
     released: dict[str, list[int]] = field(default_factory=dict)
     stop_confirmed: bool | None = None
     lookup: Evidence | None = None
+    offer: Offer = field(default_factory=lambda: Offer((), (), (), (), ()))
+    """The drafting request's offer; empty until that request is built."""
     shown: ModelInputManifest | None = None
 
     async def _one(self, name: str, args: str) -> Evidence:
@@ -263,11 +271,22 @@ class _Run:
         self.tokens.append((u.prompt_tokens, u.completion_tokens, u.reasoning_tokens))
         return result
 
-    def _draft_request(self, built: Pack, screened: ScreenedContext) -> ChatRequest:
+    def _draft_request(
+        self,
+        built: Pack,
+        screened: ScreenedContext,
+        manifests: Mapping[int, ModelInputManifest],
+        request_no: int,
+    ) -> ChatRequest:
+        self.offer = offer(
+            manifests[request_no], manifests=manifests, registered=self.guard.registered,
+            run_id=self.binding.run_id, request_no=request_no, status=self.binding.status,
+        )  # fmt: skip
         remaining = self.limits.output_tokens - self.gate.used_output
         return ChatRequest(
             self.prompt, screened, max(1, min(DRAFT_CAP, remaining)),
-            response_format=RESPONSE_FORMAT, facts=built.facts, reasoning_effort=EFFORT,
+            response_format=response_format(self.offer), facts=built.facts,
+            reasoning_effort=EFFORT,
         )  # fmt: skip
 
     def _lookup_ref(self, result: ChatResult) -> str:
@@ -303,7 +322,7 @@ class _Run:
         first = manifest(self.binding.run_id, 1, built, screened)
         if self.prompt.version != A5.version:
             self.shown = first  # kept even if the draft fails: the request it was sent
-            result = await self._chat(self._draft_request(built, screened))
+            result = await self._chat(self._draft_request(built, screened, {1: first}, 1))
             return self._validated(result, {1: first}, 1)
         call_1 = ChatRequest(
             self.prompt, screened, LOOKUP_CAP, tools=(MEMBER_DETAIL,), facts=built.facts,
@@ -322,8 +341,9 @@ class _Run:
         screened_2 = screened if built_2.texts == built.texts else await self._screen(built_2)
         second = manifest(self.binding.run_id, 2, built_2, screened_2)
         self.shown = second  # so a failed draft still shows which payment was looked up
-        result = await self._chat(self._draft_request(built_2, screened_2))
-        return self._validated(result, {1: first, 2: second}, 2)
+        manifests = {1: first, 2: second}
+        result = await self._chat(self._draft_request(built_2, screened_2, manifests, 2))
+        return self._validated(result, manifests, 2)
 
     def _validated(
         self, result: ChatResult, manifests: Mapping[int, ModelInputManifest], request_no: int
@@ -331,8 +351,10 @@ class _Run:
         self.shown = manifests[request_no]
         if not result.content or result.tool_calls:
             raise _StoppedError(MODEL_MALFORMED)
+        # The server's completion from the offer; the validator still decides on the result.
+        content = complete(result.content, self.offer, manifests[request_no])
         checked = validate(
-            result.content, run_id=self.binding.run_id, request_no=request_no,
+            content, run_id=self.binding.run_id, request_no=request_no,
             manifests=manifests, registered=self.guard.registered, status=self.binding.status,
         )  # fmt: skip
         if isinstance(checked, Invalid):
@@ -344,15 +366,13 @@ class _Run:
                 checks: tuple[Check, ...] = ()
                 with contextlib.suppress(Exception):  # a diagnosis never changes the outcome
                     checks = diagnose(
-                        result.content, run_id=self.binding.run_id, request_no=request_no,
+                        content, run_id=self.binding.run_id, request_no=request_no,
                         manifests=manifests, registered=self.guard.registered,
                         status=self.binding.status,
                     )  # fmt: skip
-                refused = RefusedDraft(
-                    json.loads(result.content), checked.codes[0], checked.at, checks
-                )
+                refused = RefusedDraft(json.loads(content), checked.codes[0], checked.at, checks)
             raise _StoppedError(code, failure_codes=checked.codes, refused=refused)
-        return self._candidate(checked, json.loads(result.content))
+        return self._candidate(checked, json.loads(content))
 
     def _synthetic(self) -> bool:
         released = self.guard.registered.values()

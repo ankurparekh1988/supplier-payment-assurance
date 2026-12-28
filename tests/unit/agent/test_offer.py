@@ -1,0 +1,172 @@
+"""The offer: only true claims and what they support, offered; the server completes the rest.
+
+Every draft the narrowed schema allows must complete into one the unchanged validator
+accepts, except an ``undetermined`` with nothing missing and no limitation.
+"""
+
+import itertools
+import json
+from datetime import date
+from typing import Any
+
+from spa.agent.citations import Valid
+from spa.agent.draft import Claim
+from spa.agent.offer import Offer, complete, offer, offered_schema
+from spa.agent.pack import ModelInputManifest
+from spa.domain.evidence import Evidence
+from tests.unit.agent.example import P_A, P_B, P_C, RUN, flag, member
+from tests.unit.agent.test_citations import (
+    DAY_A,
+    DAY_B,
+    DAY_C,
+    GOOD,
+    STATUS,
+    _allowed,
+    check,
+    claim,
+    draft,
+    example,
+)
+
+APRIL = date(2026, 4, 1)
+
+
+def _offer(shown: ModelInputManifest, registered: dict[str, Evidence]) -> Offer:
+    return offer(shown, manifests={1: shown}, registered=registered, run_id=RUN, request_no=1,
+                 status=STATUS)  # fmt: skip
+
+
+def _keys(o: Offer) -> set[tuple[str, str, str | None]]:
+    return {(c.predicate, c.subject, c.object) for c in o.claims}
+
+
+async def _completed(body: dict[str, Any], shown: ModelInputManifest, reg: dict[str, Evidence]):  # type: ignore[no-untyped-def]
+    o = _offer(shown, reg)
+    raw = complete(json.dumps(body), o, shown)
+    return json.loads(raw), await check(raw, shown, reg)
+
+
+async def test_only_true_claims_are_offered_for_the_case_run_8_failed_on() -> None:
+    # The same source and supplier and amount, but March and April: run 8's shape.
+    later = member(P_B, "COPY", DAY_B, 342, period=APRIL)
+    shown, registered = await example(b=later)
+    keys = _keys(_offer(shown, registered))
+    assert ("different_source_period", "p1", "p2") in keys
+    assert ("same_source_period", "p1", "p2") not in keys
+    assert {("same_gross", "p1", "p2"), ("same_supplier_text", "p1", "p2"),
+            ("flagged_pair", "f1", None), ("no_credit", "p1", None)} <= keys  # fmt: skip
+    assert not {("different_gross", "p1", "p2"), ("credit_matched", "p2", None)} & keys
+
+
+async def test_reasons_and_assessments_follow_the_offered_claims() -> None:
+    shown, registered = await example()
+    o = _offer(shown, registered)
+    assert {r.code for r in o.reasons} >= {"same_amount_and_supplier", "flagged_by_rule"}
+    assert "amount_differs" not in {r.code for r in o.reasons}
+    # Nothing in the worked example challenges the pair, so only two assessments remain.
+    assert o.assessments == ("possible_duplicate", "undetermined")
+    # Both dates and credit states are shown, so neither field can be listed as missing.
+    missing = dict(o.missing)
+    assert "payment_date" not in missing and "credit_status" not in missing
+    assert missing["invoice_reference"] == ("p1", "p2")
+
+
+async def test_completion_adds_the_opposing_claim_a_one_sided_draft_left_out() -> None:
+    later = member(P_B, "COPY", DAY_B, 342, period=APRIL)
+    shown, registered = await example(b=later)
+    one_sided = draft(claims=[claim("k1", "same_gross", "p1", "p2")],
+                      reasoning=[], missing=[], next_steps=[])  # fmt: skip
+    failed = await check(one_sided, shown, registered)
+    assert not isinstance(failed, Valid)
+    body, result = await _completed(one_sided, shown, registered)
+    assert isinstance(result, Valid), result
+    assert {"predicate": "different_source_period", "subject": "p1", "object": "p2"}.items() <= {
+        k: v for c in body["claims"] if c["predicate"] == "different_source_period"
+        for k, v in c.items()
+    }.items()  # fmt: skip
+
+
+async def test_completion_cites_a_reasons_own_claims_and_drops_a_contradicted_limitation() -> None:
+    shown, registered = await example()
+    body = draft(claims=[claim("k1", "same_gross", "p1", "p2")],
+                 reasoning=[{"code": "same_amount_and_supplier", "claims": ["k1"]}],
+                 limitations=["supplier_text_not_compared"])  # fmt: skip
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid), result
+    cited = {c["id"]: c["predicate"] for c in done["claims"]}
+    [reason] = [r for r in done["reasoning"] if r["code"] == "same_amount_and_supplier"]
+    assert sorted(cited[k] for k in reason["claims"]) == ["same_gross", "same_supplier_text"]
+    assert "supplier_text_not_compared" not in done["limitations"]
+
+
+async def test_a_valid_draft_completes_unchanged() -> None:
+    shown, registered = await example()
+    done, result = await _completed(GOOD, shown, registered)
+    assert isinstance(result, Valid) and done == GOOD
+
+
+async def test_a_valid_draft_with_its_own_ids_completes_unchanged() -> None:
+    # Fixtures and the browser tests' scripted model don't use the offer's ids.
+    shown, registered = await example()
+    renamed = {c["id"]: f"k{20 - i}" for i, c in enumerate(GOOD["claims"])}
+    body = json.loads(json.dumps(GOOD))
+    for c in body["claims"]:
+        c["id"] = renamed[c["id"]]
+    for r in body["reasoning"]:
+        r["claims"] = [renamed[k] for k in r["claims"]]
+    done, result = await _completed(body, shown, registered)
+    assert isinstance(result, Valid) and done == body
+
+
+async def test_every_draft_the_offered_schema_allows_completes_valid() -> None:
+    later = [
+        member(P_B, "COPY", DAY_B, 342, period=APRIL),
+        member(P_B, "COPY", DAY_B, 342, gross=999900),
+        member(P_B, "COPY", DAY_A, 342, reversal_status="MATCHED"),
+    ]
+    cases = [await example(), *[await example(b=b) for b in later]]
+    # Two flags on one case: each pair has its own reasons and its own opposing signals.
+    third = member(P_C, "COPY", DAY_C, 501, period=APRIL)
+    cases.append(await example(extra=[third], flags=[flag(), flag(P_A, P_C)]))
+    for shown, registered in cases:
+        o = _offer(shown, registered)
+        schema = offered_schema(o)
+        picks: list[tuple[Claim, ...]] = [(), *((c,) for c in o.claims)]
+        picks += list(itertools.combinations(o.claims, 2))
+        for assessment, reason, chosen in itertools.product(
+            o.assessments, [None, *o.reasons], picks
+        ):
+            body = {
+                "assessment": assessment,
+                "claims": [
+                    {"id": c.id, "predicate": c.predicate, "subject": c.subject, "object": c.object}
+                    for c in chosen
+                ],
+                "missing": [],
+                "next_steps": [],
+                "reasoning": []
+                if reason is None
+                else [{"code": reason.code, "claims": list(reason.claims)}],
+                "limitations": ["no_invoice_data"] if assessment == "undetermined" else [],
+            }
+            assert _allowed(schema, body), body
+            raw = complete(json.dumps(body), o, shown)
+            result = await check(raw, shown, registered)
+            assert isinstance(result, Valid), (assessment, reason, chosen, result)
+
+
+async def test_the_offered_schema_stays_within_azures_limits() -> None:
+    def walk(schema: dict[str, Any], depth: int) -> tuple[int, int]:
+        inner = [(s, depth) for s in schema.get("anyOf", [])]
+        if schema.get("type") == "array":
+            inner.append((schema["items"], depth))
+        props = schema.get("properties", {})
+        inner += [(s, depth + 1) for s in props.values()]
+        found = [walk(s, d) for s, d in inner]
+        return len(props) + sum(n for n, _ in found), max([depth, *(d for _, d in found)])
+
+    # Every claim holds most often on the worked example and a two-month copy of it.
+    for b in (None, member(P_B, "COPY", DAY_B, 342, period=APRIL)):
+        shown, registered = await example(b=b)
+        properties, depth = walk(offered_schema(_offer(shown, registered)), 0)
+        assert properties <= 100 and depth <= 5, (properties, depth)

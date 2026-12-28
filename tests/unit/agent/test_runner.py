@@ -14,8 +14,8 @@ import pytest
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
-from spa.agent.prompts import A5, DIRECT, claim_shapes
-from spa.agent.runner import RefusedDraft, RunOutput
+from spa.agent.prompts import A5, DIRECT
+from spa.agent.runner import RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
 from tests.unit.agent.example import NAME, P_B
@@ -135,8 +135,15 @@ async def test_a_refused_synthetic_draft_keeps_the_draft_its_rule_and_where_it_f
     wrong = {**GOOD, "claims": [{**GOOD["claims"][0], "predicate": "different_gross"},
                                 *GOOD["claims"][1:]]}  # fmt: skip
     out = await (await rig(answer(wrong))).run(DIRECT)
-    checks = (("truth", "k1"), ("reasoning", "reasoning[0]"))
-    assert out.refused == RefusedDraft(draft=wrong, rule="truth", at="k1", checks=checks)
+    # What is kept is the completed draft the validator refused: its reason now cites the
+    # offered same_gross, and k1 is still false.
+    assert out.refused is not None
+    assert (out.refused.rule, out.refused.at, out.refused.checks) == (
+        "truth",
+        "k1",
+        (("truth", "k1"),),
+    )
+    assert out.refused.draft["claims"][0] == wrong["claims"][0]
 
 
 async def test_mismatch_makes_no_next_send_no_draft_and_no_retry() -> None:
@@ -223,11 +230,14 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
     assert "Orrin Vale Ltd" not in first and "Orrin Vale Ltd" in second
 
 
-def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
-    # Validation still refuses a reversed pair; the prompt says which way round it goes.
-    for prompt in (DIRECT, A5):
-        assert claim_shapes() in prompt.text and prompt.version.endswith("/5")
-    assert "earlier payment as its subject and the later payment as its object" in claim_shapes()
+async def test_the_draft_request_offers_only_the_cases_true_claims() -> None:
+    # The worked example's pair has one gross: same_gross holds, different_gross doesn't.
+    r = await rig(answer(GOOD))
+    await r.run(DIRECT)
+    [body] = r.sent(CHAT_PATH)
+    offered = body["response_format"]["json_schema"]["schema"]["properties"]["claims"]
+    predicates = {v["properties"]["predicate"]["enum"][0] for v in offered["items"]["anyOf"]}
+    assert "same_gross" in predicates and "different_gross" not in predicates
 
 
 async def test_every_chat_call_asks_for_no_reasoning() -> None:

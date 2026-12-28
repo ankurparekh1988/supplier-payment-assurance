@@ -63,10 +63,9 @@ async def test_a_refused_draft_reports_every_failing_check(
     argv = ["--cases", "same_month", "--prompt", "direct", "--runs", "2", "--out", str(out)]
     code, _ = await _loop(argv, [WRONG, GOOD])
     first, second = (json.loads(line) for line in out.read_text().splitlines())
-    assert (first["outcome"], first["checks"]) == (
-        "INCOMPLETE", ["truth:k1", "reasoning:reasoning[0]"],
-    )  # fmt: skip
-    assert first["draft"] == WRONG and first["cost_usd"] > 0
+    # The server completed the reason from the offer; k1 itself is still false.
+    assert (first["outcome"], first["checks"]) == ("INCOMPLETE", ["truth:k1"])
+    assert first["draft"]["claims"][0] == WRONG["claims"][0] and first["cost_usd"] > 0
     assert (second["outcome"], second["checks"], second["draft"]) == ("DRAFTED", [], GOOD)
     printed = capsys.readouterr().out
     assert "draft_loop case=same_month prompt=direct passed=1/2\n" in printed
