@@ -49,6 +49,8 @@ from spa.agent.draft import (
 from spa.agent.pack import ModelInputManifest
 from spa.domain.evidence import Evidence
 
+ALWAYS_STATED = ("no_invoice_data", "no_remittance_data")
+"""Limitations every published record has: invoices and remittances are never published."""
 SIDE = {"possible_duplicate": SUPPORTS, "likely_legitimate": CHALLENGES}
 """The stance each substantive assessment rests on."""
 _CREDIT = ("credit_matched", "no_credit")
@@ -231,10 +233,11 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
     Each chosen reason cites the offered claims for its code, added if absent. A
     substantive assessment gets the offered claims on its own side if the draft has none,
     then each signal on the other side of a pair it names, so no draft is one-sided. Each
-    pair's date gap is added whenever both dates are shown. A limitation that supplier names
+    pair's date gap is added whenever both dates are shown, and so are the limitations the
+    published records always have (:data:`ALWAYS_STATED`). A limitation that supplier names
     weren't compared goes when a supplier claim is kept. Each list keeps its first distinct
     items up to its limit, since the offer allows more. A draft the validator would accept
-    keeps its claims, gaining only a date gap, and its reasons; anything this can't read is
+    keeps its claims and reasons, gaining only those; anything this can't read is
     returned as it came, for the validator to refuse.
 
     Args:
@@ -283,8 +286,9 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
         if c.predicate == "date_gap":
             have.need(c)
     compared = any(c.predicate in SUPPLIER_COMPARISONS for c in have.claims)
-    limitations = tuple(
-        x for x in d.limitations if not (compared and x == "supplier_text_not_compared")
+    limitations = (
+        tuple(x for x in d.limitations if not (compared and x == "supplier_text_not_compared"))
+        + ALWAYS_STATED
     )
     # Lists keep their first distinct items, in the model's order, up to each limit. Over
     # the claims limit the validator refuses it as off-schema: a claim is never dropped.

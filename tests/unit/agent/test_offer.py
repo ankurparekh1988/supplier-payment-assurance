@@ -99,13 +99,17 @@ async def test_completion_cites_a_reasons_own_claims_and_drops_a_contradicted_li
     assert "supplier_text_not_compared" not in done["limitations"]
 
 
-async def test_a_valid_draft_completes_unchanged() -> None:
+STATED = ["no_invoice_data", "no_remittance_data"]
+"""The limitations the published records always have, so the server always states them."""
+
+
+async def test_a_valid_draft_completes_with_only_the_always_true_limitations_added() -> None:
     shown, registered = await example()
     done, result = await _completed(GOOD, shown, registered)
-    assert isinstance(result, Valid) and done == GOOD
+    assert isinstance(result, Valid) and done == {**GOOD, "limitations": STATED}
 
 
-async def test_a_valid_draft_with_its_own_ids_completes_unchanged() -> None:
+async def test_a_valid_draft_with_its_own_ids_keeps_its_claims_and_reasons() -> None:
     # Fixtures and the browser tests' scripted model don't use the offer's ids.
     shown, registered = await example()
     renamed = {c["id"]: f"k{20 - i}" for i, c in enumerate(GOOD["claims"])}
@@ -115,7 +119,7 @@ async def test_a_valid_draft_with_its_own_ids_completes_unchanged() -> None:
     for r in body["reasoning"]:
         r["claims"] = [renamed[k] for k in r["claims"]]
     done, result = await _completed(body, shown, registered)
-    assert isinstance(result, Valid) and done == body
+    assert isinstance(result, Valid) and done == {**body, "limitations": STATED}
 
 
 async def test_every_draft_the_offered_schema_allows_completes_valid() -> None:
@@ -220,3 +224,13 @@ async def test_completion_always_adds_the_date_gap_when_both_dates_are_shown() -
     done, result = await _completed(body, undated, reg)
     assert isinstance(result, Valid), result
     assert not [c for c in done["claims"] if c["predicate"] == "date_gap"]
+
+
+async def test_completion_always_states_what_the_published_records_never_hold() -> None:
+    # Half the live month_end drafts left both out, and E2 is scored on them.
+    shown, registered = await example()
+    model = ["supplier_text_not_compared", "no_remittance_data"]
+    body = draft(assessment="undetermined", claims=[], reasoning=[], limitations=model)
+    done = json.loads(complete(json.dumps(body), _offer(shown, registered), shown))
+    # The model's own come first, in its order; the rest follow.
+    assert done["limitations"] == [*model, "no_invoice_data"]

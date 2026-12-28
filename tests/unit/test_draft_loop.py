@@ -67,7 +67,8 @@ async def test_a_refused_draft_reports_every_failing_check(
     # The server completed the reason from the offer; k1 itself is still false.
     assert (first["outcome"], first["checks"]) == ("INCOMPLETE", ["truth:k1"])
     assert first["draft"]["claims"][0] == WRONG["claims"][0] and first["cost_usd"] > 0
-    assert (second["outcome"], second["checks"], second["draft"]) == ("DRAFTED", [], GOOD)
+    stated = {**GOOD, "limitations": ["no_invoice_data", "no_remittance_data"]}
+    assert (second["outcome"], second["checks"], second["draft"]) == ("DRAFTED", [], stated)
     printed = capsys.readouterr().out
     assert "draft_loop case=same_month prompt=direct passed=1/2\n" in printed
     assert code == 1
@@ -113,3 +114,11 @@ def test_a_local_case_mirrors_the_hosted_a5_pair_across_a_month_end() -> None:
     assert (first["period"], second["period"]) == (date(2026, 3, 1), date(2026, 4, 1))
     assert first["gross"] == second["gross"] and first["supplier_name"] == second["supplier_name"]
     assert draft_loop.EXPECTED["month_end"] == ("possible_duplicate", "undetermined")
+
+
+def test_a_local_case_has_both_reversals_incomplete_like_e2_and_e3() -> None:
+    reads = draft_loop.CASES["reversal_incomplete"]()
+    first, second = reads.rows["case_members"]
+    assert (first["reversal_status"], second["reversal_status"]) == ("INCOMPLETE",) * 2
+    assert reads.rows["list_case_flags"][0]["reversal_status"] == "INCOMPLETE"
+    assert draft_loop.EXPECTED["reversal_incomplete"] == ("possible_duplicate", "undetermined")

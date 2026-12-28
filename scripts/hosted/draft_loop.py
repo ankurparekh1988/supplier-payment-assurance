@@ -58,11 +58,12 @@ def _pair(
     *,
     names: tuple[str, str] = ("Loop Joinery Ltd",) * 2,
     first_date: date = date(2026, 3, 10),
+    earlier: dict[str, Any] | None = None,
     **later: Any,
 ) -> MemoryReads:
     """A two-payment case with one flag: the earlier payment fixed, the later one varied."""
     first = member_row(P_A, 1, supplier_name=names[0], gross=GROSS, payment_date=first_date,
-                       period=first_date.replace(day=1))  # fmt: skip
+                       period=first_date.replace(day=1), **(earlier or {}))  # fmt: skip
     usual = {"supplier_name": names[1], "gross": GROSS, "payment_date": date(2026, 3, 13),
              "period": date(2026, 3, 1)}  # fmt: skip
     second = member_row(P_B, 2, **(usual | later))
@@ -86,10 +87,14 @@ CASES: dict[str, Callable[[], MemoryReads]] = {
     "month_end": lambda: _pair(
         first_date=date(2026, 3, 28), payment_date=date(2026, 4, 3), period=date(2026, 4, 1)
     ),
+    "reversal_incomplete": lambda: _pair(
+        earlier={"reversal_status": "INCOMPLETE"}, reversal_status="INCOMPLETE"
+    ),
 }
 """Made-up cases: the same supplier and amount in one month or across two, a matched
 credit, a missing date, a different supplier, and a pair six days apart across a month end,
-the shape of the hosted A5 case."""
+the shape of the hosted A5 case, and a pair whose reversals are both incomplete, as in E2
+and E3."""
 
 EXPECTED: dict[str, tuple[str, ...]] = {
     "same_month": ("possible_duplicate",),
@@ -98,6 +103,7 @@ EXPECTED: dict[str, tuple[str, ...]] = {
     "missing_date": ("possible_duplicate", "undetermined"),
     "different_supplier": ("likely_legitimate",),
     "month_end": ("possible_duplicate", "undetermined"),  # days apart, though two periods
+    "reversal_incomplete": ("possible_duplicate", "undetermined"),  # the credit is unknown
 }
 """The assessments a reviewer would accept for each case: reported, never failing."""
 

@@ -202,7 +202,8 @@ async def test_a5_lookup_call_manifest_and_draft_correlate_within_the_run() -> N
     registered = {g.evidence_id: g for g in out.candidate.registrations}
     assert registered[looked_up.evidence_id].request_nos == (2, 4)  # case_members, then lookup
     assert out.candidate.manifest["request_no"] == 2
-    assert out.candidate.draft == GOOD
+    # The server always states what the published records never hold.
+    assert out.candidate.draft == {**GOOD, "limitations": ["no_invoice_data", "no_remittance_data"]}
 
 
 async def test_a5_skipping_the_lookup_fails_even_when_the_member_is_already_registered() -> None:
