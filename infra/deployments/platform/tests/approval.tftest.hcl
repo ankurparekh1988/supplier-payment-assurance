@@ -150,7 +150,7 @@ run "approval_reaches_consume_through_the_root" {
   variables {
     agent_approval = {
       digests = ["2222222222222222222222222222222222222222222222222222222222222222"]
-      prompt  = "dup-investigate/4"
+      prompt  = "dup-investigate/5"
     }
   }
 

@@ -155,7 +155,7 @@ run "approval_added" {
   variables {
     agent_approval = {
       digests = ["3333333333333333333333333333333333333333333333333333333333333333"]
-      prompt  = "dup-investigate/4"
+      prompt  = "dup-investigate/5"
     }
   }
 }
@@ -166,7 +166,7 @@ run "deployed_with_the_approval" {
   variables {
     agent_approval = {
       digests = ["3333333333333333333333333333333333333333333333333333333333333333"]
-      prompt  = "dup-investigate/4"
+      prompt  = "dup-investigate/5"
     }
   }
 }

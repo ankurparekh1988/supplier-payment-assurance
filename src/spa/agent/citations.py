@@ -25,16 +25,20 @@ from spa.agent.draft import (
     Claim,
     Draft,
     SchemaError,
+    citations,
     parse,
 )
 from spa.agent.pack import ModelInputManifest
 from spa.domain.evidence import BINDING_KEYS, Evidence, EvidenceKind, verify
 
 FAILURES = (
-    "schema", "identifiers", "source", "visibility", "subject", "object", "binding", "pair",
+    "schema", "identifiers", "subject", "object", "source", "visibility", "binding", "pair",
     "truth", "missing_subject", "missing_present", "completeness", "one_sided", "reasoning",
 )  # fmt: skip
-"""The closed failure codes, stored on the run; never text."""
+"""The closed failure codes, stored on the run; never text.
+
+``binding`` is only in runs before ``draft/3``, when the model named each claim's fields.
+"""
 
 Pair = tuple[str, str]
 """A flag pair's earlier and later member refs."""
@@ -113,8 +117,8 @@ def pairs_of(claim: Claim, shown: ModelInputManifest) -> set[Pair]:
 
 def _values(draft: Draft) -> Iterator[tuple[Claim, str, str]]:
     for c in draft.claims:
-        for v in c.values:
-            yield c, v.ref, v.path
+        for ref, path in citations(c):
+            yield c, ref, path
 
 
 def _identifiers(draft: Draft) -> None:
@@ -128,6 +132,15 @@ def _identifiers(draft: Draft) -> None:
         key = (r.code, frozenset((by_id[k].subject, by_id[k].object) for k in r.claims))
         _require(key not in seen, "identifiers")
         seen.add(key)
+
+
+def _shape(draft: Draft) -> None:
+    """Each claim's refs fit its predicate, so what it cites can be derived."""
+    for c in draft.claims:
+        letter, paired = SUBJECT_LETTER[c.predicate], c.predicate in PAIR_PATHS
+        refs = [c.subject] if c.object is None or not paired else [c.subject, c.object]
+        _require(all(r[0] == letter for r in refs), "subject")
+        _require((c.object is not None) == paired, "object")
 
 
 def _evidence(
@@ -211,23 +224,14 @@ def _visibility(
     return shown
 
 
-def _binding(draft: Draft, shown: ModelInputManifest) -> None:
+def _pair_rule(draft: Draft, shown: ModelInputManifest) -> None:
     flags = pairs(shown)
     for c in draft.claims:
-        letter = SUBJECT_LETTER[c.predicate]
         if c.predicate in PAIR_PATHS:
-            # The pair rule: distinct members, exactly one flag's earlier and later.
-            _require(c.object is not None and (c.subject, c.object) in flags.values(), "pair")
-            assert c.object is not None  # noqa: S101 - required just above
-            required = {(r, p) for p in PAIR_PATHS[c.predicate] for r in (c.subject, c.object)}
-        else:
-            _require(c.subject[0] == letter, "subject")
-            _require(c.object is None, "object")
-            if letter == "p":
-                _require(bool(pairs_of(c, shown)), "pair")
-            required = {(c.subject, p) for p in SINGLE_PATHS[c.predicate]}
-        cited = [(v.ref, v.path) for v in c.values]
-        _require(len(cited) == len(set(cited)) and set(cited) == required, "binding")
+            # Distinct members: exactly one flag's earlier and later.
+            _require((c.subject, c.object) in flags.values(), "pair")
+        elif SUBJECT_LETTER[c.predicate] == "p":
+            _require(bool(pairs_of(c, shown)), "pair")
 
 
 def _displayed(shown: ModelInputManifest, ref: str, path: str) -> Any:
@@ -236,7 +240,7 @@ def _displayed(shown: ModelInputManifest, ref: str, path: str) -> Any:
 
 
 def _gbp(c: Claim, shown: ModelInputManifest) -> bool:
-    entries = [shown.entry(v.ref, v.path) for v in c.values if v.path in MONEY_PATHS]
+    entries = [shown.entry(r, p) for r, p in citations(c) if p in MONEY_PATHS]
     return all(e is not None and (e.type, e.unit) == ("money", "GBP") for e in entries)
 
 
@@ -245,7 +249,7 @@ def _holds(c: Claim, shown: ModelInputManifest, status: str) -> bool:
         return False  # a wrong money type or unit
     s, o = c.subject, c.object
     if c.predicate in PAIR_PATHS:
-        assert o is not None  # noqa: S101 - the binding step required it
+        assert o is not None  # noqa: S101 - the shape step required it
         left = [_displayed(shown, s, p) for p in PAIR_PATHS[c.predicate]]
         right = [_displayed(shown, o, p) for p in PAIR_PATHS[c.predicate]]
         if None in left or None in right:
@@ -256,8 +260,7 @@ def _holds(c: Claim, shown: ModelInputManifest, status: str) -> bool:
     if c.predicate == "flagged_pair":
         return s in pairs(shown)
     if c.predicate == "credit_matched":
-        matched = _displayed(shown, s, "reversal") == "MATCHED"
-        return matched and _displayed(shown, s, "credit") is not None
+        return bool(_displayed(shown, s, "reversal") == "MATCHED")
     if c.predicate == "no_credit":
         return bool(_displayed(shown, s, "reversal") == "NONE")
     if c.predicate == "case_status":
@@ -322,7 +325,7 @@ def validate(
     registered: Mapping[str, Evidence],
     status: str,
 ) -> Valid | Invalid:
-    """Validate the model's text as a cited ``draft/2`` for the request that produced it.
+    """Validate the model's text as a cited ``draft/3`` for the request that produced it.
 
     Args:
         raw (str): The response text.
@@ -342,10 +345,11 @@ def validate(
         return Invalid(("schema",), digest)
     try:
         _identifiers(draft)
+        _shape(draft)
         _source(draft, manifests, request_no, registered)
         shown = _visibility(draft, manifests.get(request_no), run_id, request_no)
         _endpoints(draft, shown, manifests, registered)
-        _binding(draft, shown)
+        _pair_rule(draft, shown)
         _require(all(_holds(c, shown, status) for c in draft.claims), "truth")
         compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
         _require(not compared or "supplier_text_not_compared" not in draft.limitations, "truth")

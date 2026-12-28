@@ -59,7 +59,7 @@ TOOL_FAILED: Final = AgentRefusal.TOOL_FAILED.value
 LOOKUP: Final = "member_detail"
 RESPONSE_FORMAT: Final = {
     "type": "json_schema",
-    "json_schema": {"name": "draft_2", "strict": True, "schema": DRAFT_SCHEMA},
+    "json_schema": {"name": "draft_3", "strict": True, "schema": DRAFT_SCHEMA},
 }
 MEMBER_DETAIL: Final = {
     "type": "function",
