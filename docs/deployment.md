@@ -281,7 +281,7 @@ The owner runs these steps in order, and every step reads back its own result. `
 3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1 plain_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --plain-names … --longest-bytes …` with the line's values. Anything but `fits=true` stops here. The evaluation's planted-instruction case has a longer name: size it with `--prompt direct`, which bounds a name of up to 128 bytes for the direct prompt alone. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
 4. **Approve the batch, with the month still disabled.** One approval names one prompt and up to four runs, at most a UTC day's four claims:
    - **Recheck:** each case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
-   - **Compute one digest per run:** `python -m scripts.hosted.digests approval < approval.json`, once for each run, with that run's case, its `run_no` and the batch's `/3` prompt. A case's next run is its current run number + 1, and its second run in the same batch + 2.
+   - **Compute one digest per run:** `python -m scripts.hosted.digests approval < approval.json`, once for each run, with that run's case, its `run_no` and the batch's `/4` prompt. A case's next run is its current run number + 1, and its second run in the same batch + 2.
    - **Apply:** add `TF_VAR_agent_approval` (`{"digests": […], "prompt": …}`) to `TERRAFORM_SETTINGS` and deploy.
    - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the batch's digests (comma-separated, in order), the prompt and the nine settings.
 5. **Enable once:** `python -m spa.ledger enable 2026-12`, keeping its output. The month stays enabled only while every run so far has reconciled `complete`.
@@ -304,13 +304,13 @@ The owner runs these steps in order, and every step reads back its own result. `
 
    Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it. A run that ended in the stop is still reconciled as in step 6.3 after the reset.
 8. **Example: a batch of two A5 runs.** Case A was requested 4 times, case B never:
-   1. **Approve:** compute digest a5 for case A with `run_no` 5 and digest b1 for case B with `run_no` 1, both with `dup-investigate-a5/3`. Set `TF_VAR_agent_approval` to `{"digests": ["<a5>", "<b1>"], "prompt": "dup-investigate-a5/3"}`, deploy, and read back `<a5>,<b1>`.
+   1. **Approve:** compute digest a5 for case A with `run_no` 5 and digest b1 for case B with `run_no` 1, both with `dup-investigate-a5/4`. Set `TF_VAR_agent_approval` to `{"digests": ["<a5>", "<b1>"], "prompt": "dup-investigate-a5/4"}`, deploy, and read back `<a5>,<b1>`.
    2. **Enable** December.
    3. **Run A:** request case A, check its draft, then snapshot and reconcile run 5. `status=complete` continues; anything else goes straight to the exit, with b1 unused.
    4. **Run B:** at least 60 seconds after run A closed, request case B, check its draft, then snapshot and reconcile run 1.
    5. **Exit:** disable, remove both digests and deploy, verify the template is fake, and check the month.
 
-   **Direct smoke runs** are a batch of their own under `dup-investigate/3`, run the same way only after a clean A5 run: two or three runs, each showing settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
+   **Direct smoke runs** are a batch of their own under `dup-investigate/4`, run the same way only after a clean A5 run: two or three runs, each showing settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
 
 ## 6. Teardown (`teardown`, owner-dispatched)
 

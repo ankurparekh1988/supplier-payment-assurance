@@ -179,7 +179,7 @@ variable "agent_approval" {
       && length(var.agent_approval.digests) <= 4
       && length(distinct(var.agent_approval.digests)) == length(var.agent_approval.digests)
       && alltrue([for d in var.agent_approval.digests : can(regex("^[0-9a-f]{64}$", d))])
-      && contains(["dup-investigate/3", "dup-investigate-a5/3"], var.agent_approval.prompt)
+      && contains(["dup-investigate/4", "dup-investigate-a5/4"], var.agent_approval.prompt)
     )
     error_message = "agent_approval needs 1 to 4 distinct 64 lower-case hex digests and one of the two fixed prompts."
   }

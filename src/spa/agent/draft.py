@@ -158,8 +158,9 @@ def _string(enum: Any) -> dict[str, Any]:
     return {"type": "string", "enum": list(enum)}
 
 
-_REF = {"type": "string", "pattern": f"^{REF.pattern}$"}
-_ID = {"type": "string", "pattern": f"^{CLAIM_ID.pattern}$"}
+# Azure's strict mode doesn't support ``pattern`` or array bounds, so none is offered: the
+# prompt states a ref's and an id's form and each list's limit, and :func:`parse` enforces them.
+_TEXT = {"type": "string"}
 
 
 def _object(properties: dict[str, Any]) -> dict[str, Any]:
@@ -171,37 +172,41 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _array(items: dict[str, Any], key: str, minimum: int = 0) -> dict[str, Any]:
-    return {"type": "array", "items": items, "minItems": minimum, "maxItems": BOUNDS.get(key, 2)}
+def _array(items: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "items": items}
+
+
+def _claims(letter: str, paired: bool) -> dict[str, Any]:
+    """The claims about one kind of subject: their predicates, object and paths.
+
+    The predicate comes first, and no two variants share one, so it alone picks the variant.
+    """
+    table = PAIR_PATHS if paired else SINGLE_PATHS
+    names = [p for p in table if SUBJECT_LETTER[p] == letter]
+    paths = dict.fromkeys(path for name in names for path in table[name])
+    return _object(
+        {
+            "predicate": _string(names),
+            "id": _TEXT,
+            "subject": _TEXT,
+            "object": _TEXT if paired else {"type": "null"},
+            "values": _array(_object({"ref": _TEXT, "path": _string(paths)})),
+        }
+    )
 
 
 DRAFT_SCHEMA: Final = _object(
     {
         "assessment": _string(ASSESSMENTS),
         "claims": _array(
-            _object(
-                {
-                    "id": _ID,
-                    "predicate": _string(PREDICATES),
-                    "subject": _REF,
-                    "object": {"anyOf": [_REF, {"type": "null"}]},
-                    "values": {
-                        "type": "array",
-                        "items": _object({"ref": _REF, "path": _string(PATHS)}),
-                        "minItems": 1,
-                        "maxItems": 4,
-                    },
-                }
-            ),
-            "claims",
+            {"anyOf": [_claims("p", True), *(_claims(x, False) for x in ("f", "p", "c"))]}
         ),
-        "missing": _array(_object({"code": _string(MISSING), "subject": _REF}), "missing"),
-        "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _REF}), "next_steps"),
+        "missing": _array(_object({"code": _string(MISSING), "subject": _TEXT})),
+        "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _TEXT})),
         "reasoning": _array(
-            _object({"code": _string(REASONS), "claims": _array(_ID, "pair", minimum=1)}),
-            "reasoning",
+            _object({"code": _string(REASONS), "claims": _array(_TEXT)}),
         ),
-        "limitations": _array(_string(LIMITATIONS), "limitations"),
+        "limitations": _array(_string(LIMITATIONS)),
     }
 )
 """The strict response format offered to the model."""

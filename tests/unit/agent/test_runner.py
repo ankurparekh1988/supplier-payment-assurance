@@ -14,7 +14,7 @@ import pytest
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
-from spa.agent.prompts import A5, DIRECT, PAIR_ORDER
+from spa.agent.prompts import A5, DIRECT, claim_shapes
 from spa.agent.runner import RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
@@ -216,10 +216,10 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
 
 
 def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
-    # Validation still refuses a reversed pair; the prompt now says which way round it goes.
+    # Validation still refuses a reversed pair; the prompt says which way round it goes.
     for prompt in (DIRECT, A5):
-        assert PAIR_ORDER in prompt.text and prompt.version.endswith("/3")
-    assert "earlier payment" in PAIR_ORDER and "later payment" in PAIR_ORDER
+        assert claim_shapes() in prompt.text and prompt.version.endswith("/4")
+    assert "earlier payment as its subject and the later payment as its object" in claim_shapes()
 
 
 async def test_every_chat_call_asks_for_no_reasoning() -> None:
@@ -253,3 +253,28 @@ async def test_a_truncated_direct_draft_keeps_the_request_it_was_sent() -> None:
     out = await r.run(DIRECT)
     _closed(out, INCOMPLETE, "model_malformed")
     assert out.manifest is not None and out.manifest.request_no == 1 and out.lookup is None
+
+
+# What strict mode documents: https://learn.microsoft.com/azure/ai-foundry/openai/how-to/structured-outputs
+_KEYWORDS = {"type", "enum", "anyOf", "properties", "required", "additionalProperties", "items"}
+
+
+def _keywords(schema: dict[str, Any]) -> set[str]:
+    """Every keyword the schema uses; property names aren't keywords."""
+    inner = [*schema.get("anyOf", []), *schema.get("properties", {}).values()]
+    inner += [schema["items"]] if "items" in schema else []
+    return set(schema).union(*(_keywords(s) for s in inner))
+
+
+async def test_the_sent_schemas_use_only_keywords_azures_strict_mode_supports() -> None:
+    a5 = await rig(calls(tool_call()), answer(GOOD))
+    _closed(await a5.run(A5), DRAFTED, None)
+    direct = await rig(answer(GOOD))
+    _closed(await direct.run(DIRECT), DRAFTED, None)
+    lookup, draft = a5.sent(CHAT_PATH)
+    [smoke] = direct.sent(CHAT_PATH)
+    for body in (draft, smoke):
+        sent = body["response_format"]["json_schema"]
+        assert sent["strict"] is True and _keywords(sent["schema"]) <= _KEYWORDS
+    for tool in lookup["tools"]:
+        assert _keywords(tool["function"]["parameters"]) <= _KEYWORDS

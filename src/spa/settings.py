@@ -742,7 +742,7 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
     return f"https://{host}" + (f"/{segments[0]}" if path else "")
 
 
-AgentPrompt = Literal["dup-investigate/3", "dup-investigate-a5/3"]
+AgentPrompt = Literal["dup-investigate/4", "dup-investigate-a5/4"]
 """The fixed prompts a live approval may name (``spa.agent.prompts.PROMPTS``)."""
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_APPROVALS: Final = 4

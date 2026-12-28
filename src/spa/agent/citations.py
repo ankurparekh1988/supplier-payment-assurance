@@ -31,8 +31,8 @@ from spa.agent.pack import ModelInputManifest
 from spa.domain.evidence import BINDING_KEYS, Evidence, EvidenceKind, verify
 
 FAILURES = (
-    "schema", "identifiers", "source", "visibility", "binding", "pair", "truth",
-    "missing_present", "completeness", "one_sided", "reasoning",
+    "schema", "identifiers", "source", "visibility", "subject", "object", "binding", "pair",
+    "truth", "missing_subject", "missing_present", "completeness", "one_sided", "reasoning",
 )  # fmt: skip
 """The closed failure codes, stored on the run; never text."""
 
@@ -221,7 +221,8 @@ def _binding(draft: Draft, shown: ModelInputManifest) -> None:
             assert c.object is not None  # noqa: S101 - required just above
             required = {(r, p) for p in PAIR_PATHS[c.predicate] for r in (c.subject, c.object)}
         else:
-            _require(c.subject[0] == letter and c.object is None, "binding")
+            _require(c.subject[0] == letter, "subject")
+            _require(c.object is None, "object")
             if letter == "p":
                 _require(bool(pairs_of(c, shown)), "pair")
             required = {(c.subject, p) for p in SINGLE_PATHS[c.predicate]}
@@ -352,7 +353,7 @@ def validate(
             (i.subject, MISSING_FIELDS[i.code]) for i in draft.missing if i.code in MISSING_FIELDS
         ]
         # Each such field is a payment's: a case or flag can't be missing it.
-        _require(all(ref[0] == "p" for ref, _ in fields), "binding")
+        _require(all(ref[0] == "p" for ref, _ in fields), "missing_subject")
         _require(all(_displayed(shown, ref, f) is None for ref, f in fields), "missing_present")
         _completeness(draft, shown)
         _reasoning(draft, shown)
