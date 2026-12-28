@@ -2,10 +2,11 @@
 
 import pytest
 
+from spa.app.ledger_store import Insert
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import LimitChange, NotOwnerError, verify
 from spa.app.spend_runs import Claimed, Deferred, Runs
-from spa.domain.ledger import Allocation, BudgetError, Month, Quota
+from spa.domain.ledger import Allocation, BudgetError, LimitsRecord, Month, Quota, limits_row
 from spa.ledger import _parser, limit_change
 from tests.unit.ledger.support import (
     INVESTIGATION,
@@ -15,6 +16,7 @@ from tests.unit.ledger.support import (
     budget,
     embed,
     opened,
+    topup,
 )
 
 
@@ -141,3 +143,67 @@ def test_the_command_line_changes_only_the_limits_it_names() -> None:
         limit_change(_parser().parse_args(["set-limits", "2026-12", "--cap", "dev"]))
     with pytest.raises(BudgetError, match="micro-USD"):
         limit_change(_parser().parse_args(["set-limits", "2026-12", "--cap", "dev=0.0000001"]))
+
+
+# --- write-off and tamper evidence --------------------------------------------------------
+
+SMALL = {"dev": "0.000002", "eval": "0", "eval_partial": "0", "di_s0": "0"}
+
+
+async def test_a_write_off_keeps_a_changed_monthly_record_limit() -> None:
+    world = await opened()
+    await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 1500}))
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().disable()
+    await world.owner().write_off([budget()], topup(1, "blob-0"))
+    assert Quota.from_doc(world.docs()["quota:language:2026-12"]).soft_cap == 1500
+    assert (await verify(world.ledger())).status == "OK"
+
+
+async def test_a_quota_a_write_off_rebuilt_can_still_be_raised() -> None:
+    world = await opened()
+    await world.owner().disable()
+    world.store.delete("quota:language:2026-12")
+    await world.owner().write_off([budget()], topup(1, "blob-0"))
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 2000}))
+    quota = Quota.from_doc(world.docs()["quota:language:2026-12"])
+    assert (quota.generation, quota.used, quota.soft_cap) == (1, 1000, 2000)
+    assert (await verify(world.ledger())).status == "OK"
+    world.store.tamper("quota:language:2026-12", used=0, written_off=0)
+    assert "limits:quota:language:2026-12" in (await verify(world.ledger())).reasons
+
+
+async def test_a_write_off_keeps_the_owners_raised_limits_without_an_overrun() -> None:
+    world = await opened(file=budget(cap_total_usd="0.000002", allocations_usd=SMALL))
+    change = LimitChange(runs_per_day=10, cap_total=4, caps={"dev": 4})
+    await world.owner().set_limits("2026-12", change)
+    for _ in range(4):  # 1 micro-USD each: twice the file's cap, within the owner's
+        async with spend_scope(DirectScope("query_embedding")):
+            await world.gate().reserve(embed())
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().disable()
+    file = budget(cap_total_usd="0.000002", allocations_usd=SMALL)
+    await world.owner().write_off([file], topup(1, "blob-0", dev="0.000001"))
+    after = month(world)
+    assert after.overrun_price_version is None
+    assert (after.alloc[Allocation.DEV].cap, after.cap_total, after.day_agent_max) == (5, 5, 10)
+    assert (await world.snapshotter().run()).status == "OK"
+    await world.owner().enable("2026-12")  # no overrun to clear: the spend was approved
+
+
+async def test_a_limits_record_needs_its_owner_audit_and_an_unbroken_sequence() -> None:
+    world = await opened()
+    await world.owner().set_limits("2026-12", LimitChange(runs_per_day=10))
+    [audit] = [k for k, d in world.docs().items() if d.get("action") == "set_limits"]
+    world.store.delete(audit)
+    assert "limits_audit:limits:2026-12:000001" in (await verify(world.ledger())).reasons
+
+    world = await opened()
+    forged = dict(world.docs()["budgetfile:2026-12:0"]["limits"])
+    forged["day_agent_max"] = 40  # a limits row inserted beside a matching month edit
+    record = LimitsRecord("2026-12", 0, 999_999, forged, "2026-12-18T12:00:00+00:00")
+    await world.store.transact([Insert(limits_row("2026-12", 999_999), record.to_doc())])
+    world.store.tamper("month:2026-12", day_agent_max=40)
+    reasons = (await verify(world.ledger())).reasons
+    assert {"limits_gap:month:2026-12", "limits_audit:limits:2026-12:999999"} <= set(reasons)

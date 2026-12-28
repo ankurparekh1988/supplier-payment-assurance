@@ -20,10 +20,12 @@ from spa.domain.ledger import (
     Reservation,
     ResState,
     Run,
+    limits_row,
     month_limits,
     month_reachable,
     price_rank,
     quota_generation_problem,
+    quota_limits,
     reachable,
     run_reachable,
 )
@@ -380,6 +382,7 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
     reasons += _orphans(parsed)
     reasons += _limits(months, markers, parsed.changes, current)
     reasons += _marker_gaps(markers)
+    reasons += _limits_provenance(parsed.changes, current)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
@@ -428,12 +431,10 @@ def _limits(
         actual = month_limits(month)
         if actual != {name: expected.get(name) for name in actual}:
             reasons.append(f"limits:month:{key}")
-        for service, quota_limits in expected.get("quotas", {}).items():
+        for service, wanted in expected.get("quotas", {}).items():
             doc = current.get(f"quota:{service}:{key}")
-            if doc is not None and (doc.get("soft_cap"), doc.get("pre_reserved")) != (
-                quota_limits["soft_cap"],
-                quota_limits["pre_reserved"],
-            ):
+            held = quota_limits(Quota.from_doc(doc)) if doc is not None else wanted
+            if any(held.get(name) != value for name, value in wanted.items()):
                 reasons.append(f"limits:quota:{service}:{key}")
         latest = [
             d
@@ -449,6 +450,38 @@ def _limits(
         if month.enabled and last_enable is None:
             reasons.append(f"enable:month:{key}")
         reasons += _price_problems(key, month, expected.get("price_version"), current)
+    return reasons
+
+
+def limits_audited(record: LimitsRecord, docs: Docs) -> bool:
+    """Whether exactly one owner ``set_limits`` audit records this change, as recorded."""
+    return (
+        sum(
+            1
+            for key, doc in docs.items()
+            if key.startswith("audit:")
+            and doc.get("action") == "set_limits"
+            and doc.get("month") == record.month
+            and doc.get("detail", {}).get("seq") == record.seq
+            and doc.get("detail", {}).get("after") == record.limits
+        )
+        == 1
+    )
+
+
+def _limits_provenance(changes: list[LimitsRecord], current: Docs) -> list[str]:
+    """Each month's limits records run 1..n, and each has its owner's audit."""
+    reasons: list[str] = []
+    seqs: dict[str, list[int]] = {}
+    for record in changes:
+        seqs.setdefault(record.month, []).append(record.seq)
+        if not limits_audited(record, current):
+            reasons.append(f"limits_audit:{limits_row(record.month, record.seq)}")
+    reasons += [
+        f"limits_gap:month:{key}"
+        for key, ns in sorted(seqs.items())
+        if sorted(ns) != list(range(1, len(ns) + 1))
+    ]
     return reasons
 
 

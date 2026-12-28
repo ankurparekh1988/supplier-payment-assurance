@@ -368,6 +368,15 @@ def month_limits(month: Month) -> dict[str, Any]:
     }
 
 
+def quota_limits(quota: Quota) -> dict[str, Any]:
+    """The limits a quota row must keep between owner changes."""
+    return {
+        "soft_cap": quota.soft_cap,
+        "pre_reserved": dict(quota.pre_reserved),
+        "written_off": quota.written_off,
+    }
+
+
 def admission_problem(
     month: Month,
     run: Run | None,
@@ -416,12 +425,13 @@ def quota_generation_problem(quota: Quota, month: Month) -> str | None:
     """Why a quota row's generation isn't supported by its month, or None.
 
     A row kept through a write-off may be older than its month; a row rebuilt by a
-    write-off carries that write-off's generation and is exhausted for the month. A
-    generation ahead of the month, or a rebuilt row with records left, is no rebuild.
+    write-off carries that write-off's generation and counts its records as used. A
+    generation ahead of the month, or a rebuilt row using less than the write-off
+    counted, is no rebuild; the owner may still raise its cap afterwards.
     """
     if quota.generation > month.generation:
         return "quota_generation"
-    if quota.generation > 0 and quota.used < quota.soft_cap:
+    if quota.generation > 0 and quota.used < quota.written_off:
         return "quota_generation"
     return None
 
@@ -568,6 +578,8 @@ class Quota:
     used: int = 0
     generation: int = 0
     """The month generation that built this row; it tracks reservations from then on."""
+    written_off: int = 0
+    """The records the write-off that rebuilt this row counted as used."""
 
     def pre_reserved_other(self, allocation: Allocation = Allocation.DEV) -> int:
         """Records held back for allocations other than the caller's (Q1)."""
@@ -580,7 +592,10 @@ class Quota:
     @classmethod
     def from_doc(cls, doc: Mapping[str, Any]) -> Quota:
         """Rebuild from :meth:`to_doc`."""
-        return cls(**dict(doc))
+        data = dict(doc)
+        if "written_off" not in data and int(data.get("generation", 0)) > 0:
+            data["written_off"] = data["soft_cap"]  # rebuilt before the field existed
+        return cls(**data)
 
 
 @dataclass
@@ -618,7 +633,8 @@ class LimitsRecord:
     """An owner change to an open month's limits (``limits:<YYYY-MM>:<seq>``).
 
     Within a generation the latest record, not the budget file's marker, holds the limits
-    the month row must keep; a write-off starts a new generation from its marker again.
+    the month row must keep. A write-off carries the latest one its snapshot proves into
+    the new generation's marker.
     """
 
     month: str

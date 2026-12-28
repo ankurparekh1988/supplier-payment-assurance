@@ -185,7 +185,10 @@ so rebuilding the app or the database never resets what has been spent.
   file sets a month's starting limits only: `set-limits` changes any of them (runs a day,
   caps, per-call maxima, F0 records) at once, enabled or not. Each change writes a limits
   record and an audit of the limits before and after, and the snapshot comparison then
-  expects the month to match that record, so an edit made any other way is still caught.
+  expects the month to match that record. A limit edited alone, or a record without its
+  audit or out of sequence, is a mismatch; the comparison detects inconsistent edits, not
+  a writer who forges every matching row. A write-off keeps the latest change its
+  snapshot holds, so approved spending is never charged as an overrun.
 
 ## Request paths (planned)
 
