@@ -32,13 +32,13 @@ def test_digest_is_sha256_of_canonical_json() -> None:
             "run_no": 3,
             "requester_directory": str(REQUEST.requester_directory),
             "requester_oid": str(REQUEST.requester_oid),
-            "prompt": "dup-investigate-a5/5",
+            "prompt": "dup-investigate-a5/6",
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     expected = hashlib.sha256(canonical.encode()).hexdigest()
-    assert approval_digest(REQUEST, "dup-investigate-a5/5") == expected
+    assert approval_digest(REQUEST, "dup-investigate-a5/6") == expected
 
 
 def test_digest_uses_lowercase_hyphenated_uuids() -> None:

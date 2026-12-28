@@ -23,7 +23,7 @@ def _res(res_id: str, state: str = "SETTLED", run: UUID = RUN, **changes: Any) -
 
 
 def _line(*calls: str) -> str:
-    return (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate-a5/5 "
+    return (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate-a5/6 "
             f"outcome=DRAFTED code=none failures=none lookup=released lookup_member=flag_later "
             f"registered=committed request2_binds_lookup=true calls={','.join(calls)}")  # fmt: skip
 

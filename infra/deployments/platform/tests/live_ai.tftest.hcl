@@ -149,7 +149,7 @@ run "live_ai_reaches_consume_through_the_root" {
 
   variables {
     ai_mode      = "azure"
-    agent_prompt = "dup-investigate-a5/5"
+    agent_prompt = "dup-investigate-a5/6"
   }
 
   assert {

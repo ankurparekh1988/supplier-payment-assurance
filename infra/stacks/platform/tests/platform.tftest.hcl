@@ -667,7 +667,7 @@ run "live_ai_reaches_consume_only" {
       owner_object_id        = "00000000-0000-0000-0000-000000000003"
     }
     ai_mode      = "azure"
-    agent_prompt = "dup-investigate-a5/5"
+    agent_prompt = "dup-investigate-a5/6"
   }
 
   assert {
@@ -682,7 +682,7 @@ run "live_ai_reaches_consume_only" {
       SPA_AI_CHAT_DEPLOYMENT      = "chat"
       SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
       SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
-      SPA_AGENT_PROMPT            = "dup-investigate-a5/5"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/6"
     }
     error_message = "Consume carries exactly the eight AI settings, with the worker's client ID."
   }

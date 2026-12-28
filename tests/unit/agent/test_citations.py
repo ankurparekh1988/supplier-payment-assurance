@@ -13,7 +13,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
-from spa.agent.citations import Invalid, Valid, validate
+from spa.agent.citations import Invalid, Valid, diagnose, validate
 from spa.agent.draft import (
     BOUNDS,
     DRAFT_SCHEMA,
@@ -453,6 +453,25 @@ async def test_failed_candidate_keeps_codes_and_digests_only() -> None:
     assert "supplier" not in repr(result) and "supplier" not in str(result.__slots__)
 
 
+async def test_a_refused_draft_names_the_claim_or_item_that_failed() -> None:
+    def at(result: Valid | Invalid) -> tuple[tuple[str, ...], str | None]:
+        assert isinstance(result, Invalid), result
+        return result.codes, result.at
+
+    self_pair = claim("k1", "same_gross", "p1", "p1")
+    assert at(await check(draft(claims=[self_pair, SAME_NAME, FLAGGED, GAP]))) == (("pair",), "k1")
+    no_credit = claim("k5", "credit_matched", "p2", None)  # p2's reversal is NONE
+    assert at(await check(draft(claims=[*GOOD["claims"], no_credit]))) == (("truth",), "k5")
+    present = draft(missing=[{"code": "payment_date", "subject": "p1"}])
+    assert at(await check(present)) == (("missing_present",), "missing[0]")
+    wrong = draft(reasoning=[GOOD["reasoning"][0], {"code": "same_amount_and_supplier",
+                                                    "claims": ["k1", "k3"]}])  # fmt: skip
+    assert at(await check(wrong)) == (("reasoning",), "reasoning[1]")
+    # A whole-draft rule names no single place; off-schema text has no places at all.
+    assert at(await check(draft(claims=[GAP], reasoning=[]))) == (("completeness",), None)
+    assert at(await check("not json")) == (("schema",), None)
+
+
 async def test_source_sentences_never_claim_file_identity() -> None:
     same = claim("k5", "same_source_period", "p1", "p2")
     result = await check(draft(claims=[*GOOD["claims"], same]))
@@ -554,3 +573,47 @@ async def test_items_name_the_payments_their_subject_stands_for() -> None:
         [str(P_A), str(P_B)], [str(P_A), str(P_C)], [str(P_B)], [],
     ]  # fmt: skip
     assert [m["payment"] for m in rendered] == [None, None, str(P_B), None]  # unchanged
+
+
+async def test_diagnosis_lists_every_failing_claim_item_and_rule_beyond_the_first() -> None:
+    shown, registered = await example(b=member(P_B, "COPY", DAY_B, 342, gross=999900))
+    credit = claim("k5", "credit_matched", "p2", None)  # p2's reversal is NONE
+    body = json.dumps(draft(
+        claims=[claim("k1", "same_gross", "p1", "p1"), SAME_NAME, FLAGGED, credit],
+        missing=[{"code": "payment_date", "subject": "p1"}],
+        reasoning=[{"code": "flagged_by_rule", "claims": ["k3"]}],
+    ))  # fmt: skip
+    found = diagnose(body, run_id=RUN, request_no=1, manifests={1: shown},
+                     registered=registered, status=STATUS)  # fmt: skip
+    # validate stops at k1's pair; the diagnosis also finds k5, the item and the missing
+    # opposing different_gross signal.
+    assert found == (("pair", "k1"), ("truth", "k5"), ("missing_present", "missing[0]"),
+                     ("one_sided", None))  # fmt: skip
+    failed(await check(body, shown, registered), "pair")
+    assert diagnose("not json", run_id=RUN, request_no=1, manifests={1: shown},
+                    registered=registered, status=STATUS) == (("schema", None),)  # fmt: skip
+    shown, registered = await example()
+    assert diagnose(json.dumps(GOOD), run_id=RUN, request_no=1, manifests={1: shown},
+                    registered=registered, status=STATUS) == ()  # fmt: skip
+
+
+async def test_diagnosis_reports_each_independent_reasoning_failure_at_its_index() -> None:
+    shown, registered = await example()
+    wrong = draft(reasoning=[
+        {"code": "amount_differs", "claims": ["k1"]},  # cites same_gross
+        {"code": "supplier_differs", "claims": ["k2"]},  # cites same_supplier_text
+    ])  # fmt: skip
+    checks = diagnose(json.dumps(wrong), run_id=RUN, request_no=1, manifests={1: shown},
+                      registered=registered, status=STATUS)  # fmt: skip
+    assert [c for c in checks if c[0] == "reasoning"] == [
+        ("reasoning", "reasoning[0]"), ("reasoning", "reasoning[1]"),
+    ]  # fmt: skip
+    # A dangling id in one reason doesn't hide the other's failure.
+    dangling = draft(reasoning=[
+        {"code": "flagged_by_rule", "claims": ["k99"]},
+        {"code": "supplier_differs", "claims": ["k2"]},
+    ])  # fmt: skip
+    checks = diagnose(json.dumps(dangling), run_id=RUN, request_no=1, manifests={1: shown},
+                      registered=registered, status=STATUS)  # fmt: skip
+    assert ("identifiers", "reasoning[0]") in checks
+    assert ("reasoning", "reasoning[1]") in checks

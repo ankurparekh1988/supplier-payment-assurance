@@ -9,6 +9,8 @@ schema failure, whatever the text says. What each claim cites isn't the model's 
 
 import json
 import re
+import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -98,7 +100,7 @@ LIMITATIONS: Final = {
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
 }
-BOUNDS: Final = {"claims": 8, "missing": 4, "next_steps": 4, "reasoning": 4, "limitations": 4}
+BOUNDS: Final = {"claims": 16, "missing": 4, "next_steps": 4, "reasoning": 6, "limitations": 4}
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +141,8 @@ class Draft:
     limitations: tuple[str, ...]
 
 
-def _string(enum: Any) -> dict[str, Any]:
+def enum_of(enum: Any) -> dict[str, Any]:
+    """A strict string schema allowing only these values."""
     return {"type": "string", "enum": list(enum)}
 
 
@@ -148,7 +151,8 @@ def _string(enum: Any) -> dict[str, Any]:
 _TEXT = {"type": "string"}
 
 
-def _object(properties: dict[str, Any]) -> dict[str, Any]:
+def closed_object(properties: dict[str, Any]) -> dict[str, Any]:
+    """A strict object schema: every property required, no others."""
     return {
         "type": "object",
         "properties": properties,
@@ -157,7 +161,8 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _array(items: dict[str, Any]) -> dict[str, Any]:
+def array_of(items: dict[str, Any]) -> dict[str, Any]:
+    """An array schema, unbounded: strict mode offers no bounds."""
     return {"type": "array", "items": items}
 
 
@@ -166,21 +171,23 @@ def _claims(table: dict[str, tuple[str, ...]], other: dict[str, Any]) -> dict[st
 
     The predicate comes first, and no two variants share one, so it alone picks the variant.
     """
-    return _object({"predicate": _string(table), "id": _TEXT, "subject": _TEXT, "object": other})
+    return closed_object(
+        {"predicate": enum_of(table), "id": _TEXT, "subject": _TEXT, "object": other}
+    )
 
 
-DRAFT_SCHEMA: Final = _object(
+DRAFT_SCHEMA: Final = closed_object(
     {
-        "assessment": _string(ASSESSMENTS),
-        "claims": _array(
+        "assessment": enum_of(ASSESSMENTS),
+        "claims": array_of(
             {"anyOf": [_claims(PAIR_PATHS, _TEXT), _claims(SINGLE_PATHS, {"type": "null"})]}
         ),
-        "missing": _array(_object({"code": _string(MISSING), "subject": _TEXT})),
-        "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _TEXT})),
-        "reasoning": _array(
-            _object({"code": _string(REASONS), "claims": _array(_TEXT)}),
+        "missing": array_of(closed_object({"code": enum_of(MISSING), "subject": _TEXT})),
+        "next_steps": array_of(closed_object({"code": enum_of(NEXT_STEPS), "subject": _TEXT})),
+        "reasoning": array_of(
+            closed_object({"code": enum_of(REASONS), "claims": array_of(_TEXT)}),
         ),
-        "limitations": _array(_string(LIMITATIONS)),
+        "limitations": array_of(enum_of(LIMITATIONS)),
     }
 )
 """The strict response format offered to the model."""
@@ -208,8 +215,10 @@ def _match(value: Any, pattern: re.Pattern[str]) -> str:
     return value
 
 
-def _list(value: Any, key: str, low: int = 0, high: int | None = None) -> list[Any]:
-    top = BOUNDS[key] if high is None else high
+def _list(
+    value: Any, key: str, bounds: Mapping[str, int], low: int = 0, high: int | None = None
+) -> list[Any]:
+    top = bounds.get(key, sys.maxsize) if high is None else high
     if not isinstance(value, list) or not low <= len(value) <= top:
         raise SchemaError("wrong list")
     return value
@@ -243,11 +252,12 @@ def citations(claim: Claim) -> tuple[tuple[str, str], ...]:
     return tuple((ref, path) for path in paths for ref in refs)
 
 
-def parse(text: str) -> Draft:
+def parse(text: str, *, bounds: Mapping[str, int] = BOUNDS) -> Draft:
     """Parse the model's text as a strict ``draft/3``.
 
     Args:
         text (str): The response text.
+        bounds (Mapping[str, int]): Each list's limit; a list not named here has none.
 
     Returns:
         Draft: The draft.
@@ -264,17 +274,19 @@ def parse(text: str) -> Draft:
         reasoning = tuple(
             Reason(
                 _closed(r["code"], REASONS),
-                tuple(_match(k, CLAIM_ID) for k in _list(r["claims"], "reasoning", 1, 2)),
+                tuple(_match(k, CLAIM_ID) for k in _list(r["claims"], "reasoning", bounds, 1, 2)),
             )
-            for r in (_keys(x, ("code", "claims")) for x in _list(d["reasoning"], "reasoning"))
+            for r in (
+                _keys(x, ("code", "claims")) for x in _list(d["reasoning"], "reasoning", bounds)
+            )
         )
         return Draft(
             _closed(d["assessment"], ASSESSMENTS),
-            tuple(_claim(c) for c in _list(d["claims"], "claims")),
-            tuple(_item(m, MISSING) for m in _list(d["missing"], "missing")),
-            tuple(_item(n, NEXT_STEPS) for n in _list(d["next_steps"], "next_steps")),
+            tuple(_claim(c) for c in _list(d["claims"], "claims", bounds)),
+            tuple(_item(m, MISSING) for m in _list(d["missing"], "missing", bounds)),
+            tuple(_item(n, NEXT_STEPS) for n in _list(d["next_steps"], "next_steps", bounds)),
             reasoning,
-            tuple(_closed(x, LIMITATIONS) for x in _list(d["limitations"], "limitations")),
+            tuple(_closed(x, LIMITATIONS) for x in _list(d["limitations"], "limitations", bounds)),
         )
     except (KeyError, TypeError) as exc:
         raise SchemaError("malformed") from exc

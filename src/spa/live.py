@@ -20,7 +20,7 @@ from spa.agent.gate import RunGate
 from spa.agent.guard import ToolGuard, ToolLimits
 from spa.agent.ports import AgentReads, AgentRefusal, RunAuthority, RunBinding, utcnow
 from spa.agent.prompts import A5
-from spa.agent.runner import RunOutput, limits_for, run_investigation
+from spa.agent.runner import RefusedDraft, RunOutput, limits_for, run_investigation
 from spa.app.ai import (
     AiOperation,
     AiPorts,
@@ -206,6 +206,26 @@ def run_summary(
     return "agent.run_summary " + " ".join(f"{k}={v}" for k, v in fields)
 
 
+def refused_line(rid: UUID, prompt: str, refused: RefusedDraft) -> str:
+    """A refused synthetic draft's own line, beside the run's evidence line.
+
+    Args:
+        rid (UUID): The ledger run id (masked here).
+        prompt (str): The prompt version.
+        refused (RefusedDraft): The draft, its failing rule and where it failed.
+
+    Returns:
+        str: ``agent.refused_draft``, its fields, every failing check and the draft as
+        compact JSON, last.
+    """
+    draft = json.dumps(refused.draft, separators=(",", ":"), sort_keys=True)
+    checks = ",".join(f"{code}:{at or 'none'}" for code, at in refused.checks) or "none"
+    return (
+        f"agent.refused_draft run_ref={run_ref(rid)} prompt={prompt} rule={refused.rule} "
+        f"at={refused.at or 'none'} checks={checks} draft={draft}"
+    )
+
+
 def run_trail(rid: UUID, prompt: str, trail: Sequence[CallTrace]) -> str:
     """The evidence line of a run that ended before its output: its run and calls only.
 
@@ -308,6 +328,8 @@ class LiveRunner:
             return replace(result, stop_unverified=True) if unverified else result
         finally:
             logger.info(run_summary(rid, prompt.version, out, trail, registered))
+            if out.refused is not None:
+                logger.info(refused_line(rid, prompt.version, out.refused))
 
     async def _finish(self, task: Task, rid: UUID, lease: Lease, out: RunOutput) -> RunResult:
         model = self._label
