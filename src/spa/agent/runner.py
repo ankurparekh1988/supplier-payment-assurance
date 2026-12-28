@@ -8,6 +8,7 @@ The draft is validated against the producing request's manifest and rendered by 
 server before it becomes a candidate.
 """
 
+import contextlib
 import hashlib
 import json
 import time
@@ -17,13 +18,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Protocol
 
-from spa.agent.citations import Invalid, Valid, validate
+from spa.agent.citations import Check, Invalid, Valid, diagnose, validate
 from spa.agent.dispatch_check import WORKER, dispatch_check
 from spa.agent.draft import DRAFT_SCHEMA
 from spa.agent.gate import RunGate, RunLimits, refusal_code
 from spa.agent.guard import ToolGuard, ToolRefusal, closes
 from spa.agent.pack import ModelInputManifest, Pack, manifest, pack
-from spa.agent.ports import AgentRefusal, RunBinding, utcnow
+from spa.agent.ports import SYNTHETIC, AgentRefusal, RunBinding, utcnow
 from spa.agent.prompts import A5
 from spa.agent.render import render
 from spa.app.ai import (
@@ -87,6 +88,25 @@ class SendLease(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class RefusedDraft:
+    """A draft the validator refused on synthetic evidence, kept to show why.
+
+    The parsed draft holds closed codes and refs only, never free text.
+
+    Attributes:
+        draft (Mapping[str, Any]): The draft as the model returned it.
+        rule (str): The failing step's code (:data:`spa.agent.citations.FAILURES`).
+        at (str | None): The claim id, or the item or reason, that failed.
+        checks (tuple[Check, ...]): Every failing check (:func:`diagnose`), beyond the first.
+    """
+
+    draft: Mapping[str, Any]
+    rule: str
+    at: str | None
+    checks: tuple[Check, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class RunOutput:
     """What the run decided, before the candidate step or the ledger close.
 
@@ -101,6 +121,7 @@ class RunOutput:
         usage (RunUsage): Calls, tokens and latency, as the calls reported them.
         stop_confirmed (bool | None): After a model mismatch, whether the month's stop
             was read back; None when there was no mismatch.
+        refused (RefusedDraft | None): A refused draft, on synthetic evidence only.
     """
 
     state: InvestigationState
@@ -111,6 +132,7 @@ class RunOutput:
     lookup: Evidence | None
     usage: RunUsage
     stop_confirmed: bool | None
+    refused: RefusedDraft | None = None
 
 
 def limits_for(prompt: Instructions) -> RunLimits:
@@ -126,10 +148,17 @@ def limits_for(prompt: Instructions) -> RunLimits:
 
 
 class _StoppedError(Exception):
-    def __init__(self, code: str, *, failure_codes: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        failure_codes: tuple[str, ...] = (),
+        refused: RefusedDraft | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.failure_codes = failure_codes
+        self.refused = refused
 
 
 def _state(code: str) -> InvestigationState:
@@ -309,8 +338,25 @@ class _Run:
         if isinstance(checked, Invalid):
             # Off-schema text is the model's malformed answer; anything later is a citation.
             code = MODEL_MALFORMED if checked.codes == ("schema",) else CITATION_INVALID
-            raise _StoppedError(code, failure_codes=checked.codes)
+            refused = None
+            if code == CITATION_INVALID and self._synthetic():
+                # A parsed draft is closed codes and refs; synthetic data makes it safe to keep.
+                checks: tuple[Check, ...] = ()
+                with contextlib.suppress(Exception):  # a diagnosis never changes the outcome
+                    checks = diagnose(
+                        result.content, run_id=self.binding.run_id, request_no=request_no,
+                        manifests=manifests, registered=self.guard.registered,
+                        status=self.binding.status,
+                    )  # fmt: skip
+                refused = RefusedDraft(
+                    json.loads(result.content), checked.codes[0], checked.at, checks
+                )
+            raise _StoppedError(code, failure_codes=checked.codes, refused=refused)
         return self._candidate(checked, json.loads(result.content))
+
+    def _synthetic(self) -> bool:
+        released = self.guard.registered.values()
+        return bool(released) and all(e.provenance == SYNTHETIC for e in released)
 
     def _candidate(self, valid: Valid, draft: dict[str, Any]) -> Candidate:
         rendered = render(valid)
@@ -409,7 +455,7 @@ async def run_investigation(
     except _StoppedError as stopped:
         return RunOutput(
             _state(stopped.code), stopped.code, stopped.failure_codes, None, run.shown,
-            run.lookup, run.usage(), run.stop_confirmed,
+            run.lookup, run.usage(), run.stop_confirmed, stopped.refused,
         )  # fmt: skip
     return RunOutput(InvestigationState.DRAFTED, None, (), candidate, run.shown, run.lookup,
                      run.usage(), run.stop_confirmed)  # fmt: skip

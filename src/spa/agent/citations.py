@@ -2,14 +2,14 @@
 
 The steps run in order and the first that fails decides: schema, identifiers, source,
 visibility, binding (with the pair rule), truth, missing facts, completeness and
-one-sidedness, then reasoning. A failure keeps only closed codes and the text's digest,
-never the text. Values are always read from the manifest of the request that produced
+one-sidedness, then reasoning. A failure keeps only closed codes, where it failed and the
+text's digest, never the text. Values are always read from the manifest of the request that produced
 the draft, never from the model, so a claim is judged on what the model was shown.
 """
 
 import hashlib
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +24,7 @@ from spa.agent.draft import (
     SUPPORTS,
     Claim,
     Draft,
+    Item,
     SchemaError,
     citations,
     parse,
@@ -58,10 +59,13 @@ class Invalid:
     Attributes:
         codes (tuple[str, ...]): The failing step's codes (:data:`FAILURES`).
         digest (str): SHA-256 of the raw text.
+        at (str | None): Where it failed: a claim id, or ``missing[0]``-style for an item
+            or a reason; None for a rule about the whole draft, or off-schema text.
     """
 
     codes: tuple[str, ...]
     digest: str
+    at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,14 +88,15 @@ class Valid:
 
 
 class _FailedError(Exception):
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, at: str | None) -> None:
         super().__init__(code)
         self.code = code
+        self.at = at
 
 
-def _require(ok: bool, code: str) -> None:
+def _require(ok: bool, code: str, at: str | None = None) -> None:
     if not ok:
-        raise _FailedError(code)
+        raise _FailedError(code, at)
 
 
 def pairs(shown: ModelInputManifest) -> dict[str, Pair]:
@@ -139,26 +144,29 @@ def _shape(draft: Draft) -> None:
     for c in draft.claims:
         letter, paired = SUBJECT_LETTER[c.predicate], c.predicate in PAIR_PATHS
         refs = [c.subject] if c.object is None or not paired else [c.subject, c.object]
-        _require(all(r[0] == letter for r in refs), "subject")
-        _require((c.object is not None) == paired, "object")
+        _require(all(r[0] == letter for r in refs), "subject", c.id)
+        _require((c.object is not None) == paired, "object", c.id)
 
 
 def _evidence(
-    ref: str, manifests: Mapping[int, ModelInputManifest], registered: Mapping[str, Evidence]
+    ref: str,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+    at: str | None = None,
 ) -> Evidence:
     """The one registered, sealed row behind ``ref`` in every request of the run."""
     entries = [e for shown in manifests.values() for e in shown.entries]
     ids = {e.evidence_id for e in entries if e.ref == ref}
-    _require(len(ids) == 1, "source")
+    _require(len(ids) == 1, "source", at)
     (evidence_id,) = ids
     # A row backs exactly one ref; text slots share their member's row and are not refs here.
     sharing = {e.ref for e in entries if e.evidence_id == evidence_id and e.ref[0] in KINDS}
-    _require(sharing == {ref}, "source")
+    _require(sharing == {ref}, "source", at)
     evidence = registered.get(evidence_id)
-    _require(evidence is not None and verify(evidence), "source")
+    _require(evidence is not None and verify(evidence), "source", at)
     assert evidence is not None  # noqa: S101 - required just above
-    _require(evidence.kind == KINDS.get(ref[0]), "source")
-    _require(set(evidence.source_binding) == BINDING_KEYS[evidence.kind], "source")
+    _require(evidence.kind == KINDS.get(ref[0]), "source", at)
+    _require(set(evidence.source_binding) == BINDING_KEYS[evidence.kind], "source", at)
     return evidence
 
 
@@ -170,12 +178,12 @@ def _source(
 ) -> None:
     # Refs are stable across a run's requests; the producing request is looked at first.
     ordered = [manifests[n] for n in sorted(manifests, key=lambda n: n != request_no)]
-    for _, ref, path in _values(draft):
-        evidence = _evidence(ref, manifests, registered)
+    for c, ref, path in _values(draft):
+        evidence = _evidence(ref, manifests, registered, c.id)
         entry = next((e for m in ordered if (e := m.entry(ref, path)) is not None), None)
         if entry is not None and path in MONEY_PATHS:
             sealed = evidence.fields.get(path)
-            _require(type(entry.displayed) is int and entry.displayed == sealed, "source")
+            _require(type(entry.displayed) is int and entry.displayed == sealed, "source", c.id)
 
 
 def _endpoints(
@@ -216,11 +224,12 @@ def _visibility(
     _require((shown.run_id, shown.request_no) == (run_id, request_no), "visibility")
     for c in draft.claims:
         refs = [c.subject] if c.object is None else [c.subject, c.object]
-        _require(all(_shown_ref(shown, r) for r in refs), "visibility")
-    for _, ref, path in _values(draft):
-        _require(_visible(shown, ref, path), "visibility")
-    for item in (*draft.missing, *draft.next_steps):
-        _require(_shown_ref(shown, item.subject), "visibility")
+        _require(all(_shown_ref(shown, r) for r in refs), "visibility", c.id)
+    for c, ref, path in _values(draft):
+        _require(_visible(shown, ref, path), "visibility", c.id)
+    for name, items in (("missing", draft.missing), ("next_steps", draft.next_steps)):
+        for i, item in enumerate(items):
+            _require(_shown_ref(shown, item.subject), "visibility", f"{name}[{i}]")
     return shown
 
 
@@ -229,9 +238,9 @@ def _pair_rule(draft: Draft, shown: ModelInputManifest) -> None:
     for c in draft.claims:
         if c.predicate in PAIR_PATHS:
             # Distinct members: exactly one flag's earlier and later.
-            _require((c.subject, c.object) in flags.values(), "pair")
+            _require((c.subject, c.object) in flags.values(), "pair", c.id)
         elif SUBJECT_LETTER[c.predicate] == "p":
-            _require(bool(pairs_of(c, shown)), "pair")
+            _require(bool(pairs_of(c, shown)), "pair", c.id)
 
 
 def _displayed(shown: ModelInputManifest, ref: str, path: str) -> Any:
@@ -308,12 +317,13 @@ def _completeness(draft: Draft, shown: ModelInputManifest) -> None:
 
 def _reasoning(draft: Draft, shown: ModelInputManifest) -> None:
     by_id = {c.id: c for c in draft.claims}
-    for r in draft.reasoning:
+    for i, r in enumerate(draft.reasoning):
         cited = [by_id[k] for k in r.claims]
         required, _ = REASONS[r.code]
-        _require(sorted(c.predicate for c in cited) == sorted(required), "reasoning")
+        at = f"reasoning[{i}]"
+        _require(sorted(c.predicate for c in cited) == sorted(required), "reasoning", at)
         common = set.intersection(*(pairs_of(c, shown) for c in cited))
-        _require(bool(common), "reasoning")
+        _require(bool(common), "reasoning", at)
 
 
 def validate(
@@ -350,17 +360,123 @@ def validate(
         shown = _visibility(draft, manifests.get(request_no), run_id, request_no)
         _endpoints(draft, shown, manifests, registered)
         _pair_rule(draft, shown)
-        _require(all(_holds(c, shown, status) for c in draft.claims), "truth")
+        for c in draft.claims:
+            _require(_holds(c, shown, status), "truth", c.id)
         compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
         _require(not compared or "supplier_text_not_compared" not in draft.limitations, "truth")
         fields = [
-            (i.subject, MISSING_FIELDS[i.code]) for i in draft.missing if i.code in MISSING_FIELDS
+            (f"missing[{n}]", i.subject, MISSING_FIELDS[i.code])
+            for n, i in enumerate(draft.missing)
+            if i.code in MISSING_FIELDS
         ]
         # Each such field is a payment's: a case or flag can't be missing it.
-        _require(all(ref[0] == "p" for ref, _ in fields), "missing_subject")
-        _require(all(_displayed(shown, ref, f) is None for ref, f in fields), "missing_present")
+        for at, ref, _ in fields:
+            _require(ref[0] == "p", "missing_subject", at)
+        for at, ref, f in fields:
+            _require(_displayed(shown, ref, f) is None, "missing_present", at)
         _completeness(draft, shown)
         _reasoning(draft, shown)
     except _FailedError as failed:
-        return Invalid((failed.code,), digest)
+        return Invalid((failed.code,), digest, failed.at)
     return Valid(draft, shown, registered, status, digest)
+
+
+Check = tuple[str, str | None]
+"""One failing check: its code and where it failed (:attr:`Invalid.at`)."""
+
+
+def _first(found: list[Check], step: Callable[[], object]) -> bool:
+    try:
+        step()
+    except _FailedError as failed:
+        found.append((failed.code, failed.at))
+        return False
+    return True
+
+
+def diagnose(
+    raw: str,
+    *,
+    run_id: UUID,
+    request_no: int,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+    status: str,
+) -> tuple[Check, ...]:
+    """Every failing check, for diagnosis: :func:`validate` stops at the first and decides.
+
+    Each claim is checked alone up to its first failure, then each item, then the rules
+    about the whole draft. A refused draft can then be fixed in one pass, not one rule at a
+    time. Nothing here admits a draft.
+
+    Args:
+        raw (str): The response text.
+        run_id (UUID): The run.
+        request_no (int): The request that produced the draft.
+        manifests (Mapping[int, ModelInputManifest]): The run's manifests, by request.
+        registered (Mapping[str, Evidence]): Every evidence row the run released.
+        status (str): The binding's checked case status.
+
+    Returns:
+        tuple[Check, ...]: The failures in that order; empty for a valid draft.
+    """
+    try:
+        draft = parse(raw)
+    except SchemaError:
+        return (("schema", None),)
+    found: list[Check] = []
+    shown = manifests.get(request_no)
+    if not _first(
+        found,
+        lambda: _visibility(
+            replace(draft, claims=(), missing=(), next_steps=()), shown, run_id, request_no
+        ),
+    ):
+        return tuple(found)  # fmt: skip
+    assert shown is not None  # noqa: S101 - the visibility step required it
+    named = _first(found, lambda: _identifiers(draft))
+    empty = replace(draft, claims=(), missing=(), next_steps=(), reasoning=())
+    for c in draft.claims:
+        one = replace(empty, claims=(c,))
+
+        def each(one: Draft = one, c: Claim = c) -> None:
+            _shape(one)
+            _source(one, manifests, request_no, registered)
+            _visibility(one, shown, run_id, request_no)
+            _endpoints(one, shown, manifests, registered)
+            _pair_rule(one, shown)
+            _require(_holds(c, shown, status), "truth", c.id)
+
+        _first(found, each)
+    lists = (("missing", draft.missing), ("next_steps", draft.next_steps))
+    for name, listed in lists:
+        for i, item in enumerate(listed):
+            alone = (item,)
+            only = (
+                replace(empty, missing=alone)
+                if name == "missing"
+                else replace(empty, next_steps=alone)
+            )
+            at = f"{name}[{i}]"
+
+            def items(
+                only: Draft = only, at: str = at, item: Item = item, name: str = name
+            ) -> None:
+                try:
+                    _visibility(only, shown, run_id, request_no)
+                    _endpoints(only, shown, manifests, registered)
+                except _FailedError as failed:
+                    raise _FailedError(failed.code, at) from None
+                if name == "missing" and item.code in MISSING_FIELDS:
+                    _require(item.subject[0] == "p", "missing_subject", at)
+                    shows = _displayed(shown, item.subject, MISSING_FIELDS[item.code])
+                    _require(shows is None, "missing_present", at)
+
+            _first(found, items)
+    compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
+    unmarked = not compared or "supplier_text_not_compared" not in draft.limitations
+    _first(found, lambda: _require(unmarked, "truth"))
+    _first(found, lambda: _completeness(draft, shown))
+    if named:  # reasons name claims by id: dangling ids were found above
+        _first(found, lambda: _reasoning(draft, shown))
+    return tuple(found)

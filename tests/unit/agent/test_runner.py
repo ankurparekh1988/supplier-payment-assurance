@@ -15,7 +15,7 @@ import pytest
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
 from spa.agent.prompts import A5, DIRECT, claim_shapes
-from spa.agent.runner import RunOutput
+from spa.agent.runner import RefusedDraft, RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
 from tests.unit.agent.example import NAME, P_B
@@ -120,7 +120,7 @@ async def test_schema_refusal_is_model_malformed(content: str) -> None:
     r = await rig(answer(content))
     out = await r.run(DIRECT)
     _closed(out, INCOMPLETE, "model_malformed")
-    assert out.failure_codes == ("schema",) and out.candidate is None
+    assert out.failure_codes == ("schema",) and out.candidate is None and out.refused is None
 
 
 async def test_a_citation_failure_is_citation_invalid_with_its_codes() -> None:
@@ -129,6 +129,14 @@ async def test_a_citation_failure_is_citation_invalid_with_its_codes() -> None:
     out = await (await rig(answer(wrong))).run(DIRECT)
     _closed(out, INCOMPLETE, "citation_invalid")
     assert out.failure_codes == ("truth",)
+
+
+async def test_a_refused_synthetic_draft_keeps_the_draft_its_rule_and_where_it_failed() -> None:
+    wrong = {**GOOD, "claims": [{**GOOD["claims"][0], "predicate": "different_gross"},
+                                *GOOD["claims"][1:]]}  # fmt: skip
+    out = await (await rig(answer(wrong))).run(DIRECT)
+    checks = (("truth", "k1"), ("reasoning", "reasoning[0]"))
+    assert out.refused == RefusedDraft(draft=wrong, rule="truth", at="k1", checks=checks)
 
 
 async def test_mismatch_makes_no_next_send_no_draft_and_no_retry() -> None:
