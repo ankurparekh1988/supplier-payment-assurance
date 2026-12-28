@@ -28,7 +28,7 @@ from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.outbox import PostgresWorkerStore
 from spa.domain.envelope import Envelope, seal
 from spa.jobs import ledger_runs
-from spa.live import EveryRun, ExecutionBound, LiveRunner, ReadsFor
+from spa.live import ExecutionBound, LiveRunner, ReadsFor
 from spa.testing.ai_fake import FakeEmbedder, FakePii, FakeShield
 from tests.integration.db.case_env import GATE
 from tests.integration.db.checkpoint_env import target
@@ -99,7 +99,7 @@ class FixtureChat:
 
 
 class FixtureRunner(LiveRunner):
-    """The live runner over the scripted model and fake screening: every run is approved."""
+    """The live runner over the scripted model and fake screening."""
 
     def __init__(
         self,
@@ -110,7 +110,7 @@ class FixtureRunner(LiveRunner):
         self.chat = chat or FixtureChat()
         fixed = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
         super().__init__(
-            reads_for, lambda gate: fixed, EveryRun(DIRECT), ExecutionBound(asyncio.Event()),
+            reads_for, lambda gate: fixed, DIRECT, ExecutionBound(asyncio.Event()),
             _STEPS, deployment=MODEL, clock=world.clock, label=MODEL,
         )  # fmt: skip
 

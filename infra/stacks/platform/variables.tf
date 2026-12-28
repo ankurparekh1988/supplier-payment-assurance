@@ -165,23 +165,27 @@ variable "ai_control_plane" {
   default     = false
 }
 
-variable "agent_approval" {
-  description = "The owner's live approval (one to four run digests and their one prompt), for the consume job only; null (the default) keeps it fake. Reset by removing the setting."
-  type = object({
-    digests = list(string)
-    prompt  = string
-  })
-  default = null
+variable "ai_mode" {
+  description = "Whether the consume job may call live AI: \"azure\", or \"fake\" (the default). Set once; the spend ledger's enable and disable then turn live runs on and off without a deploy."
+  type        = string
+  default     = "fake"
+  nullable    = false
 
   validation {
-    condition = var.agent_approval == null ? true : (
-      length(var.agent_approval.digests) >= 1
-      && length(var.agent_approval.digests) <= 4
-      && length(distinct(var.agent_approval.digests)) == length(var.agent_approval.digests)
-      && alltrue([for d in var.agent_approval.digests : can(regex("^[0-9a-f]{64}$", d))])
-      && contains(["dup-investigate/5", "dup-investigate-a5/5"], var.agent_approval.prompt)
-    )
-    error_message = "agent_approval needs 1 to 4 distinct 64 lower-case hex digests and one of the two fixed prompts."
+    condition     = contains(["fake", "azure"], var.ai_mode)
+    error_message = "ai_mode is fake or azure."
+  }
+}
+
+variable "agent_prompt" {
+  description = "The fixed prompt every live run uses: the direct route, or the A5 route with its one lookup."
+  type        = string
+  default     = "dup-investigate/5"
+  nullable    = false
+
+  validation {
+    condition     = contains(["dup-investigate/5", "dup-investigate-a5/5"], var.agent_prompt)
+    error_message = "agent_prompt is one of the two fixed prompts."
   }
 }
 

@@ -1,63 +1,47 @@
-"""The consume job composes the live runner only for one valid approval (design §9.4)."""
+"""The consume job composes the live runner when ``SPA_AI_MODE`` is azure, and only then."""
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, Final
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
 
 from spa import jobs
 from spa.agent.prompts import PROMPTS
-from spa.live import FixedApproval, LiveRunner
-from spa.settings import AgentSettings, AiSettings
-
-DIGEST = "a" * 64
-PROMPT: Final = "dup-investigate/5"
-
-
-def _ai(mode: str) -> AiSettings:
-    return AiSettings.model_construct(mode=mode)  # type: ignore[arg-type]
+from spa.live import LiveRunner
+from spa.settings import AiSettings
 
 
 def _ledger(configured: bool) -> Any:
     return type("L", (), {"configured": configured})()
 
 
-@pytest.mark.parametrize(
-    ("mode", "ledger", "approved", "enabled"),
-    [("fake", True, False, False), ("azure", True, False, False), ("azure", False, False, False),
-     ("azure", True, True, True)],
-)  # fmt: skip
-def test_fake_mode_or_no_approval_composes_no_runner(
-    mode: str, ledger: bool, approved: bool, enabled: bool
-) -> None:
-    agent = (
-        AgentSettings(approval=DIGEST, prompt="dup-investigate/5") if approved else AgentSettings()
-    )
-    assert jobs.live_runner_enabled(_ai(mode), _ledger(ledger), agent) is enabled
+@pytest.mark.parametrize(("mode", "enabled"), [("fake", False), ("azure", True)])
+def test_the_ai_mode_alone_decides_whether_consume_is_live(mode: str, enabled: bool) -> None:
+    ai = AiSettings.model_construct(mode=mode)  # type: ignore[arg-type]
+    assert jobs.live_runner_enabled(ai, lambda: _ledger(True)) is enabled
 
 
-@pytest.mark.parametrize(("mode", "ledger"), [("fake", True), ("azure", False)])
-def test_an_approval_without_azure_and_the_ledger_is_refused(mode: str, ledger: bool) -> None:
-    agent = AgentSettings(approval=DIGEST, prompt=PROMPT)
-    with pytest.raises(ValueError, match="approval"):
-        jobs.live_runner_enabled(_ai(mode), _ledger(ledger), agent)
+def test_live_ai_without_the_ledger_is_refused() -> None:
+    with pytest.raises(ValueError, match="ledger"):
+        jobs.live_runner_enabled(AiSettings.model_construct(mode="azure"), lambda: _ledger(False))
 
 
 @pytest.mark.parametrize(
     "env",
     [
-        {"SPA_AGENT_APPROVAL": DIGEST},
-        {"SPA_AGENT_APPROVAL": "A" * 64, "SPA_AGENT_PROMPT": PROMPT},
-        {"SPA_AGENT_APPROVAL": DIGEST, "SPA_AGENT_PROMPT": PROMPT, "SPA_AI_MODE": "fake"},
+        {"SPA_AI_MODE": "not-a-mode"},
+        {"SPA_AI_MODE": "azure"},  # no endpoints
+        {"SPA_AGENT_PROMPT": "dup-investigate/1"},
     ],
-)  # fmt: skip
-def test_malformed_approval_settings_fail_before_any_receive(
+)
+def test_malformed_ai_settings_fail_before_any_receive(
     monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
 ) -> None:
-    for name in ("SPA_AGENT_APPROVAL", "SPA_AGENT_PROMPT", "SPA_AI_MODE"):
+    for name in ("SPA_AGENT_PROMPT", "SPA_AI_MODE"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -104,7 +88,7 @@ def composed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Stub every outside dependency of consume; keep what it composed."""
     seen: dict[str, Any] = {}
     env = {
-        "SPA_AGENT_APPROVAL": DIGEST, "SPA_AGENT_PROMPT": "dup-investigate-a5/5",
+        "SPA_AGENT_PROMPT": "dup-investigate-a5/5",
         "SPA_AI_MODE": "azure", "SPA_AI_OPENAI_ENDPOINT": "https://synthetic-aoai.openai.azure.com",
         "SPA_AI_SAFETY_ENDPOINT": "https://synthetic-safety.cognitiveservices.azure.com",
         "SPA_AI_LANGUAGE_ENDPOINT": "https://synthetic-lang.cognitiveservices.azure.com",
@@ -157,12 +141,11 @@ def _consume() -> int:
     return asyncio.run(jobs._queue_job(jobs.parse_args(["consume", "--drain"])))
 
 
-def test_consume_composes_the_approved_runner_with_its_bound(composed: dict[str, Any]) -> None:
+def test_consume_composes_the_live_runner_with_its_bound(composed: dict[str, Any]) -> None:
     assert _consume() == 0
     runner = composed["runner"]
     assert isinstance(runner, LiveRunner)
-    assert isinstance(runner._approval, FixedApproval)
-    assert runner._approval.prompt is PROMPTS["dup-investigate-a5/5"]
+    assert runner._prompt is PROMPTS["dup-investigate-a5/5"]
     bound = runner._bound
     assert composed["admit"] == bound.admits  # the consumer asks the bound before leasing
     assert bound._stop is composed["stop"]  # entering a run stops this loop
@@ -181,18 +164,11 @@ def test_consume_exits_non_zero_after_an_unverified_stop(composed: dict[str, Any
     assert _consume() == 1
 
 
-def test_without_an_approval_ai_settings_are_never_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("SPA_AGENT_APPROVAL", "SPA_AGENT_PROMPT"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("SPA_AI_MODE", "not-a-mode")  # an unrelated, broken AI setting
-
-    class ReachedError(Exception):
-        pass
-
-    def opened(*args: Any, **kwargs: Any) -> Any:
-        raise ReachedError
-
-    monkeypatch.setattr(jobs, "JobSettings", _Settings)
-    monkeypatch.setattr(jobs, "identity_engine", opened)
-    with pytest.raises(ReachedError):  # past the approval check, into the ordinary fake path
-        _consume()
+def test_without_the_ai_mode_consume_composes_no_live_runner(
+    composed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in list(os.environ):
+        if name.startswith("SPA_AI_"):
+            monkeypatch.delenv(name)
+    assert _consume() == 0
+    assert composed["runner"] is None and composed["admit"] is None

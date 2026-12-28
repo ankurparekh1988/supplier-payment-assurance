@@ -13,19 +13,10 @@ from scripts.hosted import digests, reconcile_calls, size_check
 
 from spa.agent_check import plain_name, subject_digest
 from spa.app.ai import call_ref, run_ref
-from spa.app.investigations import RunRequest
 from spa.domain.ledger import run_id
-from spa.live import approval_digest
 
 TENANT, INV, CASE, DIRECTORY, OID = (UUID(int=n) for n in range(1, 6))
-REQUEST = {
-    "tenant": str(TENANT),
-    "case": str(CASE),
-    "run_no": 2,
-    "requester_directory": str(DIRECTORY),
-    "requester_oid": str(OID),
-    "prompt": "dup-investigate-a5/5",
-}
+RUN_VALUE = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "attempt": 0}
 
 
 def _digest(
@@ -35,16 +26,6 @@ def _digest(
     code = digests.main([kind])
     out = capsys.readouterr()
     return code, out.out.strip(), out.err
-
-
-def test_approval_digest_tool_matches_spa_live(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code, out, _ = _digest("approval", REQUEST, monkeypatch, capsys)
-    assert (code, out) == (
-        0,
-        approval_digest(RunRequest(TENANT, CASE, 2, DIRECTORY, OID), "dup-investigate-a5/5"),
-    )
 
 
 def test_subject_digest_tool_matches_agent_check(
@@ -64,28 +45,26 @@ def test_subject_digest_tool_matches_agent_check(
 def test_run_ref_tool_matches_the_ledger_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    value = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "attempt": 0}
-    code, out, _ = _digest("run-ref", value, monkeypatch, capsys)
+    code, out, _ = _digest("run-ref", RUN_VALUE, monkeypatch, capsys)
     assert (code, out) == (0, run_ref(run_id(TENANT, INV, 2, 0)))
 
 
 @pytest.mark.parametrize(
     "value",
     [
-        {**REQUEST, "extra": 1},
-        {k: v for k, v in REQUEST.items() if k != "prompt"},
-        {**REQUEST, "prompt": "dup-investigate/1"},
-        {**REQUEST, "run_no": "2"},
-        {**REQUEST, "tenant": "not-a-uuid"},
+        {**RUN_VALUE, "extra": 1},
+        {k: v for k, v in RUN_VALUE.items() if k != "attempt"},
+        {**RUN_VALUE, "run_no": "2"},
+        {**RUN_VALUE, "tenant": "not-a-uuid"},
         ["a list"],
     ],
 )
 def test_digest_tools_never_echo_input(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Any
 ) -> None:
-    code, out, err = _digest("approval", value, monkeypatch, capsys)
+    code, out, err = _digest("run-ref", value, monkeypatch, capsys)
     assert (code, out) == (2, "")
-    for secret in (str(TENANT), str(CASE), str(OID), "not-a-uuid"):
+    for secret in (str(TENANT), str(INV), "not-a-uuid"):
         assert secret not in err
 
 
@@ -565,7 +544,6 @@ def test_the_tool_exits_non_zero_on_two_lines(
 # --- Refusals never echo input (R230-04) ------------------------------------------------
 
 MARKER = "0123456789abcdef0123456789abcdeZ"  # synthetic: 32 characters, not quite a UUID
-RUN_VALUE = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "attempt": 0}
 
 
 @pytest.mark.parametrize(
@@ -574,9 +552,7 @@ RUN_VALUE = {"tenant": str(TENANT), "investigation": str(INV), "run_no": 2, "att
         ("run-ref", {**RUN_VALUE, "investigation": MARKER}),
         ("run-ref", {**RUN_VALUE, "tenant": {"nested": MARKER}}),
         ("run-ref", {**RUN_VALUE, "run_no": MARKER}),
-        ("approval", {**REQUEST, "requester_oid": MARKER}),
-        ("approval", {**REQUEST, "prompt": MARKER}),
-        ("approval", {**REQUEST, "prompt": [MARKER]}),
+        ("approval", RUN_VALUE),  # no longer a kind
         ("subject", {"tenant": MARKER}),
         (MARKER, RUN_VALUE),
     ],

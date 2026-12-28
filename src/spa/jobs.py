@@ -122,7 +122,7 @@ from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.live import ExecutionBound, FixedApproval, LiveRunner, consume_exit
+from spa.live import ExecutionBound, LiveRunner, consume_exit
 from spa.main import ledger_stores, log_to_stderr
 from spa.settings import AgentSettings, AiSettings, DatabaseJobSettings, JobSettings, LedgerSettings
 from spa.worker.consume import consume
@@ -881,38 +881,36 @@ async def ledger_first(
     return verdict.status
 
 
-def live_runner_enabled(ai: AiSettings, ledger: LedgerSettings, agent: AgentSettings) -> bool:
-    """Whether the consume job composes the live runner (design §9.4).
+def live_runner_enabled(ai: AiSettings, ledger: Callable[[], LedgerSettings]) -> bool:
+    """Whether the consume job composes the live runner.
 
     Args:
-        ai (AiSettings): The AI settings.
-        ledger (LedgerSettings): The ledger settings.
-        agent (AgentSettings): The approval, validated.
+        ai (AiSettings): The AI settings; ``azure`` mode is the switch.
+        ledger (Callable[[], LedgerSettings]): Reads the ledger settings, only when live.
 
     Returns:
-        bool: True only for an approval in azure mode with the ledger configured.
+        bool: True in azure mode.
 
     Raises:
-        ValueError: For an approval without azure mode or the ledger: it never runs fake.
+        ValueError: For azure mode without the ledger: nothing may be spent unmetered.
     """
-    if not agent.approved:
+    if ai.mode != "azure":
         return False
-    if ai.mode != "azure" or not ledger.configured:
-        raise ValueError("an approval needs azure mode and the ledger")
+    if not ledger().configured:
+        raise ValueError("azure mode needs the ledger")
     return True
 
 
 @asynccontextmanager
 async def _live_runner(
-    settings: JobSettings, agent: AgentSettings, stop: asyncio.Event, mode: RunMode,
-    started: float,
+    settings: JobSettings, live: tuple[AiSettings, AgentSettings] | None, stop: asyncio.Event,
+    mode: RunMode, started: float,
 ) -> AsyncIterator[tuple[AgentRunner | None, ExecutionBound | None]]:  # fmt: skip
-    """The approved live runner and its execution bound, or neither (fake close)."""
-    if not agent.approved or agent.prompt is None:
+    """The live runner and its execution bound, or neither (fake close)."""
+    if live is None:
         yield None, None
         return
-    ai = AiSettings()
-    live_runner_enabled(ai, LedgerSettings(), agent)  # checked before any receive already
+    ai, agent = live
     config = AzureAiConfig(
         openai_endpoint=ai.openai_endpoint or "",
         safety_endpoint=ai.safety_endpoint or "",
@@ -931,7 +929,7 @@ async def _live_runner(
         try:
             runner = LiveRunner(
                 lambda runs: PostgresAgentReads(engine, runs), ports_for,
-                FixedApproval(agent.approvals, PROMPTS[agent.prompt]), bound,
+                PROMPTS[agent.prompt], bound,
                 CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of),
                 deployment=config.chat_deployment,
             )  # fmt: skip
@@ -943,16 +941,15 @@ async def _live_runner(
 async def _queue_job(args: argparse.Namespace) -> int:
     command, startup = args.command, args.startup
     started = monotonic()  # the cut-off counts from here (design §9.3)
-    agent: AgentSettings | None = None
+    live: tuple[AiSettings, AgentSettings] | None = None
     if command == "consume":
-        # Checked before any receive: a bad approval stops the job, never runs fake.
-        # Without one, the AI settings aren't read at all, as before.
+        # Checked before any receive: a bad AI setting stops the job, never runs fake.
         try:
-            agent = AgentSettings()
-            if agent.approved:
-                live_runner_enabled(AiSettings(), LedgerSettings(), agent)
+            ai, agent = AiSettings(), AgentSettings()
+            if live_runner_enabled(ai, LedgerSettings):
+                live = ai, agent
         except ValueError:  # pydantic's ValidationError included
-            logger.error("agent.approval_refused")
+            logger.error("agent.settings_refused")
             return 2
     settings = JobSettings()
     mode = RunMode.STARTUP if startup else RunMode.NORMAL
@@ -990,7 +987,7 @@ async def _queue_job(args: argparse.Namespace) -> int:
             loop.call_later(DRAIN_BUDGET.total_seconds(), stop.set)
         async with (
             queue(settings.queue_work) as work,
-            _live_runner(settings, agent or AgentSettings(), stop, mode, started) as (
+            _live_runner(settings, live, stop, mode, started) as (
                 runner,
                 bound,
             ),

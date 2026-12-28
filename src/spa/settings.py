@@ -9,7 +9,7 @@ import base64
 import binascii
 import re
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -528,7 +528,8 @@ class AiSettings(BaseSettings):
     requested.
 
     Attributes:
-        mode (AiMode): ``fake`` or ``azure``.
+        mode (AiMode): ``fake`` or ``azure``: whether this process may call live AI at all.
+            The spend ledger's month switch then decides whether a call is made.
         openai_endpoint (str | None): Azure OpenAI origin (chat and embeddings).
         safety_endpoint (str | None): Content Safety origin (Prompt Shields).
         language_endpoint (str | None): Language origin (PII detection).
@@ -743,71 +744,22 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
 
 
 AgentPrompt = Literal["dup-investigate/5", "dup-investigate-a5/5"]
-"""The fixed prompts a live approval may name (``spa.agent.prompts.PROMPTS``)."""
-_DIGEST = re.compile(r"[0-9a-f]{64}")
-MAX_APPROVALS: Final = 4
-"""The runs one approval may name: a UTC day's fresh claims."""
+"""The fixed prompts a live run may use (``spa.agent.prompts.PROMPTS``)."""
 
 
 class AgentSettings(BaseSettings):
-    """The owner's live approval (``SPA_AGENT_*``), set on the consume job only.
-
-    Both are absent (fake) or both are set; anything else fails before any message is
-    received, so a bad approval never quietly falls back to fake or spends.
+    """The investigation agent's settings (``SPA_AGENT_*``), read by the consume job only.
 
     Attributes:
-        approval (str | None): One to four distinct comma-separated SHA-256 digests, each
-            64 lower-case hex characters and each naming one run.
-        prompt (AgentPrompt | None): The prompt every listed run uses.
+        prompt (AgentPrompt): The fixed prompt every live run uses; the direct route by
+            default.
     """
 
     model_config = SettingsConfigDict(
-        env_prefix="SPA_AGENT_", extra="ignore", hide_input_in_errors=True
+        env_prefix="SPA_AGENT_", env_ignore_empty=True, extra="ignore", hide_input_in_errors=True
     )
 
-    approval: str | None = None
-    prompt: AgentPrompt | None = None
-
-    @field_validator("approval")
-    @classmethod
-    def _approval_is_a_digest(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        digests = value.split(",")
-        if (
-            not all(_DIGEST.fullmatch(d) for d in digests)
-            or len(set(digests)) != len(digests)
-            or len(digests) > MAX_APPROVALS
-        ):
-            raise ValueError(
-                "SPA_AGENT_APPROVAL must be 1 to 4 distinct comma-separated digests of 64 "
-                "lower-case hex characters"
-            )
-        return value
-
-    @model_validator(mode="after")
-    def _both_or_neither(self) -> "AgentSettings":
-        if (self.approval is None) != (self.prompt is None):
-            raise ValueError("SPA_AGENT_APPROVAL and SPA_AGENT_PROMPT are set together")
-        return self
-
-    @property
-    def approved(self) -> bool:
-        """Whether one live request is approved.
-
-        Returns:
-            bool: True when both settings are present.
-        """
-        return self.approval is not None
-
-    @property
-    def approvals(self) -> tuple[str, ...]:
-        """The approved runs' digests.
-
-        Returns:
-            tuple[str, ...]: In the configured order; empty when not approved.
-        """
-        return () if self.approval is None else tuple(self.approval.split(","))
+    prompt: AgentPrompt = "dup-investigate/5"
 
 
 class LedgerSettings(BaseSettings):
