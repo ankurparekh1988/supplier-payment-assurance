@@ -25,7 +25,7 @@ from spa.app.errors import (
     ServiceUnavailableError,
     UnauthenticatedError,
 )
-from spa.app.identity import AUDIT_PAGE_MAX, IdentityService
+from spa.app.identity import AUDIT_PAGE_MAX, SIGN_IN_NONCE_LIFE, IdentityService
 from spa.app.lifecycle import WindowClosedError
 
 logger = logging.getLogger(__name__)
@@ -241,10 +241,10 @@ class MeView(BaseModel):
 
 
 class ChallengeView(BaseModel):
-    """A step-up nonce, returned once."""
+    """A nonce for an interactive sign-in, returned once."""
 
     nonce: str
-    expires_in: int = Field(description="Seconds until the challenge expires.")
+    expires_in: int = Field(description="Seconds until the nonce expires.")
 
 
 class StepUpProof(BaseModel):
@@ -326,6 +326,22 @@ def auth_router() -> APIRouter:
             else None,
             fresh_auth_at=principal.step_up_at,
             idle_minutes=int(service.idle.total_seconds() // 60),
+        )
+
+    @router.post("/sign-in/nonce", tags=["identity"])
+    async def sign_in_nonce(service: Service, response: Response) -> ChallengeView:
+        """Issue the nonce a first sign-in carries. Needs no token: nobody has signed in yet.
+
+        Args:
+            service (IdentityService): The identity use cases.
+            response (Response): Used to forbid caching.
+
+        Returns:
+            ChallengeView: The signed nonce, valid for ten minutes.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return ChallengeView(
+            nonce=service.sign_in_nonce(), expires_in=int(SIGN_IN_NONCE_LIFE.total_seconds())
         )
 
     @router.post("/step-up/challenge", tags=["identity"], responses=_RATE_LIMITED)

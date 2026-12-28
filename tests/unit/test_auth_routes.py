@@ -69,6 +69,18 @@ def _app(provider: Issuer) -> FastAPI:
     return create_app(_probe, readiness_timeout_seconds=1, identity_provider=identity)
 
 
+async def test_a_sign_in_nonce_needs_no_token_and_no_database() -> None:
+    first = await _call(_app(Issuer()), "POST", "/api/v1/sign-in/nonce", None, None)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    assert set(first.json()) == {"nonce", "expires_in"} and first.json()["expires_in"] == 600
+
+
+async def test_without_sign_in_configured_there_is_no_sign_in_nonce() -> None:
+    app = create_app(_probe, readiness_timeout_seconds=1)
+    response = await _call(app, "POST", "/api/v1/sign-in/nonce", None, None)
+    assert response.status_code == 503
+
+
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES)
 async def test_unavailable_keys_are_503_not_401(method: str, path: str, body: Any) -> None:
     provider = Issuer(fail=True)

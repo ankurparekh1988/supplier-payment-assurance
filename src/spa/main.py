@@ -35,7 +35,7 @@ from spa.app.ai import AiPorts
 from spa.app.ai_cache import CachedPii, CachedShield
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
-from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.identity import IdentityService, Pseudonyms, SignInNonces
 from spa.app.investigations import InvestigationService
 from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, RunMode, window_provider
@@ -86,6 +86,7 @@ def identity_provider(
         tenants=settings.allowed_tenants(),
     )
     pseudonyms = Pseudonyms(settings.pseudonym_key_bytes())
+    nonces = SignInNonces(settings.pseudonym_key_bytes())
     database_url = settings.database_url.get_secret_value()
     auth = settings.auth()
     admission = Admission.NORMAL if settings.window_state == "database" else None
@@ -100,7 +101,9 @@ def identity_provider(
             client = httpx.AsyncClient(timeout=FETCH_BUDGET_SECONDS, follow_redirects=False)
             try:
                 verifier = EntraVerifier(config, https_fetch(client))
-                yield IdentityService(verifier, PostgresAuthStore(engine), pseudonyms, idle=idle)
+                yield IdentityService(
+                    verifier, PostgresAuthStore(engine), pseudonyms, idle=idle, nonces=nonces
+                )
             finally:
                 await client.aclose()
                 if slot is not None:

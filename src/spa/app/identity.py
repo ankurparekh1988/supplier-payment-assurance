@@ -17,7 +17,7 @@ import secrets
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
@@ -56,6 +56,9 @@ FRESH_SIGN_IN = timedelta(minutes=5)
 
 CLOCK_SKEW = timedelta(seconds=60)
 """Allowed difference between the identity provider's clock and the database's."""
+
+SIGN_IN_NONCE_LIFE = timedelta(minutes=10)
+"""How long a person has to finish signing in: a password and MFA, unhurried."""
 
 AUDIT_PAGE_MAX = 100
 
@@ -341,6 +344,66 @@ class Pseudonyms:
         return "s1:" + base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
+class SignInNonces:
+    """Nonces for a sign-in that hasn't happened yet, so one trip can start a session.
+
+    Before signing in there is no person to store a challenge for, so the server signs the
+    nonce and its time instead and keeps nothing. It proves the sign-in was made for this
+    server and since then; Microsoft's ID token binds it to the person. A proof still works
+    once: a session only ever starts from a sign-in newer than its last.
+    """
+
+    def __init__(self, key: bytes) -> None:
+        """Keep the key.
+
+        Args:
+            key (bytes): At least 32 random bytes; the pseudonym key, under its own label.
+
+        Raises:
+            ValueError: If the key is too short.
+        """
+        if len(key) < 32:
+            raise ValueError("sign-in nonce key must be at least 32 bytes")
+        self._key = key
+
+    def __repr__(self) -> str:
+        """Never show the key."""
+        return "SignInNonces(<key>)"
+
+    def _mac(self, body: str) -> str:
+        message = f"spa.sign-in-nonce.v1|{body}".encode()
+        digest = hmac.new(self._key, message, hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+    def issue(self, now: datetime) -> str:
+        """Sign a new nonce.
+
+        Args:
+            now (datetime): The current time.
+
+        Returns:
+            str: ``<unix seconds>.<random>.<signature>``.
+        """
+        body = f"{int(now.timestamp())}.{secrets.token_urlsafe(24)}"
+        return f"{body}.{self._mac(body)}"
+
+    def issued_at(self, nonce: str, now: datetime) -> datetime | None:
+        """When a live nonce of ours was issued.
+
+        Args:
+            nonce (str): The nonce from a verified ID token.
+            now (datetime): The database clock.
+
+        Returns:
+            datetime | None: Its time, or None if it isn't ours or isn't live.
+        """
+        body, _, mac = nonce.rpartition(".")
+        if not hmac.compare_digest(mac.encode(), self._mac(body).encode()):
+            return None
+        issued = datetime.fromtimestamp(int(body.partition(".")[0]), UTC)
+        return issued if issued - CLOCK_SKEW <= now <= issued + SIGN_IN_NONCE_LIFE else None
+
+
 @dataclass(frozen=True, slots=True)
 class Authorized:
     """An authorized request, still inside its transaction.
@@ -376,6 +439,7 @@ class IdentityService:
         limiter: StepUpLimiter | None = None,
         *,
         idle: timedelta = IDLE_LIMIT,
+        nonces: SignInNonces | None = None,
     ) -> None:
         """Wire the ports.
 
@@ -385,12 +449,15 @@ class IdentityService:
             pseudonyms (Pseudonyms): Pseudonyms for audit and logs.
             limiter (StepUpLimiter | None): Step-up rate limits; the defaults if None.
             idle (timedelta): A session ends after this long without a request.
+            nonces (SignInNonces | None): Signs sign-in nonces; a key of this process's own
+                if None, which other replicas wouldn't accept.
         """
         self.idle = idle
         self._verifier = verifier
         self._store = store
         self._pseudonyms = pseudonyms
         self._limiter = StepUpLimiter() if limiter is None else limiter
+        self._nonces = nonces or SignInNonces(secrets.token_bytes(32))
 
     @asynccontextmanager
     async def authorize(
@@ -438,6 +505,14 @@ class IdentityService:
                 if sensitive:
                     require_fresh(principal, session.now)
             yield Authorized(principal, session.now, tx)
+
+    def sign_in_nonce(self) -> str:
+        """A nonce for a sign-in about to start; nothing is stored and nobody is known yet.
+
+        Returns:
+            str: The nonce, live for :data:`SIGN_IN_NONCE_LIFE`.
+        """
+        return self._nonces.issue(datetime.now(UTC))
 
     async def issue_challenge(self, token: str, tenant_header: str | None) -> str:
         """Start a step-up: a one-use nonce bound to this person, sign-in and tenant.
@@ -493,11 +568,15 @@ class IdentityService:
             key = SessionKey(principal.tenant_id, _human(principal))
             # The proof's sid already equals the completing token's; the challenge may
             # name the sign-in session that requested it, which a forced sign-in replaces.
-            consumed = await tx.consume_challenge(key, _hash(proof.nonce))
-            if consumed is None:
-                raise UnauthenticatedError("no live matching challenge")
-            issued_at = consumed.issued_at
             now = await tx.now()
+            rebound = None
+            issued_at = self._nonces.issued_at(proof.nonce, now)
+            if issued_at is None:  # not a sign-in's nonce, so a stored challenge's
+                consumed = await tx.consume_challenge(key, _hash(proof.nonce))
+                if consumed is None:
+                    raise UnauthenticatedError("no live matching challenge")
+                issued_at = consumed.issued_at
+                rebound = None if consumed.same_sign_in else "new_sign_in_session"
             if not (now - FRESH_SIGN_IN <= proof.auth_time <= now + CLOCK_SKEW):
                 raise UnauthenticatedError("sign-in is not fresh")
             if proof.auth_time < issued_at - CLOCK_SKEW:
@@ -507,7 +586,6 @@ class IdentityService:
                 raise UnauthenticatedError("sign-in is not newer than the session's")
             pseudonym = principal.subject_pseudonym
             await tx.record(principal.tenant_id, pseudonym, f"session.{outcome}", "user_session")
-            rebound = None if consumed.same_sign_in else "new_sign_in_session"
             await tx.record(
                 principal.tenant_id, pseudonym, "step_up.completed", "user_session", rebound
             )
