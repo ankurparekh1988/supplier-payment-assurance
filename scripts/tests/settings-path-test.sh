@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The approval's and the agent-check subject's settings paths, offline: a TERRAFORM_SETTINGS entry goes through the literal
+# The AI mode's and the agent-check subject's settings paths, offline: a TERRAFORM_SETTINGS entry goes through the literal
 # export line of terraform-setup and the empty-value normalization of scripts/terraform.sh,
-# then into the platform root's mock tests. Removing the key, or blanking it, leaves null.
+# then into the platform root's mock tests. Removing the key, or blanking it, leaves the default.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 deployment="$root/infra/deployments/platform"
@@ -54,18 +54,18 @@ refused_case() {  # settings JSON that Terraform's own validation must refuse
 
 cd "$deployment"
 terraform init -backend=false -input=false >/dev/null
-set_json='{"TF_VAR_agent_approval": {"digests": ["3333333333333333333333333333333333333333333333333333333333333333"], "prompt": "dup-investigate-a5/4"}}'
+set_json='{"TF_VAR_ai_mode": "azure", "TF_VAR_agent_prompt": "dup-investigate-a5/5"}'
 run_case "$set_json" set
 run_case '{}' unset
-run_case '{"TF_VAR_agent_approval": ""}' unset
-run_case '{"TF_VAR_agent_approval": null}' unset  # the literal null parses as null
+run_case '{"TF_VAR_ai_mode": "", "TF_VAR_agent_prompt": ""}' unset
+refused_case '{"TF_VAR_ai_mode": "live"}'
 subject_json='{"TF_VAR_agent_check_subject": "6666666666666666666666666666666666666666666666666666666666666666"}'
 run_case "$subject_json" subject
 run_case '{}' unset
 run_case '{"TF_VAR_agent_check_subject": ""}' unset
 refused_case '{"TF_VAR_agent_check_subject": null}'  # becomes the string "null": refused
 
-# Adding and removing the approval each plan exactly one in-place update of the consume job:
+# Turning live AI on and off each plans exactly one in-place update of the consume job:
 # no job is created, replaced or destroyed (plan_guard alone would also accept no change).
 plan="$(terraform test -no-color -verbose -test-directory=tests-settings/inplace)"
 changes="$(grep -E '^  # .* (will be|must be) ' <<< "$plan" | sed -E 's/^  # //')"
@@ -74,7 +74,7 @@ module.platform.azurerm_container_app_job.this["worker"] will be updated in-plac
 [[ "$changes" == "$expected" ]] || { echo "unexpected changes:"; echo "$changes"; exit 1; } >&2
 [[ "$(grep -c '^Plan: 0 to add, 1 to change, 0 to destroy.$' <<< "$plan")" == 2 ]] \
   || { echo "expected two one-change plans" >&2; exit 1; }
-echo "ok: approval added and removed are in-place updates of the consume job only"
+echo "ok: live AI turned on and off are in-place updates of the consume job only"
 
 # Setting and clearing the subject keep the permanent agent-check job: never deleted.
 plan="$(terraform test -no-color -verbose -test-directory=tests-settings/inplace_subject)"

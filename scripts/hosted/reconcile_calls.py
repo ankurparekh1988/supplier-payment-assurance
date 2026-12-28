@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.hosted.reconcile_calls --snapshot SNAPSHOT.json --summary LINE.txt \\
-        --run-ref REF --prompt dup-investigate-a5/4
+        --run-ref REF --prompt dup-investigate-a5/5
 
 The run is bound first: exactly one ``devrun:`` entity whose masked reference is the one the
 owner computed (``scripts.hosted.digests run-ref``), closed, with the evidence line for the

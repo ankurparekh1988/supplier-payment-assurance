@@ -57,6 +57,8 @@ export type ApiClient = {
   requestInvestigation(id: string, key: string): Promise<InvestigationState>
   /** Sent only while the session is still the scope the decision was made in. */
   decide(id: string, body: DecisionBody, key: string, scope: Scope): Promise<DecisionResponse>
+  /** The nonce a sign-in carries; asked for before anyone is signed in. */
+  signInNonce(): Promise<Challenge>
   challenge(): Promise<Challenge>
   /** Finish a sign-in; with a scope, only while the session is still that scope. */
   complete(idToken: string, accessToken: string, scope?: Scope): Promise<void>
@@ -158,6 +160,20 @@ export function createClient(
     return body
   }
 
+  // Nobody is signed in yet, so this names no account or tenant and touches no session.
+  const signInNonce = async (): Promise<Challenge> => {
+    let response: Response
+    try {
+      response = await fetchImpl('/api/v1/sign-in/nonce', { method: 'POST', cache: 'no-store' })
+    } catch {
+      throw new ApiError('network', 0)
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (!response.ok) throw new ApiError(isProblem(body) ? body.code : 'unexpected', response.status)
+    if (!isChallenge(body)) throw new ApiError('unexpected', response.status)
+    return body
+  }
+
   const query = (q: CaseQuery): string => {
     const params = new URLSearchParams()
     for (const s of q.status ?? []) params.append('status', s)
@@ -195,6 +211,7 @@ export function createClient(
       call(`/api/v1/cases/${id(caseId)}/decisions`, isDecisionResponse, {
         method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
       }),
+    signInNonce,
     challenge: () => call('/api/v1/step-up/challenge', isChallenge, { method: 'POST', touches: false }),
     complete: (idToken, accessToken, s) =>
       call('/api/v1/step-up/complete', null, { method: 'POST', body: { id_token: idToken }, token: accessToken, scope: s }),

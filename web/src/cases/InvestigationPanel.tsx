@@ -7,12 +7,13 @@ import type { CaseDetail, Draft, DraftClaim, Investigation } from '../api/contra
 import { formatMoment, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { token } from '../tokens'
-import { isWaiting, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
+import { checkAgainIn, isWaiting, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 import type { Place } from './located'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
 import Link from '@mui/material/Link'
 import Typography from '@mui/material/Typography'
 
@@ -37,6 +38,7 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
   const [read, setRead] = useState<Read>({ kind: 'loading' })
   const [ask, dispatch] = useReducer(reduceAsk, { kind: 'idle' })
   const [reads, setReads] = useState(0)
+  const [slow, setSlow] = useState(false)
 
   useEffect(() => {
     // Only the latest read is shown, and nothing from before it stays on screen.
@@ -53,6 +55,43 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
       current = false
     }
   }, [client, caseId, detail, reads])
+
+  // While a run is on its way the page follows it: each answer replaces the last in place, so
+  // Queued becomes Running and then the draft, or why there is none, with nothing to click.
+  const waiting = read.kind === 'ready' && isWaiting(read.view.state)
+  useEffect(() => {
+    if (!waiting) return
+    let current = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const since = Date.now()
+    setSlow(false)
+    const next = (): void => {
+      const delay = checkAgainIn(Date.now() - since)
+      if (delay === null) return setSlow(true)
+      timer = setTimeout(check, delay)
+    }
+    const check = (): void => {
+      client.investigation(caseId).then(
+        (view) => {
+          if (!current) return
+          setRead({ kind: 'ready', view })
+          if (isWaiting(view.state)) next()
+        },
+        (error: unknown) => {
+          const code = error instanceof ApiError ? error.code : 'unexpected'
+          if (!current || code === 'stale') return
+          // A dropped connection or a busy server is tried again at the next check.
+          if (code === 'network' || (error instanceof ApiError && error.status >= 500)) next()
+          else setRead({ kind: 'error', code })
+        },
+      )
+    }
+    next()
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [waiting, client, caseId, detail])
 
   const refresh = (): void => setReads((n) => n + 1)
   const send = (key: string): void => {
@@ -97,11 +136,20 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
           )}
         </p>
       )}
-      {view !== null && <Shown view={view} revision={detail.case.revision_no} onShow={onShow} />}
-      {view !== null && isWaiting(view.state) && (
-        <Button variant="outlined" size="small" onClick={refresh}>
-          Check for the draft
-        </Button>
+      {view !== null && !waiting && <Shown view={view} revision={detail.case.revision_no} onShow={onShow} />}
+      {view !== null && waiting && (
+        <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+          {!slow && <CircularProgress size={18} aria-hidden="true" />}
+          <p>
+            {statusText(view.state, view.reason_code)}{' '}
+            {slow ? 'It is taking longer than usual.' : 'This page updates by itself.'}
+          </p>
+          {slow && (
+            <Button variant="outlined" size="small" onClick={refresh}>
+              Check again
+            </Button>
+          )}
+        </Box>
       )}
       {ask.kind === 'refused' && <p className="problem">{REFUSED[ask.code] ?? "The investigation couldn't be requested."}</p>}
       {ask.kind === 'unknown' ? (
@@ -112,7 +160,7 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
           </Button>
         </p>
       ) : (
-        mayRequest && view !== null && !isWaiting(view.state) && (
+        mayRequest && view !== null && !waiting && (
           <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={ask.kind === 'sending'} onClick={request}>
             {view.state === 'NOT_REQUESTED' ? 'Request investigation' : 'Request a new investigation'}
           </Button>

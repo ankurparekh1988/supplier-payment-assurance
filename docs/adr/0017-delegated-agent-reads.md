@@ -1,6 +1,6 @@
 # ADR 0017: Delegated agent reads
 
-**Status:** Accepted design; the read path is implemented and tested offline. No model reads it yet.
+**Status:** Accepted design; the read path is implemented and tested offline, and hosted runs on synthetic cases have used it.
 
 ## Context
 

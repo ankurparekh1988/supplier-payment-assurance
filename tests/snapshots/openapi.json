@@ -328,10 +328,10 @@
         "type": "object"
       },
       "ChallengeView": {
-        "description": "A step-up nonce, returned once.",
+        "description": "A nonce for an interactive sign-in, returned once.",
         "properties": {
           "expires_in": {
-            "description": "Seconds until the challenge expires.",
+            "description": "Seconds until the nonce expires.",
             "title": "Expires In",
             "type": "integer"
           },
@@ -2886,6 +2886,78 @@
         "summary": "Replay",
         "tags": [
           "operations"
+        ]
+      }
+    },
+    "/api/v1/sign-in/nonce": {
+      "post": {
+        "description": "Issue the nonce a first sign-in carries. Needs no token: nobody has signed in yet.\n\nArgs:\n    service (IdentityService): The identity use cases.\n    response (Response): Used to forbid caching.\n\nReturns:\n    ChallengeView: The signed nonce, valid for ten minutes.",
+        "operationId": "sign_in_nonce_api_v1_sign_in_nonce_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "summary": "Sign In Nonce",
+        "tags": [
+          "identity"
         ]
       }
     },

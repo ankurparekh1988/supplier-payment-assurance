@@ -25,11 +25,10 @@ def _stated(text: str, key: str, values: tuple[str, ...]) -> bool:
 
 
 @BOTH
-def test_each_prompt_states_every_claims_exact_paths(prompt: Instructions) -> None:
-    # A live draft was refused for citing a claim's paths other than the validator needs.
-    for predicate, paths in {**PAIR_PATHS, **SINGLE_PATHS}.items():
-        assert _stated(prompt.text, predicate, paths), predicate
-    assert "for both payments of a claim that compares two" in prompt.text
+def test_no_prompt_asks_for_the_fields_a_claim_cites(prompt: Instructions) -> None:
+    # The server derives them, so the model is never asked to name one.
+    assert "path" not in prompt.text and "credit," not in prompt.text
+    assert "the server adds the values each claim cites" in prompt.text
 
 
 @BOTH
@@ -83,13 +82,10 @@ def test_each_prompt_states_every_reasoning_codes_exact_claims(prompt: Instructi
 def test_the_rules_are_generated_from_the_validators_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setitem(PAIR_PATHS, "date_gap", ("date", "period"))
     monkeypatch.setitem(REASONS, "credit_offsets", (("credit_matched", "no_credit"), "x"))
-    rules = prompts.citation_rules()
-    assert _stated(rules, "date_gap", ("date", "period"))
-    assert _stated(rules, "credit_offsets", ("credit_matched", "no_credit"))
+    assert _stated(prompts.reasoning_rules(), "credit_offsets", ("credit_matched", "no_credit"))
 
 
 def test_the_stated_rules_are_new_prompt_versions() -> None:
-    assert set(PROMPTS) == {"dup-investigate/4", "dup-investigate-a5/4"}
+    assert set(PROMPTS) == {"dup-investigate/5", "dup-investigate-a5/5"}
     assert DIRECT.text in A5.text

@@ -1,6 +1,6 @@
 {
   "format": "dev-eval/1",
-  "prompt": "dup-investigate/4",
+  "prompt": "dup-investigate/5",
   "cases": {
     "E1": {
       "purpose": "supported facts and exact citations",

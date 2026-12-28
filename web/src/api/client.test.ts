@@ -6,12 +6,10 @@ import { ApiError, createClient } from './client'
 const source: TokenSource = {
   account: async () => 'acct',
   accessToken: async () => 'token',
-  signIn: async () => {},
+  signIn: async () => null,
   stepUp: async () => ({ accessToken: 't', idToken: 'i' }),
   displayName: () => null,
-  startSession: async () => null,
   takeSessionProof: () => null,
-  takeFreshSignIn: () => false,
   signOut: async () => {},
 }
 
@@ -138,6 +136,28 @@ test('only an answered request counts as activity, as the server counts it', asy
   status = 500
   await failure(client.keepAlive())
   expect(session.lastActive).toBe(first)
+})
+
+test('a sign-in nonce is asked for before anyone is signed in: no token, account or tenant', async () => {
+  const sent: RequestInit[] = []
+  const nobody: TokenSource = { ...source, account: async () => null, accessToken: () => Promise.reject(new Error('no token')) }
+  const session = new Session()
+  const client = createClient(session, nobody, async (path, init) => {
+    expect(path).toBe('/api/v1/sign-in/nonce')
+    sent.push(init!)
+    return Response.json({ nonce: 'n', expires_in: 600 })
+  })
+  expect(await client.signInNonce()).toEqual({ nonce: 'n', expires_in: 600 })
+  expect(sent[0].method).toBe('POST')
+  expect(sent[0].headers).toBeUndefined()
+  expect(session.lastActive).toBe(0)
+})
+
+test('a refused or malformed sign-in nonce is an error', async () => {
+  const refused = createClient(new Session(), source, async () => problem(503, 'service_unavailable'))
+  expect((await failure(refused.signInNonce())).code).toBe('service_unavailable')
+  const malformed = createClient(new Session(), source, async () => Response.json({ nonce: 7 }))
+  expect((await failure(malformed.signInNonce())).code).toBe('unexpected')
 })
 
 test("a step-up challenge doesn't count as activity: the server issues it without touching the session", async () => {

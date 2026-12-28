@@ -143,21 +143,18 @@ variables {
   }
 }
 
-# Run only by scripts/tests/settings-path-test.sh, with TF_VAR_agent_approval exported the
-# way terraform-setup exports TERRAFORM_SETTINGS; nothing here sets the variable.
+# Run only by scripts/tests/settings-path-test.sh, with TF_VAR_ai_mode and TF_VAR_agent_prompt exported the
+# way terraform-setup exports TERRAFORM_SETTINGS; nothing here sets them.
 run "the_exported_setting_reaches_consume" {
   command = apply
 
   assert {
-    condition = var.agent_approval == {
-      digests = tolist(["3333333333333333333333333333333333333333333333333333333333333333"])
-      prompt  = "dup-investigate-a5/4"
-    }
-    error_message = "The exported object parses as the approval, unchanged."
+    condition     = var.ai_mode == "azure" && var.agent_prompt == "dup-investigate-a5/5"
+    error_message = "The exported settings arrive unchanged."
   }
 
   assert {
-    condition     = contains(module.platform.job_env_names["worker"], "SPA_AGENT_APPROVAL")
-    error_message = "The exported approval reaches the consume job."
+    condition     = contains(module.platform.job_env_names["worker"], "SPA_AI_MODE")
+    error_message = "The exported mode reaches the consume job."
   }
 }

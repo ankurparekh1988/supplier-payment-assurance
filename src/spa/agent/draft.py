@@ -1,9 +1,10 @@
-"""``draft/2``: the model's answer as typed claims over refs, with no free text anywhere.
+"""``draft/3``: the model's answer as typed claims over refs, with no free text anywhere.
 
-Every string in a draft is a closed code, a ref, a claim id or a closed path. The schema
+Every string in a draft is a closed code, a ref or a claim id. The schema
 is offered to the model as its strict response format, and :func:`parse` enforces it
 again on whatever comes back: an extra key, an unknown code or a bound exceeded is a
-schema failure, whatever the text says.
+schema failure, whatever the text says. What each claim cites isn't the model's to say:
+:func:`citations` derives it from the claim's predicate and refs.
 """
 
 import json
@@ -29,7 +30,7 @@ PAIR_PATHS: Final[dict[str, tuple[str, ...]]] = {
 """The pair predicates: each compares these paths of the flag pair's two members."""
 SINGLE_PATHS: Final[dict[str, tuple[str, ...]]] = {
     "flagged_pair": ("earlier", "later"),
-    "credit_matched": ("reversal", "credit"),
+    "credit_matched": ("reversal",),
     "no_credit": ("reversal",),
     "case_severity": ("severity",),
     "case_status": ("status",),
@@ -54,13 +55,6 @@ STANCE: Final = {
     "case_exposure": CONTEXT,
 }  # fmt: skip
 PREDICATES: Final = tuple(STANCE)
-PATHS: Final = (
-    "family", "revision", "severity", "amount", "n", "exposure", "reasons", "status",
-    "role", "gross", "date", "source", "period", "record", "reversal", "supplier_text",
-    "credit", "rule", "disposition", "earlier", "later",
-)  # fmt: skip
-"""Every field a value may name: the case's, a member's and a flag's."""
-
 REASONS: Final[dict[str, tuple[tuple[str, ...], str]]] = {
     "same_amount_and_supplier": (
         ("same_gross", "same_supplier_text"),
@@ -108,14 +102,6 @@ BOUNDS: Final = {"claims": 8, "missing": 4, "next_steps": 4, "reasoning": 4, "li
 
 
 @dataclass(frozen=True, slots=True)
-class Value:
-    """A value a claim cites: a ref and one of its fields."""
-
-    ref: str
-    path: str
-
-
-@dataclass(frozen=True, slots=True)
 class Claim:
     """One typed claim."""
 
@@ -123,7 +109,6 @@ class Claim:
     predicate: str
     subject: str
     object: str | None
-    values: tuple[Value, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +129,7 @@ class Reason:
 
 @dataclass(frozen=True, slots=True)
 class Draft:
-    """A parsed ``draft/2``."""
+    """A parsed ``draft/3``."""
 
     assessment: str
     claims: tuple[Claim, ...]
@@ -176,30 +161,19 @@ def _array(items: dict[str, Any]) -> dict[str, Any]:
     return {"type": "array", "items": items}
 
 
-def _claims(letter: str, paired: bool) -> dict[str, Any]:
-    """The claims about one kind of subject: their predicates, object and paths.
+def _claims(table: dict[str, tuple[str, ...]], other: dict[str, Any]) -> dict[str, Any]:
+    """The claims of one table: their predicates and what they allow as an object.
 
     The predicate comes first, and no two variants share one, so it alone picks the variant.
     """
-    table = PAIR_PATHS if paired else SINGLE_PATHS
-    names = [p for p in table if SUBJECT_LETTER[p] == letter]
-    paths = dict.fromkeys(path for name in names for path in table[name])
-    return _object(
-        {
-            "predicate": _string(names),
-            "id": _TEXT,
-            "subject": _TEXT,
-            "object": _TEXT if paired else {"type": "null"},
-            "values": _array(_object({"ref": _TEXT, "path": _string(paths)})),
-        }
-    )
+    return _object({"predicate": _string(table), "id": _TEXT, "subject": _TEXT, "object": other})
 
 
 DRAFT_SCHEMA: Final = _object(
     {
         "assessment": _string(ASSESSMENTS),
         "claims": _array(
-            {"anyOf": [_claims("p", True), *(_claims(x, False) for x in ("f", "p", "c"))]}
+            {"anyOf": [_claims(PAIR_PATHS, _TEXT), _claims(SINGLE_PATHS, {"type": "null"})]}
         ),
         "missing": _array(_object({"code": _string(MISSING), "subject": _TEXT})),
         "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _TEXT})),
@@ -213,7 +187,7 @@ DRAFT_SCHEMA: Final = _object(
 
 
 class SchemaError(ValueError):
-    """The text is not a ``draft/2``."""
+    """The text is not a ``draft/3``."""
 
 
 def _keys(value: Any, names: tuple[str, ...]) -> dict[str, Any]:
@@ -242,15 +216,11 @@ def _list(value: Any, key: str, low: int = 0, high: int | None = None) -> list[A
 
 
 def _claim(raw: Any) -> Claim:
-    c = _keys(raw, ("id", "predicate", "subject", "object", "values"))
+    c = _keys(raw, ("id", "predicate", "subject", "object"))
     obj = None if c["object"] is None else _match(c["object"], REF)
-    values = tuple(
-        Value(_match(v["ref"], REF), _closed(v["path"], PATHS))
-        for v in (_keys(x, ("ref", "path")) for x in _list(c["values"], "claims", 1, 4))
-    )
     return Claim(
         _match(c["id"], CLAIM_ID), _closed(c["predicate"], PREDICATES),
-        _match(c["subject"], REF), obj, values,
+        _match(c["subject"], REF), obj,
     )  # fmt: skip
 
 
@@ -259,8 +229,22 @@ def _item(raw: Any, codes: Any) -> Item:
     return Item(_closed(i["code"], codes), _match(i["subject"], REF))
 
 
+def citations(claim: Claim) -> tuple[tuple[str, str], ...]:
+    """The (ref, path) pairs a claim rests on, from the predicate tables.
+
+    Args:
+        claim (Claim): A claim whose subject and object fit its predicate.
+
+    Returns:
+        tuple[tuple[str, str], ...]: Each path, for every payment the claim compares.
+    """
+    paths = PAIR_PATHS.get(claim.predicate) or SINGLE_PATHS[claim.predicate]
+    refs = [r for r in (claim.subject, claim.object) if r is not None]
+    return tuple((ref, path) for path in paths for ref in refs)
+
+
 def parse(text: str) -> Draft:
-    """Parse the model's text as a strict ``draft/2``.
+    """Parse the model's text as a strict ``draft/3``.
 
     Args:
         text (str): The response text.

@@ -140,13 +140,16 @@ variable "ai_control_plane" {
   default     = false
 }
 
-variable "agent_approval" {
-  description = "The owner's live approval (one to four run digests and their prompt), from TERRAFORM_SETTINGS as TF_VAR_agent_approval; null (the default) keeps consume fake. Reset by removing the setting, never by blanking it."
-  type = object({
-    digests = list(string)
-    prompt  = string
-  })
-  default = null
+variable "ai_mode" {
+  description = "Whether the consume job may call live AI (azure) or not (fake, the default), from TERRAFORM_SETTINGS as TF_VAR_ai_mode."
+  type        = string
+  default     = "fake"
+}
+
+variable "agent_prompt" {
+  description = "The fixed prompt every live run uses, from TERRAFORM_SETTINGS as TF_VAR_agent_prompt; the direct route by default."
+  type        = string
+  default     = "dup-investigate/5"
 }
 
 variable "agent_check_subject" {

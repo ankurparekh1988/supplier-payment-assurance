@@ -161,3 +161,43 @@ test('a request resets the idle limit', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Your session has ended' })).toHaveCount(0)
 })
+
+test('signing in goes to Microsoft once and that sign-in starts the session', async ({ page }) => {
+  await reset(page)
+  const trips: string[] = []
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname
+    if (path === '/__e2e/step-up' || path.startsWith('/api/v1/step-up') || path.startsWith('/api/v1/sign-in')) trips.push(path)
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+  // The nonce, one interactive sign-in carrying it, and the session: no second trip.
+  expect(trips).toEqual(['/api/v1/sign-in/nonce', '/__e2e/step-up', '/api/v1/step-up/complete'])
+})
+
+test("a sign-in that can't start says so and can be tried again", async ({ page }) => {
+  await reset(page)
+  await page.route('**/api/v1/sign-in/nonce', (route) => route.abort(), { times: 1 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+  await expect(page.getByText("Sign-in couldn't start. Try again.")).toBeVisible()
+  await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Duplicate recovery review' })).toBeVisible()
+})
+
+for (const [status, code, text] of [
+  [400, 'tenant_required', "You belong to several organisations; choosing one isn't available yet."],
+  [403, 'forbidden', "Your role can't use this service."],
+] as const) {
+  test(`a sign-in refused with ${code} says why`, async ({ page }) => {
+    await reset(page)
+    await page.route('**/api/v1/step-up/complete', (route) =>
+      route.fulfill({ status, contentType: 'application/problem+json', body: JSON.stringify({ type: 'about:blank', title: 'x', status, code }) }),
+    )
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Sign in with Microsoft' }).click()
+    await expect(page.getByRole('heading', { name: 'Access not available' })).toBeVisible()
+    await expect(page.getByText(text)).toBeVisible()
+  })
+}

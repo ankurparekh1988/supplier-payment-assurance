@@ -172,7 +172,7 @@ class Candidate:
         model (str): The model that produced it.
         prompt_version (str): The prompt it answered.
         generated_at (datetime): When it was generated.
-        draft (Mapping[str, Any]): The ``draft/2`` JSON (refs only; private).
+        draft (Mapping[str, Any]): The ``draft/3`` JSON (refs only; private).
         manifest (Mapping[str, Any]): The evidence manifest (text as digests; private).
         candidate_digest (str): The candidate's digest.
         registrations (tuple[Registration, ...]): The evidence it cites.

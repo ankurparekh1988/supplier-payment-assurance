@@ -24,7 +24,7 @@ from spa.adapters.entra import issuer
 from spa.api.app import create_app
 from spa.api.auth import Service, TenantHeader, Token
 from spa.app.authz import Permission
-from spa.app.identity import IdentityService, Pseudonyms
+from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from tests.integration.db.support import (
@@ -214,7 +214,7 @@ def _app(cluster: Cluster, provider: Issuer, idle: timedelta | None = None) -> F
                 Pseudonyms(KEY),
                 # These tests step up many times in seconds; limits are tested on their own.
                 StepUpLimiter(burst=1_000, global_burst=1_000),
-                **({} if idle is None else {"idle": idle}),
+                idle=IDLE_LIMIT if idle is None else idle,
             )
         finally:
             await engine.dispose()
@@ -619,6 +619,83 @@ async def test_proofs_must_match_the_challenge_and_the_sign_in(env: Env) -> None
     # None of those consumed the challenge; the right proof still works once.
     assert (await clerk.complete(nonce, now - 5)).status_code == 204
     assert_problem(await clerk.complete(nonce, now - 4), 401, "unauthenticated")
+
+
+async def _sign_in_nonce(env: Env) -> str:
+    response = await env.client.post("/api/v1/sign-in/nonce")
+    assert response.status_code == 200, response.text
+    return str(response.json()["nonce"])
+
+
+async def test_one_sign_in_starts_the_session_once(env: Env) -> None:
+    # The nonce is issued before anyone signs in, so one trip to Microsoft carries it.
+    clerk = await new_clerk(env)
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    assert (await clerk.complete(nonce, now)).status_code == 204
+    me = await clerk.get("/api/v1/me")
+    assert me.status_code == 200 and me.json()["fresh_auth_at"]
+    events = await env.sql(
+        "SELECT action, reason FROM spa.audit_event WHERE actor_pseudonym = :p "
+        "ORDER BY occurred_at",
+        p=Pseudonyms(KEY).of(_identity(clerk)),
+    )
+    assert [tuple(e) for e in events] == [("session.started", None), ("step_up.completed", None)]
+    # The same proof again, even with its still valid nonce, never restarts or extends it.
+    assert_problem(await clerk.complete(nonce, now), 401, "unauthenticated")
+
+
+async def test_concurrent_sign_in_completion_has_exactly_one_winner(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    results = await asyncio.gather(*(clerk.complete(nonce, now) for _ in range(4)))
+    assert sorted(r.status_code for r in results) == [204, 401, 401, 401]
+
+
+async def _sessions(env: Env, who: Person) -> int:
+    ((count,),) = await env.sql("SELECT count(*) FROM spa.user_session WHERE sid = :s", s=who.sid)
+    return int(count)
+
+
+async def test_a_sign_in_proof_never_chooses_between_tenants(env: Env) -> None:
+    # The nonce names no tenant, so one proof could otherwise start a fresh session in each.
+    analyst = person(env, ANALYST)  # a member of tenants A and B
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    for tenant in (None, TENANT_A, TENANT_B, TENANT_A):
+        assert_problem(await analyst.complete(nonce, now, tenant), 400, "tenant_required")
+    results = await asyncio.gather(
+        *(analyst.complete(nonce, now, t) for t in (TENANT_A, TENANT_B) * 2)
+    )
+    assert [r.status_code for r in results] == [400] * 4
+    assert await _sessions(env, analyst) == 0
+
+
+async def test_several_tenants_each_start_from_their_own_challenge(env: Env) -> None:
+    analyst = person(env, ANALYST)
+    nonce, auth_time = await analyst.challenge(TENANT_A), await env.db_now()
+    # Tenant A's challenge starts tenant A alone.
+    assert_problem(await analyst.complete(nonce, auth_time, TENANT_B), 401, "unauthenticated")
+    assert (await analyst.complete(nonce, auth_time, TENANT_A)).status_code == 204
+    assert await _sessions(env, analyst) == 1
+    assert_problem(await analyst.get("/api/v1/me", TENANT_B), 401, "reauth_required")
+
+
+async def test_a_sign_in_proof_for_one_tenant_accepts_only_that_tenant(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    assert_problem(await clerk.complete(nonce, now, TENANT_B), 404, "not_found")
+    assert (await clerk.complete(nonce, now, TENANT_A)).status_code == 204
+    nobody = person(env, NOBODY)
+    assert_problem(await nobody.complete(await _sign_in_nonce(env), now), 403, "forbidden")
+
+
+async def test_a_sign_in_nonce_proves_nothing_about_an_older_sign_in(env: Env) -> None:
+    clerk = await new_clerk(env)
+    nonce, now = await _sign_in_nonce(env), await env.db_now()
+    # Signed in two minutes before the nonce existed: not a sign-in made for it.
+    assert_problem(await clerk.complete(nonce, now - 120), 401, "unauthenticated")
+    forged = nonce[:-2] + ("AA" if nonce[-2:] != "AA" else "BB")
+    assert_problem(await clerk.complete(forged, now), 401, "unauthenticated")
+    assert_problem(await clerk.get("/api/v1/me"), 401, "reauth_required")
 
 
 async def test_a_superseded_or_expired_challenge_fails(env: Env) -> None:

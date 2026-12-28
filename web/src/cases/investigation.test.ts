@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import type { Draft } from '../api/contracts'
 import { DraftView, Sentence } from './InvestigationPanel'
-import { type Ask, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
+import { type Ask, checkAgainIn, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
 
 const sending: Ask = { kind: 'sending', key: 'k1' }
 
@@ -26,6 +26,13 @@ test('a definite answer ends the attempt, so the next click gets its own key', (
   expect(refused).toEqual({ kind: 'refused', code: 'conflict_version' })
   expect(reduceAsk(refused, { type: 'ask', key: 'k2' })).toEqual({ kind: 'sending', key: 'k2' })
   expect(reduceAsk(sending, { type: 'done' })).toEqual({ kind: 'idle' })
+})
+
+test('a waiting run is checked every few seconds, for a few minutes', () => {
+  expect(checkAgainIn(0)).toBe(3_000)
+  expect(checkAgainIn(4 * 60_000)).toBe(3_000)
+  // Each check extends the server session, so an unattended page must stop asking.
+  expect(checkAgainIn(5 * 60_000)).toBeNull()
 })
 
 test('every state is told in words, with its reason when there is one', () => {

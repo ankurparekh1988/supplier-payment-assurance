@@ -28,7 +28,7 @@ from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.outbox import PostgresWorkerStore
 from spa.domain.envelope import Envelope, seal
 from spa.jobs import ledger_runs
-from spa.live import EveryRun, ExecutionBound, LiveRunner, ReadsFor
+from spa.live import ExecutionBound, LiveRunner, ReadsFor
 from spa.testing.ai_fake import FakeEmbedder, FakePii, FakeShield
 from tests.integration.db.case_env import GATE
 from tests.integration.db.checkpoint_env import target
@@ -42,7 +42,7 @@ _STEPS = CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of)
 
 
 def _draft(facts: Any) -> dict[str, Any]:
-    """A fixed ``draft/2`` about the last flag shown, naming it and its two payments.
+    """A fixed ``draft/3`` about the last flag shown, naming it and its two payments.
 
     With more than one flag it also cites the first, so one reason appears twice, as it may
     in a real draft.
@@ -50,25 +50,20 @@ def _draft(facts: Any) -> dict[str, Any]:
     flag = facts["flags"][-1]
     a, b, case = flag["earlier"], flag["later"], facts["case"]["ref"]
 
-    def pair(k: str, predicate: str, path: str) -> dict[str, Any]:
-        values = [{"ref": a, "path": path}, {"ref": b, "path": path}]
-        return {"id": k, "predicate": predicate, "subject": a, "object": b, "values": values}
+    def claim(k: str, predicate: str, subject: str, other: str | None = None) -> dict[str, Any]:
+        return {"id": k, "predicate": predicate, "subject": subject, "object": other}
 
-    def flagged(k: str, ref: str) -> dict[str, Any]:
-        ends = [{"ref": ref, "path": "earlier"}, {"ref": ref, "path": "later"}]
-        return {"id": k, "predicate": "flagged_pair", "subject": ref, "object": None,
-                "values": ends}  # fmt: skip
-
-    first = [flagged("k6", facts["flags"][0]["ref"])] if len(facts["flags"]) > 1 else []
+    first = (
+        [claim("k6", "flagged_pair", facts["flags"][0]["ref"])] if len(facts["flags"]) > 1 else []
+    )
     return {
         "assessment": "possible_duplicate",
         "claims": [
-            pair("k1", "same_gross", "gross"),
-            pair("k2", "same_supplier_text", "supplier_text"),
-            flagged("k3", flag["ref"]),
-            pair("k4", "date_gap", "date"),
-            {"id": "k5", "predicate": "case_status", "subject": case, "object": None,
-             "values": [{"ref": case, "path": "status"}]},
+            claim("k1", "same_gross", a, b),
+            claim("k2", "same_supplier_text", a, b),
+            claim("k3", "flagged_pair", flag["ref"]),
+            claim("k4", "date_gap", a, b),
+            claim("k5", "case_status", case),
             *first,
         ],
         "missing": [{"code": "invoice_reference", "subject": b}],
@@ -104,7 +99,7 @@ class FixtureChat:
 
 
 class FixtureRunner(LiveRunner):
-    """The live runner over the scripted model and fake screening: every run is approved."""
+    """The live runner over the scripted model and fake screening."""
 
     def __init__(
         self,
@@ -115,7 +110,7 @@ class FixtureRunner(LiveRunner):
         self.chat = chat or FixtureChat()
         fixed = AiPorts(FakeShield(), FakePii(), FakeEmbedder(), self.chat)
         super().__init__(
-            reads_for, lambda gate: fixed, EveryRun(DIRECT), ExecutionBound(asyncio.Event()),
+            reads_for, lambda gate: fixed, DIRECT, ExecutionBound(asyncio.Event()),
             _STEPS, deployment=MODEL, clock=world.clock, label=MODEL,
         )  # fmt: skip
 

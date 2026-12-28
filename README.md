@@ -14,8 +14,9 @@ file, and the model never writes a number: it picks typed claims, and the server
 each one against the evidence and writes the sentence itself.
 
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
-> scoring are built. The AI runs with a scripted model in tests; it hasn't been called with the
-> real model yet. Screening, invoice holds and MCP are planned.
+> scoring are built. Earlier versions reached real Azure model calls on synthetic data, but no
+> live AI draft has been accepted yet; the current prompt has been tested offline only.
+> Screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -62,7 +63,7 @@ flowchart LR
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(deployed, not yet called)"]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(called on synthetic data)"]
   W --> CH["Companies House<br/>(planned)"]
   W --> UKSL["UK Sanctions List<br/>(planned)"]
   classDef planned stroke-dasharray: 5 5
@@ -106,7 +107,9 @@ flowchart LR
 ```
 
 Implemented (tested offline): the runner, database reads, metered adapters and citation validator
-run in CI with a scripted model. The worker runs the agent only for one approved request at a time.
+run in CI with a scripted model. Earlier versions reached real model calls in hosted runs on
+synthetic data, but no live draft has been accepted yet. Live AI is one setting, off by default,
+and a spending switch turns runs on and off.
 
 | Citation accuracy | Claim correctness | Injection refusal | Cost per case |
 | --- | --- | --- | --- |
@@ -145,13 +148,13 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Council ingestion, normalization and supplier resolution (Leeds) | **Run hosted** on synthetic months; **Measured** locally on real ones |
 | Duplicate detection across months, with credit handling and sealed evidence | **Run hosted** on synthetic months; **Measured** locally on synthetic data at the design cap |
 | Review cases and audited human decisions | API **Run hosted**; review screen **Deployed**, hosted browser check not run |
-| AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented (tested offline)**; no AI service has been called |
-| AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Deployed**, with a daily snapshot; no model call made |
-| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No AI draft is produced. |
-| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)) |
+| AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Run hosted** on synthetic data |
+| AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Run hosted**, with a daily snapshot |
+| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No live AI draft has been accepted yet. |
+| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)); earlier versions called the real model in hosted runs, with no draft accepted yet |
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
-| Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app still uses fakes |
+| Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
 | AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Implemented (tested offline)**; not yet measured |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
@@ -223,7 +226,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 ## Limitations and trade-offs
 
 - The hosted environment and the demo use synthetic records, labelled as such on screen; real Leeds months are local only.
-- The AI investigation has run only with a scripted model; real-model quality and cost are unmeasured.
+- Earlier versions of the AI investigation reached real Azure model calls on synthetic data, but no live draft has been accepted yet. The current prompt has been tested offline only, and real-model quality is unmeasured.
 - Duplicate detection hasn't run on real months; its candidates are leads, with no labelled duplicates to score against.
 - Size limits are [declared assumptions](docs/evidence/detect-full-size-local.md#declared-limits) with safe refusals, not capacities proven under load.
 - Hosted checks are functional, on the smallest tiers: a cold start takes about 24 s, and no production readiness is claimed.

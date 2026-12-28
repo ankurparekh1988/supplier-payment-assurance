@@ -218,7 +218,7 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
 def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
     # Validation still refuses a reversed pair; the prompt says which way round it goes.
     for prompt in (DIRECT, A5):
-        assert claim_shapes() in prompt.text and prompt.version.endswith("/4")
+        assert claim_shapes() in prompt.text and prompt.version.endswith("/5")
     assert "earlier payment as its subject and the later payment as its object" in claim_shapes()
 
 
