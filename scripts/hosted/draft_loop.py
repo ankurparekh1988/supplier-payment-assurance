@@ -1,0 +1,215 @@
+"""Try the live chat model on made-up cases locally, for both prompts, several runs each.
+
+Usage:
+    python -m scripts.hosted.draft_loop --endpoint https://NAME.openai.azure.com \\
+        --deployment DEPLOYMENT [--cases all|NAME,...] [--prompt both|a5|direct] \\
+        [--runs 3] [--max 40] [--out FILE]
+
+The development loop for prompt and draft-contract changes: edit, rerun, read the drafts,
+with no PR, deploy or hosted run in between. It runs the worker's own runner (pack, prompt,
+offered schema, pinned effort, caps, metered chat adapter, run gate and ledger code) with
+the ledger in memory, so no hosted run is claimed. The cases are made up here, never the
+hosted A5 or evaluation cases. Only the chat calls leave the machine, as the signed-in
+Azure CLI identity, which needs the Cognitive Services OpenAI User role on the account.
+Shield and PII answer clean locally; the hosted run screens for real. These calls bypass the
+app's spend ledger, so each attempt prints its own tokens and cost.
+
+Each attempt prints one line, with every failing check (not only the first), then its
+draft. The exit status is 0 only if every attempt drafted.
+"""
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import httpx
+from azure.core.credentials_async import AsyncTokenCredential
+from azure.identity.aio import AzureCliCredential
+from tests.unit.agent.example import P_A, P_B
+from tests.unit.agent.memory import MemoryReads, case_row, flag_row, member_row
+from tests.unit.agent.rig import Rig, rig
+
+from spa.adapters.metered import AzureChat, MeteredTransport, ScopedTokens
+from spa.agent.gate import RunGate
+from spa.agent.ports import SYNTHETIC
+from spa.agent.prompts import A5, DIRECT
+from spa.agent.runner import RunOutput
+from spa.app.ai import AiOperation, AiPorts
+from spa.domain.states import InvestigationState
+from spa.settings import COGNITIVE_SCOPE, _ai_origin
+
+PROMPTS = {"a5": A5, "direct": DIRECT}
+GROSS = Decimal("2000.00")
+CREDIT = UUID(int=0xC4ED17)
+
+
+def _pair(*, names: tuple[str, str] = ("Loop Joinery Ltd",) * 2, **later: Any) -> MemoryReads:
+    """A two-payment case with one flag: the earlier payment fixed, the later one varied."""
+    first = member_row(P_A, 1, supplier_name=names[0], gross=GROSS,
+                       payment_date=date(2026, 3, 10), period=date(2026, 3, 1))  # fmt: skip
+    usual = {"supplier_name": names[1], "gross": GROSS, "payment_date": date(2026, 3, 13),
+             "period": date(2026, 3, 1)}  # fmt: skip
+    second = member_row(P_B, 2, **(usual | later))
+    members = [first, second]
+    return MemoryReads(rows={
+        "get_case": [case_row(amount=GROSS, exposure=GROSS)],
+        "case_members": members,
+        "member_detail": members,
+        "list_case_flags": [flag_row(reversal_status=second["reversal_status"])],
+    })  # fmt: skip
+
+
+CASES: dict[str, Callable[[], MemoryReads]] = {
+    "same_month": _pair,
+    "two_months": lambda: _pair(payment_date=date(2026, 4, 13), period=date(2026, 4, 1)),
+    "matched_credit": lambda: _pair(
+        reversal_status="MATCHED", credit_payment_id=CREDIT, credit_provenance=SYNTHETIC
+    ),
+    "missing_date": lambda: _pair(payment_date=None),
+    "different_supplier": lambda: _pair(names=("Loop Joinery Ltd", "Harbour Glazing Ltd")),
+}
+"""Made-up cases: the same supplier and amount in one month or across two, a matched
+credit, a missing date and a different supplier."""
+
+
+def report(case: str, prompt: str, n: int, out: RunOutput, r: Rig, s: float) -> dict[str, Any]:
+    """One attempt's record: outcome, every failing check, tokens, cost and the draft."""
+    chats = [a for a in r.recorder.attempts if a.operation is AiOperation.CHAT]
+    # Shield and PII are stand-ins here: only the chat reservations cost anything.
+    cost = sum(d.get("actual_cost") or 0 for d in r.reservations() if d["operation"] == "chat")
+    record: dict[str, Any] = {
+        "case": case, "prompt": prompt, "run": n, "outcome": out.state.value,
+        "code": out.code, "checks": [], "chat_calls": len(chats),
+        "prompt_tokens": out.usage.prompt_tokens,
+        "completion_tokens": out.usage.completion_tokens,
+        "reasoning_tokens": out.usage.reasoning_tokens,
+        "cost_usd": cost / 1_000_000, "seconds": round(s, 1),
+    }  # fmt: skip
+    if out.candidate is not None:
+        record["draft"] = out.candidate.draft
+    elif out.refused is not None:
+        record["checks"] = [f"{code}:{at or 'none'}" for code, at in out.refused.checks]
+        record["draft"] = out.refused.draft
+    elif out.failure_codes:
+        record["checks"] = [f"{code}:none" for code in out.failure_codes]
+    return record
+
+
+async def attempt(
+    case: str,
+    prompt: str,
+    n: int,
+    client: httpx.AsyncClient,
+    tokens: ScopedTokens,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """One run on a fresh memory ledger, with only chat sent to Azure."""
+    r = await rig(reads=CASES[case]())
+    stand_ins = r.ports
+
+    def ports(gate: RunGate) -> AiPorts:
+        chat = AzureChat(MeteredTransport(client, tokens, gate), args.endpoint, args.scope,
+                         args.deployment)  # fmt: skip
+        return replace(stand_ins(gate), chat=chat)
+
+    r.ports = ports  # type: ignore[method-assign]
+    started = time.monotonic()
+    out = await r.run(PROMPTS[prompt])
+    return report(case, prompt, n, out, r, time.monotonic() - started)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """The loop's arguments, with the endpoint checked before any token is requested."""
+    parser = argparse.ArgumentParser(prog="draft_loop", description=__doc__.split("\n")[0])
+    parser.add_argument("--endpoint", required=True, help="the Azure OpenAI origin")
+    parser.add_argument("--deployment", required=True, help="the chat deployment")
+    parser.add_argument("--scope", default=COGNITIVE_SCOPE)
+    parser.add_argument("--cases", default="all", help=f"all, or some of {','.join(CASES)}")
+    parser.add_argument("--prompt", choices=("both", *PROMPTS), default="both")
+    parser.add_argument("--runs", type=int, default=3, help="runs per case and prompt")
+    parser.add_argument("--max", type=int, default=40, help="attempts in all, at most")
+    parser.add_argument("--out", type=Path, help="append each attempt as a JSON line here")
+    args = parser.parse_args(argv)
+    args.endpoint = _ai_origin(args.endpoint, "--endpoint")
+    args.cases = list(CASES) if args.cases == "all" else args.cases.split(",")
+    if unknown := [c for c in args.cases if c not in CASES]:
+        parser.error(f"unknown cases: {','.join(unknown)}")
+    args.prompts = list(PROMPTS) if args.prompt == "both" else [args.prompt]
+    if args.runs < 1 or len(args.cases) * len(args.prompts) * args.runs > args.max:
+        parser.error("--runs must be at least 1, and every attempt must fit in --max")
+    return args
+
+
+async def loop(
+    args: argparse.Namespace,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    credential: AsyncTokenCredential | None = None,
+) -> int:
+    """Run every case and prompt ``--runs`` times, then print the pass count of each.
+
+    Args:
+        args (argparse.Namespace): From :func:`parse_args`.
+        transport (httpx.AsyncBaseTransport | None): Tests only: in place of Azure.
+        credential (AsyncTokenCredential | None): Tests only: in place of the Azure CLI.
+
+    Returns:
+        int: 0 if every attempt drafted, else 1.
+    """
+    client = httpx.AsyncClient(
+        transport=transport or httpx.AsyncHTTPTransport(retries=0), timeout=60,
+        follow_redirects=False, trust_env=False,
+    )  # fmt: skip
+    tokens = ScopedTokens(credential or AzureCliCredential())
+    passed: Counter[tuple[str, str]] = Counter()
+    cost = 0.0
+    try:
+        for case in args.cases:
+            for prompt in args.prompts:
+                for n in range(1, args.runs + 1):
+                    record = await attempt(case, prompt, n, client, tokens, args)
+                    passed[case, prompt] += record["outcome"] == InvestigationState.DRAFTED.value
+                    cost += record["cost_usd"]
+                    print(json.dumps({k: v for k, v in record.items() if k != "draft"},
+                                     separators=(",", ":")))  # fmt: skip
+                    if "draft" in record:
+                        print(json.dumps(record["draft"], sort_keys=True))
+                    if args.out is not None:
+                        with args.out.open("a", encoding="utf-8") as f:
+                            f.write(json.dumps(record, sort_keys=True) + "\n")
+    finally:
+        await client.aclose()
+        await tokens.close()
+    for case in args.cases:
+        for prompt in args.prompts:
+            print(f"draft_loop case={case} prompt={prompt} "
+                  f"passed={passed[case, prompt]}/{args.runs}")  # fmt: skip
+    total = len(args.cases) * len(args.prompts) * args.runs
+    print(f"draft_loop passed={sum(passed.values())}/{total} cost_usd={cost:.6f}")
+    return 0 if sum(passed.values()) == total else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the loop.
+
+    Args:
+        argv (list[str] | None): Arguments; defaults to the process arguments.
+
+    Returns:
+        int: The exit status.
+    """
+    return asyncio.run(loop(parse_args(sys.argv[1:] if argv is None else argv)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
