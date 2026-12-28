@@ -696,21 +696,22 @@ class OwnerOps:
         self._require_owner()
         change.check()
         for _ in range(5):
+            # Every row written is read before the comparison: the write's etags then bind
+            # it to what was compared, and a conflict compares again.
             found = (await self._store.get([month_row(key)])).get(month_row(key))
-            # Compared after the read: the write's etags then bind it to what was compared,
-            # and a conflict compares again.
+            month = Month.from_doc(found.doc) if found is not None else None
+            keys = [quota_row(s, key) for s in sorted(month.day_f0_max)] if month else []
+            rows = await self._store.get(keys) if keys else {}
             verdict, _ = await check(self._store, self._ledger.snapshots)
             if verdict.status != "OK":
                 raise Refused(f"compare_{verdict.status.lower()}")
-            if found is None:
+            if found is None or month is None:
                 raise Refused("no_month")
-            month = Month.from_doc(found.doc)
             if month.state is not MonthState.OPEN:
                 raise Refused("month_state")
             services = set(change.f0_per_day) | set(change.f0_per_month)
             if unknown := sorted(services - set(month.day_f0_max)):
                 raise BudgetError(f"unknown f0 service {unknown[0]}")
-            rows = await self._store.get([quota_row(s, key) for s in sorted(month.day_f0_max)])
             quotas = {Quota.from_doc(v.doc).service: v for v in rows.values()}
             before = self._held_limits(month, quotas)
             _apply(month, change)

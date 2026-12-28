@@ -1,12 +1,12 @@
 """Owner limit changes stay accounted for through write-offs, audits and retries."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
 
 from spa.app.ai import TextRecords
-from spa.app.ledger_store import Insert
+from spa.app.ledger_store import Insert, Versioned
 from spa.app.spend import DirectScope, Refused, spend_scope
 from spa.app.spend_owner import LimitChange, verify
 from spa.app.spend_runs import Claimed, Runs
@@ -159,20 +159,40 @@ async def test_a_second_audit_for_the_same_change_is_a_mismatch() -> None:
     assert f"limits_audit:{RECORD}" in await reasons(world)
 
 
-async def test_a_lost_records_sequence_is_never_reused() -> None:
+async def test_a_lost_limits_record_stays_a_mismatch_through_a_write_off() -> None:
     world = await opened()
+    await world.owner().disable()
     await world.owner().set_limits("2026-12", LimitChange(runs_per_day=10))
     world.store.delete(RECORD)  # before any snapshot held it; its audit remains
     assert f"limits_audit:{RECORD}" in await reasons(world)
     await world.owner().write_off([budget()], topup(1, "blob-0"))
-    assert month(world).day_agent_max == 60  # an unproven change is not carried
+    assert f"limits_audit:{RECORD}" in await reasons(world)  # a write-off never covers it
+    assert (await world.snapshotter().run()).status == "MISMATCH"
+    with pytest.raises(Refused, match="compare_mismatch"):
+        await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 1500}))
+    assert not [k for k in world.store.row_keys() if k.startswith("limits:")]
+
+
+async def test_changes_with_their_records_intact_continue_in_sequence() -> None:
+    world = await opened()
+    await world.owner().set_limits("2026-12", LimitChange(runs_per_day=10))
     assert (await world.snapshotter().run()).status == "OK"
-    # Today's runs start used up after a write-off, so change a monthly limit instead.
-    await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 1500}))
+    await world.owner().set_limits("2026-12", LimitChange(runs_per_day=12))
     assert [k for k in world.store.row_keys() if k.startswith("limits:")] == [
-        "limits:2026-12:000002"
+        "limits:2026-12:000001",
+        "limits:2026-12:000002",
     ]
     assert await reasons(world) == ()
+
+
+async def test_a_copied_limits_record_is_a_duplicate_sequence() -> None:
+    world = await opened()
+    await world.owner().set_limits("2026-12", LimitChange(runs_per_day=10))
+    copy = dict(world.docs()[RECORD])  # sequence 1 again, under the next key
+    await world.store.transact([Insert("limits:2026-12:000002", copy)])
+    assert "limits_gap:month:2026-12" in await reasons(world)
+    with pytest.raises(Refused, match="compare_mismatch"):
+        await world.owner().set_limits("2026-12", LimitChange(runs_per_day=12))
 
 
 # --- commitments --------------------------------------------------------------------------
@@ -240,3 +260,40 @@ async def test_a_legitimate_concurrent_write_is_retried() -> None:
     await world.owner().set_limits("2026-12", LimitChange(runs_per_day=10))
     assert month(world).day_agent_max == 10
     assert await reasons(world) == ()
+
+
+async def test_a_quota_edited_around_the_comparison_is_refused_without_owner_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = await opened()
+    await use_records(world, 10)
+    assert await reasons(world) == ()
+    real_get = world.store.get
+    edited: list[bool] = []
+
+    async def get(keys: Sequence[str]) -> dict[str, Versioned]:
+        if "quota:language:2026-12" in keys and not edited:
+            edited.append(True)  # the edit lands as the command reads the quota
+            world.store.tamper("quota:language:2026-12", used=0)
+        return await real_get(keys)
+
+    monkeypatch.setattr(world.store, "get", get)
+    with pytest.raises(Refused, match="compare_mismatch"):
+        await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 5}))
+    assert edited
+    assert not [k for k in world.store.row_keys() if k.startswith("limits:")]
+    assert not [d for d in world.docs().values() if d.get("action") == "set_limits"]
+    assert quota(world).soft_cap == 1000
+
+
+async def test_a_quota_edited_just_before_the_write_is_compared_again() -> None:
+    world = await opened()
+    await use_records(world, 10)
+
+    def edit(ops: object) -> None:
+        world.store.tamper("quota:language:2026-12", used=0)
+
+    world.store.before_transact = edit
+    with pytest.raises(Refused, match="compare_mismatch"):
+        await world.owner().set_limits("2026-12", LimitChange(f0_per_month={"language": 20}))
+    assert not [k for k in world.store.row_keys() if k.startswith("limits:")]

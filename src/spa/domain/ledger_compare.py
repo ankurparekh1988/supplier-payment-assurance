@@ -384,11 +384,7 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
     reasons += _limits(months, markers, parsed.changes, current)
     reasons += _marker_gaps(markers)
     for key in sorted({c.month for c in parsed.changes} | _audited_months(current)):
-        owner = months.get(key)
-        _, problems = owner_changes(
-            key, owner.generation if owner else None, parsed.changes, markers, current
-        )
-        reasons += problems
+        reasons += owner_changes(key, parsed.changes, markers, current)[1]
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
@@ -487,21 +483,20 @@ def _agrees(held: object, wanted: Mapping[str, Any]) -> bool:
 
 def owner_changes(
     key: str,
-    generation: int | None,
     changes: list[LimitsRecord],
     markers: list[Marker],
     docs: Docs,
 ) -> tuple[list[LimitsRecord], list[str]]:
     """A month's limits records that their owner audits prove, and every failure.
 
-    Records and owner ``set_limits`` audits pair one to one by sequence, and sequences
-    run 1..n. An audit is the owner's when it names whoever opened the month, and it
-    records the limits before (the generation's previous record, else its marker) and
-    after. An audit whose record is gone counts only when a later write-off covers it.
+    Records and owner ``set_limits`` audits pair one to one by sequence, each sequence
+    held by one record, and sequences run 1..n. An audit is the owner's when it names
+    whoever opened the month, and it records the limits before (the generation's
+    previous record, else its marker) and after. An audit whose record is gone is always
+    a mismatch: a write-off never covers a lost limits record.
 
     Args:
         key (str): The month.
-        generation (int | None): The month row's generation, if the row exists.
         changes (list[LimitsRecord]): Every limits record.
         markers (list[Marker]): Every budget-file marker.
         docs (Docs): Every entity, for the audits.
@@ -521,7 +516,13 @@ def owner_changes(
     records = sorted((c for c in changes if c.month == key), key=lambda c: c.seq)
     proven: list[LimitsRecord] = []
     reasons: list[str] = []
+    seqs = [r.seq for r in records]
+    copied = {seq for seq in seqs if seqs.count(seq) > 1}
+    if copied:
+        reasons.append(f"limits_gap:month:{key}")  # one sequence, two records
     for record in records:
+        if record.seq in copied:
+            continue  # never paired: which copy is the owner's is unknown
         found = audits.get(record.seq, [])
         detail = found[0].get("detail", {}) if len(found) == 1 else {}
         earlier = [r for r in records if r.generation == record.generation and r.seq < record.seq]
@@ -544,14 +545,10 @@ def owner_changes(
             proven.append(record)
         else:
             reasons.append(f"limits_audit:{limits_row(key, record.seq)}")
-    held = {r.seq for r in records}
-    for seq, found in sorted(audits.items()):
-        if seq in held:
-            continue
-        lost = int(found[0].get("detail", {}).get("generation", -1)) if len(found) == 1 else -1
-        if len(found) != 1 or generation is None or not 0 <= lost < generation:
-            reasons.append(f"limits_audit:{limits_row(key, seq)}")
-    if sorted(held | set(audits)) != list(range(1, len(held | set(audits)) + 1)):
+    held = set(seqs)
+    reasons += [f"limits_audit:{limits_row(key, seq)}" for seq in sorted(set(audits) - held)]
+    numbers = held | set(audits)
+    if not copied and sorted(numbers) != list(range(1, len(numbers) + 1)):
         reasons.append(f"limits_gap:month:{key}")
     return proven, reasons
 
@@ -564,7 +561,7 @@ def proven_limits(key: str, generation: int, docs: Docs) -> dict[str, Any] | Non
     """
     changes = [LimitsRecord.from_doc(d) for k, d in docs.items() if k.startswith("limits:")]
     markers = [Marker.from_doc(d) for k, d in docs.items() if k.startswith("budgetfile:")]
-    proven, _ = owner_changes(key, generation, changes, markers, docs)
+    proven, _ = owner_changes(key, changes, markers, docs)
     mine = [r for r in proven if r.generation == generation]
     if mine:
         return max(mine, key=lambda r: r.seq).limits
