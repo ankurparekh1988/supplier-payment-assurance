@@ -272,7 +272,7 @@ The owner runs these steps in order, and every step reads back its own result. `
 1. **Before anything:**
    - **Image and schema:** main is deployed in **fake** mode on its attested image, with migrations 0014/0015 and the deployment tuple (gpt-5.4-mini 2026-03-17, Global Standard, the worker as the only AI caller).
    - **Ledger month:** `python -m spa.ledger status 2026-12` shows December open and **disabled**. Health and snapshot are fresh.
-   - **Room:** daily capacity, the run's US$0.072 of worst-case room under the month's cap and one of the day's four runs remain, and the claim cut-off is still ahead.
+   - **Room:** daily capacity, the run's US$0.072 of worst-case room under the month's cap and one of the day's runs remain, and the claim cut-off is still ahead. If the day's runs or the cap are short, raise them now with `python -m spa.ledger set-limits 2026-12 --runs-per-day N` (or `--cap dev=USD --cap-total-usd USD`); it takes effect at once and needs no deploy.
    - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before live AI is set. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
 2. **Qualify the AC8 case:**
    - **Set the subject:** compute it privately with `python -m scripts.hosted.digests subject < subject.json`, from the five AC8 fields. Add it to `TERRAFORM_SETTINGS` as `TF_VAR_agent_check_subject` and deploy.

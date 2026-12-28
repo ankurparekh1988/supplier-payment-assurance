@@ -181,7 +181,11 @@ so rebuilding the app or the database never resets what has been spent.
   until the ledger is applied; today it runs in tests and from the command line.
 - **Owner commands.** `python -m spa.ledger` opens a month from a budget file reviewed
   on `main`, switches spending on or off, closes a month and records billing. Opening a
-  month never switches it on; a fresh healthy snapshot must include it first.
+  month never switches it on; a fresh healthy snapshot must include it first. A budget
+  file sets a month's starting limits only: `set-limits` changes any of them (runs a day,
+  caps, per-call maxima, F0 records) at once, enabled or not. Each change writes a limits
+  record and an audit of the limits before and after, and the snapshot comparison then
+  expects the month to match that record, so an edit made any other way is still caught.
 
 ## Request paths (planned)
 

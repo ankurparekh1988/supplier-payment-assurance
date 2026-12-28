@@ -611,3 +611,32 @@ class Marker:
     def from_doc(cls, doc: Mapping[str, Any]) -> Marker:
         """Rebuild from :meth:`to_doc`."""
         return cls(**dict(doc))
+
+
+@dataclass(frozen=True)
+class LimitsRecord:
+    """An owner change to an open month's limits (``limits:<YYYY-MM>:<seq>``).
+
+    Within a generation the latest record, not the budget file's marker, holds the limits
+    the month row must keep; a write-off starts a new generation from its marker again.
+    """
+
+    month: str
+    generation: int
+    seq: int
+    limits: dict[str, Any]
+    applied_at: str = ""
+
+    def to_doc(self) -> dict[str, Any]:
+        """A JSON-ready document."""
+        return asdict(self)
+
+    @classmethod
+    def from_doc(cls, doc: Mapping[str, Any]) -> LimitsRecord:
+        """Rebuild from :meth:`to_doc`."""
+        return cls(**dict(doc))
+
+
+def limits_row(month: str, seq: int) -> str:
+    """A limits record's key, ordered by its sequence."""
+    return f"limits:{month}:{seq:06d}"

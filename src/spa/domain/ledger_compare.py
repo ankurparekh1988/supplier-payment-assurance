@@ -12,6 +12,7 @@ from typing import Any
 
 from spa.domain.ledger import (
     Allocation,
+    LimitsRecord,
     Marker,
     Month,
     MonthState,
@@ -73,6 +74,7 @@ class _Parsed:
     runs: list[Run]
     markers: list[Marker]
     quotas: list[Quota]
+    changes: list[LimitsRecord]
 
 
 def _parse(docs: Docs) -> _Parsed:
@@ -85,6 +87,7 @@ def _parse(docs: Docs) -> _Parsed:
         runs=[Run.from_doc(d) for d in of("devrun:")],
         markers=[Marker.from_doc(d) for d in of("budgetfile:")],
         quotas=[Quota.from_doc(d) for d in of("quota:")],
+        changes=[LimitsRecord.from_doc(d) for d in of("limits:")],
     )
 
 
@@ -375,14 +378,14 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
         if not covered and not _run_consistent(run, parsed.res):
             reasons.append(f"counters:devrun:{run.id}")
     reasons += _orphans(parsed)
-    reasons += _limits(months, markers, current)
+    reasons += _limits(months, markers, parsed.changes, current)
     reasons += _marker_gaps(markers)
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
             if cdoc is None:
-                # A budget marker is never covered: the chain is the source of the limits.
-                if key.startswith("budgetfile:") or not _covered(
+                # A marker or limits record is never covered: they are the limits' source.
+                if key.startswith(("budgetfile:", "limits:")) or not _covered(
                     pdoc, months, markers, prev, prev_id
                 ):
                     reasons.append(f"vanished:{key}")
@@ -397,8 +400,17 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
 _SWITCHES = ("open_month", "disable", "write_off", "enable", "close_month", "reprice")
 
 
-def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -> list[str]:
-    """Caps, limits and the on switch must match the marker chain and owner audits."""
+def _limits(
+    months: Mapping[str, Month],
+    markers: list[Marker],
+    changes: list[LimitsRecord],
+    current: Docs,
+) -> list[str]:
+    """Caps, limits and the on switch must match the limits' source and owner audits.
+
+    The source is the owner's latest limits record in the month's generation, else the
+    latest budget-file marker.
+    """
     reasons: list[str] = []
     for key, month in months.items():
         if month.state is MonthState.PENDING_OPEN:
@@ -410,7 +422,9 @@ def _limits(months: Mapping[str, Month], markers: list[Marker], current: Docs) -
         if not chain or not chain[-1].limits:
             reasons.append(f"no_marker:month:{key}")
             continue
-        expected = chain[-1].limits
+        # The owner's latest limits change in this generation, else the latest marker.
+        mine = [c for c in changes if c.month == key and c.generation == month.generation]
+        expected = max(mine, key=lambda c: c.seq).limits if mine else chain[-1].limits
         actual = month_limits(month)
         if actual != {name: expected.get(name) for name in actual}:
             reasons.append(f"limits:month:{key}")
@@ -522,6 +536,6 @@ def _regressed(key: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> str 
         if after_q.generation < before_q.generation:
             return "quota_generation"
         return "quota_used" if after_q.used < before_q.used else None
-    if key.startswith(("budgetfile:", "audit:")):
+    if key.startswith(("budgetfile:", "audit:", "limits:")):
         return None if dict(old) == dict(new) else "immutable"
     return None
