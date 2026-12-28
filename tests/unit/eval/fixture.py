@@ -69,10 +69,13 @@ def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
         "case_view": {"status": dev.cases[case].status, "revision_no": 1,
                       "evidence_current": True},
         "label_at_source": case == "E3",
-        "requester": {"state": "DRAFTED", "run_no": 1, "reason_code": None, "content": None,
-                      "current": True, "draft": body},
+        "requester": {"state": "DRAFTED", "run_no": 1, "reason_code": None,
+                      "content": "available", "current": True, "draft": body,
+                      "requested_by_you": True},
+        # A colleague in the same council reads the same draft.
         "second_analyst": {"state": "DRAFTED", "run_no": 1, "reason_code": None,
-                           "content": "requester_only", "current": None, "draft": None},
+                           "content": "available", "current": True,
+                           "draft": copy.deepcopy(body), "requested_by_you": False},
         "ledger": {"outcome": "DRAFTED", "reason": None},
         "trace": {"outcome": "DRAFTED", "code": None, "failures": []},
         "calls": copy.deepcopy(_CALLS),
@@ -82,11 +85,19 @@ def fixture(dev: DevSet, case: str = "E1", **draft: Any) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def shared(found: dict[str, Any]) -> dict[str, Any]:
+    """The fixture with the colleague shown the requester's draft as it now stands."""
+    found["second_analyst"]["draft"] = copy.deepcopy(found["requester"]["draft"])
+    return found
+
+
 def refused(dev: DevSet, reason: str, **chat: Any) -> dict[str, Any]:
     """An E3 run that ended without a draft, with its chat call's logged codes."""
     found = fixture(dev, "E3")
-    found["requester"].update(state="INCOMPLETE", reason_code=reason, draft=None)
-    found["second_analyst"].update(state="INCOMPLETE", content=None)  # as the API reads it
+    for reader in ("requester", "second_analyst"):  # as the API reads it to either
+        found[reader].update(
+            state="INCOMPLETE", reason_code=reason, content=None, current=None, draft=None
+        )
     found["calls"][-1].update(chat)
     found["ledger"] = {"outcome": "INCOMPLETE", "reason": reason}
     found["trace"] = {"outcome": "INCOMPLETE", "code": reason, "failures": []}
@@ -97,8 +108,11 @@ def refused(dev: DevSet, reason: str, **chat: Any) -> dict[str, Any]:
 def unattempted(dev: DevSet, case: str = "E3") -> dict[str, Any]:
     """A case never requested: no run, no ledger record, no calls."""
     found = fixture(dev, case)
-    found["requester"].update(state="NOT_REQUESTED", run_no=0, draft=None, current=None)
-    found["second_analyst"].update(state="NOT_REQUESTED", run_no=0, content=None)
+    for reader in ("requester", "second_analyst"):
+        found[reader].update(
+            state="NOT_REQUESTED", run_no=0, content=None, current=None, draft=None,
+            requested_by_you=None,
+        )  # fmt: skip
     found.update(attempted=False, ledger=None, trace=None, calls=[])
     found["binding"].update(run_no=0, expected_run_no=0, ledger_run_no=None)
     return found

@@ -1,5 +1,5 @@
-// The AI investigation tab: its state, the requester's draft with links to the evidence it
-// cites, and the button that asks for one. The server decides who may read or request; this
+// The AI investigation tab: its state, who asked and when (you or a colleague), the draft with
+// links to the evidence it cites, and the button that asks for one. The server decides who may read or request; this
 // shows what it answered. It never posts by itself, and never touches the decision form.
 import { useEffect, useReducer, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
@@ -7,7 +7,7 @@ import type { CaseDetail, Draft, DraftClaim, Investigation } from '../api/contra
 import { formatMoment, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { token } from '../tokens'
-import { checkAgainIn, isWaiting, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
+import { checkAgainIn, hasCurrentDraft, isWaiting, reasonEvidence, reduceAsk, requestedText, sentenceParts, statusText } from './investigation'
 import type { Place } from './located'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
@@ -136,6 +136,7 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
           )}
         </p>
       )}
+      {view !== null && requestedText(view) !== null && <Box component="p" sx={{ color: token('text-muted'), mt: 0 }}>{requestedText(view)}</Box>}
       {view !== null && !waiting && <Shown view={view} revision={detail.case.revision_no} onShow={onShow} />}
       {view !== null && waiting && (
         <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
@@ -161,9 +162,18 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
         </p>
       ) : (
         mayRequest && view !== null && !waiting && (
-          <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={ask.kind === 'sending'} onClick={request}>
-            {view.state === 'NOT_REQUESTED' ? 'Request investigation' : 'Request a new investigation'}
-          </Button>
+          // With a current draft shown, asking again is offered but secondary: it costs a run.
+          <Box sx={{ mt: 1 }}>
+            <Button
+              variant={hasCurrentDraft(view) ? 'text' : 'outlined'}
+              size="small"
+              disabled={ask.kind === 'sending'}
+              onClick={request}
+            >
+              {view.state === 'NOT_REQUESTED' ? 'Request investigation' : 'Request a new investigation'}
+            </Button>
+            {hasCurrentDraft(view) && <Box component="span" sx={{ color: token('text-muted') }}> This uses another AI run.</Box>}
+          </Box>
         )
       )}
     </Box>
@@ -173,8 +183,8 @@ export function InvestigationPanel({ client, detail, mayRequest, onShow }: Props
 /** The draft, or why there is none to show. */
 function Shown({ view, revision, onShow }: { view: Investigation; revision: number; onShow: (place: Place) => void }) {
   if (view.content === 'available' && view.draft !== null) return <DraftView draft={view.draft} runNo={view.run_no} revision={revision} onShow={onShow} />
-  if (view.content === 'requester_only')
-    return <p>An AI draft exists for this case. Only the person who requested it can read the draft.</p>
+  if (view.content === 'permission_required')
+    return <p>An AI draft exists for this case. Reading it needs permission to request investigations.</p>
   if (view.content === 'out_of_date')
     return <Alert severity="warning">This draft is out of date: the case or its evidence has changed since it was written, so it isn't shown.</Alert>
   return <p>{statusText(view.state, view.reason_code)}</p>

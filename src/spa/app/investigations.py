@@ -86,6 +86,7 @@ class Investigation:
         reason_code (str | None): A safe reason for a failed or incomplete outcome.
         requester_directory (UUID): The requester's directory.
         requester_oid (UUID): The requester's object id.
+        requested_at (datetime | None): When the current run was requested.
     """
 
     tenant_id: UUID
@@ -99,6 +100,7 @@ class Investigation:
     reason_code: str | None
     requester_directory: UUID
     requester_oid: UUID
+    requested_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +164,7 @@ class DraftProjection:
     current: bool
 
 
-Content = Literal["available", "requester_only", "out_of_date"]
+Content = Literal["available", "permission_required", "out_of_date"]
 """What a drafted run's reader gets: the draft, or why it is withheld."""
 
 
@@ -177,8 +179,10 @@ class InvestigationView:
         reason_code (str | None): A safe reason code, if any.
         replayed (bool): The idempotency key had already made this request.
         content (Content | None): For a read of a drafted run, whether its draft is here.
-        current (bool | None): For its requester, whether the draft matches the case now.
+        current (bool | None): For a reader of the draft, whether it matches the case now.
         draft (DraftProjection | None): The draft, only when ``content`` is ``available``.
+        requested_at (datetime | None): When the current run was requested.
+        requested_by_you (bool | None): Whether the reader requested it; never who did.
     """
 
     case_id: UUID
@@ -189,6 +193,8 @@ class InvestigationView:
     content: Content | None = None
     current: bool | None = None
     draft: DraftProjection | None = None
+    requested_at: datetime | None = None
+    requested_by_you: bool | None = None
 
 
 class InvestigationRows(Protocol):
@@ -380,15 +386,20 @@ def _refuse_auditors(principal: Principal) -> None:
         raise ForbiddenError("auditor case access is not available yet")
 
 
-def _is_requester(principal: Principal, row: Investigation) -> bool:
-    """Whether this person requested the run and may still request investigations."""
-    person = principal.identity
+def _may_read_draft(principal: Principal) -> bool:
+    """Whether this person may read a draft: anyone who may request investigations."""
     return (
-        isinstance(person, HumanIdentity)
+        isinstance(principal.identity, HumanIdentity)
         and Permission.INVESTIGATION_REQUEST in principal.permissions
-        and (principal.tenant_id, person.tid, person.oid)
-        == (row.tenant_id, row.requester_directory, row.requester_oid)
     )
+
+
+def _requested_by(principal: Principal, row: Investigation) -> bool:
+    """Whether this person requested the current run."""
+    person = principal.identity
+    return isinstance(person, HumanIdentity) and (
+        principal.tenant_id, person.tid, person.oid,
+    ) == (row.tenant_id, row.requester_directory, row.requester_oid)  # fmt: skip
 
 
 def _view(row: Investigation, *, replayed: bool = False) -> InvestigationView:
@@ -414,11 +425,12 @@ class InvestigationService:
         self._publish = publish
 
     async def read(self, token: str, tenant: str | None, case_id: UUID) -> InvestigationView:
-        """The case's investigation state, and its draft for the person who requested it.
+        """The case's investigation state, and its draft for anyone who may request one.
 
-        The state follows the case's own visibility. The draft needs more: its requester,
-        still holding ``investigation.request``, reading the current run while the case is
-        as the draft describes it. Any decision or rebuild since then withholds it.
+        The state follows the case's own visibility, with when the run was requested and
+        whether by the reader. The draft needs more: a reader holding
+        ``investigation.request``, the current run, and the case as the draft describes
+        it. Any decision or rebuild since then withholds it.
 
         Args:
             token (str): The bearer access token.
@@ -440,11 +452,15 @@ class InvestigationService:
             found = await rows.by_case(case_id)
             if found is None:
                 return InvestigationView(case_id, "NOT_REQUESTED", 0, None)
-            view = _view(found)
+            view = replace(
+                _view(found),
+                requested_at=found.requested_at,
+                requested_by_you=_requested_by(request.principal, found),
+            )
             if found.state is not _V.DRAFTED:
                 return view
-            if not _is_requester(request.principal, found):
-                return replace(view, content="requester_only")
+            if not _may_read_draft(request.principal):
+                return replace(view, content="permission_required")
             # Only this run's draft: an earlier run's stays published but is never shown.
             rid = run_id(found.tenant_id, found.id, found.run_no, found.attempt)
             draft = await rows.published_draft(found, rid)

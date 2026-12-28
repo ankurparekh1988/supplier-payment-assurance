@@ -772,7 +772,7 @@
         "type": "object"
       },
       "InvestigationReadResponse": {
-        "description": "The state, plus a drafted run's draft or why it is withheld.\n\n``content`` is ``requester_only`` for anyone but the requester, and ``out_of_date``\n(with ``current`` false) once the case has changed since the draft.",
+        "description": "The state, plus a drafted run's draft or why it is withheld.\n\n``content`` is ``permission_required`` for a reader who may not request\ninvestigations, and ``out_of_date`` (with ``current`` false) once the case has changed\nsince the draft. ``requested_by_you`` says whether the reader asked; never who did.",
         "properties": {
           "case_id": {
             "format": "uuid",
@@ -784,7 +784,7 @@
               {
                 "enum": [
                   "available",
-                  "requester_only",
+                  "permission_required",
                   "out_of_date"
                 ],
                 "type": "string"
@@ -831,6 +831,29 @@
             "title": "Replayed",
             "type": "boolean"
           },
+          "requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "requested_by_you": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By You"
+          },
           "run_no": {
             "title": "Run No",
             "type": "integer"
@@ -858,7 +881,9 @@
           "replayed",
           "content",
           "current",
-          "draft"
+          "draft",
+          "requested_at",
+          "requested_by_you"
         ],
         "title": "InvestigationReadResponse",
         "type": "object"

@@ -116,7 +116,8 @@ def _items(items: Sequence[Mapping[str, Any]], roles: Mapping[str, str]) -> list
 
 def _read(body: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str, Any]:
     """The investigation read as the scorer needs it: codes and roles, never text or IDs."""
-    out = {k: body.get(k) for k in ("state", "run_no", "reason_code", "content", "current")}
+    kept = ("state", "run_no", "reason_code", "content", "current", "requested_by_you")
+    out = {k: body.get(k) for k in kept}
     draft = body.get("draft")
     if draft is None:
         return {**out, "draft": None}

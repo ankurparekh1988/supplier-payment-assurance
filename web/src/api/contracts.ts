@@ -225,14 +225,17 @@ export type InvestigationState = { case_id: string; state: string; run_no: numbe
 const STATE = { case_id: str, state: str, run_no: num, reason_code: nullable(str), replayed: bool }
 export const isInvestigationState = shape<InvestigationState>(STATE)
 
-/** The state, and for its requester the draft; otherwise why the draft is withheld. */
+/** The state, when and whether by this reader it was asked for, and the draft or why it is withheld. */
 export type Investigation = InvestigationState & {
-  content: 'available' | 'requester_only' | 'out_of_date' | null
+  content: 'available' | 'permission_required' | 'out_of_date' | null
   current: boolean | null
   draft: Draft | null
+  requested_at: string | null
+  requested_by_you: boolean | null
 }
 export const isInvestigation = shape<Investigation>({
-  ...STATE, content: nullable(oneOf('available', 'requester_only', 'out_of_date')), current: nullable(bool), draft: nullable(isDraft),
+  ...STATE, content: nullable(oneOf('available', 'permission_required', 'out_of_date')), current: nullable(bool), draft: nullable(isDraft),
+  requested_at: nullable(str), requested_by_you: nullable(bool),
 })
 
 export type Problem = { status: number; code: string }
