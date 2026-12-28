@@ -210,7 +210,8 @@ def quota_consistent(quota: Quota, res: list[Reservation], *, since: int | None 
         for r in mine
         if r.state in (*_HELD, ResState.SETTLED)
     )
-    return quota.reserved == outstanding and quota.used >= consumed
+    # A rebuilt row also keeps what its write-off counted, once.
+    return quota.reserved == outstanding and quota.used >= quota.written_off + consumed
 
 
 def outstanding_excess(month: Month, res: list[Reservation]) -> int:
@@ -382,7 +383,12 @@ def compare(prev: Docs | None, prev_id: str | None, current: Docs) -> Comparison
     reasons += _orphans(parsed)
     reasons += _limits(months, markers, parsed.changes, current)
     reasons += _marker_gaps(markers)
-    reasons += _limits_provenance(parsed.changes, current)
+    for key in sorted({c.month for c in parsed.changes} | _audited_months(current)):
+        owner = months.get(key)
+        _, problems = owner_changes(
+            key, owner.generation if owner else None, parsed.changes, markers, current
+        )
+        reasons += problems
     if prev is not None and prev_id is not None:
         for key, pdoc in prev.items():
             cdoc = current.get(key)
@@ -453,36 +459,117 @@ def _limits(
     return reasons
 
 
-def limits_audited(record: LimitsRecord, docs: Docs) -> bool:
-    """Whether exactly one owner ``set_limits`` audit records this change, as recorded."""
-    return (
-        sum(
-            1
-            for key, doc in docs.items()
-            if key.startswith("audit:")
-            and doc.get("action") == "set_limits"
-            and doc.get("month") == record.month
-            and doc.get("detail", {}).get("seq") == record.seq
-            and doc.get("detail", {}).get("after") == record.limits
-        )
-        == 1
-    )
+def _audited_months(docs: Docs) -> set[str]:
+    return {
+        str(d.get("month"))
+        for k, d in docs.items()
+        if k.startswith("audit:") and d.get("action") == "set_limits"
+    }
 
 
-def _limits_provenance(changes: list[LimitsRecord], current: Docs) -> list[str]:
-    """Each month's limits records run 1..n, and each has its owner's audit."""
+def _agrees(held: object, wanted: Mapping[str, Any]) -> bool:
+    """Whether ``held`` has every limit ``wanted`` names (older records name fewer)."""
+    if not isinstance(held, Mapping):
+        return False
+    for name, value in wanted.items():
+        if name == "price_version":
+            continue  # a reprice moves it between changes; checked on its own
+        if name == "quotas":
+            quotas = held.get("quotas")
+            if not isinstance(quotas, Mapping) or not all(
+                _agrees(quotas.get(service), limits) for service, limits in value.items()
+            ):
+                return False
+        elif held.get(name) != value:
+            return False
+    return True
+
+
+def owner_changes(
+    key: str,
+    generation: int | None,
+    changes: list[LimitsRecord],
+    markers: list[Marker],
+    docs: Docs,
+) -> tuple[list[LimitsRecord], list[str]]:
+    """A month's limits records that their owner audits prove, and every failure.
+
+    Records and owner ``set_limits`` audits pair one to one by sequence, and sequences
+    run 1..n. An audit is the owner's when it names whoever opened the month, and it
+    records the limits before (the generation's previous record, else its marker) and
+    after. An audit whose record is gone counts only when a later write-off covers it.
+
+    Args:
+        key (str): The month.
+        generation (int | None): The month row's generation, if the row exists.
+        changes (list[LimitsRecord]): Every limits record.
+        markers (list[Marker]): Every budget-file marker.
+        docs (Docs): Every entity, for the audits.
+
+    Returns:
+        tuple[list[LimitsRecord], list[str]]: The proven records, and reason codes.
+    """
+    owners = {
+        d.get("who")
+        for k, d in docs.items()
+        if k.startswith("audit:") and d.get("action") == "open_month" and d.get("month") == key
+    }
+    audits: dict[int, list[Mapping[str, Any]]] = {}
+    for k, d in docs.items():
+        if k.startswith("audit:") and d.get("action") == "set_limits" and d.get("month") == key:
+            audits.setdefault(int(d.get("detail", {}).get("seq", 0)), []).append(d)
+    records = sorted((c for c in changes if c.month == key), key=lambda c: c.seq)
+    proven: list[LimitsRecord] = []
     reasons: list[str] = []
-    seqs: dict[str, list[int]] = {}
-    for record in changes:
-        seqs.setdefault(record.month, []).append(record.seq)
-        if not limits_audited(record, current):
-            reasons.append(f"limits_audit:{limits_row(record.month, record.seq)}")
-    reasons += [
-        f"limits_gap:month:{key}"
-        for key, ns in sorted(seqs.items())
-        if sorted(ns) != list(range(1, len(ns) + 1))
-    ]
-    return reasons
+    for record in records:
+        found = audits.get(record.seq, [])
+        detail = found[0].get("detail", {}) if len(found) == 1 else {}
+        earlier = [r for r in records if r.generation == record.generation and r.seq < record.seq]
+        source = [m for m in markers if m.month == key and m.generation == record.generation]
+        before = (
+            earlier[-1].limits
+            if earlier
+            else max(source, key=lambda m: m.n).limits
+            if source
+            else None
+        )
+        if (
+            len(found) == 1
+            and found[0].get("who") in owners
+            and detail.get("after") == record.limits
+            and detail.get("generation") == record.generation
+            and before is not None
+            and _agrees(detail.get("before"), before)
+        ):
+            proven.append(record)
+        else:
+            reasons.append(f"limits_audit:{limits_row(key, record.seq)}")
+    held = {r.seq for r in records}
+    for seq, found in sorted(audits.items()):
+        if seq in held:
+            continue
+        lost = int(found[0].get("detail", {}).get("generation", -1)) if len(found) == 1 else -1
+        if len(found) != 1 or generation is None or not 0 <= lost < generation:
+            reasons.append(f"limits_audit:{limits_row(key, seq)}")
+    if sorted(held | set(audits)) != list(range(1, len(held | set(audits)) + 1)):
+        reasons.append(f"limits_gap:month:{key}")
+    return proven, reasons
+
+
+def proven_limits(key: str, generation: int, docs: Docs) -> dict[str, Any] | None:
+    """The limits ``docs`` prove for a generation: its owner's latest change, else its marker.
+
+    A write-off carries these into the next generation; nothing ``docs`` does not prove
+    (a record without its audit, or written after the snapshot) ever raises them.
+    """
+    changes = [LimitsRecord.from_doc(d) for k, d in docs.items() if k.startswith("limits:")]
+    markers = [Marker.from_doc(d) for k, d in docs.items() if k.startswith("budgetfile:")]
+    proven, _ = owner_changes(key, generation, changes, markers, docs)
+    mine = [r for r in proven if r.generation == generation]
+    if mine:
+        return max(mine, key=lambda r: r.seq).limits
+    source = [m for m in markers if m.month == key and m.generation == generation and m.limits]
+    return max(source, key=lambda m: m.n).limits if source else None
 
 
 def _marker_gaps(markers: list[Marker]) -> list[str]:

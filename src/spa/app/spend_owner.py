@@ -72,8 +72,8 @@ from spa.domain.ledger_compare import (
     compare,
     day_use,
     liability,
-    limits_audited,
     overran,
+    proven_limits,
     quota_consistent,
     snapshot_liability,
 )
@@ -528,21 +528,18 @@ def _snapshot_overrun(key: str, docs: Mapping[str, Mapping[str, Any]]) -> str | 
     )
 
 
-def _proven_limits(
-    key: str, snapped: Month | None, docs: Mapping[str, Mapping[str, Any]]
-) -> dict[str, Any] | None:
-    """The owner's latest limits change the snapshot proves for its generation, if any.
+def _below_commitments(month: Month, change: LimitChange, *, today: bool) -> bool:
+    """Whether the changed month would allow less than it already uses or holds.
 
-    Only a record the snapshot holds with its owner audit counts: one written after the
-    snapshot, or without its audit, never raises what a write-off approves.
+    Daily counts bind only while the month's pinned day is today; a new UTC day resets them.
     """
-    if snapped is None:
-        return None
-    records = [
-        LimitsRecord.from_doc(doc) for k, doc in docs.items() if k.startswith(f"limits:{key}:")
-    ]
-    mine = [r for r in records if r.generation == snapped.generation and limits_audited(r, docs)]
-    return max(mine, key=lambda r: r.seq).limits if mine else None
+    if month.total_used() > month.cap_total or any(c.used() > c.cap for c in month.alloc.values()):
+        return True
+    if not today:
+        return False
+    if change.runs_per_day is not None and month.day_agent_max < month.day_agent_runs:
+        return True
+    return any(month.day_f0_max[s] < month.day_f0.get(s, 0) for s in change.f0_per_day)
 
 
 def _outranks(overrun: str, price: str) -> bool:
@@ -698,11 +695,13 @@ class OwnerOps:
         """
         self._require_owner()
         change.check()
-        verdict, _ = await check(self._store, self._ledger.snapshots)
-        if verdict.status != "OK":
-            raise Refused(f"compare_{verdict.status.lower()}")
         for _ in range(5):
             found = (await self._store.get([month_row(key)])).get(month_row(key))
+            # Compared after the read: the write's etags then bind it to what was compared,
+            # and a conflict compares again.
+            verdict, _ = await check(self._store, self._ledger.snapshots)
+            if verdict.status != "OK":
+                raise Refused(f"compare_{verdict.status.lower()}")
             if found is None:
                 raise Refused("no_month")
             month = Month.from_doc(found.doc)
@@ -717,21 +716,26 @@ class OwnerOps:
             _apply(month, change)
             validate_caps({a.value: c.cap for a, c in month.alloc.items()},
                           cap_total=month.cap_total)  # fmt: skip
-            if month.total_used() > month.cap_total or any(
-                c.used() > c.cap for c in month.alloc.values()
-            ):
+            now = self._ledger.clock()
+            if _below_commitments(month, change, today=month.day == utc_day(now)):
                 raise Refused("below_used")
             ops: list[Op] = [Replace(found.key, month.to_doc(), found.etag)]
             for service, cap in change.f0_per_month.items():
                 quota = Quota.from_doc(quotas[service].doc)
-                if cap < quota.used + quota.reserved:
-                    raise Refused("below_used")
+                if cap < quota.used + quota.reserved + sum(quota.pre_reserved.values()):
+                    raise Refused("below_used")  # held evaluation records included
                 quota.soft_cap = cap
                 ops.append(Replace(quotas[service].key, quota.to_doc(), quotas[service].etag))
                 quotas[service] = replace(quotas[service], doc=quota.to_doc())
             after = self._held_limits(month, quotas)
-            seq = 1 + len([v async for v in self._store.scan(f"limits:{key}:")])
-            now = self._ledger.clock()
+            # A lost record's audit still holds its number: never reuse one.
+            used = [int(v.doc["seq"]) async for v in self._store.scan(f"limits:{key}:")]
+            used += [
+                int(v.doc.get("detail", {}).get("seq", 0))
+                async for v in self._store.scan("audit:")
+                if v.doc.get("action") == "set_limits" and v.doc.get("month") == key
+            ]
+            seq = 1 + max(used, default=0)
             record = LimitsRecord(key, month.generation, seq, after, now.isoformat())
             ops += [
                 Insert(limits_row(key, seq), record.to_doc()),
@@ -741,6 +745,7 @@ class OwnerOps:
                     "set_limits",
                     key,
                     seq=seq,
+                    generation=month.generation,
                     before=before,
                     after=after,
                 ),
@@ -1086,7 +1091,7 @@ class OwnerOps:
         opening = chain[0]
         snapshot_docs = latest.entities if latest else {}
         # The owner's latest change the snapshot proves outlives the lost row; else the files.
-        proven = _proven_limits(key, snapped, snapshot_docs) or {}
+        proven = (proven_limits(key, snapped.generation, snapshot_docs) if snapped else None) or {}
         month = Month.empty(key)
         month.state, month.enabled, month.disabled_reason = MonthState.OPEN, False, "written_off"
         month.generation = generation

@@ -369,11 +369,12 @@ def month_limits(month: Month) -> dict[str, Any]:
 
 
 def quota_limits(quota: Quota) -> dict[str, Any]:
-    """The limits a quota row must keep between owner changes."""
+    """The limits a quota row must keep between owner changes, and how it was built."""
     return {
         "soft_cap": quota.soft_cap,
         "pre_reserved": dict(quota.pre_reserved),
         "written_off": quota.written_off,
+        "generation": quota.generation,
     }
 
 
