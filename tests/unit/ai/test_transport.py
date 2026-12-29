@@ -18,11 +18,16 @@ from spa.adapters.metered import (
     Call,
     Interpreted,
     MeteredTransport,
-    NoLedger,
     ScopedTokens,
 )
 from spa.app.ai import AiOperation, Refusal, RefusalReason, Stage, TextRecords, TokenUsage
-from tests.unit.ai.support import ClosingStream, FakeCredential, TrickleStream, harness
+from tests.unit.ai.support import (
+    ClosingStream,
+    FakeCredential,
+    RecordingGate,
+    TrickleStream,
+    harness,
+)
 
 URL = "https://synthetic.cognitiveservices.azure.com/contentsafety/text:shieldPrompt"
 SCOPE = "https://cognitiveservices.azure.com/.default"
@@ -228,19 +233,21 @@ async def test_request_carries_only_a_bearer_token_for_the_scope() -> None:
     assert ("token", SCOPE) in h.gate.journal
 
 
-async def test_no_ledger_refuses_before_any_token_or_transport() -> None:
+async def test_a_refused_reservation_requests_no_token_and_sends_nothing() -> None:
     journal: list[tuple[Any, ...]] = []
 
     def never(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("no transport before SPA-39")
+        raise AssertionError("no transport after a refused reservation")
 
     credential = FakeCredential(journal, fail=True)
     client = httpx.AsyncClient(transport=httpx.MockTransport(never))
-    transport = MeteredTransport(client, ScopedTokens(credential), NoLedger())
+    gate = RecordingGate(refuse=RefusalReason.SPEND_REFUSED)
+    transport = MeteredTransport(client, ScopedTokens(credential), gate)
     assert await transport.post_once(CALL, ok) == Refusal(
         RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT
     )
     assert journal == []
+    assert gate.names() == ["reserve"]
 
 
 async def test_tokens_are_reused_per_scope_until_the_refresh_margin() -> None:

@@ -4,7 +4,7 @@ Run with ``uvicorn --factory spa.main:build_app``.
 """
 
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
 
@@ -13,7 +13,6 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.azure_identity import (
-    AsyncTokenCredential,
     cli_identity,
     managed_identity,
     signed_in_object_id,
@@ -22,7 +21,6 @@ from spa.adapters.azure_identity import (
 from spa.adapters.entra import FETCH_BUDGET_SECONDS, EntraConfig, EntraVerifier, https_fetch
 from spa.adapters.ledger_snapshots import BlobSnapshotStore
 from spa.adapters.ledger_table import TableLedgerStore
-from spa.adapters.metered import AzureAiConfig, NoLedger, azure_ports
 from spa.adapters.storage_queue import queue_opener
 from spa.api.app import (
     CaseProvider,
@@ -31,8 +29,6 @@ from spa.api.app import (
     RecoveryProvider,
     create_app,
 )
-from spa.app.ai import AiPorts
-from spa.app.ai_cache import CachedPii, CachedShield
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms, SignInNonces
@@ -41,16 +37,12 @@ from spa.app.ledger_store import LedgerStore, SnapshotStore
 from spa.app.lifecycle import Gate, RunMode, window_provider
 from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe
-from spa.app.spend import Ledger, LedgerGate
-from spa.app.spend_owner import maintain
-from spa.db.auth import DatabaseAuthMode
 from spa.db.auth_store import PostgresAuthStore
 from spa.db.engine import identity_engine
 from spa.db.investigations import investigation_handlers
 from spa.db.readiness import postgres_readiness_probe
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.settings import AiSettings, LedgerSettings, Settings
-from spa.testing.ai_fake import fake_ports
+from spa.settings import LedgerSettings, Settings
 
 
 class EngineSlot:
@@ -220,71 +212,6 @@ async def ledger_stores(
             yield table, snaps, caller
     finally:
         await identity.close()
-
-
-def ai_provider(
-    settings: AiSettings,
-    *,
-    credential: AsyncTokenCredential | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-    ledger: Callable[[], AbstractAsyncContextManager[tuple[LedgerStore, SnapshotStore, str]]]
-    | None = None,
-) -> Callable[[], AbstractAsyncContextManager[AiPorts]]:
-    """Build the AI ports for this process, behind the contract 13 caches.
-
-    Fake mode wires the deterministic fakes. Azure mode wires the real adapters with the
-    durable ledger's gate when the ledger is configured, after the session-start check
-    and reconciliation; otherwise :class:`NoLedger`, so every call is refused before a
-    token is requested.
-
-    Args:
-        settings (AiSettings): Validated AI settings.
-        credential (AsyncTokenCredential | None): Tests only; otherwise the configured
-            identity.
-        transport (httpx.AsyncBaseTransport | None): Tests only.
-        ledger (Callable | None): Opens the ledger stores (see :func:`ledger_stores`);
-            None keeps :class:`NoLedger`.
-
-    Returns:
-        Callable[[], AbstractAsyncContextManager[AiPorts]]: Opens the ports for the
-            process's life.
-    """
-
-    def cached(ports: AiPorts) -> AiPorts:
-        return AiPorts(CachedShield(ports.shield), CachedPii(ports.pii), ports.embedder, ports.chat)
-
-    @asynccontextmanager
-    async def provide() -> AsyncIterator[AiPorts]:
-        if settings.mode == "fake":
-            yield cached(fake_ports())
-            return
-        config = AzureAiConfig(
-            openai_endpoint=settings.openai_endpoint or "",
-            safety_endpoint=settings.safety_endpoint or "",
-            language_endpoint=settings.language_endpoint or "",
-            chat_deployment=settings.chat_deployment or "",
-            embedding_deployment=settings.embedding_deployment or "",
-            openai_scope=settings.openai_scope,
-            cognitive_scope=settings.cognitive_scope,
-        )
-        if credential is not None:
-            identity = credential
-        elif settings.auth is DatabaseAuthMode.ENTRA_OIDC:
-            identity = workflow_identity(settings.azure_tenant_id, settings.azure_client_id)
-        else:
-            identity = managed_identity(settings.azure_client_id)
-        if ledger is None:
-            async with azure_ports(config, NoLedger(), identity, transport=transport) as ports:
-                yield cached(ports)
-            return
-        async with ledger() as (store, snapshots, caller):
-            spend = Ledger(store, snapshots, caller=caller)
-            await maintain(spend)
-            gate = LedgerGate(spend)
-            async with azure_ports(config, gate, identity, transport=transport) as ports:
-                yield cached(ports)
-
-    return provide
 
 
 def log_to_stderr() -> None:

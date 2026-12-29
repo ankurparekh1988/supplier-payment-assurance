@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from spa.adapters.metered import AzureAiConfig, azure_ports
+from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import Attempt, ChatResult, Refusal, Ticket, Usage
 from spa.app.prices import PRICE_VERSION, chat_identity
 from spa.app.spend import LedgerGate, RunScope, spend_scope
@@ -54,9 +54,10 @@ async def answered(
     tickets = Tickets(world.gate())
     transport = httpx.MockTransport(lambda _: httpx.Response(200, content=fixtures.body(body)))
     async with (
-        azure_ports(CONFIG, tickets, FakeCredential([]), transport=transport) as ports,
+        azure_clients(CONFIG, FakeCredential([]), transport=transport) as ports_for,
         spend_scope(scope),
     ):
+        ports = ports_for(tickets)
         context = await fixtures.screened_context()
         result = await ports.chat.complete(fixtures.chat_request(context))
     return result, tickets

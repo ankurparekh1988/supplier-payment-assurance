@@ -135,13 +135,13 @@ The ledger is a bootstrap change to the retained platform, applied only with its
      - for the record, run `bash scripts/retire-queue-grants.sh <commit>` again: it removes nothing and repeats that check;
      - Clear Messages is never tried on the work queue.
 6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
-7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
+7. **Separately authorized afterwards:** budget files and top-ups, the recorded `python -m spa.ledger selftest YYYY-MM`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
 
 **A new price version.** Price versions are append-only, and a month's version only ever moves forward. `enable` never changes it, and a refused `reprice` leaves the month as it was. To move an open month to a newly published version:
-1. `spa-ledger disable`, then check that both months are off.
+1. `python -m spa.ledger disable`, then check that both months are off.
 2. Let every run finish, with nothing left `SENT`.
 3. Deploy the build that carries the version, and run the owner commands from that same commit.
-4. `spa-ledger reprice YYYY-MM`, then read the month row.
+4. `python -m spa.ledger reprice YYYY-MM`, then read the month row.
 5. Dispatch `ledger-snapshot`, then `enable` and `selftest`.
 
 A write-off rebuilds a lost month at the highest version the chain, audits, snapshot and reservations prove. It refuses if any applied file's marker is missing, if any of that evidence names an unknown version, or if it contradicts the surviving row. It never restores lost audit records: their loss stays a snapshot mismatch, so the month stays off.
@@ -197,7 +197,7 @@ If an F0 account can't be created (slot taken, region or SKU unavailable), or an
 
 - `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
 - `AZURE_CLIENT_ID_{PLAN,DEPLOY,MIGRATE,CHECKPOINT,REAPER,COST}`, from the bootstrap output.
-- `SPA_WINDOW_RESOURCE_GROUP`, `SPA_BOOTSTRAP_RESOURCE_GROUP` and `SPA_DATA_ACCOUNT`.
+- `SPA_WINDOW_RESOURCE_GROUP`.
 - `SPA_ADMIN_NAME`: `gh-deploy`'s Entra display name.
 - `SPA_MIGRATOR_PRINCIPAL_ID` and `SPA_CHECKPOINT_PRINCIPAL_ID`: the identities' object IDs, from the bootstrap output.
 - `TERRAFORM_SETTINGS`: a JSON object (non-secret; each release manifest records it) with:

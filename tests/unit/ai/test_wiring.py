@@ -1,10 +1,10 @@
-"""AC2, AC4, AC6 through the real ``azure_ports`` client, with the recording gate."""
+"""AC2, AC4, AC6 through the real ``azure_clients`` factory, with the recording gate."""
 
 from typing import Any
 
 import httpx
 
-from spa.adapters.metered import AzureAiConfig, azure_ports
+from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import (
     Refusal,
     RefusalReason,
@@ -48,7 +48,10 @@ async def test_the_real_client_follows_no_redirect() -> None:
 
     gate = RecordingGate(journal)
     credential = FakeCredential(journal)
-    async with azure_ports(CONFIG, gate, credential, transport=httpx.MockTransport(redirect)) as p:
+    async with azure_clients(
+        CONFIG, credential, transport=httpx.MockTransport(redirect)
+    ) as ports_for:
+        p = ports_for(gate)
         assert await p.embedder.embed(["x"]) == Refusal(RefusalReason.REJECTED, Stage.AFTER_SENT)
     assert len(requests) == 1
     assert credential.closed
@@ -64,7 +67,10 @@ async def test_each_adapter_asks_for_its_own_service_scope() -> None:
 
     gate = RecordingGate(journal)
     credential = FakeCredential(journal)
-    async with azure_ports(CONFIG, gate, credential, transport=httpx.MockTransport(answer)) as p:
+    async with azure_clients(
+        CONFIG, credential, transport=httpx.MockTransport(answer)
+    ) as ports_for:
+        p = ports_for(gate)
         await p.shield.screen("q", [])
         await p.pii.detect(fixtures.TENANT, ["x"])
         await p.embedder.embed(["x"])
@@ -87,7 +93,8 @@ async def test_a_cache_hit_makes_no_reservation() -> None:
     journal: list[tuple[Any, ...]] = []
     gate = RecordingGate(journal)
     transport = httpx.MockTransport(shield_clean)
-    async with azure_ports(CONFIG, gate, FakeCredential(journal), transport=transport) as p:
+    async with azure_clients(CONFIG, FakeCredential(journal), transport=transport) as ports_for:
+        p = ports_for(gate)
         shield = CachedShield(p.shield)
         await shield.screen("q", ["d"])
         await shield.screen("q", ["d"])
@@ -105,7 +112,8 @@ async def test_text_records_count_the_repeated_task_and_the_overlap() -> None:
         async def detect(self, tenant_id: Any, texts: Any) -> list[list[Any]]:
             return [[] for _ in texts]
 
-    async with azure_ports(CONFIG, gate, FakeCredential(journal), transport=transport) as p:
+    async with azure_clients(CONFIG, FakeCredential(journal), transport=transport) as ports_for:
+        p = ports_for(gate)
         context = await screen_untrusted(p.shield, NoPii(), fixtures.TENANT, task, [item])
     assert isinstance(context, ScreenedContext)
     pieces = shield_pieces(item)
