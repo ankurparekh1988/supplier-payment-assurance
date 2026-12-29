@@ -1,0 +1,457 @@
+{
+ "attempted": true,
+ "binding": {
+  "case_ref": "c6ac88aa6295d1d3",
+  "dataset": "a7b98b479558c8dae5d3ebcdc2230b371387bfb56b643b861d822a379b0b5dbd",
+  "expected_run_no": 1,
+  "image": "sha256:ac687f6e23e1480485e55dc82bcb1567c9fc7a1b280a2101b7d5272f5b1fe2da",
+  "ledger_run_no": 1,
+  "prompt": "dup-investigate/6",
+  "revision_no": 1,
+  "run_no": 1,
+  "sha": "62286e210e46f3f38cef6d2082a72d190353d6bf"
+ },
+ "calls": [
+  {
+   "actual_cost": 0,
+   "call_ref": "e6e08cb725b0bb13",
+   "completion_tokens": null,
+   "finish": null,
+   "latency_ms": 113,
+   "logged": true,
+   "logged_fields": [
+    "finish",
+    "latency_ms",
+    "operation",
+    "outcome",
+    "pii",
+    "shield"
+   ],
+   "match": "matched",
+   "operation": "shield",
+   "pii": null,
+   "prompt_tokens": null,
+   "shield": "prompt:absent,documents:clean",
+   "state": "SETTLED"
+  },
+  {
+   "actual_cost": 0,
+   "call_ref": "0f5520940a58c9bf",
+   "completion_tokens": null,
+   "finish": null,
+   "latency_ms": 285,
+   "logged": true,
+   "logged_fields": [
+    "finish",
+    "latency_ms",
+    "operation",
+    "outcome",
+    "pii",
+    "shield"
+   ],
+   "match": "matched",
+   "operation": "pii",
+   "pii": "PHONE:1",
+   "prompt_tokens": null,
+   "shield": null,
+   "state": "SETTLED"
+  },
+  {
+   "actual_cost": 2507,
+   "call_ref": "c03282e10ea1a031",
+   "completion_tokens": 320,
+   "finish": "stop",
+   "latency_ms": 1991,
+   "logged": true,
+   "logged_fields": [
+    "finish",
+    "latency_ms",
+    "operation",
+    "outcome",
+    "pii",
+    "shield"
+   ],
+   "match": "matched",
+   "operation": "chat",
+   "pii": null,
+   "prompt_tokens": 1422,
+   "shield": null,
+   "state": "SETTLED"
+  }
+ ],
+ "case": "E2",
+ "case_view": {
+  "evidence_current": true,
+  "revision_no": 1,
+  "status": "INCOMPLETE"
+ },
+ "format": "dev-eval-fixture/1",
+ "label_at_source": false,
+ "ledger": {
+  "outcome": "DRAFTED",
+  "reason": null
+ },
+ "members": {
+  "earlier": {
+   "period": "2026-02",
+   "provenance": "SYNTHETIC",
+   "record": 15,
+   "reversal": "INCOMPLETE"
+  },
+  "later": {
+   "period": "2026-03",
+   "provenance": "SYNTHETIC",
+   "record": 106,
+   "reversal": "INCOMPLETE"
+  }
+ },
+ "provider_fixtures": "unavailable",
+ "reconcile": {
+  "calls": 3,
+  "matched": 3,
+  "outcome": "DRAFTED",
+  "reservations": 3,
+  "sent": 0,
+  "settled": 3,
+  "status": "complete",
+  "unknown": 0,
+  "unverified": 0
+ },
+ "requester": {
+  "content": "available",
+  "current": true,
+  "draft": {
+   "assessment": "possible_duplicate",
+   "claims": [
+    {
+     "id": "k1",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "same_gross",
+     "stance": "supports",
+     "target": "members"
+    },
+    {
+     "id": "k2",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "same_supplier_text",
+     "stance": "supports",
+     "target": "members"
+    },
+    {
+     "id": "k3",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "different_source_period",
+     "stance": "challenges",
+     "target": "members"
+    },
+    {
+     "id": "k4",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "date_gap",
+     "stance": "context",
+     "target": "members"
+    },
+    {
+     "id": "k5",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "flagged_pair",
+     "stance": "supports",
+     "target": "flag"
+    },
+    {
+     "id": "k6",
+     "payments": [],
+     "predicate": "case_severity",
+     "stance": "context",
+     "target": "case"
+    },
+    {
+     "id": "k8",
+     "payments": [],
+     "predicate": "case_exposure",
+     "stance": "context",
+     "target": "case"
+    }
+   ],
+   "limitations": [
+    {
+     "code": "no_invoice_data"
+    },
+    {
+     "code": "no_remittance_data"
+    },
+    {
+     "code": "single_source_only"
+    }
+   ],
+   "missing": [
+    {
+     "code": "invoice_reference",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "invoice_reference",
+     "payments": [
+      "later"
+     ]
+    },
+    {
+     "code": "remittance_evidence",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "remittance_evidence",
+     "payments": [
+      "later"
+     ]
+    }
+   ],
+   "model": "gpt-5.4-mini-2026-03-17",
+   "next_steps": [
+    {
+     "code": "request_invoice",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "request_invoice",
+     "payments": [
+      "later"
+     ]
+    },
+    {
+     "code": "check_remittance",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "check_remittance",
+     "payments": [
+      "later"
+     ]
+    }
+   ],
+   "prompt_version": "dup-investigate/6",
+   "reasoning": [
+    {
+     "claims": [
+      "k1",
+      "k2"
+     ],
+     "code": "same_amount_and_supplier"
+    },
+    {
+     "claims": [
+      "k5"
+     ],
+     "code": "flagged_by_rule"
+    },
+    {
+     "claims": [
+      "k3"
+     ],
+     "code": "separate_source_or_period"
+    }
+   ],
+   "revision_no": 1
+  },
+  "reason_code": null,
+  "requested_by_you": true,
+  "run_no": 1,
+  "state": "DRAFTED"
+ },
+ "second_analyst": {
+  "content": "available",
+  "current": true,
+  "draft": {
+   "assessment": "possible_duplicate",
+   "claims": [
+    {
+     "id": "k1",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "same_gross",
+     "stance": "supports",
+     "target": "members"
+    },
+    {
+     "id": "k2",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "same_supplier_text",
+     "stance": "supports",
+     "target": "members"
+    },
+    {
+     "id": "k3",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "different_source_period",
+     "stance": "challenges",
+     "target": "members"
+    },
+    {
+     "id": "k4",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "date_gap",
+     "stance": "context",
+     "target": "members"
+    },
+    {
+     "id": "k5",
+     "payments": [
+      "earlier",
+      "later"
+     ],
+     "predicate": "flagged_pair",
+     "stance": "supports",
+     "target": "flag"
+    },
+    {
+     "id": "k6",
+     "payments": [],
+     "predicate": "case_severity",
+     "stance": "context",
+     "target": "case"
+    },
+    {
+     "id": "k8",
+     "payments": [],
+     "predicate": "case_exposure",
+     "stance": "context",
+     "target": "case"
+    }
+   ],
+   "limitations": [
+    {
+     "code": "no_invoice_data"
+    },
+    {
+     "code": "no_remittance_data"
+    },
+    {
+     "code": "single_source_only"
+    }
+   ],
+   "missing": [
+    {
+     "code": "invoice_reference",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "invoice_reference",
+     "payments": [
+      "later"
+     ]
+    },
+    {
+     "code": "remittance_evidence",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "remittance_evidence",
+     "payments": [
+      "later"
+     ]
+    }
+   ],
+   "model": "gpt-5.4-mini-2026-03-17",
+   "next_steps": [
+    {
+     "code": "request_invoice",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "request_invoice",
+     "payments": [
+      "later"
+     ]
+    },
+    {
+     "code": "check_remittance",
+     "payments": [
+      "earlier"
+     ]
+    },
+    {
+     "code": "check_remittance",
+     "payments": [
+      "later"
+     ]
+    }
+   ],
+   "prompt_version": "dup-investigate/6",
+   "reasoning": [
+    {
+     "claims": [
+      "k1",
+      "k2"
+     ],
+     "code": "same_amount_and_supplier"
+    },
+    {
+     "claims": [
+      "k5"
+     ],
+     "code": "flagged_by_rule"
+    },
+    {
+     "claims": [
+      "k3"
+     ],
+     "code": "separate_source_or_period"
+    }
+   ],
+   "revision_no": 1
+  },
+  "reason_code": null,
+  "requested_by_you": false,
+  "run_no": 1,
+  "state": "DRAFTED"
+ },
+ "timing": {
+  "end_to_end_s": 60.8,
+  "poll_s": 3.3
+ },
+ "trace": {
+  "code": null,
+  "failures": [],
+  "outcome": "DRAFTED"
+ }
+}

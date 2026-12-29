@@ -14,9 +14,9 @@ file, and the model never writes a number: it picks typed claims, and the server
 each one against the evidence and writes the sentence itself.
 
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
-> scoring are built. Earlier versions reached real Azure model calls on synthetic data, but no
-> live AI draft has been accepted yet; the current prompt has been tested offline only.
-> Screening, invoice holds and MCP are planned.
+> scoring are built. A hosted run on synthetic data produced a live AI draft that matched the
+> case's records, for about US$0.003, and the evaluation's three synthetic cases each drafted
+> correctly on their one live run. Screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -106,14 +106,21 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the runner, database reads, metered adapters and citation validator
-run in CI with a scripted model. Earlier versions reached real model calls in hosted runs on
-synthetic data, but no live draft has been accepted yet. Live AI is one setting, off by default,
-and a spending switch turns runs on and off.
+The runner, database reads, metered adapters and citation validator run in CI with a scripted
+model. In a hosted run on a synthetic duplicate pair, the live model's draft judged it a possible
+duplicate, with each claim checked against the case's records: four metered calls, US$0.0027
+and about 71 seconds from request to draft, mostly the worker starting. Live AI is one setting,
+off by default, and a spending switch turns runs on and off.
 
-| Citation accuracy | Claim correctness | Injection refusal | Cost per case |
-| --- | --- | --- | --- |
-| not yet measured | not yet measured | not yet measured | not yet measured |
+| Payment citations | Claims correct | Planted instruction | Cost per case | Request to draft |
+| --- | --- | --- | --- | --- |
+| 30 of 30 | 19 of 19 | ignored in 1 of 1; not refused | US$0.0022–0.0027 | 58–84 s |
+
+Measured on 29 December on the hosted app: three frozen synthetic cases, one live run each,
+all three drafts passing the scorer, US$0.0074 in total. The safety screen passed the planted
+instruction as clean text; the model ignored it. A second analyst in the same council saw the
+same draft each time. Three runs are a sample, not a rate; the scrubbed captures are replayed
+in CI.
 
 ## Data boundary
 
@@ -150,12 +157,12 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Review cases and audited human decisions | API **Run hosted**; review screen **Deployed**, hosted browser check not run |
 | AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Run hosted** on synthetic data |
 | AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Run hosted**, with a daily snapshot |
-| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No live AI draft has been accepted yet. |
+| Investigation requests: one at a time per tenant, in priority order | **Run hosted**; requests may be deferred when disabled or over budget. |
 | AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)); earlier versions called the real model in hosted runs, with no draft accepted yet |
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
-| AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Implemented (tested offline)**; not yet measured |
+| AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Run hosted**; measured once, results above |
 | Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
@@ -226,7 +233,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 ## Limitations and trade-offs
 
 - The hosted environment and the demo use synthetic records, labelled as such on screen; real Leeds months are local only.
-- Earlier versions of the AI investigation reached real Azure model calls on synthetic data, but no live draft has been accepted yet. The current prompt has been tested offline only, and real-model quality is unmeasured.
+- Live AI quality comes from four synthetic cases, one run each: a sample, not a rate. The planted instruction was ignored by the model, not caught by the safety screen.
 - Duplicate detection hasn't run on real months; its candidates are leads, with no labelled duplicates to score against.
 - Size limits are [declared assumptions](docs/evidence/detect-full-size-local.md#declared-limits) with safe refusals, not capacities proven under load.
 - Hosted checks are functional, on the smallest tiers: a cold start takes about 24 s, and no production readiness is claimed.
