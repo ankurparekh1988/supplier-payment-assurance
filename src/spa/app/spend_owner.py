@@ -47,6 +47,7 @@ from spa.domain.ledger import (
     Allocation,
     BudgetError,
     Counters,
+    LimitsRecord,
     Marker,
     Month,
     MonthState,
@@ -56,11 +57,13 @@ from spa.domain.ledger import (
     Run,
     RunState,
     highest_price,
+    limits_row,
     month_end,
     month_key,
     month_limits,
     next_month_key,
     price_rank,
+    quota_limits,
     utc_day,
     validate_caps,
 )
@@ -70,6 +73,7 @@ from spa.domain.ledger_compare import (
     day_use,
     liability,
     overran,
+    proven_limits,
     quota_consistent,
     snapshot_liability,
 )
@@ -82,7 +86,8 @@ class NotOwnerError(PermissionError):
     """An owner command was run by another identity."""
 
 
-def _micro(value: object, name: str) -> int:
+def micro_usd(value: object, name: str) -> int:
+    """A USD amount as whole micro-USD, from a budget file or the command line."""
     try:
         amount = Decimal(str(value))
     except InvalidOperation:
@@ -99,6 +104,39 @@ class F0Budget:
     records_per_month: int
     records_per_day: int
     pre_reserved: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LimitChange:
+    """New values for some of an open month's limits; anything left out keeps its value.
+
+    Money is in micro-USD, records and runs are counts.
+    """
+
+    runs_per_day: int | None = None
+    cap_total: int | None = None
+    caps: Mapping[str, int] = field(default_factory=dict)
+    direct_purposes: Mapping[str, int] = field(default_factory=dict)
+    f0_per_day: Mapping[str, int] = field(default_factory=dict)
+    f0_per_month: Mapping[str, int] = field(default_factory=dict)
+
+    def check(self) -> None:
+        """Refuse a change that is empty or out of range before anything is read.
+
+        Raises:
+            BudgetError: With what is wrong.
+        """
+        maps = (self.caps, self.direct_purposes, self.f0_per_day, self.f0_per_month)
+        if self.runs_per_day is None and self.cap_total is None and not any(maps):
+            raise BudgetError("nothing to change")
+        if self.runs_per_day is not None and not 0 <= self.runs_per_day <= MAX_RUNS_PER_DAY:
+            raise BudgetError(f"agent_runs_per_day must be 0..{MAX_RUNS_PER_DAY} (C4)")
+        if any(v < 0 for m in maps for v in m.values()):
+            raise BudgetError("a negative limit")
+
+
+MAX_RUNS_PER_DAY: Final = 60
+"""The most agent runs a day any budget file or limits change may allow."""
 
 
 @dataclass(frozen=True)
@@ -139,8 +177,8 @@ def parse_budget(data: Mapping[str, Any], *, blob: str) -> BudgetFile:
     allocations = data.get("allocations_usd")
     if not isinstance(allocations, Mapping):
         raise BudgetError("allocations_usd is required")
-    caps = {str(k): _micro(v, f"allocations_usd.{k}") for k, v in allocations.items()}
-    cap_total = _micro(data.get("cap_total_usd"), "cap_total_usd")
+    caps = {str(k): micro_usd(v, f"allocations_usd.{k}") for k, v in allocations.items()}
+    cap_total = micro_usd(data.get("cap_total_usd"), "cap_total_usd")
     n = data.get("topup", 0)
     if not isinstance(n, int) or n < 0:
         raise BudgetError("topup must be a non-negative integer")
@@ -159,8 +197,8 @@ def parse_budget(data: Mapping[str, Any], *, blob: str) -> BudgetFile:
         raise BudgetError("a top-up names its predecessor; an opening file doesn't")
     purposes = data.get("direct_purposes_usd") or {}
     runs = data.get("agent_runs_per_day", 0)
-    if not isinstance(runs, int) or not 0 <= runs <= 60:
-        raise BudgetError("agent_runs_per_day must be 0..60 (C4)")
+    if not isinstance(runs, int) or not 0 <= runs <= MAX_RUNS_PER_DAY:
+        raise BudgetError(f"agent_runs_per_day must be 0..{MAX_RUNS_PER_DAY} (C4)")
     f0: dict[str, F0Budget] = {}
     for service, spec in (data.get("f0") or {}).items():
         f0[str(service)] = F0Budget(
@@ -177,7 +215,7 @@ def parse_budget(data: Mapping[str, Any], *, blob: str) -> BudgetFile:
         cap_total=cap_total,
         price_version=str(data.get("price_version", PRICE_VERSION)),
         direct_purposes={
-            str(k): _micro(v, f"direct_purposes_usd.{k}") for k, v in purposes.items()
+            str(k): micro_usd(v, f"direct_purposes_usd.{k}") for k, v in purposes.items()
         },
         agent_runs_per_day=runs,
         f0=f0,
@@ -490,12 +528,41 @@ def _snapshot_overrun(key: str, docs: Mapping[str, Mapping[str, Any]]) -> str | 
     )
 
 
+def _below_commitments(month: Month, change: LimitChange, *, today: bool) -> bool:
+    """Whether the changed month would allow less than it already uses or holds.
+
+    Daily counts bind only while the month's pinned day is today; a new UTC day resets them.
+    """
+    if month.total_used() > month.cap_total or any(c.used() > c.cap for c in month.alloc.values()):
+        return True
+    if not today:
+        return False
+    if change.runs_per_day is not None and month.day_agent_max < month.day_agent_runs:
+        return True
+    return any(month.day_f0_max[s] < month.day_f0.get(s, 0) for s in change.f0_per_day)
+
+
 def _outranks(overrun: str, price: str) -> bool:
     """Whether an overrun at ``overrun`` is at or above ``price``; unknown versions are."""
     try:
         return price_rank(overrun) >= price_rank(price)
     except KeyError:
         return True
+
+
+def _apply(month: Month, change: LimitChange) -> None:
+    if change.runs_per_day is not None:
+        month.day_agent_max = change.runs_per_day
+    if change.cap_total is not None:
+        month.cap_total = change.cap_total
+    for name, cap in change.caps.items():
+        try:
+            allocation = Allocation(name)
+        except ValueError:
+            raise BudgetError(f"unknown allocation {name}") from None
+        month.counters(allocation).cap = cap
+    month.direct_purposes = dict(month.direct_purposes) | dict(change.direct_purposes)
+    month.day_f0_max = dict(month.day_f0_max) | dict(change.f0_per_day)
 
 
 class OwnerOps:
@@ -589,7 +656,7 @@ class OwnerOps:
     @staticmethod
     def _limits(month: Month, opening: BudgetFile) -> dict[str, Any]:
         quotas = {
-            s: {"soft_cap": spec.records_per_month, "pre_reserved": dict(spec.pre_reserved)}
+            s: quota_limits(Quota(s, month.key, spec.records_per_month, dict(spec.pre_reserved)))
             for s, spec in opening.f0.items()
         }
         return month_limits(month) | {"quotas": quotas, "price_version": month.price_version}
@@ -606,6 +673,96 @@ class OwnerOps:
             applied_at=self._ledger.clock().isoformat(),
             **extra,
         )
+
+    # --- limits -----------------------------------------------------------------------
+
+    async def set_limits(self, key: str, change: LimitChange) -> None:
+        """Change an open month's limits now, enabled or not, today included.
+
+        The month row takes the new values, a ``limits:`` record holds the month's limits
+        after the change (what the comparison then expects of the row), and an audit row
+        records them before and after, all in one transaction. The ledger must compare OK
+        first, so a tampered limit is never made legitimate.
+
+        Args:
+            key (str): The month.
+            change (LimitChange): The limits to change.
+
+        Raises:
+            BudgetError: For an empty or invalid change, or an unknown service.
+            Refused: Without an OK comparison, for a month that isn't open, or below what
+                the month already uses.
+        """
+        self._require_owner()
+        change.check()
+        for _ in range(5):
+            # Every row written is read before the comparison: the write's etags then bind
+            # it to what was compared, and a conflict compares again.
+            found = (await self._store.get([month_row(key)])).get(month_row(key))
+            month = Month.from_doc(found.doc) if found is not None else None
+            keys = [quota_row(s, key) for s in sorted(month.day_f0_max)] if month else []
+            rows = await self._store.get(keys) if keys else {}
+            verdict, _ = await check(self._store, self._ledger.snapshots)
+            if verdict.status != "OK":
+                raise Refused(f"compare_{verdict.status.lower()}")
+            if found is None or month is None:
+                raise Refused("no_month")
+            if month.state is not MonthState.OPEN:
+                raise Refused("month_state")
+            services = set(change.f0_per_day) | set(change.f0_per_month)
+            if unknown := sorted(services - set(month.day_f0_max)):
+                raise BudgetError(f"unknown f0 service {unknown[0]}")
+            quotas = {Quota.from_doc(v.doc).service: v for v in rows.values()}
+            before = self._held_limits(month, quotas)
+            _apply(month, change)
+            validate_caps({a.value: c.cap for a, c in month.alloc.items()},
+                          cap_total=month.cap_total)  # fmt: skip
+            now = self._ledger.clock()
+            if _below_commitments(month, change, today=month.day == utc_day(now)):
+                raise Refused("below_used")
+            ops: list[Op] = [Replace(found.key, month.to_doc(), found.etag)]
+            for service, cap in change.f0_per_month.items():
+                quota = Quota.from_doc(quotas[service].doc)
+                if cap < quota.used + quota.reserved + sum(quota.pre_reserved.values()):
+                    raise Refused("below_used")  # held evaluation records included
+                quota.soft_cap = cap
+                ops.append(Replace(quotas[service].key, quota.to_doc(), quotas[service].etag))
+                quotas[service] = replace(quotas[service], doc=quota.to_doc())
+            after = self._held_limits(month, quotas)
+            # A lost record's audit still holds its number: never reuse one.
+            used = [int(v.doc["seq"]) async for v in self._store.scan(f"limits:{key}:")]
+            used += [
+                int(v.doc.get("detail", {}).get("seq", 0))
+                async for v in self._store.scan("audit:")
+                if v.doc.get("action") == "set_limits" and v.doc.get("month") == key
+            ]
+            seq = 1 + max(used, default=0)
+            record = LimitsRecord(key, month.generation, seq, after, now.isoformat())
+            ops += [
+                Insert(limits_row(key, seq), record.to_doc()),
+                audit_insert(
+                    now,
+                    self._ledger.caller,
+                    "set_limits",
+                    key,
+                    seq=seq,
+                    generation=month.generation,
+                    before=before,
+                    after=after,
+                ),
+            ]
+            try:
+                await self._transact(ops)
+                return
+            except (LedgerConflictError, LedgerExistsError):
+                continue
+        raise LedgerUnavailableError
+
+    @staticmethod
+    def _held_limits(month: Month, quotas: Mapping[str, Versioned]) -> dict[str, Any]:
+        """The month's limits as a marker records them, with its quotas' soft caps."""
+        held = {s: quota_limits(Quota.from_doc(v.doc)) for s, v in sorted(quotas.items())}
+        return month_limits(month) | {"quotas": held, "price_version": month.price_version}
 
     # --- enable / disable -------------------------------------------------------------
 
@@ -933,13 +1090,18 @@ class OwnerOps:
             + [g async for g in self._generations(key)]
         )
         opening = chain[0]
+        snapshot_docs = latest.entities if latest else {}
+        # The owner's latest change the snapshot proves outlives the lost row; else the files.
+        proven = (proven_limits(key, snapped.generation, snapshot_docs) if snapped else None) or {}
         month = Month.empty(key)
         month.state, month.enabled, month.disabled_reason = MonthState.OPEN, False, "written_off"
         month.generation = generation
         month.price_version = await self._recovered_price(key, chain, markers, current, latest)
-        month.direct_purposes = dict(opening.direct_purposes)
-        month.day_agent_max = opening.agent_runs_per_day
-        month.day_f0_max = {s: spec.records_per_day for s, spec in opening.f0.items()}
+        month.direct_purposes = dict(proven.get("direct_purposes", opening.direct_purposes))
+        month.day_agent_max = int(proven.get("day_agent_max", opening.agent_runs_per_day))
+        month.day_f0_max = dict(
+            proven.get("day_f0_max", {s: spec.records_per_day for s, spec in opening.f0.items()})
+        )
         month.day = utc_day(now)
         # Today's counts start exhausted and never below what today is proven to have used.
         runs_today, records_today = day_use(
@@ -960,9 +1122,8 @@ class OwnerOps:
             for s in {*month.day_f0_max, *records_today}
         }
         month.changed_at = now.isoformat()
-        cum_total = sum(f.cap_total for f in chain)
+        cum_total = max(sum(f.cap_total for f in chain), int(proven.get("cap_total", 0)))
         from_entities, entity_overrun = await self._entity_total(key, markers)
-        snapshot_docs = latest.entities if latest else {}
         # The snapshot's floor includes what its open runs held beyond their budgets: the
         # same floor the comparison uses to accept this write-off's coverage.
         snapshot_floor = snapshot_liability(snap_doc, snapshot_docs)
@@ -974,7 +1135,8 @@ class OwnerOps:
         )
         covered = 0
         for allocation in Allocation:
-            cum = sum(f.caps.get(allocation.value, 0) for f in chain)
+            approved = int(proven.get("caps", {}).get(allocation.value, 0))
+            cum = max(sum(f.caps.get(allocation.value, 0) for f in chain), approved)
             dev = allocation is Allocation.DEV
             known = max(
                 [m.counters(allocation).used() for m in (current, snapped) if m is not None]
@@ -1002,7 +1164,11 @@ class OwnerOps:
             if found
             else Insert(month_row(key), month.to_doc())
         ]
-        ops += await self._quota_ops(key, opening, latest, generation)
+        quota_ops, quotas = await self._quota_ops(
+            key, opening, latest, generation, proven.get("quotas", {})
+        )
+        ops += quota_ops
+        limits = month_limits(month) | {"quotas": quotas, "price_version": month.price_version}
         ops.append(
             Insert(
                 f"budgetfile:{key}:{topup.n}",
@@ -1011,7 +1177,7 @@ class OwnerOps:
                     generation,
                     covered_liability=covered,
                     snapshot_id=latest.id if latest else None,
-                    limits=self._limits(month, opening),
+                    limits=limits,
                 ).to_doc(),
             )
         )
@@ -1127,16 +1293,27 @@ class OwnerOps:
                     yield int(versioned.doc.get("generation", 0))
 
     async def _quota_ops(
-        self, key: str, opening: BudgetFile, latest: Snapshot | None, generation: int
-    ) -> list[Op]:
+        self,
+        key: str,
+        opening: BudgetFile,
+        latest: Snapshot | None,
+        generation: int,
+        proven: Mapping[str, Mapping[str, Any]],
+    ) -> tuple[list[Op], dict[str, dict[str, Any]]]:
         """Keep a quota only if provable from the snapshot; otherwise exhaust it.
 
         Provable means the surviving row follows legally from its snapshot (same limits
         and generation, no less used), every reservation it tracked in the snapshot still
         exists (a vanished SENT is never a release), and the row agrees with the
-        surviving reservations. Anything less exhausts the service for the month.
+        surviving reservations. Anything less exhausts the service for the month, at the
+        owner's proven monthly records if any, else the opening file's.
+
+        Returns:
+            tuple[list[Op], dict[str, dict[str, Any]]]: The writes, and every quota's
+            limits afterwards (what the write-off's marker records).
         """
         ops: list[Op] = []
+        limits: dict[str, dict[str, Any]] = {}
         current = [Reservation.from_doc(v.doc) async for v in self._store.scan("res:")]
         present = {r.id for r in current}
         snapshot_docs = latest.entities if latest else {}
@@ -1154,19 +1331,22 @@ class OwnerOps:
                     and d.get("service") == service
                     and int(d.get("generation", 0)) >= then_q.generation
                 ]
-                legal = (now_q.soft_cap, now_q.pre_reserved, now_q.generation) == (
-                    then_q.soft_cap,
-                    then_q.pre_reserved,
+                legal = (quota_limits(now_q), now_q.generation) == (
+                    quota_limits(then_q),
                     then_q.generation,
                 ) and now_q.used >= then_q.used
                 if legal and set(tracked) <= present and quota_consistent(now_q, current):
+                    limits[service] = quota_limits(now_q)
                     continue
-            quota = Quota(service, key, spec.records_per_month, dict(spec.pre_reserved))
-            quota.used, quota.generation = quota.soft_cap, generation
+            cap = int(proven.get(service, {}).get("soft_cap", spec.records_per_month))
+            quota = Quota(service, key, cap, dict(spec.pre_reserved))
+            quota.used = quota.written_off = cap
+            quota.generation = generation
+            limits[service] = quota_limits(quota)
             ops.append(
                 Replace(row, quota.to_doc(), found.etag) if found else Insert(row, quota.to_doc())
             )
-        return ops
+        return ops, limits
 
     # --- selftest ---------------------------------------------------------------------
 
