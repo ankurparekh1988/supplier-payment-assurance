@@ -180,11 +180,11 @@ variable "ai_mode" {
 variable "agent_prompt" {
   description = "The fixed prompt every live run uses: the direct route, or the A5 route with its one lookup."
   type        = string
-  default     = "dup-investigate/5"
+  default     = "dup-investigate/6"
   nullable    = false
 
   validation {
-    condition     = contains(["dup-investigate/5", "dup-investigate-a5/5"], var.agent_prompt)
+    condition     = contains(["dup-investigate/6", "dup-investigate-a5/6"], var.agent_prompt)
     error_message = "agent_prompt is one of the two fixed prompts."
   }
 }

@@ -88,7 +88,7 @@ def composed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Stub every outside dependency of consume; keep what it composed."""
     seen: dict[str, Any] = {}
     env = {
-        "SPA_AGENT_PROMPT": "dup-investigate-a5/5",
+        "SPA_AGENT_PROMPT": "dup-investigate-a5/6",
         "SPA_AI_MODE": "azure", "SPA_AI_OPENAI_ENDPOINT": "https://synthetic-aoai.openai.azure.com",
         "SPA_AI_SAFETY_ENDPOINT": "https://synthetic-safety.cognitiveservices.azure.com",
         "SPA_AI_LANGUAGE_ENDPOINT": "https://synthetic-lang.cognitiveservices.azure.com",
@@ -145,7 +145,7 @@ def test_consume_composes_the_live_runner_with_its_bound(composed: dict[str, Any
     assert _consume() == 0
     runner = composed["runner"]
     assert isinstance(runner, LiveRunner)
-    assert runner._prompt is PROMPTS["dup-investigate-a5/5"]
+    assert runner._prompt is PROMPTS["dup-investigate-a5/6"]
     bound = runner._bound
     assert composed["admit"] == bound.admits  # the consumer asks the bound before leasing
     assert bound._stop is composed["stop"]  # entering a run stops this loop

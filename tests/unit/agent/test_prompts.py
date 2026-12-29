@@ -1,27 +1,14 @@
-"""Both prompts state the validator's citation rules, generated from its own tables."""
+"""Both prompts say how to choose from the offer; the offered schema says what holds."""
 
 import re
 
 import pytest
 
-from spa.agent import prompts
-from spa.agent.draft import (
-    BOUNDS,
-    CLAIM_ID,
-    PAIR_PATHS,
-    REASONS,
-    SINGLE_PATHS,
-    STANCE,
-    SUBJECT_LETTER,
-)
-from spa.agent.prompts import A5, DIRECT, PROMPTS
+from spa.agent.draft import BOUNDS
+from spa.agent.prompts import A5, DIRECT, PROMPTS, list_limits
 from spa.app.ai import Instructions
 
 BOTH = pytest.mark.parametrize("prompt", [DIRECT, A5], ids=["direct", "a5"])
-
-
-def _stated(text: str, key: str, values: tuple[str, ...]) -> bool:
-    return re.search(rf"(?<![a-z_]){key}: {' and '.join(values)}[;.]", text) is not None
 
 
 @BOTH
@@ -32,60 +19,39 @@ def test_no_prompt_asks_for_the_fields_a_claim_cites(prompt: Instructions) -> No
 
 
 @BOTH
-def test_each_prompt_states_every_claims_subject_and_object(prompt: Instructions) -> None:
-    # /3 said only "a claim about a pair of payments", which flagged_pair is too, though its
-    # subject is the flag and it has no object: a live draft was refused on its claims' binding.
-    compared, others = re.search(
-        r"Only these claims compare two payments: ([a-z_, ]+)\..*null object and exactly this "
-        r"subject: ([^.]+)\.",
-        prompt.text,
-    ).groups()  # type: ignore[union-attr]
-    assert set(compared.split(", ")) == set(PAIR_PATHS)
-    named: dict[str, str] = {}
-    for part in others.split("; "):
-        claims, subject = part.split(": ")
-        named |= dict.fromkeys(claims.split(", "), subject)
-    what = {"f": "the flag's ref", "p": "one payment's ref", "c": "the case's ref"}
-    assert named == {p: what[SUBJECT_LETTER[p]] for p in SINGLE_PATHS}
-
-
-@BOTH
-def test_each_prompt_states_the_ids_refs_and_limits_the_schema_cannot(prompt: Instructions) -> None:
-    # Azure's strict mode has no patterns or array bounds; the parser still enforces them.
-    found = re.search(r"List at most ([0-9a-z_, ]+); a list may be empty\.", prompt.text)
-    assert found and found[1] == ", ".join(f"{n} {name}" for name, n in BOUNDS.items())
-    assert "k and a number, k1, k2 and so on" in prompt.text
-    assert CLAIM_ID.fullmatch("k1") and CLAIM_ID.fullmatch("k2")
-    assert "Copy each ref exactly as the facts show it" in prompt.text
-
-
-@BOTH
-def test_each_prompt_states_what_the_values_must_support(prompt: Instructions) -> None:
-    sides = {
-        "possible_duplicate needs at least one of these claims": "supports",
-        "likely_legitimate needs at least one of these": "challenges",
-    }
-    for start, side in sides.items():
-        found = re.search(rf"{start}: ([a-z_, ]+)\.", prompt.text)
-        assert found and set(found[1].split(", ")) == {p for p in STANCE if STANCE[p] == side}
-    assert "payment_date (its date) and credit_status (its reversal)" in prompt.text
-    assert "undetermined needs a missing item or a limitation" in prompt.text
-
-
-@BOTH
-def test_each_prompt_states_every_reasoning_codes_exact_claims(prompt: Instructions) -> None:
-    for code, (predicates, _) in REASONS.items():
-        assert _stated(prompt.text, code, predicates), code
-    assert "all about one pair" in prompt.text
-
-
-def test_the_rules_are_generated_from_the_validators_tables(
-    monkeypatch: pytest.MonkeyPatch,
+def test_each_prompt_says_the_schema_offers_only_what_the_facts_support(
+    prompt: Instructions,
 ) -> None:
-    monkeypatch.setitem(REASONS, "credit_offsets", (("credit_matched", "no_credit"), "x"))
-    assert _stated(prompts.reasoning_rules(), "credit_offsets", ("credit_matched", "no_credit"))
+    # Runs 4 to 8 were refused for claims the model composed; now it only chooses.
+    assert "The schema offers only what the shown facts support" in prompt.text
+    assert "every claim on the other side of the pair" in prompt.text
+    assert "undetermined when the facts can't decide, with a missing item or a limitation" in (
+        prompt.text
+    )
 
 
-def test_the_stated_rules_are_new_prompt_versions() -> None:
-    assert set(PROMPTS) == {"dup-investigate/5", "dup-investigate-a5/5"}
+@BOTH
+def test_each_prompt_says_the_flag_alone_does_not_decide(prompt: Instructions) -> None:
+    # Live drafts called a different supplier and a matched credit possible duplicates.
+    assert "The flag only means the duplicate rule matched" in prompt.text
+    assert "a matched credit or a different supplier name points to likely_legitimate" in (
+        prompt.text
+    )
+    # The gap, not the period: the hosted A5 pair is days apart across a month end.
+    assert "payments days apart suggest a duplicate" in prompt.text
+    assert "about a month apart suggest a recurring payment" in prompt.text
+    assert "different periods" not in prompt.text
+
+
+@BOTH
+def test_each_prompt_states_the_list_limits_the_schema_cannot(prompt: Instructions) -> None:
+    # Azure's strict mode has no array bounds; the parser still enforces them.
+    found = re.search(r"List at most ([0-9a-z_, ]+); a list may be empty\.", prompt.text)
+    stated = ", ".join(f"{n} {name}" for name, n in BOUNDS.items() if name != "claims")
+    assert found and found[1] == stated and list_limits() in prompt.text
+
+
+def test_the_prompts_are_new_versions() -> None:
+    assert set(PROMPTS) == {"dup-investigate/6", "dup-investigate-a5/6"}
     assert DIRECT.text in A5.text
+    assert "call member_detail exactly once for the later payment" in A5.text

@@ -1,5 +1,6 @@
 """The live run's evidence: the lookup judged against the flag, and the summary line."""
 
+import json
 import re
 from dataclasses import replace
 from types import SimpleNamespace
@@ -8,11 +9,11 @@ from uuid import UUID
 
 from spa.agent.pack import Entry, ModelInputManifest, Relation
 from spa.agent.prompts import A5, DIRECT
-from spa.agent.runner import RunOutput
+from spa.agent.runner import RefusedDraft, RunOutput
 from spa.app.ai import AiOperation, CallTrace, run_ref
 from spa.app.case_file import RunUsage
 from spa.domain.states import InvestigationState
-from spa.live import lookup_member, run_summary
+from spa.live import lookup_member, refused_line, run_summary
 
 RUN = UUID("55555555-5555-4555-8555-555555555555")
 USAGE = RunUsage(model=None, model_calls=2, tool_calls=4, prompt_tokens=None,
@@ -92,3 +93,17 @@ def test_an_a5_lookup_that_was_never_released_is_not_called_a_refusal() -> None:
         line = run_summary(RUN, A5.version, out, [], registered=False)
         lookups.append(dict(f.split("=", 1) for f in line.split(" ")[1:])["lookup"])
     assert lookups == ["not_released", "refused"]
+
+
+def test_a_refused_synthetic_draft_has_its_own_line_with_the_draft() -> None:
+    draft = {"assessment": "possible_duplicate", "claims": [
+        {"id": "k1", "predicate": "no_credit", "subject": "p2", "object": None}]}  # fmt: skip
+    checks = (("visibility", "k1"), ("one_sided", None))
+    line = refused_line(RUN, A5.version, RefusedDraft(draft, "visibility", "k1", checks))
+    head, _, body = line.partition(" draft=")
+    assert head == f"agent.refused_draft run_ref={run_ref(RUN)} prompt={A5.version} " + (
+        "rule=visibility at=k1 checks=visibility:k1,one_sided:none"
+    )
+    assert json.loads(body) == draft and "\n" not in line and str(RUN) not in line
+    whole = refused_line(RUN, A5.version, RefusedDraft(draft, "completeness", None))
+    assert " at=none checks=none " in whole

@@ -14,7 +14,7 @@ import pytest
 
 from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.ports import AgentRefusal, RunBinding
-from spa.agent.prompts import A5, DIRECT, claim_shapes
+from spa.agent.prompts import A5, DIRECT
 from spa.agent.runner import RunOutput
 from spa.app.ai import ScreeningAdmission, screening_plan
 from spa.domain.states import InvestigationState
@@ -120,7 +120,7 @@ async def test_schema_refusal_is_model_malformed(content: str) -> None:
     r = await rig(answer(content))
     out = await r.run(DIRECT)
     _closed(out, INCOMPLETE, "model_malformed")
-    assert out.failure_codes == ("schema",) and out.candidate is None
+    assert out.failure_codes == ("schema",) and out.candidate is None and out.refused is None
 
 
 async def test_a_citation_failure_is_citation_invalid_with_its_codes() -> None:
@@ -129,6 +129,21 @@ async def test_a_citation_failure_is_citation_invalid_with_its_codes() -> None:
     out = await (await rig(answer(wrong))).run(DIRECT)
     _closed(out, INCOMPLETE, "citation_invalid")
     assert out.failure_codes == ("truth",)
+
+
+async def test_a_refused_synthetic_draft_keeps_the_draft_its_rule_and_where_it_failed() -> None:
+    wrong = {**GOOD, "claims": [{**GOOD["claims"][0], "predicate": "different_gross"},
+                                *GOOD["claims"][1:]]}  # fmt: skip
+    out = await (await rig(answer(wrong))).run(DIRECT)
+    # What is kept is the completed draft the validator refused: its reason still cites
+    # the false k1, since completion never rewrites a reason the model chose.
+    assert out.refused is not None
+    assert (out.refused.rule, out.refused.at, out.refused.checks) == (
+        "truth",
+        "k1",
+        (("truth", "k1"), ("reasoning", "reasoning[0]")),
+    )
+    assert out.refused.draft["claims"][0] == wrong["claims"][0]
 
 
 async def test_mismatch_makes_no_next_send_no_draft_and_no_retry() -> None:
@@ -187,7 +202,8 @@ async def test_a5_lookup_call_manifest_and_draft_correlate_within_the_run() -> N
     registered = {g.evidence_id: g for g in out.candidate.registrations}
     assert registered[looked_up.evidence_id].request_nos == (2, 4)  # case_members, then lookup
     assert out.candidate.manifest["request_no"] == 2
-    assert out.candidate.draft == GOOD
+    # The server always states what the published records never hold.
+    assert out.candidate.draft == {**GOOD, "limitations": ["no_invoice_data", "no_remittance_data"]}
 
 
 async def test_a5_skipping_the_lookup_fails_even_when_the_member_is_already_registered() -> None:
@@ -215,11 +231,14 @@ async def test_substituted_text_is_screened_again_and_stays_with_its_request_and
     assert "Orrin Vale Ltd" not in first and "Orrin Vale Ltd" in second
 
 
-def test_both_prompts_state_the_order_a_pair_claim_takes() -> None:
-    # Validation still refuses a reversed pair; the prompt says which way round it goes.
-    for prompt in (DIRECT, A5):
-        assert claim_shapes() in prompt.text and prompt.version.endswith("/5")
-    assert "earlier payment as its subject and the later payment as its object" in claim_shapes()
+async def test_the_draft_request_offers_only_the_cases_true_claims() -> None:
+    # The worked example's pair has one gross: same_gross holds, different_gross doesn't.
+    r = await rig(answer(GOOD))
+    await r.run(DIRECT)
+    [body] = r.sent(CHAT_PATH)
+    offered = body["response_format"]["json_schema"]["schema"]["properties"]["claims"]
+    predicates = {v["properties"]["predicate"]["enum"][0] for v in offered["items"]["anyOf"]}
+    assert "same_gross" in predicates and "different_gross" not in predicates
 
 
 async def test_every_chat_call_asks_for_no_reasoning() -> None:

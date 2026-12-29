@@ -47,7 +47,7 @@ def _read(draft: bool) -> dict[str, Any]:
         "missing": [{"code": "invoice_reference", "label": "Invoice reference",
                      "payment": str(LATER), "payments": [str(LATER)]}],
         "next_steps": [], "limitations": [], "model": "gpt-5.4-mini",
-        "prompt_version": "dup-investigate/5", "generated_at": "2026-12-28T10:00:00Z",
+        "prompt_version": "dup-investigate/6", "generated_at": "2026-12-28T10:00:00Z",
         "revision_no": 1,
     }  # fmt: skip
     other = {} if draft else {"content": "requester_only"}
@@ -78,7 +78,7 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
                      "completion_tokens": 400 if op == "chat" else None}
         for op, r in _RES.items()
     }  # fmt: skip
-    summary = (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate/5 "
+    summary = (f"agent.run_summary run_ref={run_ref(RUN)} prompt=dup-investigate/6 "
                "outcome=DRAFTED code=none failures=none lookup=none lookup_member=none "
                "registered=committed "
                f"request2_binds_lookup=false calls={calls}")  # fmt: skip
@@ -100,7 +100,7 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
         "requester": _read(True), "second": _read(False), "snapshot": {"entities": snapshot},
     } | override  # fmt: skip
     args = ["--case", case, "--case-ref", case_ref(CASE), "--run-ref", run_ref(RUN),
-            "--run-no", "1", "--prompt", "dup-investigate/5", "--sha", "b" * 40,
+            "--run-no", "1", "--prompt", "dup-investigate/6", "--sha", "b" * 40,
             "--image", "sha256:" + "c" * 64, "--end-to-end-s", "21", "--poll-s", "5",
             "--out", str(tmp_path / "out.json")]  # fmt: skip
     for name, value in bodies.items():
