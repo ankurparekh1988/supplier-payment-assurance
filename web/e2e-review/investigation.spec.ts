@@ -166,22 +166,28 @@ test('the analyst requests, the worker publishes and the draft links to paged me
   expect(cspViolations).toEqual([])
 })
 
-test('another reader sees state only and the auditor is refused', async ({ page, browser }) => {
+test('a colleague reads the same draft, a reader without the right sees state only, and the auditor is refused', async ({ page, browser }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
   await requestDraft(page)
-  for (const [person, text] of [
-    ['analyst2', 'Only the person who requested it can read the draft.'],
-    ['approver', 'Only the person who requested it can read the draft.'],
-  ]) {
+  await expect(panel(page)).toContainText('by you.')
+  for (const person of ['analyst2', 'approver']) {
     const context = await browser.newContext({ baseURL: new URL(page.url()).origin })
     const other = await context.newPage()
     await signInAs(other, person, 'fresh', `/#/cases/${first.id}`)
     await openPanel(other)
-    await expect(panel(other)).toContainText(text)
-    await expect(panel(other)).not.toContainText('The duplicate rule flagged this pair.')
-    // Only someone who may request an investigation is offered the button.
-    await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(person === 'analyst2' ? 1 : 0)
+    await expect(panel(other)).toContainText('by a colleague.')
+    if (person === 'analyst2') {
+      // Covering for the requester: the same draft, with asking again offered but secondary.
+      await expect(panel(other)).toContainText('AI-generated draft. Not a decision.')
+      await expect(panel(other)).toContainText('The duplicate rule flagged this pair.')
+      await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(1)
+      await expect(panel(other)).toContainText('This uses another AI run.')
+    } else {
+      await expect(panel(other)).toContainText('Reading it needs permission to request investigations.')
+      await expect(panel(other)).not.toContainText('The duplicate rule flagged this pair.')
+      await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(0)
+    }
     await context.close()
   }
   // Auditors are refused the whole case page for now, and the investigation API itself.

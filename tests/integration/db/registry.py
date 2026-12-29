@@ -1078,8 +1078,8 @@ for _name, _source in (
         owner="spa_view_owner",
     )
 
-# The case file (migration 0015): the worker writes it; the app reads only a published draft,
-# as its requester; the agent role reads nothing.
+# The case file (migration 0015): the worker writes it; the app reads only a published draft
+# (any in the tenant since 0016, the service deciding who); the agent role reads nothing.
 _RUN_KEY = ("tenant_id", "run_id", "investigation_id", "case_id", "revision_no", "restricted_class")
 _RUN_FK: ForeignKey = (_RUN_KEY, "spa.agent_run", _RUN_KEY, "a")
 _W_RUN_READ = (
@@ -1098,14 +1098,12 @@ _A_DRAFT_READ = (
     "reasoning, missing, next_steps, limitations, model, prompt_version, generated_at, "
     "revision_no, build_id, case_version"
 )
-DRAFT_REQUESTER_POLICY: Policy = (
-    "draft_requester_only",
+DRAFT_PUBLISHED_POLICY: Policy = (
+    "draft_published_only",
     "RESTRICTIVE",
     ("spa_app",),
     "SELECT",
-    "((status = 'PUBLISHED'::text) AND (requester_directory = (NULLIF(current_setting("
-    "'app.auth_tid'::text, true), ''::text))::uuid) AND (requester_oid = (NULLIF("
-    "current_setting('app.auth_oid'::text, true), ''::text))::uuid))",
+    "(status = 'PUBLISHED'::text)",
     None,
 )
 _WORKER_INSERT = frozenset({("spa_worker", "INSERT")})
@@ -1142,7 +1140,7 @@ TABLES["spa.evidence_registration"] = Table(
 )
 TABLES["spa.case_file_draft"] = Table(
     "tenant",
-    policies=_CLASSIFIED_POLICIES | {DRAFT_REQUESTER_POLICY},
+    policies=_CLASSIFIED_POLICIES | {DRAFT_PUBLISHED_POLICY},
     grants=_WORKER_INSERT,
     column_grants=frozenset(
         _columns(_W_DRAFT_READ, ("spa_worker",), "SELECT")

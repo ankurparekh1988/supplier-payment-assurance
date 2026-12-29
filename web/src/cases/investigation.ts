@@ -1,6 +1,7 @@
 // The investigation tab's rules, apart from its rendering: one key per deliberate request,
 // kept while its outcome is unknown, and the words for every state the server reports.
-import type { DraftClaim, DraftReason } from '../api/contracts'
+import type { DraftClaim, DraftReason, Investigation } from '../api/contracts'
+import { formatMoment } from '../format'
 
 /** One request to investigate. `unknown`: it may have been made, so only its own key may repeat it. */
 export type Ask =
@@ -87,6 +88,15 @@ const CHECK_FOR = 5 * 60_000
  *   number | null: Milliseconds to the next check, or null to stop checking.
  */
 export const checkAgainIn = (waited: number): number | null => (waited < CHECK_FOR ? CHECK_EVERY : null)
+
+/** When the current run was asked for, and whether by this reader; never anyone's name. */
+export function requestedText(view: Pick<Investigation, 'requested_at' | 'requested_by_you'>): string | null {
+  if (view.requested_at === null) return null
+  return `Requested ${formatMoment(view.requested_at)} by ${view.requested_by_you ? 'you' : 'a colleague'}.`
+}
+
+/** Whether a current draft is shown, so asking again is the lesser choice. */
+export const hasCurrentDraft = (view: Investigation): boolean => view.content === 'available' && view.current === true
 
 /** What a state without a draft means; an unknown state or reason is shown as it is. */
 export function statusText(state: string, reason: string | null): string {

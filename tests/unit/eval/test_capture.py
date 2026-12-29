@@ -29,7 +29,7 @@ def _member(payment: uuid.UUID, period: str, record: int, name: str) -> dict[str
             "provenance": "SYNTHETIC"}  # fmt: skip
 
 
-def _read(draft: bool) -> dict[str, Any]:
+def _read(*, draft: bool = True, you: bool = True) -> dict[str, Any]:
     pair = [str(EARLIER), str(LATER)]
     body = {
         "assessment": "possible_duplicate",
@@ -50,10 +50,10 @@ def _read(draft: bool) -> dict[str, Any]:
         "prompt_version": "dup-investigate/6", "generated_at": "2026-12-28T10:00:00Z",
         "revision_no": 1,
     }  # fmt: skip
-    other = {} if draft else {"content": "requester_only"}
     return {"case_id": str(CASE), "state": "DRAFTED", "run_no": 1, "reason_code": None,
-            "replayed": False, "content": None, "current": True,
-            "draft": body if draft else None} | other  # fmt: skip
+            "replayed": False, "content": "available", "current": True,
+            "draft": body if draft else None, "requested_at": "2026-12-28T09:59:00Z",
+            "requested_by_you": you}  # fmt: skip
 
 
 def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
@@ -97,7 +97,7 @@ def _files(tmp_path: Path, case: str = "E1", **override: Any) -> list[str]:
         "flags": {"items": [{"key": "f", "pair_key": "p", "rule": "SAME_SUPPLIER_WINDOW",
                              "earlier_payment_id": str(EARLIER), "later_payment_id": str(LATER),
                              "id": str(FLAG)}], "next_cursor": None},
-        "requester": _read(True), "second": _read(False), "snapshot": {"entities": snapshot},
+        "requester": _read(), "second": _read(you=False), "snapshot": {"entities": snapshot},
     } | override  # fmt: skip
     args = ["--case", case, "--case-ref", case_ref(CASE), "--run-ref", run_ref(RUN),
             "--run-no", "1", "--prompt", "dup-investigate/6", "--sha", "b" * 40,
@@ -152,7 +152,7 @@ def _swapped_flag() -> dict[str, Any]:
 
 
 def _foreign_claim() -> dict[str, Any]:
-    read = _read(True)
+    read = _read()
     read["draft"]["claims"][0]["payments"] = [str(uuid.uuid4()), str(LATER)]
     return read
 
@@ -214,7 +214,7 @@ def test_an_evidenced_run_without_its_ledger_record_is_attempted_and_unavailable
 
 @pytest.mark.parametrize("state", ["DEFERRED_BUDGET", "DEFERRED_DISABLED", "NOT_REQUESTED"])
 def test_a_deferred_or_unrequested_run_is_not_attempted(tmp_path: Path, state: str) -> None:
-    read = _read(False) | {"state": state, "content": None}
+    read = _read(draft=False) | {"state": state, "content": None, "current": None}
     found = _rerun(tmp_path, _files(tmp_path, requester=read, second=read))
     assert found["attempted"] is False
 
@@ -231,7 +231,7 @@ def _other_case(read: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.mark.parametrize("which", ["requester", "second"])
 def test_a_read_of_another_case_is_refused(tmp_path: Path, which: str) -> None:
-    body = _other_case(_read(which == "requester"))
+    body = _other_case(_read(you=which == "requester"))
     override = {"requester": body} if which == "requester" else {"second": body}
     assert capture.main(_files(tmp_path, "E1", **override)) == 2
 

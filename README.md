@@ -96,7 +96,7 @@ image, except the newer AI investigation tab. Its hosted browser check hasn't be
 - **Decision:** a reason code on the version shown, with a Microsoft step-up when the last
   sign-in is over 15 minutes old. Conflicts and retries never record it twice.
 - **AI investigation:** request one and follow its state. A draft is labelled as
-  AI-generated, shown only to its requester, and links each cited fact to its evidence.
+  AI-generated, shown to the council's analysts, and links each cited fact to its evidence.
 
 ## AI investigation
 

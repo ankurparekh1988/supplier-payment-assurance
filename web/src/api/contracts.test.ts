@@ -118,9 +118,14 @@ test('an investigation: a full draft, or none, and never half a draft', async ()
     limitations: [{ code: 'no_invoice_data', label: 'No invoice data' }],
     model: 'm', prompt_version: 'p', generated_at: '2026-12-23T12:00:00Z', revision_no: 1,
   }
-  const read = { case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft }
+  const read = {
+    case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft,
+    requested_at: '2026-12-28T09:59:00Z', requested_by_you: false,
+  }
   expect(isInvestigation(read)).toBe(true)
-  expect(isInvestigation({ ...read, content: 'requester_only', current: null, draft: null })).toBe(true)
+  expect(isInvestigation({ ...read, content: 'permission_required', current: null, draft: null })).toBe(true)
+  expect(isInvestigation({ ...read, content: 'requester_only', current: null, draft: null })).toBe(false)
+  expect(isInvestigation({ ...read, requested_by_you: 'you' })).toBe(false)
   expect(isInvestigation({ ...read, content: 'something_else' })).toBe(false)
   expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ id: 'k1' }] } })).toBe(false)
 })

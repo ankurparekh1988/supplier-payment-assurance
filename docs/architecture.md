@@ -78,7 +78,7 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   status and months checked; search by case ID or supplier across all of its cases;
   status, family and severity filters; numbered pages), and each case: a summary, its
   member payments, flags, decision history and linked cases, the decision form, and an
-  AI investigation tab (request, state, and the requester's draft with links to its
+  AI investigation tab (request, state, who asked and when, and the draft with links to its
   evidence). Every value comes from the API; the data source and whether its records are
   published or synthetic come from each payment's import record.
 - **What they decide.** Nothing on their own. The navigation and the decision form follow

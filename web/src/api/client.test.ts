@@ -273,7 +273,7 @@ test('an investigation request carries its key; reading one never posts', async 
   const seen: { url: string; init: RequestInit }[] = []
   const client = createClient(new Session(), source, async (url, init) => {
     seen.push({ url: String(url), init: init ?? {} })
-    return Response.json(init?.method === 'POST' ? queued : { ...queued, content: null, current: null, draft: null })
+    return Response.json(init?.method === 'POST' ? queued : { ...queued, content: null, current: null, draft: null, requested_at: null, requested_by_you: null })
   })
   await client.requestInvestigation('c1', 'k1')
   await client.investigation('c1')
