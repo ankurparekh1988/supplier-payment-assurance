@@ -107,8 +107,11 @@ def composed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def nothing(*args: Any, **kwargs: Any) -> None:
         return None
 
+    async def ledger_first(*args: Any, **kwargs: Any) -> None:
+        seen["ledger_first"] = True
+
     monkeypatch.setattr(jobs, "require_identity", nothing)
-    monkeypatch.setattr(jobs, "ledger_first", nothing)
+    monkeypatch.setattr(jobs, "ledger_first", ledger_first)
     monkeypatch.setattr(jobs, "ledger_runs", lambda: None)
     monkeypatch.setattr(jobs, "database_target", lambda *a, **k: _yielding(object()))
     monkeypatch.setattr(jobs, "agent_engine", lambda *a, **k: _Engine())
@@ -172,3 +175,4 @@ def test_without_the_ai_mode_consume_composes_no_live_runner(
             monkeypatch.delenv(name)
     assert _consume() == 0
     assert composed["runner"] is None and composed["admit"] is None
+    assert composed["ledger_first"]  # ledger maintenance still runs in fake mode

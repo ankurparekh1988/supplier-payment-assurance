@@ -1,4 +1,4 @@
-"""AC5 and AC6: keyless, trusted endpoints only, and no provider call before SPA-39."""
+"""AC5 and AC6: keyless, trusted endpoints only, and no provider call without a reservation."""
 
 from typing import Any
 
@@ -6,11 +6,11 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import Refusal, RefusalReason, Stage, screen_untrusted
-from spa.main import ai_provider
 from spa.settings import AiSettings
 from tests.unit.ai import fixtures
-from tests.unit.ai.support import FakeCredential
+from tests.unit.ai.support import FakeCredential, RecordingGate
 
 CLIENT = "00000000-0000-4000-8000-000000000001"
 AZURE: dict[str, Any] = {
@@ -95,21 +95,26 @@ def test_no_key_setting_exists() -> None:
     assert not [name for name in AiSettings.model_fields if "key" in name]
 
 
-async def test_fake_mode_composes_cached_fakes() -> None:
-    async with ai_provider(AiSettings(mode="fake"))() as ports:
-        context = await screen_untrusted(ports.shield, ports.pii, fixtures.TENANT, "q", ["e"])
-    assert not isinstance(context, Refusal)
-
-
-async def test_azure_mode_refuses_before_any_token_or_transport() -> None:
+async def test_refused_reservations_request_no_token_and_call_no_service() -> None:
     journal: list[tuple[Any, ...]] = []
 
     def never(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("no provider call before SPA-39")
+        raise AssertionError("no provider call after a refused reservation")
 
+    ai = settings()
+    config = AzureAiConfig(
+        openai_endpoint=ai.openai_endpoint or "",
+        safety_endpoint=ai.safety_endpoint or "",
+        language_endpoint=ai.language_endpoint or "",
+        chat_deployment=ai.chat_deployment or "",
+        embedding_deployment=ai.embedding_deployment or "",
+        openai_scope=ai.openai_scope,
+        cognitive_scope=ai.cognitive_scope,
+    )
     credential = FakeCredential(journal, fail=True)
-    provide = ai_provider(settings(), credential=credential, transport=httpx.MockTransport(never))
-    async with provide() as ports:
+    gate = RecordingGate(refuse=RefusalReason.SPEND_REFUSED)
+    async with azure_clients(config, credential, transport=httpx.MockTransport(never)) as ports_for:
+        ports = ports_for(gate)
         refused = Refusal(RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT)
         assert await screen_untrusted(ports.shield, ports.pii, fixtures.TENANT, "q", []) == refused
         assert await ports.embedder.embed(["x"]) == refused

@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from spa.adapters.metered import azure_clients, azure_ports
+from spa.adapters.metered import azure_clients
 from spa.app.ai import AiOperation, RefusalReason, Stage, call_ref, call_trail
 from spa.app.spend import spend_scope
 from spa.domain.ledger import Reservation, ResState
@@ -43,7 +43,8 @@ async def _call(
         return response
 
     transport = httpx.MockTransport(respond)
-    async with azure_ports(CONFIG, tickets, FakeCredential([]), transport=transport) as ports:
+    async with azure_clients(CONFIG, FakeCredential([]), transport=transport) as ports_for:
+        ports = ports_for(tickets)
         context = await fixtures.screened_context()
         with call_trail() as trail:
             if scope is None:

@@ -3,8 +3,8 @@
 Plain ``httpx`` for all four services: one code path owns the deadline, the single
 attempt and failure handling, and there are no SDK retries to disable. Every attempt
 follows the frozen order reserve, token, confirmed ``mark_sent``, one request, then
-``settle`` or ``unknown``. Until SPA-39 supplies its gate, :class:`NoLedger` refuses
-every attempt before a token is requested or a transport is touched.
+``settle`` or ``unknown``. A refused reservation requests no token and touches no
+transport.
 """
 
 import asyncio
@@ -72,38 +72,6 @@ DEADLINES: Mapping[AiOperation, float] = {
 }
 """Absolute wall-clock seconds per attempt, all inside the frozen 90 s ceiling."""
 _PHASE_TIMEOUT = httpx.Timeout(10.0, read=60.0)
-
-
-class NoLedger:
-    """The spend gate until SPA-39: refuses every reservation, so nothing is ever sent."""
-
-    async def reserve(self, attempt: Attempt) -> Ticket:
-        """Refuse.
-
-        Args:
-            attempt (Attempt): Unused.
-
-        Raises:
-            GateRefusedError: Always, with ``SPEND_REFUSED``.
-        """
-        raise GateRefusedError(RefusalReason.SPEND_REFUSED)
-
-    async def mark_sent(self, ticket: Ticket) -> bool:
-        """Never confirm (unreachable: nothing is reserved).
-
-        Args:
-            ticket (Ticket): Unused.
-
-        Returns:
-            bool: False.
-        """
-        return False
-
-    async def settle(self, ticket: Ticket, usage: Usage, *, request_id: str | None = None) -> None:
-        """Unreachable: nothing is sent."""
-
-    async def unknown(self, ticket: Ticket, *, request_id: str | None = None) -> None:
-        """Unreachable: nothing is sent."""
 
 
 class ScopedTokens:
@@ -977,26 +945,3 @@ async def azure_clients(
             await client.aclose()
         finally:
             await tokens.close()
-
-
-@asynccontextmanager
-async def azure_ports(
-    config: AzureAiConfig,
-    gate: SpendGate,
-    credential: AsyncTokenCredential,
-    *,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> AsyncIterator[AiPorts]:
-    """Open the real adapters on one client; close it and the credential on exit.
-
-    Args:
-        config (AzureAiConfig): Validated endpoints, deployments and scopes.
-        gate (SpendGate): The spend gate; :class:`NoLedger` until SPA-39.
-        credential (AsyncTokenCredential): The process identity, owned from here on.
-        transport (httpx.AsyncBaseTransport | None): Tests only.
-
-    Yields:
-        AiPorts: The four adapters, uncached.
-    """
-    async with azure_clients(config, credential, transport=transport) as ports_for:
-        yield ports_for(gate)

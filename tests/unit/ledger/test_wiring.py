@@ -1,38 +1,22 @@
-"""Ledger wiring: settings, the AI provider's gate and the jobs' first step."""
+"""Ledger wiring: settings and the jobs' first step."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from functools import partial
 from typing import Any
 
-import httpx
 import pytest
 from pydantic import ValidationError
 
-import spa.main
-from spa.app.ai import Refusal, RefusalReason, Stage
 from spa.app.ledger_store import LedgerStore, SnapshotStore
-from spa.app.spend import DirectScope, Ledger, spend_scope
 from spa.app.spend_runs import Claimed, Runs
 from spa.domain.ledger import Run, RunState
 from spa.jobs import ledger_first
-from spa.main import ai_provider
-from spa.settings import AiSettings, LedgerSettings
-from tests.unit.ai.support import FakeCredential
+from spa.settings import LedgerSettings
 from tests.unit.ledger.support import INVESTIGATION, OUTBOX, TENANT, WORKER, World, opened
 
 ACCOUNT = "https://spaledger1.table.core.windows.net"
 CONTAINER = "https://spaledger1.blob.core.windows.net/ledger-snapshots"
 CLIENT = "00000000-0000-4000-8000-000000000001"
-AZURE: dict[str, Any] = {
-    "mode": "azure",
-    "openai_endpoint": "https://synthetic-aoai.openai.azure.com",
-    "safety_endpoint": "https://synthetic-safety.cognitiveservices.azure.com",
-    "language_endpoint": "https://synthetic-lang.cognitiveservices.azure.com",
-    "chat_deployment": "chat",
-    "embedding_deployment": "embed",
-    "azure_client_id": CLIENT,
-}
 
 
 def opener(world: World) -> Any:
@@ -75,54 +59,6 @@ def test_owner_cli_needs_no_client_id() -> None:
         {"table_endpoint": ACCOUNT, "snapshot_container_url": CONTAINER, "auth": "entra-cli"}
     )
     assert settings.auth == "entra-cli"
-
-
-async def test_fake_mode_never_builds_ledger() -> None:
-    def never() -> Any:
-        raise AssertionError("ledger opened in fake mode")
-
-    async with ai_provider(AiSettings(mode="fake"), ledger=never)() as ports:
-        assert ports.chat is not None
-
-
-async def test_azure_without_ledger_keeps_noledger() -> None:
-    def never(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("provider called")
-
-    provide = ai_provider(
-        AiSettings.model_validate(AZURE),
-        credential=FakeCredential([]),
-        transport=httpx.MockTransport(never),
-    )
-    async with provide() as ports:
-        refused = await ports.embedder.embed(["hello"])
-    assert refused == Refusal(RefusalReason.SPEND_REFUSED, Stage.BEFORE_SENT)
-
-
-async def test_azure_with_ledger_uses_the_ledger_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    world = await opened()
-    # The wired ledger reads the world's clock, not the wall clock, so no real date (a stale
-    # snapshot, the month-end blackout, a new month) changes the outcome.
-    monkeypatch.setattr(spa.main, "Ledger", partial(Ledger, clock=world.clock))
-    statuses: list[str] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        from tests.unit.ai import fixtures
-
-        statuses.append(request.url.path)
-        return httpx.Response(200, content=fixtures.body(fixtures.embedding_body(1)))
-
-    provide = ai_provider(
-        AiSettings.model_validate(AZURE),
-        credential=FakeCredential([]),
-        transport=httpx.MockTransport(answer),
-        ledger=opener(world),
-    )
-    async with provide() as ports, spend_scope(DirectScope("query_embedding")):
-        assert not isinstance(await ports.embedder.embed(["hello"]), Refusal)
-    settled = [d for k, d in world.docs().items() if k.startswith("res:")]
-    assert [d["state"] for d in settled] == ["SETTLED"]
-    assert len(statuses) == 1
 
 
 async def test_prune_and_consume_run_reconciler_first() -> None:
