@@ -209,7 +209,7 @@ file. Auditors get no case views yet: the API refuses them until auditor access 
 | `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
 | `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |
 | `POST /api/v1/cases/{id}/investigation` | session, `investigation.request`, `Idempotency-Key` | Queues an investigation of a case the person can see (202); the same key replays it; while one is queued or running it is a conflict |
-| `GET /api/v1/cases/{id}/investigation` | session, `case.read` | The case's investigation state, run number and a safe reason code; never that the case was investigated. The AI-generated draft is returned only to the person who requested that run, while they hold `investigation.request` and the case hasn't changed since; the database policy also limits it to that person |
+| `GET /api/v1/cases/{id}/investigation` | session, `case.read` | The case's investigation state, run number and a safe reason code; never that the case was investigated. Auditors are refused. The AI-generated draft is returned to any colleague in the same council who holds `investigation.request`, for the current run only and while the case hasn't changed since; the database policy returns only published drafts, within the reader's tenant and classification. The requester's delegated evidence reads are unchanged |
 | `POST /api/v1/sign-in/nonce` | nothing | The nonce a sign-in carries; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/complete` | token, membership, an ID token carrying either nonce | 204 |
@@ -368,15 +368,17 @@ on synthetic data only.
   are never screened or sent; the model sees only the run's reference for each name
   ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The
   steps above apply to synthetic text.
-- **Caches.** Screening verdicts and personal-data positions are kept in memory, at most
-  2,000 of each. A verdict is reused only for the same question, pieces and versions;
-  positions are kept per organisation and text, never the text itself. Failures are
-  never cached.
+- **No result caching on the live path.** Each investigation run builds its own
+  Prompt Shields and personal-data clients over that run's spend gate, so every
+  screening is a new metered call; only access tokens are reused, per scope. Bounded
+  in-memory verdict caches exist in the code but the worker does not use them.
 - **Configuration.** `SPA_AI_MODE` is `fake` by default. In `azure` mode every service
   endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
-  and each token scope must match its service. There are no key settings: the process's
-  managed identity (or a workflow's federated identity) is the only credential. Without
-  a configured spend ledger, azure mode refuses every call before a token is requested.
+  and each token scope must match its service. There are no key settings: the worker's
+  user-assigned managed identity is its only credential. `SPA_AI_AUTH` is still
+  validated, but the worker does not use a federated identity. Without a configured
+  spend ledger, azure mode stops the worker before it receives any message, and a
+  refused reservation requests no token and sends nothing.
 - **Logs and errors** carry counts, reason codes and timings. They never contain the
   question, evidence, model output, entity text or a provider's response body.
 
