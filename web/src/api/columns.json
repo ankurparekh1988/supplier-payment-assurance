@@ -12,7 +12,6 @@
     "supplier_name",
     "source",
     "provenance",
-    "source_name",
     "company_number",
     "company_name",
     "company_status",
@@ -20,6 +19,7 @@
     "company_dissolved_on",
     "company_checked_at",
     "company_link",
+    "source_name",
     "company_on_payment_date"
   ],
   "flags": [
