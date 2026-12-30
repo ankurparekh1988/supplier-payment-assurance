@@ -45,6 +45,7 @@ from spa.app.screening import (
     Outcome,
     Profile,
     SearchResult,
+    Supplier,
     SupplierNotFoundError,
     VerifyResult,
 )
@@ -141,11 +142,16 @@ def registry(settings: ScreeningSettings, capture: Path | None) -> CompaniesHous
     )  # fmt: skip
 
 
-def show_search(result: SearchResult) -> None:
+def _spellings(supplier: Supplier) -> str:
+    return " | ".join(supplier.aliases)
+
+
+def show_search(result: SearchResult, supplier: Supplier | None = None) -> None:
     """Print one search's outcome for the operator.
 
     Args:
         result (SearchResult): The outcome.
+        supplier (Supplier | None): The supplier, to show how it was published.
     """
     state = result.identity
     print(
@@ -153,6 +159,8 @@ def show_search(result: SearchResult) -> None:
         f"{' (incomplete)' if result.incomplete else ''}; identity {state.state.value}"
         f"{' ' + state.reason.value if state.reason else ''}"
     )
+    if supplier is not None:
+        print(f"  paid as: {_spellings(supplier)}")
     for c in result.candidates:
         mark = " exact" if c.exact else ""
         print(f"  {c.number}  {c.score:6.2f}{mark}  {c.status}  {c.name}")
@@ -190,21 +198,27 @@ def show_verify(result: VerifyResult) -> None:
     )
 
 
-def confirmer(supplier: UUID) -> Confirm:
-    """Return the confirmation step: show the profile, then ask the operator.
+def confirmer(supplier: Supplier) -> Confirm:
+    """Return the confirmation step: show the supplier and profile, then ask.
 
-    Only ``y`` links; anything else, or no input at all, refuses.
+    The operator compares the names the council paid with the company's profile. Only
+    ``y`` links; anything else, or no input at all, refuses.
 
     Args:
-        supplier (UUID): The supplier being linked.
+        supplier (Supplier): The supplier being linked, with its published spellings.
 
     Returns:
         Confirm: The step.
     """
 
     async def confirm(profile: Profile) -> bool:
+        print(f"supplier {supplier.id}, paid as: {_spellings(supplier)}")
+        print("Companies House profile:")
         show_profile(profile)
-        prompt = f"Link supplier {supplier} to company {profile.number}? [y/N] "
+        prompt = (
+            f"Is {profile.name} ({profile.number}) the company paid as "
+            f"{_spellings(supplier)}? Link it [y/N] "
+        )
         try:
             answer = await asyncio.to_thread(input, prompt)
         except EOFError:
@@ -238,17 +252,18 @@ async def run(args: argparse.Namespace, resolver: CompanyResolver) -> int:
             return 0
         if args.action == "search":
             if args.supplier is not None:
+                one = await resolver.supplier(args.tenant, args.supplier)
                 result = await resolver.search(args.tenant, args.supplier)
-                show_search(result)
+                show_search(result, one)
                 return THROTTLED if result.throttled else 0
             queue = [
-                supplier.id
+                supplier
                 for supplier, state in await resolver.states(args.tenant)
                 if applies(supplier.aliases) and state.link is None
             ]
-            for done, supplier_id in enumerate(queue, start=1):
-                result = await resolver.search(args.tenant, supplier_id)
-                show_search(result)
+            for done, supplier in enumerate(queue, start=1):
+                result = await resolver.search(args.tenant, supplier.id)
+                show_search(result, supplier)
                 if result.throttled:
                     print(
                         f"stopped: Companies House answered 429; {len(queue) - done} "
@@ -257,7 +272,7 @@ async def run(args: argparse.Namespace, resolver: CompanyResolver) -> int:
                     return THROTTLED
             return 0
         if args.action == "verify":
-            confirm = confirmer(args.supplier)
+            confirm = confirmer(await resolver.supplier(args.tenant, args.supplier))
             verified = await resolver.verify(args.tenant, args.supplier, args.number, confirm)
             show_verify(verified)
             return THROTTLED if verified.outcome is Outcome.CH_RATE_LIMITED else 0

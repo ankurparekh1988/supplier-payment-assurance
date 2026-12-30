@@ -465,6 +465,21 @@ class CompanyResolver:
             raise SupplierNotFoundError
         return found
 
+    async def supplier(self, tenant_id: UUID, supplier_id: UUID) -> Supplier:
+        """Return one supplier and its published spellings, for the operator to compare.
+
+        Args:
+            tenant_id (UUID): The tenant.
+            supplier_id (UUID): The supplier.
+
+        Returns:
+            Supplier: The supplier.
+
+        Raises:
+            SupplierNotFoundError: Not in this tenant.
+        """
+        return await self._supplier(tenant_id, supplier_id)
+
     async def identity(self, tenant_id: UUID, supplier_id: UUID) -> Identity:
         """Return one supplier's identity state.
 

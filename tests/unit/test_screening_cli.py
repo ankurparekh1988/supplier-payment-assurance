@@ -117,6 +117,8 @@ async def test_verify_shows_the_profile_first_and_links_only_on_an_explicit_yes(
         monkeypatch.setattr("builtins.input", answer(reply))
         assert await run(parse_args([*verify, "--number", "01234567"]), resolver) == 0
         assert await store.link(TENANT_A, supplier) is None, reply
+    # The operator sees the name the council paid next to the company's profile.
+    assert all("paid as: North Services Ltd" in out for out in shown)
     assert all("UNRELATED HOLDINGS LIMITED" in out for out in shown)
     monkeypatch.setattr("builtins.input", answer("y"))
     assert await run(parse_args([*verify, "--number", "01234567"]), resolver) == 0
