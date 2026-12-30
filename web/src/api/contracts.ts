@@ -148,11 +148,29 @@ export type MemberRow = {
   /** This payment's own record: PUBLISHED, SYNTHETIC or UNKNOWN. */
   provenance: Provenance
   source_name: string
+  /** The supplier's linked Companies House company; all null when it has none. */
+  company_number: string | null
+  company_name: string | null
+  /** Its current status, as published: never applied to a past date. */
+  company_status: string | null
+  company_incorporated_on: string | null
+  company_dissolved_on: string | null
+  company_checked_at: string | null
+  company_link: 'AUTO_EXACT_CURRENT' | 'OPERATOR_CONFIRMED' | null
+  /** From the company's dates only: did it exist on this payment's date? */
+  company_on_payment_date: 'BEFORE_INCORPORATION' | 'EXISTED' | 'AFTER_DISSOLUTION' | 'UNKNOWN' | null
 }
+const isLink = (x: unknown): x is MemberRow['company_link'] =>
+  x === null || x === 'AUTO_EXACT_CURRENT' || x === 'OPERATOR_CONFIRMED'
+const isOnDate = (x: unknown): x is MemberRow['company_on_payment_date'] =>
+  x === null || x === 'BEFORE_INCORPORATION' || x === 'EXISTED' || x === 'AFTER_DISSOLUTION' || x === 'UNKNOWN'
 export const isMemberRow = shape<MemberRow>({
   payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
   credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num,
   supplier_name: nullable(str), source: str, provenance: isProvenance, source_name: str,
+  company_number: nullable(str), company_name: nullable(str), company_status: nullable(str),
+  company_incorporated_on: nullable(str), company_dissolved_on: nullable(str),
+  company_checked_at: nullable(str), company_link: isLink, company_on_payment_date: isOnDate,
 })
 
 export type FlagRow = {

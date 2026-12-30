@@ -101,3 +101,29 @@ oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest c
 versions without a current run (`--from-period YYYY-MM` resumes after a refusal).
 Without the flags, one job chains every step, and stops at the first step that needs
 maintenance.
+
+## Supplier identity
+
+Companies House checks run on demand, as the worker, with your own free API key in
+`.env` (`COMPANIES_HOUSE_API_KEY`). Nothing runs them on a schedule, and the hosted
+jobs don't run them.
+
+```bash
+docker compose build api   # the jobs image is the API image
+docker compose run --rm screening company search --tenant "$TENANT" --all --capture /captures/run1
+docker compose run --rm screening pending --tenant "$TENANT"
+docker compose run --rm screening company verify --tenant "$TENANT" --supplier "$SUPPLIER" --number 01234567
+docker compose run --rm screening company unlink --tenant "$TENANT" --supplier "$SUPPLIER"
+```
+
+`--all` searches every supplier with a company legal form that has never been linked.
+`verify` shows the company's profile and asks before linking (`--yes` skips the
+question). `pending` lists each supplier still waiting, with its reason, then the counts.
+Request limits are the `SPA_SCREENING_*` settings in `.env.example`.
+
+`--capture` keeps every request and response under `./captures`, which git ignores. The
+key is never written there. Before any of it is committed as a test fixture, scrub it:
+`uv run python -m scripts.screening.scrub_capture captures/run1 tests/fixtures/screening/companies_house/live`
+keeps only statuses, types and dates, with synthetic names, numbers and addresses, and
+the replay tests then run on it offline.
+

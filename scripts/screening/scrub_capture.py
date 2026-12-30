@@ -1,0 +1,180 @@
+"""Scrub a Companies House capture before any of it is committed.
+
+Usage:
+    python -m scripts.screening.scrub_capture SOURCE_DIR TARGET_DIR
+
+SOURCE_DIR is what ``python -m spa.screening ... --capture`` wrote during a local
+development session (``index.json`` plus one body per exchange). The scrub keeps only
+an allowlist of fields: kinds, counts, statuses, company types and dates. Every company
+number becomes a synthetic one, every company and supplier name a numbered synthetic
+name keeping its legal form, and every address one synthetic postcode. Anything not on
+the allowlist is dropped, so a field Companies House adds later never leaks through.
+The requests in the index are rewritten to match, so the result replays offline.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+FORMS = ("public limited company", "limited liability partnership", "limited", "ltd", "plc",
+         "llp")  # fmt: skip
+ADDRESS = {"postal_code": "ZZ1 1ZZ", "locality": "Synthetic Town"}
+SEARCH_KEYS = ("kind", "total_results", "items_per_page", "start_index", "page_number")
+ITEM_KEYS = ("kind", "company_status", "company_type", "date_of_creation", "date_of_cessation")
+PROFILE_KEYS = ("company_status", "type", "date_of_creation", "date_of_cessation")
+NOT_FOUND = {"errors": [{"error": "company-profile-not-found", "type": "ch:service"}]}
+
+
+class Scrubber:
+    """Consistent synthetic replacements for one capture."""
+
+    def __init__(self) -> None:
+        """Start with no replacements."""
+        self.numbers: dict[str, str] = {}
+        self.names: dict[str, str] = {}
+        self.queries: dict[str, str] = {}
+
+    def number(self, real: str) -> str:
+        """Return the synthetic number for a real one.
+
+        Args:
+            real (str): A company number.
+
+        Returns:
+            str: ``ZZ`` and six digits, the same for the same input.
+        """
+        return self.numbers.setdefault(real.upper(), f"ZZ{len(self.numbers) + 1:06d}")
+
+    @staticmethod
+    def _form(real: str) -> str:
+        lowered = real.casefold().rstrip(". ")
+        return next((f.upper() for f in FORMS if lowered.endswith(" " + f)), "LIMITED")
+
+    def name(self, real: str) -> str:
+        """Return the synthetic company name for a real one.
+
+        Args:
+            real (str): A registered name.
+
+        Returns:
+            str: ``SYNTHETIC COMPANY n`` and the original legal form.
+        """
+        key = re.sub(r"\W+", " ", real.casefold()).strip()
+        if key not in self.names:
+            self.names[key] = f"SYNTHETIC COMPANY {len(self.names) + 1} {self._form(real)}"
+        return self.names[key]
+
+    def query(self, real: str) -> str:
+        """Return the synthetic supplier spelling for a searched one.
+
+        Args:
+            real (str): The spelling searched.
+
+        Returns:
+            str: ``Synthetic Supplier n`` and its legal form.
+        """
+        if real not in self.queries:
+            form = self._form(real).title() if " " in real.strip() else "Ltd"
+            self.queries[real] = f"Synthetic Supplier {len(self.queries) + 1} {form}"
+        return self.queries[real]
+
+    def search(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one search page.
+
+        Args:
+            body (dict[str, Any]): The page.
+
+        Returns:
+            dict[str, Any]: Allowlisted fields and synthetic items.
+        """
+        out = {k: body[k] for k in SEARCH_KEYS if k in body}
+        items = []
+        for item in body.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            kept = {k: item[k] for k in ITEM_KEYS if k in item}
+            if isinstance(item.get("company_number"), str):
+                kept["company_number"] = self.number(item["company_number"])
+            if isinstance(item.get("title"), str):
+                kept["title"] = self.name(item["title"])
+            kept["address"] = dict(ADDRESS)
+            items.append(kept)
+        out["items"] = items
+        return out
+
+    def profile(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one company profile.
+
+        Args:
+            body (dict[str, Any]): The profile.
+
+        Returns:
+            dict[str, Any]: Allowlisted fields, synthetic identity and address.
+        """
+        out = {k: body[k] for k in PROFILE_KEYS if k in body}
+        out["company_number"] = self.number(str(body.get("company_number", "")))
+        out["company_name"] = self.name(str(body.get("company_name", "")))
+        out["registered_office_address"] = dict(ADDRESS)
+        previous = []
+        for entry in body.get("previous_company_names") or []:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                kept = {k: entry[k] for k in ("effective_from", "ceased_on") if k in entry}
+                previous.append({"name": self.name(entry["name"]), **kept})
+        if previous:
+            out["previous_company_names"] = previous
+        return out
+
+    def request(self, request: str) -> str:
+        """Rewrite one captured request line.
+
+        Args:
+            request (str): ``GET /path?query``.
+
+        Returns:
+            str: The same request with synthetic identifiers.
+        """
+        method, target = request.split(" ", 1)
+        parts = urlsplit(target)
+        if parts.path.startswith("/company/"):
+            return f"{method} /company/{self.number(parts.path.rsplit('/', 1)[1])}"
+        query = [(k, self.query(v) if k == "q" else v) for k, v in parse_qsl(parts.query)]
+        return f"{method} {parts.path}?{urlencode(query)}"
+
+
+def scrub(source: Path, target: Path) -> int:
+    """Scrub every exchange of a capture into ``target``.
+
+    Args:
+        source (Path): The raw capture.
+        target (Path): Where the scrubbed copy goes (created).
+
+    Returns:
+        int: The exchanges written.
+    """
+    scrubber = Scrubber()
+    target.mkdir(parents=True, exist_ok=True)
+    index = json.loads((source / "index.json").read_text("utf-8"))
+    out: list[dict[str, object]] = []
+    for entry in index:
+        request, status = entry["request"], entry["status"]
+        body: Any = {}
+        if status == 200:
+            raw = json.loads((source / entry["body"]).read_text("utf-8"))
+            body = scrubber.search(raw) if "/search/" in request else scrubber.profile(raw)
+        elif status == 404:
+            body = NOT_FOUND
+        name = f"{len(out) + 1:04d}.json"
+        text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
+        (target / name).write_text(text, encoding="utf-8")
+        out.append({"request": scrubber.request(request), "status": status, "body": name})
+    (target / "index.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    return len(out)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    print(f"scrubbed {scrub(Path(sys.argv[1]), Path(sys.argv[2]))} exchanges")

@@ -1,0 +1,306 @@
+"""Companies House public data API: search and profile, through shared request limits.
+
+One thin client (httpx, HTTP Basic with the key as the user name). Every request first
+takes a slot from one in-process budget shared with the related-party checks: at most
+550 requests in any 300 seconds (the client waits for a slot) and 250 per supplier per
+process (past it, the check stops as ``CH_RATE_LIMITED``). Nothing is retried: a 429 is
+``CH_RATE_LIMITED``; a 5xx, a timeout, a transport error, a refused key or an unusable
+body is ``CH_UNAVAILABLE``. With no key configured, no request is made (``NO_KEY``).
+
+Each response body's SHA-256 is kept as evidence. An optional capture directory, for an
+operator's local development session only, keeps each exchange for scrubbing before
+anything is committed; the key is never written, logged or returned.
+"""
+
+import asyncio
+import hashlib
+import json
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Final
+from urllib.parse import urlencode
+from uuid import UUID
+
+import httpx
+
+from spa.app.screening import (
+    LookupFailedError,
+    Profile,
+    ProfileNotFoundError,
+    Reason,
+    Search,
+)
+from spa.domain.screening import Listed
+
+BASE_URL: Final = "https://api.company-information.service.gov.uk"
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """Request limits; each is a setting, changeable without a code change.
+
+    Attributes:
+        window_requests (int): Requests allowed in any window.
+        window_seconds (float): The window's length.
+        supplier_requests (int): Requests allowed per supplier per process.
+        pages (int): Search pages read at most.
+        page_size (int): Results per search page.
+        timeout_seconds (float): Per request.
+    """
+
+    window_requests: int = 550
+    window_seconds: float = 300.0
+    supplier_requests: int = 250
+    pages: int = 5
+    page_size: int = 100
+    timeout_seconds: float = 10.0
+
+
+class RequestBudget:
+    """The shared in-process limiter: a sliding window plus a per-supplier cap."""
+
+    def __init__(
+        self,
+        limits: Limits,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        """Start empty.
+
+        Args:
+            limits (Limits): The limits.
+            clock (Callable[[], float]): Monotonic seconds.
+            sleep (Callable[[float], Awaitable[None]]): Waits for a slot.
+        """
+        self._limits = limits
+        self._clock = clock
+        self._sleep = sleep
+        self._sent: deque[float] = deque()
+        self._per_supplier: dict[UUID, int] = {}
+        self._lock = asyncio.Lock()
+
+    def used(self, supplier: UUID) -> int:
+        """Return the requests a supplier has used.
+
+        Args:
+            supplier (UUID): The supplier.
+
+        Returns:
+            int: Requests taken so far.
+        """
+        return self._per_supplier.get(supplier, 0)
+
+    async def take(self, supplier: UUID) -> None:
+        """Take one request slot, waiting for the window if it's full.
+
+        Args:
+            supplier (UUID): The supplier the request is for.
+
+        Raises:
+            LookupFailedError: ``CH_RATE_LIMITED`` once the supplier's cap is reached.
+        """
+        async with self._lock:
+            if self.used(supplier) >= self._limits.supplier_requests:
+                raise LookupFailedError(Reason.CH_RATE_LIMITED)
+            while True:
+                now = self._clock()
+                while self._sent and now - self._sent[0] >= self._limits.window_seconds:
+                    self._sent.popleft()
+                if len(self._sent) < self._limits.window_requests:
+                    break
+                await self._sleep(self._limits.window_seconds - (now - self._sent[0]))
+            self._sent.append(self._clock())
+            self._per_supplier[supplier] = self.used(supplier) + 1
+
+
+class Capture:
+    """Keeps each exchange for an operator's local session: index plus bodies."""
+
+    def __init__(self, directory: Path) -> None:
+        """Write under ``directory`` (created if missing).
+
+        Args:
+            directory (Path): Outside the repository; scrub before committing anything.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        self._dir = directory
+        self._index: list[dict[str, object]] = []
+
+    def keep(self, request: str, status: int, body: bytes) -> None:
+        """Keep one exchange.
+
+        Args:
+            request (str): Method, path and query, without credentials.
+            status (int): The HTTP status.
+            body (bytes): The response body.
+        """
+        name = f"{len(self._index) + 1:04d}.json"
+        (self._dir / name).write_bytes(body)
+        self._index.append({"request": request, "status": status, "body": name})
+        (self._dir / "index.json").write_text(
+            json.dumps(self._index, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+def _date(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _text(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _listed(item: object) -> Listed | None:
+    if not isinstance(item, dict):
+        return None
+    number, name = _text(item.get("company_number")), _text(item.get("title"))
+    if number is None or name is None:
+        return None
+    return Listed(number, name, _text(item.get("company_status")) or "unknown")
+
+
+def _profile(body: dict[str, Any], digest: str) -> Profile:
+    number, name = _text(body.get("company_number")), _text(body.get("company_name"))
+    if number is None or name is None:
+        raise LookupFailedError(Reason.CH_UNAVAILABLE)
+    office = body.get("registered_office_address")
+    postcode = _text(office.get("postal_code")) if isinstance(office, dict) else None
+    previous = body.get("previous_company_names")
+    names = tuple(
+        n for p in previous if isinstance(p, dict) and (n := _text(p.get("name")))
+    ) if isinstance(previous, list) else ()  # fmt: skip
+    return Profile(
+        number, name, _text(body.get("company_status")) or "unknown",
+        _date(body.get("date_of_creation")), _date(body.get("date_of_cessation")),
+        postcode, names, digest,
+    )  # fmt: skip
+
+
+class CompaniesHouse:
+    """The registry port over Companies House's public data API."""
+
+    def __init__(
+        self,
+        key: str | None,
+        budget: RequestBudget,
+        limits: Limits = Limits(),
+        base_url: str = BASE_URL,
+        transport: httpx.AsyncBaseTransport | None = None,
+        capture: Capture | None = None,
+    ) -> None:
+        """Configure the client; with no key, every call is ``NO_KEY``.
+
+        Args:
+            key (str | None): The API key, or None when not configured.
+            budget (RequestBudget): The shared limiter.
+            limits (Limits): Pages, page size and timeout.
+            base_url (str): The API origin.
+            transport (httpx.AsyncBaseTransport | None): For offline replay in tests.
+            capture (Capture | None): Keep exchanges for a local development session.
+        """
+        self._key = key
+        self._budget = budget
+        self._limits = limits
+        self._base = base_url.rstrip("/")
+        self._transport = transport
+        self._capture = capture
+
+    async def _get(self, path: str, params: dict[str, str], supplier: UUID) -> tuple[int, bytes]:
+        if not self._key:
+            raise LookupFailedError(Reason.NO_KEY)
+        await self._budget.take(supplier)
+        request = path + ("?" + urlencode(params) if params else "")
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base,
+                auth=httpx.BasicAuth(self._key, ""),
+                timeout=self._limits.timeout_seconds,
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.get(path, params=params)
+        except httpx.HTTPError:
+            raise LookupFailedError(Reason.CH_UNAVAILABLE) from None
+        if self._capture is not None:
+            self._capture.keep(f"GET {request}", response.status_code, response.content)
+        if response.status_code == 429:
+            raise LookupFailedError(Reason.CH_RATE_LIMITED)
+        if response.status_code not in (200, 404):
+            raise LookupFailedError(Reason.CH_UNAVAILABLE)
+        return response.status_code, response.content
+
+    @staticmethod
+    def _json(body: bytes) -> dict[str, Any]:
+        try:
+            value = json.loads(body)
+        except ValueError:
+            raise LookupFailedError(Reason.CH_UNAVAILABLE) from None
+        if not isinstance(value, dict):
+            raise LookupFailedError(Reason.CH_UNAVAILABLE)
+        return value
+
+    async def search(self, query: str, supplier: UUID) -> Search:
+        """Search companies by name, up to the page limit.
+
+        Args:
+            query (str): The supplier spelling.
+            supplier (UUID): The supplier, for its request cap.
+
+        Returns:
+            Search: Every listed company, whether capped, and the pages' digest.
+
+        Raises:
+            LookupFailedError: No key, rate-limited or unavailable.
+        """
+        listed: list[Listed] = []
+        digests: list[str] = []
+        total = 0
+        size = self._limits.page_size
+        for page in range(self._limits.pages):
+            params = {"q": query, "items_per_page": str(size), "start_index": str(page * size)}
+            status, body = await self._get("/search/companies", params, supplier)
+            digests.append(hashlib.sha256(body).hexdigest())
+            if status == 404:
+                break
+            parsed = self._json(body)
+            items = parsed.get("items")
+            if not isinstance(items, list):
+                raise LookupFailedError(Reason.CH_UNAVAILABLE)
+            listed.extend(x for x in (_listed(i) for i in items) if x is not None)
+            raw_total = parsed.get("total_results")
+            total = raw_total if isinstance(raw_total, int) else len(listed)
+            if not items or (page + 1) * size >= total:
+                break
+        capped = total > self._limits.pages * size
+        combined = hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
+        return Search(tuple(listed), capped, combined)
+
+    async def profile(self, number: str, supplier: UUID) -> Profile:
+        """Read one company's profile.
+
+        Args:
+            number (str): The company number.
+            supplier (UUID): The supplier, for its request cap.
+
+        Returns:
+            Profile: The profile and its body's digest.
+
+        Raises:
+            ProfileNotFoundError: No such company.
+            LookupFailedError: No key, rate-limited or unavailable.
+        """
+        if not number.isalnum() or len(number) > 10:
+            raise ProfileNotFoundError
+        status, body = await self._get(f"/company/{number.upper()}", {}, supplier)
+        if status == 404:
+            raise ProfileNotFoundError
+        return _profile(self._json(body), hashlib.sha256(body).hexdigest())

@@ -93,6 +93,8 @@ test('member rows: the real columns, with a null credit', () => {
     reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
     payment_date: '2026-09-02', period: '2026-09-01', record_number: 1, supplier_name: 'Acme Widgets Ltd',
     source: 'leeds-spending', provenance: 'PUBLISHED', source_name: 'Leeds City Council',
+    company_number: null, company_name: null, company_status: null, company_incorporated_on: null,
+    company_dissolved_on: null, company_checked_at: null, company_link: null, company_on_payment_date: null,
   }
   expect(isRowsPage({ items: [row], next_cursor: null }, isMemberRow)).toBe(true)
   expect(isMemberRow({ ...row, gross: 1250 })).toBe(false)
@@ -100,6 +102,15 @@ test('member rows: the real columns, with a null credit', () => {
   expect(isMemberRow({ ...row, supplier_name: null })).toBe(true)
   const { source_name: _, ...unnamed } = row
   expect(isMemberRow(unnamed)).toBe(false)
+  // A linked company: its dated status is one of four values, never free text.
+  const linked = {
+    ...row, company_number: '01234567', company_name: 'ACME WIDGETS LIMITED', company_status: 'active',
+    company_incorporated_on: '2010-01-04', company_dissolved_on: null, company_checked_at: '2026-12-29T10:00:00+00:00',
+    company_link: 'OPERATOR_CONFIRMED', company_on_payment_date: 'EXISTED',
+  }
+  expect(isMemberRow(linked)).toBe(true)
+  expect(isMemberRow({ ...linked, company_on_payment_date: 'DISSOLVED' })).toBe(false)
+  expect(isMemberRow({ ...linked, company_link: 'FUZZY' })).toBe(false)
 })
 
 test('the member guard matches the shared column list exactly', async () => {

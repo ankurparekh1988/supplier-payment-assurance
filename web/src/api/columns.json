@@ -12,7 +12,15 @@
     "supplier_name",
     "source",
     "provenance",
-    "source_name"
+    "source_name",
+    "company_number",
+    "company_name",
+    "company_status",
+    "company_incorporated_on",
+    "company_dissolved_on",
+    "company_checked_at",
+    "company_link",
+    "company_on_payment_date"
   ],
   "flags": [
     "pair_key",

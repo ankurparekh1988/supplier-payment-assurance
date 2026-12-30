@@ -293,7 +293,8 @@ CLEARED = (
     "case_revision_seal",
     "case_revision", "review_case", "case_build_batch_plan", "case_build_target",
     "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
-    "duplicate_run_slot", "duplicate_run", "supplier_resolution", "supplier_alias",
+    "duplicate_run_slot", "duplicate_run", "supplier_company", "company_check",
+    "supplier_resolution", "supplier_alias",
     "supplier_key", "supplier", "payment", "payment_rejection", "normalized_version",
     "raw_row", "source_manifest", "import_run",
 )  # fmt: skip

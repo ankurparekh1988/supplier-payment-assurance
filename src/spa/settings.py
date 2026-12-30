@@ -743,6 +743,49 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
     return f"https://{host}" + (f"/{segments[0]}" if path else "")
 
 
+class ScreeningSettings(BaseSettings):
+    """Companies House limits (``SPA_SCREENING_*``) and its key, for the screening CLI.
+
+    Every limit is a setting, changeable without a code change. The key is
+    ``COMPANIES_HOUSE_API_KEY`` (hosted: a Key Vault secret); never logged or returned.
+
+    Attributes:
+        companies_house_api_key (SecretStr | None): The key; without it every call is
+            ``NO_KEY``.
+        companies_house_url (str): The API origin (HTTPS).
+        window_requests (int): Requests in any window, shared with related checks.
+        window_seconds (float): The window's length.
+        supplier_requests (int): Requests per supplier per process.
+        pages (int): Search pages read at most.
+        page_size (int): Results per search page.
+        timeout_seconds (float): Per request.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPA_SCREENING_", env_ignore_empty=True, extra="ignore",
+        hide_input_in_errors=True, populate_by_name=True,
+    )  # fmt: skip
+
+    companies_house_api_key: SecretStr | None = Field(
+        default=None, validation_alias="COMPANIES_HOUSE_API_KEY"
+    )
+    companies_house_url: str = "https://api.company-information.service.gov.uk"
+    window_requests: int = Field(default=550, ge=1)
+    window_seconds: float = Field(default=300.0, gt=0)
+    supplier_requests: int = Field(default=250, ge=1)
+    pages: int = Field(default=5, ge=1, le=20)
+    page_size: int = Field(default=100, ge=1, le=100)
+    timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    @field_validator("companies_house_url")
+    @classmethod
+    def _https(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/"):
+            raise ValueError("SPA_SCREENING_COMPANIES_HOUSE_URL must be an https origin")
+        return value.rstrip("/")
+
+
 AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6"]
 """The fixed prompts a live run may use (``spa.agent.prompts.PROMPTS``)."""
 

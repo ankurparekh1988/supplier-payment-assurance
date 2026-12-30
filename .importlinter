@@ -116,3 +116,23 @@ forbidden_modules =
 # The ledger's run authority answers in the agent's refusal codes (ADR 0017).
 ignore_imports =
     spa.app.spend_runs -> spa.agent.ports
+
+[importlinter:contract:screening-no-ai]
+name = Screening code never imports the agent or a model client (no model calls)
+type = forbidden
+# Direct imports only: shared database helpers (spa.db.outbox) reach the app wiring.
+allow_indirect_imports = True
+source_modules =
+    spa.domain.screening
+    spa.app.screening
+    spa.db.screening
+    spa.adapters.companies_house
+    spa.screening
+forbidden_modules =
+    spa.agent
+    spa.adapters.metered
+    spa.app.ai
+    spa.app.ai_cache
+    spa.app.ai_text
+    spa.app.investigations
+    spa.main

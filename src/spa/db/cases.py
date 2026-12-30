@@ -1019,16 +1019,40 @@ _MEMBER_KEY = (
     "to_char(x.payment_date, 'YYYYMMDD') || rpad(x.source, 32) || "
     "lpad(x.record_number::text, 6, '0') || p.payment_id::text"
 )
+# A member payment's company (SPA-15): its exact spelling's supplier, that supplier's
+# current link if it is a LINK, and the found profile the link rests on. Each step is a
+# keyed probe (LATERAL ... LIMIT 1), as in spa.payment_supplier.
+_MEMBER_COMPANY_COLUMNS = (
+    "co.company_number, co.company_name, co.company_status, co.company_incorporated_on, "
+    "co.company_dissolved_on, co.company_checked_at, co.company_link"
+)
+_MEMBER_COMPANY = (
+    "LEFT JOIN LATERAL (SELECT k.company_number, k.company_name, "
+    "k.raw_status AS company_status, k.incorporated_on AS company_incorporated_on, "
+    "k.dissolved_on AS company_dissolved_on, k.checked_at AS company_checked_at, "
+    "l.method AS company_link "
+    "FROM spa.supplier_alias a "
+    "JOIN spa.supplier s ON s.tenant_id = a.tenant_id "
+    "AND s.origin_rule_version = a.rule_version AND s.origin_key = a.name_key "
+    "JOIN LATERAL (SELECT v.action, v.method, v.profile_check_id FROM spa.supplier_company v "
+    "WHERE v.tenant_id = s.tenant_id AND v.supplier_id = s.id "
+    "ORDER BY v.version DESC LIMIT 1) l ON l.action = 'LINK' "
+    "JOIN spa.company_check k ON k.tenant_id = s.tenant_id AND k.id = l.profile_check_id "
+    "WHERE a.tenant_id = x.tenant_id AND a.rule_version = 'name-norm/1' "
+    'AND a.exact_name = x.supplier_name COLLATE "C" LIMIT 1) co ON true'
+)
 _EXISTS = text("SELECT revision_no FROM spa.review_case WHERE id = :c")
 _PAGES = {
     "members": text(
         f"SELECT {_MEMBER_KEY} AS key, p.payment_id, p.role, p.gross, p.reversal_status, "
         "p.reversal_source, p.credit_payment_id, x.payment_date, x.period, x.record_number, "
-        "x.supplier_name, x.source, coalesce(pv.provenance, 'UNKNOWN') AS provenance "
+        "x.supplier_name, x.source, coalesce(pv.provenance, 'UNKNOWN') AS provenance, "
+        f"{_MEMBER_COMPANY_COLUMNS} "
         "FROM spa.case_payment p JOIN spa.case_evidence_payment x "
         "ON x.tenant_id = p.tenant_id AND x.case_id = p.case_id "
         "AND x.revision_no = p.revision_no AND x.payment_id = p.payment_id "
         "LEFT JOIN spa.case_provenance(:c, :r) pv ON pv.payment_id = p.payment_id "
+        f"{_MEMBER_COMPANY} "
         "WHERE p.case_id = :c AND p.revision_no = :r "
         f'AND (CAST(:after AS text) IS NULL OR ({_MEMBER_KEY}) COLLATE "C" > :after) '
         f'ORDER BY ({_MEMBER_KEY}) COLLATE "C" LIMIT :limit'

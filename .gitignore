@@ -46,3 +46,5 @@ crash.log
 # Stacks and modules are tested with a fresh init; only the deployments pin providers.
 infra/stacks/**/.terraform.lock.hcl
 infra/modules/**/.terraform.lock.hcl
+# Raw Companies House captures stay local; only scrubbed copies are committed.
+/captures/

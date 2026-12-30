@@ -1,0 +1,32 @@
+[
+  {
+    "request": "GET /search/companies?q=Acme+Widgets+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0001.json"
+  },
+  {
+    "request": "GET /company/01234567",
+    "status": 200,
+    "body": "0002.json"
+  },
+  {
+    "request": "GET /company/09999999",
+    "status": 404,
+    "body": "0003.json"
+  },
+  {
+    "request": "GET /search/companies?q=Generic+Services+Ltd&items_per_page=2&start_index=0",
+    "status": 200,
+    "body": "0004.json"
+  },
+  {
+    "request": "GET /search/companies?q=Generic+Services+Ltd&items_per_page=2&start_index=2",
+    "status": 200,
+    "body": "0005.json"
+  },
+  {
+    "request": "GET /company/04444444",
+    "status": 200,
+    "body": "0006.json"
+  }
+]

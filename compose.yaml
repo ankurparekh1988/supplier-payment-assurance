@@ -98,5 +98,24 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Supplier identity from Companies House, as the worker, on demand:
+  #   docker compose run --rm screening company search --tenant <uuid> --all --capture /captures/run1
+  #   docker compose run --rm screening pending --tenant <uuid>
+  # Needs COMPANIES_HOUSE_API_KEY in .env (your own free key); without it every check is NO_KEY.
+  screening:
+    image: spa-api:local
+    profiles: ["jobs"]
+    entrypoint: ["python", "-m", "spa.screening"]
+    environment:
+      SPA_DATABASE_URL: postgresql+asyncpg://spa_worker@db:5432/spa
+      SPA_DATABASE_PASSWORD: ${SPA_LOCAL_WORKER_PASSWORD:-}
+      SPA_WINDOW_STATE: local-open
+      COMPANIES_HOUSE_API_KEY: ${COMPANIES_HOUSE_API_KEY:-}
+    volumes:
+      - ./captures:/captures
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:

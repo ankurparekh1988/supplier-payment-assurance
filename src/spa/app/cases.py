@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
@@ -43,6 +43,7 @@ from spa.domain import cases
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, CaseCaps, TargetIdentity
 from spa.domain.cases import CaseInvariantError, FlagIn, PaymentIn, RunIn
+from spa.domain.screening import CompanyDates, date_status
 from spa.domain.sources import source_name
 from spa.domain.states import CaseState
 
@@ -789,6 +790,33 @@ def _page_key(kind: str, value: str) -> str:
     raise InvalidRequestError("invalid cursor")
 
 
+def _day(value: object) -> date | None:
+    return date.fromisoformat(value) if isinstance(value, str) else None
+
+
+def member_company_status(row: dict[str, object]) -> str | None:
+    """Return a member payment's company status on its payment date (SPA-15).
+
+    From the linked profile's incorporation and dissolution dates only; the current
+    status is never applied to a past date.
+
+    Args:
+        row (dict[str, object]): A member row with its linked company's columns.
+
+    Returns:
+        str | None: The date status, or None when the supplier has no linked company.
+    """
+    paid = _day(row.get("payment_date"))
+    if row.get("company_number") is None or paid is None:
+        return None
+    company = CompanyDates(
+        _day(row.get("company_incorporated_on")),
+        _day(row.get("company_dissolved_on")),
+        str(row.get("company_status") or ""),
+    )
+    return date_status(paid, company).value
+
+
 class CaseService:
     """Case reads and human decisions, for people (never auditors in SPA-10)."""
 
@@ -944,6 +972,7 @@ class CaseService:
             row.pop("key", None)
             if kind == "members":
                 row["source_name"] = source_name(str(row["source"]))
+                row["company_on_payment_date"] = member_company_status(row)
         return page, next_cursor
 
     async def decide(
