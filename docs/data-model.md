@@ -500,8 +500,8 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   the last version is refused without an attempt, except that version's own file,
   which is validated again and reactivated. Loads take a lock and a concurrent one is
   refused.
-- **Results.** `STRONG` is a name scoring 85 or more with an agreeing company number or
-  postcode; `POSSIBLE` is the name alone. A check that couldn't run makes the result
+- **Results.** `STRONG` is a name scoring 85 or more under `screen-name/2` (a
+  single-word name is compared whole) with an agreeing company number or postcode; `POSSIBLE` is the name alone. A check that couldn't run makes the result
   `NOT_SCREENED`, and so does any hit-free result while officer and PSC checks are
   missing.
 - **Cases keep their evidence.** Each run's hit on the same entry joins the case when

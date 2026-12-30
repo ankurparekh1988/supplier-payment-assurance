@@ -42,8 +42,7 @@ from spa.db import context
 from spa.db.outbox import bounded
 from spa.db.source_scope import require_active
 from spa.db.window_state import admit
-from spa.domain.sanctions import Action, Entry, EntryKind, LoadState, Result, decide
-from spa.domain.screening import RULE_VERSION
+from spa.domain.sanctions import RULE, Action, Entry, EntryKind, LoadState, Result, decide
 
 BATCH: Final = 2_000
 """Rows per insert statement."""
@@ -381,7 +380,7 @@ class PostgresScreeningStore:
                 _INSERT_RUN,
                 {
                     "t": tenant_id, "id": record.run_id, "sequence": active.sequence,
-                    "list": active.list_id, "rule": RULE_VERSION, "scope": record.scope,
+                    "list": active.list_id, "rule": RULE, "scope": record.scope,
                     "suppliers": len(record.results), "strong": record.count(Result.STRONG),
                     "possible": record.count(Result.POSSIBLE),
                     "not_screened": record.count(Result.NOT_SCREENED),

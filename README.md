@@ -166,7 +166,7 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
 | AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Run hosted**; measured once, results above |
-| Direct sanctions screening: UK Sanctions List XML verified against its published schema, versions with no rollback, every supplier spelling scored against every listed name, restricted cases ([ADR 0010](docs/adr/0010-uk-sanctions-list-ingested-as-xml.md)) | **Implemented (tested offline)** on synthetic lists and a scrubbed copy of the real one; a frozen set of 22 planted matches and 12 non-matches found 21 and raised no false hit |
+| Direct sanctions screening: UK Sanctions List XML verified against its published schema, versions with no rollback, every supplier spelling scored against every listed name, restricted cases ([ADR 0010](docs/adr/0010-uk-sanctions-list-ingested-as-xml.md)) | **Measured** locally on 30 Dec 2026, with that day's list (6,478 entries) against Leeds suppliers (Sep 2026): 4,248 suppliers in 40 s, 163 possible matches, none strong, none cleared; the 197 cases wait for the review screen. A frozen set of 22 planted matches and 12 non-matches found 21 and raised no false hit |
 | Invoice holds before payment, anomaly detection, ownership screening (officers and PSCs), retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
@@ -247,7 +247,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 - Staged records can be read for at most 168 hours; a later re-check needs the publisher to serve the same bytes.
 - The review screen has no phone or tablet layout, and auditors can't read cases yet.
 - Company status on a payment date comes from incorporation and dissolution dates only, because that is the evidence Companies House gives for free. Missing dates show as unknown, a current status is never applied to a past date, and a supplier links to a company only when a person confirms it or a complete search finds exactly one active company with the same current name. Companies House name searches report thousands of results, so in the local run no search was complete and every supplier waited for a person.
-- Sanctions screening matches names only, corroborated by company number or postcode: a name given by initials alone (as in the frozen set's one miss) can fall below the threshold. Officer and PSC checks don't run yet, so screening clears no supplier.
+- Sanctions screening matches names only, corroborated by company number or postcode. A name given by initials alone (the frozen set's one miss) can fall below the threshold, and when one name is a single word contained in the other the score is 100: in 118 of the 121 perfect scores on Leeds, one side was a single word. Officer and PSC checks don't run yet, so screening clears no supplier.
 
 ## Getting started
 

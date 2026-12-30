@@ -1,7 +1,9 @@
 """UK Sanctions List entries, direct name screening and list activation (SPA-17, SPA-18).
 
-Names are scored with rule ``screen-name/1`` (:mod:`spa.domain.screening`): the same
-normalisation and ``token_set_ratio``, qualifying at 85. A qualifying name is a Possible
+Names are scored with rule ``screen-name/2``: the ``screen-name/1`` normalisation
+(:mod:`spa.domain.screening`), then ``token_set_ratio``, except that when either name
+is a single word the whole strings are compared with ``ratio``, so a word contained in
+a longer name doesn't score 100. It qualifies at 85. A qualifying name is a Possible
 hit; it is Strong when an identifier agrees as well. For a supplier that is its linked
 company's number matching a listed registration number, or its registered-office
 postcode matching a listed postcode. Disagreement never weakens a hit, and a missing
@@ -11,6 +13,7 @@ identifier is never evidence of anything.
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -19,7 +22,47 @@ from typing import Final
 
 from rapidfuzz import fuzz, process
 
-from spa.domain.screening import RULE_VERSION, THRESHOLD, canonical_number, normalise
+from spa.domain import screening
+from spa.domain.screening import THRESHOLD, canonical_number, normalise
+
+RULE: Final = "screen-name/2"
+EXPECTED_FINGERPRINT: Final = "621d87df2b0324a9630930076d4212252698338544a624dc6f259ff4acc5f291"
+
+
+def _single(form: str) -> bool:
+    return " " not in form
+
+
+def score(left: str, right: str) -> float:
+    """Score two published names under ``screen-name/2``.
+
+    Args:
+        left (str): One name.
+        right (str): The other.
+
+    Returns:
+        float: 0 to 100.
+    """
+    a, b = normalise(left), normalise(right)
+    return float(fuzz.ratio(a, b) if _single(a) or _single(b) else fuzz.token_set_ratio(a, b))
+
+
+def fingerprint() -> str:
+    """Return the fingerprint of the sanctions rule as it runs here.
+
+    Returns:
+        str: SHA-256, hex, over the company rule's fingerprint and this rule's scorer.
+    """
+    spec = {
+        "rule": RULE,
+        "normalisation": screening.fingerprint(),
+        "scorer": "one word on either side: rapidfuzz.fuzz.ratio; "
+        "otherwise rapidfuzz.fuzz.token_set_ratio",
+        "threshold": THRESHOLD,
+        "unicode": unicodedata.unidata_version,
+    }
+    canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 class EntryKind(StrEnum):
@@ -137,7 +180,7 @@ class Hit:
             str: SHA-256, hex, of the hit and the entry facts it rests on.
         """
         evidence = {
-            "rule": RULE_VERSION,
+            "rule": RULE,
             "unique_id": self.entry.unique_id,
             "kind": self.entry.kind.value,
             "regime": self.entry.regime,
@@ -221,12 +264,15 @@ class Index:
                 if form:
                     self._forms.append(form)
                     self._owners.append((position, name))
+        # A single word is compared whole, so the forms are kept apart by word count.
+        self._singles = [i for i, f in enumerate(self._forms) if _single(f)]
+        self._multis = [i for i, f in enumerate(self._forms) if not _single(f)]
 
     def screen(self, subject: Subject) -> list[Hit]:
         """Return the subject's hits: one per qualifying entry, its best pair of names.
 
-        Scores equal :func:`spa.domain.screening.score` for the same pair. Ties keep the
-        subject's first spelling and the entry's first name.
+        Scores equal :func:`score` for the same pair. Ties keep the subject's first
+        spelling and the entry's first name.
 
         Args:
             subject (Subject): The subject.
@@ -239,11 +285,19 @@ class Index:
             query = normalise(spelling)
             if not query:
                 continue
-            matches = process.extract(
-                query, self._forms, scorer=fuzz.token_set_ratio, processor=None,
-                score_cutoff=THRESHOLD, limit=None,
+            groups = (
+                [(self._singles + self._multis, fuzz.ratio)] if _single(query)
+                else [(self._singles, fuzz.ratio), (self._multis, fuzz.token_set_ratio)]
             )  # fmt: skip
-            for _, value, at in matches:
+            found: list[tuple[float, int]] = []
+            for indexes, scorer in groups:
+                choices = [self._forms[i] for i in indexes]
+                for _, value, at in process.extract(
+                    query, choices, scorer=scorer, processor=None, score_cutoff=THRESHOLD,
+                    limit=None,
+                ):  # fmt: skip
+                    found.append((float(value), indexes[at]))
+            for value, at in sorted(found, key=lambda m: (-m[0], m[1])):
                 position, name = self._owners[at]
                 held = best.get(position)
                 if held is None or value > held[0]:

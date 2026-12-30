@@ -151,7 +151,8 @@ and screening reports `LIST_INVALID` until a valid file loads: an older list nev
 comes back by itself. It exits 1 when the file fails or is refused.
 
 `screen` scores every spelling of each supplier against every name on the active list
-with the `screen-name/1` rule and prints counts by result, never names; for one
+with the `screen-name/2` rule (`screen-name/1`, except that a single-word name is
+compared whole, so a word contained in a longer name doesn't score 100) and prints counts by result, never names; for one
 supplier it also prints each hit, with the payments made on or after the entry's date
 of designation. Officer and PSC checks don't run yet, so no supplier is cleared:
 a supplier with no hit is `NOT_SCREENED`. `pending` adds each supplier not yet

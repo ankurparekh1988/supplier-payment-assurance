@@ -10,6 +10,8 @@ from spa.adapters.uksl import parse_file
 from spa.app.sanctions import ListLoader, RunSummary, Screener
 from spa.app.screening import CheckState, Pending, Reason, SupplierNotFoundError
 from spa.domain.sanctions import (
+    EXPECTED_FINGERPRINT,
+    RULE,
     Corroboration,
     Entry,
     EntryKind,
@@ -17,8 +19,10 @@ from spa.domain.sanctions import (
     Index,
     Result,
     Subject,
+    fingerprint,
     overall,
 )
+from spa.domain.sanctions import score as sanctions_score
 from spa.domain.screening import qualifies, score
 from tests.unit.sanction_memory import MemorySanctionStore, MemoryScreeningStore
 from tests.unit.test_company_resolution import (
@@ -288,3 +292,33 @@ async def test_a_supplier_not_screened_against_the_active_list_is_pending() -> N
     assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.DIRECT_NOT_RUN)]
     await ListLoader(world.lists, parse_file).load(b"<not a list", None)
     assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.LIST_INVALID)]
+
+
+@pytest.mark.parametrize(
+    ("supplier", "listed"),
+    [
+        ("Horizon Care Homes Ltd", "HORIZON"),  # a one-word listed name inside a longer one
+        ("Synthetic", "SYNTHETIC ORE EXPORTS LIMITED"),  # a one-word supplier name
+    ],
+)
+def test_a_single_word_never_matches_by_being_contained(supplier: str, listed: str) -> None:
+    assert Index([entry("SYN1", listed)]).screen(Subject("s", (supplier,))) == []
+    assert sanctions_score(supplier, listed) < 85
+
+
+def test_single_words_still_match_whole_names_closely() -> None:
+    [hit] = Index([entry("SYN1", "SYNTHETICORP")]).screen(Subject("s", ("Syntheticorp",)))
+    assert hit.score == 100.0
+    # Legal forms stay in the normalised name, so they count as a word.
+    [formed] = Index([entry("SYN1", "SYNTHETICORP")]).screen(Subject("s", ("Syntheticorp Ltd",)))
+    assert formed.score == sanctions_score("Syntheticorp Ltd", "SYNTHETICORP") >= 85
+    [near] = Index([entry("SYN1", "SYNTHETICORP")]).screen(Subject("s", ("Synteticorp",)))
+    assert near.score == sanctions_score("Synteticorp", "SYNTHETICORP") >= 85
+
+
+def test_the_sanctions_rule_is_pinned_apart_from_the_company_rule() -> None:
+    from spa.domain import screening
+
+    assert (RULE, fingerprint()) == ("screen-name/2", EXPECTED_FINGERPRINT)
+    assert screening.RULE_VERSION == "screen-name/1"  # Companies House matching is unchanged
+    assert screening.fingerprint() == screening.EXPECTED_FINGERPRINT

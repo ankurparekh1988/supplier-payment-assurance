@@ -104,7 +104,7 @@ SCREENING_TABLES = [
         id uuid NOT NULL,
         load_sequence integer REFERENCES spa.sanction_load (sequence),
         list_id uuid REFERENCES spa.sanction_list (id),
-        rule_version text NOT NULL CHECK (rule_version = 'screen-name/1'),
+        rule_version text NOT NULL CHECK (rule_version = 'screen-name/2'),
         scope text NOT NULL CHECK (scope IN ('ALL', 'SUPPLIER')),
         suppliers integer NOT NULL CHECK (suppliers >= 0),
         strong integer NOT NULL CHECK (strong >= 0),

@@ -1,9 +1,9 @@
 """The frozen measurement set (SPA-18 AC3): planted matches and known non-matches.
 
-The set was frozen, with its SHA-256 pinned here, before anything was scored on it.
-The rule's 85 threshold and scorer are fixed; each scored change to the rule would be
-one attempt, at most three across the screening group. Misses are published as
-limitations, never tuned away after the cap.
+The set was frozen, with its SHA-256 pinned here, before anything was scored on it,
+under ``screen-name/1``. Each scored change to the rule is one attempt, at most three
+across the screening group. Misses are published as limitations, never tuned away
+after the cap.
 """
 
 import hashlib
@@ -12,12 +12,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from spa.domain.sanctions import Entry, EntryKind, HitResult, Index, Subject
+from spa.domain.sanctions import RULE, Entry, EntryKind, HitResult, Index, Subject
 
 FROZEN = Path(__file__).parents[1] / "fixtures" / "screening" / "frozen-set.json"
 FROZEN_SHA256 = "d7501b7ead2a859be64d5967ecfa7567894befacf57bc50957354414f7d8e946"
 
-# Attempt 1 (the baseline, no tuning): planted ids the rule missed, and negatives it hit.
+# Planted ids the rule missed, and negatives it hit. Attempt 1 (screen-name/1, the
+# baseline) and attempt 2 (screen-name/2: single words compared whole) give the same.
 MISSED = frozenset({"psc-initial"})  # initials only: 84.6
 FALSE_HITS: frozenset[str] = frozenset()
 
@@ -71,7 +72,8 @@ def measure() -> tuple[dict[str, HitResult | None], dict[str, bool]]:
 
 def test_the_set_is_frozen() -> None:
     frozen = _load()
-    assert (frozen["rule"], frozen["threshold"]) == ("screen-name/1", 85)
+    assert (frozen["rule"], frozen["threshold"]) == ("screen-name/1", 85)  # as frozen
+    assert RULE == "screen-name/2"  # attempt 2
     assert (len(frozen["planted"]), len(frozen["negatives"])) == (22, 12)
 
 
