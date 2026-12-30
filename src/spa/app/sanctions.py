@@ -288,6 +288,19 @@ class RunRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class LatestDirect:
+    """A supplier's direct check in its latest result.
+
+    Attributes:
+        reason (Reason | None): Why it wasn't screened, or None when complete.
+        list_id (UUID | None): The list version it ran against.
+    """
+
+    reason: Reason | None
+    list_id: UUID | None
+
+
+@dataclass(frozen=True, slots=True)
 class CaseHead:
     """An existing case, as a run finds it.
 
@@ -295,7 +308,8 @@ class CaseHead:
         case_id (UUID): The case.
         version (int): Its version.
         digest (str): Its head hit's evidence digest.
-        listed (bool): Whether it already has a hit from this run's list.
+        listed (bool): Whether this run's list already gave a hit with the head's
+            evidence.
     """
 
     case_id: UUID
@@ -355,9 +369,10 @@ def key_of(supplier_id: UUID, hit: Hit) -> str:
 def plan_hits(record: RunRecord, heads: dict[str, CaseHead]) -> list[PlannedHit]:
     """Decide the case and hit rows a run writes.
 
-    A new key opens a case. An existing case with a hit from this list already gets
-    nothing (a replay). Otherwise a new hit is added for this list; the head moves,
-    the version goes up by one and the case reopens only when the evidence changed.
+    A new key opens a case. Changed evidence adds a hit and moves the head, so the
+    version goes up by one and the case reopens, even on the same list (a new link, a
+    better alias). The same evidence adds a hit only from a list that hasn't given it
+    yet, without moving the head; a replay adds nothing.
 
     Args:
         record (RunRecord): The run.
@@ -375,8 +390,7 @@ def plan_hits(record: RunRecord, heads: dict[str, CaseHead]) -> list[PlannedHit]
                 planned.append(
                     PlannedHit(uuid4(), uuid4(), result.supplier_id, hit, True, False, 1)
                 )
-            elif not head.listed:
-                moves = hit.digest() != head.digest
+            elif (moves := hit.digest() != head.digest) or not head.listed:
                 version = head.version + 1 if moves else head.version
                 planned.append(
                     PlannedHit(uuid4(), head.case_id, result.supplier_id, hit, False, moves,
@@ -428,8 +442,8 @@ class ScreeningStore(Protocol):
         """Write a run, its results, cases and hits in one transaction."""
         ...
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, Reason]:
-        """Return each supplier's direct-check reason in its latest result, if not screened."""
+    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
+        """Return each screened supplier's direct check in its latest result."""
         ...
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
@@ -544,8 +558,10 @@ class Screener:
     async def pending(self, tenant_id: UUID) -> list[Pending]:
         """Return the re-run list: every applicable check not screened, by supplier.
 
-        Identity comes from the current company evidence, the direct check from each
-        supplier's latest result. ``RELATED_NOT_RUN`` is never listed.
+        Identity comes from the current company evidence. The direct check is pending
+        with its latest result's reason, or, when that result is missing or complete
+        against another list, with the active list's reason (``DIRECT_NOT_RUN`` when a
+        list is active). ``RELATED_NOT_RUN`` is never listed.
 
         Args:
             tenant_id (UUID): The tenant.
@@ -554,7 +570,15 @@ class Screener:
             list[Pending]: By supplier id, then reason.
         """
         found = {(p.supplier_id, p.reason) for p in await self._resolver.pending(tenant_id)}
-        found |= set((await self._screening.latest_direct(tenant_id)).items())
+        latest = await self._screening.latest_direct(tenant_id)
+        active = await self._lists.active()
+        rerun = active.reason or Reason.DIRECT_NOT_RUN
+        for supplier, _ in await self._resolver.states(tenant_id):
+            last = latest.get(supplier.id)
+            if last is not None and last.reason is not None:
+                found.add((supplier.id, last.reason))
+            elif last is None or active.list_id is None or last.list_id != active.list_id:
+                found.add((supplier.id, rerun))
         return [Pending(s, r) for s, r in sorted(found, key=lambda p: (str(p[0]), p[1].value))]
 
 

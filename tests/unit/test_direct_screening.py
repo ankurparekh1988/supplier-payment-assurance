@@ -273,3 +273,18 @@ async def test_a_run_counts_every_result() -> None:
     assert summary.counts == {
         Result.STRONG: 0, Result.POSSIBLE: 1, Result.NOT_SCREENED: 1, Result.NO_MATCH: 0,
     }  # fmt: skip
+
+
+async def test_a_supplier_not_screened_against_the_active_list_is_pending() -> None:
+    world = World()
+    person = world.companies.add(TENANT_A, "J Smith")
+    assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.NO_ACTIVE_LIST)]
+    await world.load(sample("28/12/2026"))
+    assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.DIRECT_NOT_RUN)]
+    await world.screen()
+    assert await world.screener.pending(TENANT_A) == []
+    # A newer list: the earlier complete check no longer counts.
+    await world.load(sample("30/12/2026"))
+    assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.DIRECT_NOT_RUN)]
+    await ListLoader(world.lists, parse_file).load(b"<not a list", None)
+    assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.LIST_INVALID)]

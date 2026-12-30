@@ -154,8 +154,9 @@ comes back by itself. It exits 1 when the file fails or is refused.
 with the `screen-name/1` rule and prints counts by result, never names; for one
 supplier it also prints each hit, with the payments made on or after the entry's date
 of designation. Officer and PSC checks don't run yet, so no supplier is cleared:
-a supplier with no hit is `NOT_SCREENED`. `pending` adds each supplier whose last
-direct check couldn't run, with its reason.
+a supplier with no hit is `NOT_SCREENED`. `pending` adds each supplier not yet
+screened against the active list: with its last run's reason, or `DIRECT_NOT_RUN` when a
+list is active and it hasn't been screened against it.
 
 The scrubbed list fixture is made the same way as the Companies House one:
 `uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`

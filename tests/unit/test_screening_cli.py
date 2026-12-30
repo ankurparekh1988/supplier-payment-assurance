@@ -284,3 +284,16 @@ async def test_screen_all_prints_counts_only_and_pending_adds_direct_reasons(
     assert f"supplier {supplier}" not in out
     assert await run_with(world, ["pending", "--tenant", T]) == 0
     assert f"{supplier}  NO_ACTIVE_LIST" in capsys.readouterr().out
+
+
+async def test_a_missing_list_or_schema_file_is_refused_before_any_attempt(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    world, listed, schema = sanctions(tmp_path)
+    for argv in (
+        ["list", "load", "--file", str(tmp_path / "none.xml"), "--schema", str(schema)],
+        ["list", "load", "--file", str(listed), "--schema", str(tmp_path / "none.xsd")],
+    ):
+        assert await run_with(world, argv) == 1
+    assert world.lists.attempts == []
+    assert caplog.text.count("screening.refused reason=file_unreadable") == 2

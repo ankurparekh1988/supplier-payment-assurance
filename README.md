@@ -67,7 +67,7 @@ flowchart LR
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
   W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(called on synthetic data)"]
   W --> CH["Companies House<br/>(on demand)"]
-  W --> UKSL["UK Sanctions List<br/>(loaded on demand)"]
+  W --> UKSL["UK Sanctions List<br/>(downloaded file, loaded on demand)"]
   classDef planned stroke-dasharray: 5 5
   class MCP planned
 ```

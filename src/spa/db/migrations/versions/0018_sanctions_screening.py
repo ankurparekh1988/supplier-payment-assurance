@@ -182,7 +182,7 @@ SCREENING_TABLES = [
         PRIMARY KEY (tenant_id, id),
         UNIQUE (tenant_id, id, case_id),
         -- One hit per case and list version: a replay adds nothing.
-        UNIQUE (tenant_id, case_id, list_id),
+        UNIQUE (tenant_id, case_id, run_id),
         FOREIGN KEY (tenant_id, case_id, supplier_id, subject_kind, subject_key, unique_id)
             REFERENCES spa.screening_case
                 (tenant_id, id, supplier_id, subject_kind, subject_key, unique_id),

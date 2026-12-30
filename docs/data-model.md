@@ -493,7 +493,7 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
 | `screening_run` | One run for a tenant: the attempt and version it used (none when no list is active), the rule, and counts by result | Tenant-scoped, insert-only, classification fixed to `SCREENING` |
 | `screening_result` | Each supplier's result in a run, with the direct, identity and related check states and reasons | As above. A hit count goes with `STRONG` or `POSSIBLE`; `NO_MATCH` needs every check complete |
 | `screening_case` | One case per supplier and listed entry: status (`OPEN`, `CONFIRMED`, `FALSE_POSITIVE`), version and current hit | As above; never deleted. Only status, version and head move, the version by exactly one |
-| `screening_hit` | Each hit's evidence: both names, the score, the identifiers that agreed, the result, and a digest of that evidence | As above, insert-only; one hit per case and list version |
+| `screening_hit` | Each hit's evidence: both names, the score, the identifiers that agreed, the result, and a digest of that evidence | As above, insert-only; at most one hit per case in a run |
 
 - **Activation never rolls back.** The active list is the latest attempt's version if
   it succeeded, otherwise none (`NO_ACTIVE_LIST`, `LIST_INVALID`). A file not newer than
@@ -504,9 +504,10 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   postcode; `POSSIBLE` is the name alone. A check that couldn't run makes the result
   `NOT_SCREENED`, and so does any hit-free result while officer and PSC checks are
   missing.
-- **Cases keep their evidence.** A later list's hit on the same entry is added to the
-  case; the head and version move, and the case reopens, only when the evidence
-  digest changes. Runs and loads are numbered, never rewritten. Migration `0018` is
+- **Cases keep their evidence.** Each run's hit on the same entry joins the case when
+  its evidence digest differs from the head's (a new link, a better alias, a changed
+  entry), or when a newer list gives the same evidence; only a changed digest moves
+  the head and version and reopens the case. A replay adds nothing. Runs and loads are numbered, never rewritten. Migration `0018` is
   refused on downgrade if any row exists.
 
 ## Duplicate candidates
@@ -813,6 +814,6 @@ Each check is also run against a deliberately broken schema to prove it fires.
 
 ## Planned tables
 
-Added by later increments, each with a registry entry and the same template: the
-fan-out root for scheduled list refreshes; related-party (officer and PSC) screening;
-documents, with the scanner's constrained functions.
+Added by later increments, each with a registry entry and the same template:
+related-party (officer and PSC) screening decisions; documents, with the scanner's
+constrained functions.

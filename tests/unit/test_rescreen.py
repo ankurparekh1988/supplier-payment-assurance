@@ -73,3 +73,30 @@ async def test_changed_evidence_moves_the_head_and_reopens_the_case() -> None:
     assert case.head == world.screening.hits[TENANT_A][-1].hit_id
     assert len(world.screening.hits[TENANT_A]) == 2
     assert next(r for r in summary.results if r.supplier_id == supplier).result is Result.POSSIBLE
+
+
+async def test_new_evidence_on_the_same_list_moves_the_head_and_a_replay_adds_nothing() -> None:
+    from tests.unit.test_company_resolution import yes
+    from tests.unit.uksl_xml import sample
+
+    world = World()
+    supplier = world.companies.add(TENANT_A, "Synthetic Sanctioned Trading Ltd")
+    world.registry.company("01234567", "SYNTHETIC SANCTIONED TRADING LIMITED")
+    await world.load(sample())
+    await world.screen()
+    [case] = world.screening.cases[TENANT_A].values()
+    first = case.head
+    # A confirmed link whose number the entry lists: the same list now gives a strong hit.
+    await world.resolver.verify(TENANT_A, supplier, "01234567", yes)
+    linked = await world.screen()
+    assert (linked.new_hits, linked.moved) == (1, 1)
+    assert (case.version, world.screening.hits[TENANT_A][-1].result) == (2, "STRONG")
+    again = await world.screen()
+    assert (again.new_hits, again.moved) == (0, 0)
+    # Unlinked, the evidence is the first hit's again: the head moves back to it.
+    await world.resolver.unlink(TENANT_A, supplier)
+    unlinked = await world.screen()
+    assert (unlinked.new_hits, unlinked.moved, case.version) == (1, 1, 3)
+    assert world.screening.hits[TENANT_A][-1].digest == next(
+        h.digest for h in world.screening.hits[TENANT_A] if h.hit_id == first
+    )

@@ -8,7 +8,7 @@ The FCDO publishes the same list as CSV and XML; the CSV is denormalized and los
 
 ## Decision
 
-Ingest the official XML with a secure parser (no external entities, no network, no document type declarations) validated against the published XSD, or against the required fields alone when no schema is published for the file. Keep every version and attempt; the latest attempt decides the active list, so a failure is never masked by an older success, and an older list is never reactivated except by loading its own file again.
+Ingest the official XML with a secure parser (no external entities, no network, no document type declarations) validated against the published XSD, or against the required fields alone when no schema is published for the file. Keep every version and attempt; the latest attempt decides the active list, so a failure is never masked by an older success. Nothing rolls back: after a failure, only the last version can return, by loading its own file again, and an older file is refused.
 
 ## Consequences
 

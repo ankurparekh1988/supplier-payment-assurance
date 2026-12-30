@@ -38,7 +38,7 @@ from tests.integration.db.ingest_env import (
     ingest_env,  # noqa: F401
 )
 from tests.integration.db.support import connect, require_database
-from tests.integration.db.test_company_store import suppliers
+from tests.integration.db.test_company_store import suppliers, yes
 from tests.unit.test_company_resolution import Registry
 from tests.unit.uksl_xml import SCHEMA, sample
 
@@ -155,6 +155,28 @@ async def test_a_run_writes_results_cases_and_hits_and_a_replay_adds_none(env: E
     # Identity is pending for both (unlinked); a completed direct check adds nothing.
     expected = [Pending(i, Reason.COMPANY_UNVERIFIED) for i in sorted(ids.values(), key=str)]
     assert await screener(env).pending(TENANT_A) == expected
+
+
+async def test_a_new_link_on_the_same_list_moves_the_case_to_the_strong_hit(env: Env) -> None:
+    ids = await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    await screener(env).screen(TENANT_A, None)
+    registry = Registry()
+    registry.company("01234567", "SYNTHETIC SANCTIONED TRADING LIMITED")
+    companies = PostgresCompanyStore(env.worker)
+    linked = await CompanyResolver(companies, registry).verify(
+        TENANT_A, ids[TRADING], "01234567", yes
+    )
+    assert linked.linked is not None
+    summary = await screener(env).screen(TENANT_A, None)
+    assert (summary.new_hits, summary.moved) == (1, 1)
+    async with restricted(env) as connection:
+        found = await connection.execute(
+            text("SELECT c.version, h.result FROM spa.screening_case c JOIN spa.screening_hit h "
+                 "ON h.tenant_id = c.tenant_id AND h.id = c.head_hit_id")
+        )  # fmt: skip
+        assert [tuple(r) for r in found] == [(2, "STRONG")]
+    assert await count(env, "screening_hit") == 2
 
 
 async def test_a_run_with_no_active_list_records_not_screened_and_opens_no_case(env: Env) -> None:

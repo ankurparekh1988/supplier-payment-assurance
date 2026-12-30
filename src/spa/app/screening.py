@@ -47,6 +47,8 @@ class Reason(StrEnum):
     NO_ACTIVE_LIST = "NO_ACTIVE_LIST"
     LIST_INVALID = "LIST_INVALID"
     RELATED_NOT_RUN = "RELATED_NOT_RUN"
+    # Re-run list only, never stored: no result against the active list yet.
+    DIRECT_NOT_RUN = "DIRECT_NOT_RUN"
 
 
 LOOKUP_FAILURES = (

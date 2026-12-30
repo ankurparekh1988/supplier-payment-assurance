@@ -406,6 +406,9 @@ async def run(
     except SchemaUnreadableError:
         logger.error("screening.refused reason=schema_unreadable")
         return 1
+    except OSError:
+        logger.error("screening.refused reason=file_unreadable")
+        return 1
 
 
 async def _main(args: argparse.Namespace) -> int:

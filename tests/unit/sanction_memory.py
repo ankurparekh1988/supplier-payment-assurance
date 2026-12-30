@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from spa.app.sanctions import (
     ActiveList,
     CaseHead,
+    LatestDirect,
     LoadOutcome,
     LoadRequest,
     Paid,
@@ -130,7 +131,7 @@ class MemoryScreeningStore:
         heads = {
             key: CaseHead(c.case_id, c.version, digests[c.head],
                           any(h.case_id == c.case_id and h.list_id == record.active.list_id
-                              for h in hits))
+                              and h.digest == digests[c.head] for h in hits))
             for key, c in cases.items()
         }  # fmt: skip
         planned = plan_hits(record, heads)
@@ -145,12 +146,12 @@ class MemoryScreeningStore:
                                   p.hit.result.value))  # fmt: skip
         return planned
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, Reason]:
-        found: dict[UUID, Reason | None] = {}
+    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
+        found: dict[UUID, LatestDirect] = {}
         for record in self.runs.get(tenant_id, []):
             for result in record.results:
-                found[result.supplier_id] = result.direct[1]
-        return {s: r for s, r in found.items() if r is not None}
+                found[result.supplier_id] = LatestDirect(result.direct[1], record.active.list_id)
+        return found
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
         paid = [a for d, a in self.payments.get((tenant_id, supplier_id), []) if d >= since]

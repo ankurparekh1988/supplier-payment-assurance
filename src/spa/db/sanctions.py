@@ -27,6 +27,7 @@ from spa.app.sanctions import (
     ActiveList,
     CaseHead,
     ConcurrentWorkError,
+    LatestDirect,
     LoadOutcome,
     LoadRequest,
     Paid,
@@ -107,7 +108,8 @@ _INSERT_RESULTS = text(
 _HEADS = text(
     "SELECT c.case_key, c.id, c.version, h.evidence_digest, EXISTS (SELECT 1 FROM "
     "spa.screening_hit x WHERE x.tenant_id = c.tenant_id AND x.case_id = c.id "
-    "AND x.list_id = :list) AS listed FROM spa.screening_case c JOIN spa.screening_hit h "
+    "AND x.list_id = :list AND x.evidence_digest = h.evidence_digest) AS listed "
+    "FROM spa.screening_case c JOIN spa.screening_hit h "
     "ON h.tenant_id = c.tenant_id AND h.id = c.head_hit_id "
     "WHERE c.tenant_id = :t AND c.case_key = ANY (CAST(:keys AS text[]))"
 )
@@ -135,7 +137,7 @@ _MOVE_HEADS = text(
     "WHERE c.tenant_id = :t AND c.id = r.id"
 )
 _LATEST_DIRECT = text(
-    "SELECT DISTINCT ON (r.supplier_id) r.supplier_id, r.direct_reason "
+    "SELECT DISTINCT ON (r.supplier_id) r.supplier_id, r.direct_reason, u.list_id "
     "FROM spa.screening_result r JOIN spa.screening_run u "
     "ON u.tenant_id = r.tenant_id AND u.id = r.run_id WHERE r.tenant_id = :t "
     "ORDER BY r.supplier_id, u.finished_at DESC, u.id"
@@ -445,19 +447,23 @@ class PostgresScreeningStore:
             await connection.execute(_MOVE_HEADS, {"t": tenant_id, "rows": rows})
         return planned
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, Reason]:
-        """Return each supplier's direct-check reason in its latest result, if not screened.
+    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
+        """Return each screened supplier's direct check in its latest result.
 
         Args:
             tenant_id (UUID): The tenant.
 
         Returns:
-            dict[UUID, Reason]: Suppliers whose latest direct check wasn't screened.
+            dict[UUID, LatestDirect]: Its reason (None when complete) and list version.
         """
         async with bounded(self._engine) as connection:
             await use_screening(connection, tenant_id)
             rows = (await connection.execute(_LATEST_DIRECT, {"t": tenant_id})).all()
-        return {r.supplier_id: Reason(r.direct_reason) for r in rows if r.direct_reason}
+        return {
+            r.supplier_id: LatestDirect(Reason(r.direct_reason) if r.direct_reason else None,
+                                        r.list_id)
+            for r in rows
+        }  # fmt: skip
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
         """Return the supplier's current payments on or after a date.
