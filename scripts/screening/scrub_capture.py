@@ -168,9 +168,10 @@ def scrub(source: Path, target: Path) -> int:
             body = NOT_FOUND
         name = f"{len(out) + 1:04d}.json"
         text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
-        (target / name).write_text(text, encoding="utf-8")
+        (target / name).write_text(text, encoding="utf-8", newline="\n")
         out.append({"request": scrubber.request(request), "status": status, "body": name})
-    (target / "index.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    index_text = json.dumps(out, indent=2) + "\n"
+    (target / "index.json").write_text(index_text, encoding="utf-8", newline="\n")
     return len(out)
 
 
