@@ -3,9 +3,14 @@
 One thin client (httpx, HTTP Basic with the key as the user name). Every request first
 takes a slot from one in-process budget shared with the related-party checks: at most
 550 requests in any 300 seconds (the client waits for a slot) and 250 per supplier per
-process (past it, the check stops as ``CH_RATE_LIMITED``). Nothing is retried: a 429 is
-``CH_RATE_LIMITED``; a 5xx, a timeout, a transport error, a refused key or an unusable
-body is ``CH_UNAVAILABLE``. With no key configured, no request is made (``NO_KEY``).
+process (past it, that supplier's check stops as ``CH_INCOMPLETE``). Nothing is retried:
+a 429 is ``CH_RATE_LIMITED`` and stops every later request in the process too; a 5xx, a
+timeout, a transport error, a refused key, an unusable body or a profile for another
+number is ``CH_UNAVAILABLE``. With no key configured, no request is made (``NO_KEY``).
+
+A search is complete only when it read every result it was told of: a total was given,
+that many rows arrived within the page limit, and every row was usable. Anything less
+is marked incomplete, which never auto-links.
 
 Each response body's SHA-256 is kept as evidence. An optional capture directory, for an
 operator's local development session only, keeps each exchange for scrubbing before
@@ -34,7 +39,7 @@ from spa.app.screening import (
     Reason,
     Search,
 )
-from spa.domain.screening import Listed
+from spa.domain.screening import Listed, canonical_number
 
 BASE_URL: Final = "https://api.company-information.service.gov.uk"
 
@@ -82,6 +87,16 @@ class RequestBudget:
         self._sent: deque[float] = deque()
         self._per_supplier: dict[UUID, int] = {}
         self._lock = asyncio.Lock()
+        self._halted = False
+
+    @property
+    def halted(self) -> bool:
+        """Whether Companies House throttled this process (no request is sent after)."""
+        return self._halted
+
+    def halt(self) -> None:
+        """Stop every later request: Companies House answered 429."""
+        self._halted = True
 
     def used(self, supplier: UUID) -> int:
         """Return the requests a supplier has used.
@@ -101,11 +116,14 @@ class RequestBudget:
             supplier (UUID): The supplier the request is for.
 
         Raises:
-            LookupFailedError: ``CH_RATE_LIMITED`` once the supplier's cap is reached.
+            LookupFailedError: ``CH_RATE_LIMITED`` after a 429 in this process;
+                ``CH_INCOMPLETE`` once the supplier's own cap is reached.
         """
         async with self._lock:
-            if self.used(supplier) >= self._limits.supplier_requests:
+            if self._halted:
                 raise LookupFailedError(Reason.CH_RATE_LIMITED)
+            if self.used(supplier) >= self._limits.supplier_requests:
+                raise LookupFailedError(Reason.CH_INCOMPLETE)
             while True:
                 now = self._clock()
                 while self._sent and now - self._sent[0] >= self._limits.window_seconds:
@@ -125,10 +143,15 @@ class Capture:
 
         Args:
             directory (Path): Outside the repository; scrub before committing anything.
+                An existing capture there is appended to.
         """
         directory.mkdir(parents=True, exist_ok=True)
         self._dir = directory
-        self._index: list[dict[str, object]] = []
+        # Later runs into the same directory append, so one session is one capture.
+        index = directory / "index.json"
+        self._index: list[dict[str, object]] = (
+            json.loads(index.read_text("utf-8")) if index.is_file() else []
+        )
 
     def keep(self, request: str, status: int, body: bytes) -> None:
         """Keep one exchange.
@@ -162,15 +185,22 @@ def _text(value: object) -> str | None:
 def _listed(item: object) -> Listed | None:
     if not isinstance(item, dict):
         return None
-    number, name = _text(item.get("company_number")), _text(item.get("title"))
+    number = canonical_number(_text(item.get("company_number")) or "")
+    name = _text(item.get("title"))
     if number is None or name is None:
         return None
     return Listed(number, name, _text(item.get("company_status")) or "unknown")
 
 
-def _profile(body: dict[str, Any], digest: str) -> Profile:
-    number, name = _text(body.get("company_number")), _text(body.get("company_name"))
-    if number is None or name is None:
+def _total(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _profile(body: dict[str, Any], digest: str, requested: str) -> Profile:
+    number = canonical_number(_text(body.get("company_number")) or "")
+    name = _text(body.get("company_name"))
+    # A profile for any other number is no evidence about the one asked for.
+    if number != requested or name is None:
         raise LookupFailedError(Reason.CH_UNAVAILABLE)
     office = body.get("registered_office_address")
     postcode = _text(office.get("postal_code")) if isinstance(office, dict) else None
@@ -233,6 +263,7 @@ class CompaniesHouse:
         if self._capture is not None:
             self._capture.keep(f"GET {request}", response.status_code, response.content)
         if response.status_code == 429:
+            self._budget.halt()
             raise LookupFailedError(Reason.CH_RATE_LIMITED)
         if response.status_code not in (200, 404):
             raise LookupFailedError(Reason.CH_UNAVAILABLE)
@@ -256,33 +287,39 @@ class CompaniesHouse:
             supplier (UUID): The supplier, for its request cap.
 
         Returns:
-            Search: Every listed company, whether capped, and the pages' digest.
+            Search: Every listed company, whether incomplete, and the pages' digest.
 
         Raises:
             LookupFailedError: No key, rate-limited or unavailable.
         """
         listed: list[Listed] = []
         digests: list[str] = []
-        total = 0
+        received, total, unusable, missing = 0, None, False, False
         size = self._limits.page_size
         for page in range(self._limits.pages):
             params = {"q": query, "items_per_page": str(size), "start_index": str(page * size)}
             status, body = await self._get("/search/companies", params, supplier)
             digests.append(hashlib.sha256(body).hexdigest())
             if status == 404:
+                missing = True
                 break
             parsed = self._json(body)
             items = parsed.get("items")
             if not isinstance(items, list):
                 raise LookupFailedError(Reason.CH_UNAVAILABLE)
-            listed.extend(x for x in (_listed(i) for i in items) if x is not None)
-            raw_total = parsed.get("total_results")
-            total = raw_total if isinstance(raw_total, int) else len(listed)
-            if not items or (page + 1) * size >= total:
+            for item in items:
+                found = _listed(item)
+                unusable = unusable or found is None
+                if found is not None:
+                    listed.append(found)
+            received += len(items)
+            total = _total(parsed.get("total_results"))
+            # No total, a short page or every row read: no further page can help.
+            if total is None or len(items) < size or received >= total:
                 break
-        capped = total > self._limits.pages * size
+        complete = total is not None and received == total and not unusable and not missing
         combined = hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
-        return Search(tuple(listed), capped, combined)
+        return Search(tuple(listed), not complete, combined)
 
     async def profile(self, number: str, supplier: UUID) -> Profile:
         """Read one company's profile.
@@ -298,9 +335,10 @@ class CompaniesHouse:
             ProfileNotFoundError: No such company.
             LookupFailedError: No key, rate-limited or unavailable.
         """
-        if not number.isalnum() or len(number) > 10:
+        requested = canonical_number(number)
+        if requested is None:
             raise ProfileNotFoundError
-        status, body = await self._get(f"/company/{number.upper()}", {}, supplier)
+        status, body = await self._get(f"/company/{requested}", {}, supplier)
         if status == 404:
             raise ProfileNotFoundError
-        return _profile(self._json(body), hashlib.sha256(body).hexdigest())
+        return _profile(self._json(body), hashlib.sha256(body).hexdigest(), requested)

@@ -756,7 +756,7 @@ class ScreeningSettings(BaseSettings):
         window_requests (int): Requests in any window, shared with related checks.
         window_seconds (float): The window's length.
         supplier_requests (int): Requests per supplier per process.
-        pages (int): Search pages read at most.
+        pages (int): Search pages read at most (1 to 5).
         page_size (int): Results per search page.
         timeout_seconds (float): Per request.
     """
@@ -773,7 +773,7 @@ class ScreeningSettings(BaseSettings):
     window_requests: int = Field(default=550, ge=1)
     window_seconds: float = Field(default=300.0, gt=0)
     supplier_requests: int = Field(default=250, ge=1)
-    pages: int = Field(default=5, ge=1, le=20)
+    pages: int = Field(default=5, ge=1, le=5)
     page_size: int = Field(default=100, ge=1, le=100)
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 

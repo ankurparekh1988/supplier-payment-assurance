@@ -96,6 +96,34 @@ test('a same-supplier case names its supplier and source once; payments run orig
   await expect((await column(table, 'Published')).first()).toHaveText(/^[A-Z][a-z]{2} \d{4}$/)
 })
 
+test("each payment shows its supplier's company status on that date, once the company is linked", async ({ page }) => {
+  const [first] = await reset(page)
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  const members = page.getByRole('tabpanel', { name: /Member payments/ })
+  const table = members.getByRole('table')
+  await expect(members.getByRole('columnheader', { name: 'Company on payment date' })).toBeVisible()
+  await expect(members.locator('tbody tr').first()).toBeVisible()
+  for (const cell of await (await column(table, 'Company on payment date')).allTextContents()) {
+    expect(cell).toBe('Not verified')
+  }
+  // Both suppliers confirmed through the real resolver: Acme's company was incorporated
+  // on 4 September 2026, between its payments; Beta's long before.
+  const linked = await page.request.post('/__e2e/link-companies')
+  expect(await linked.json()).toEqual({ linked: 2 })
+  await page.reload()
+  await expect(members.locator('tbody tr').first()).toBeVisible()
+  const cells = await (await column(table, 'Company on payment date')).allTextContents()
+  const dates = (await (await column(table, 'Date')).allTextContents()).map((d) => d.split('/').reverse().join('-'))
+  expect(cells.length).toBeGreaterThan(0)
+  cells.forEach((cell, i) => {
+    expect(cell).toMatch(/operator-confirmed · checked \d{2}\/\d{2}\/\d{4}$/)
+    expect(cell).toMatch(/now active/)
+    const status = cell.startsWith('Not yet incorporated') ? 'before' : cell.startsWith('Existed on this date') ? 'existed' : 'other'
+    if (cell.includes('01500001')) expect(status).toBe(dates[i] < '2026-09-04' ? 'before' : 'existed')
+    else expect(cell).toContain('01500002')
+  })
+})
+
 test('payments sort by date or amount and filter by date and amount range', async ({ page }) => {
   await reset(page)
   // The three-payment case: £1,250.00 on 2, 5 and 8 September 2026.

@@ -2,7 +2,7 @@
 
 Each capture directory holds an ``index.json`` of requests, statuses and body files, as
 the adapter's capture writes them. ``synthetic`` is hand-made in the API's shape;
-``live`` holds an operator's scrubbed development captures when present. Failure
+``live`` holds the scrubbed captures of an operator's local development session. Failure
 mapping and the shared limits use inline transports.
 """
 
@@ -75,7 +75,7 @@ async def test_a_search_reads_every_listed_company_with_basic_auth(synthetic: Re
         ("07654321", "ACME WIDGETS (NORTH) LIMITED", "active"),
         ("04444444", "ACME WIDGETS LIMITED", "dissolved"),
     ]
-    assert found.capped is False and len(found.digest) == 64
+    assert found.incomplete is False and len(found.digest) == 64
     [request] = synthetic.seen
     assert request.headers["authorization"].startswith("Basic ")
     assert KEY not in str(request.url)
@@ -104,29 +104,46 @@ async def test_an_unknown_number_is_not_found(synthetic: Replay) -> None:
         await client(synthetic).profile("09999999", SUPPLIER)
 
 
-async def test_a_search_stops_at_its_page_limit_and_says_it_was_capped(synthetic: Replay) -> None:
+async def test_a_search_stopped_at_its_page_limit_is_incomplete(synthetic: Replay) -> None:
     limits = Limits(pages=2, page_size=2)
     found = await client(synthetic, limits).search("Generic Services Ltd", SUPPLIER)
-    assert len(found.listed) == 4 and found.capped is True
+    assert len(found.listed) == 4 and found.incomplete is True
     assert len(synthetic.seen) == 2
 
 
-async def test_the_scrubbed_live_capture_replays_once_committed() -> None:
-    # No skip: CI refuses skipped tests. Until a scrubbed capture is committed there is
-    # nothing to replay, and the synthetic tests above cover the adapter.
-    if not (FIXTURES / "live").is_dir():
-        return
-    live = Replay(FIXTURES / "live")
-    ch = client(live)
-    for (method, path, query), (status, _) in live.exchanges.items():
-        assert method == "GET"
-        params = dict(query)
-        if path == "/search/companies":
-            if int(params["start_index"]) == 0:
-                await ch.search(params["q"], uuid4())
-        elif status == 200:
-            assert (await ch.profile(path.rsplit("/", 1)[1], uuid4())).number
-    assert {(r.method, r.url.path) for r in live.seen} <= {(m, p) for m, p, _ in live.exchanges}
+async def test_the_scrubbed_live_capture_replays_a_search_and_a_profile() -> None:
+    live = FIXTURES / "live"
+    assert (live / "index.json").is_file(), "the scrubbed live capture is missing"
+    replay = Replay(live)
+    answered = {k for k, (status, _) in replay.exchanges.items() if status in (200, 404)}
+    first_pages = [
+        dict(query)["q"]
+        for (_, path, query), (status, _) in replay.exchanges.items()
+        if path == "/search/companies" and dict(query).get("start_index") == "0" and status == 200
+    ]
+    profiles = [
+        (path.rsplit("/", 1)[1], status)
+        for (_, path, _), (status, _) in replay.exchanges.items()
+        if path.startswith("/company/") and status in (200, 404)
+    ]
+    assert first_pages, "the capture needs an answered search"
+    assert any(status == 200 for _, status in profiles), "the capture needs a found profile"
+    ch = client(replay)
+    for query in first_pages:
+        found = await ch.search(query, uuid4())
+        assert found.listed, f"a captured search lists no company: {query}"
+        for company in found.listed:
+            assert company.number.startswith("ZZ") and company.name.startswith("SYNTHETIC ")
+    for number, status in profiles:
+        if status == 404:
+            with pytest.raises(ProfileNotFoundError):
+                await ch.profile(number, uuid4())
+            continue
+        read = await ch.profile(number, uuid4())
+        assert read.number == number and read.name.startswith("SYNTHETIC COMPANY ")
+        assert read.status and read.postcode == "ZZ1 1ZZ"
+    # Every answered exchange was replayed, and nothing uncaptured was asked for.
+    assert {_key(r.method, str(r.url)) for r in replay.seen} == answered
 
 
 # --- Failures map to reasons and are never retried ---
@@ -191,7 +208,7 @@ async def test_no_key_makes_no_request() -> None:
 # --- The shared limits ---
 
 
-async def test_the_per_supplier_cap_stops_that_supplier_only() -> None:
+async def test_the_per_supplier_cap_stops_that_supplier_only_as_incomplete() -> None:
     limits = Limits(supplier_requests=2)
     budget = RequestBudget(limits, sleep=no_sleep)
     other = uuid4()
@@ -199,7 +216,8 @@ async def test_the_per_supplier_cap_stops_that_supplier_only() -> None:
     await budget.take(SUPPLIER)
     with pytest.raises(LookupFailedError) as failed:
         await budget.take(SUPPLIER)
-    assert failed.value.reason is Reason.CH_RATE_LIMITED
+    # A local cap, told apart from Companies House throttling.
+    assert failed.value.reason is Reason.CH_INCOMPLETE and not budget.halted
     await budget.take(other)
     assert (budget.used(SUPPLIER), budget.used(other)) == (2, 1)
 
@@ -220,6 +238,19 @@ async def test_a_full_window_waits_for_the_oldest_slot_to_expire() -> None:
     assert waits == [200.0]
 
 
+async def test_later_runs_append_to_the_same_capture(tmp_path: Path) -> None:
+    for query in ("Acme Widgets Ltd", "Beta Paving Ltd"):  # two separate processes
+        transport, _ = answering(200, b'{"items": [], "total_results": 0}')
+        ch = CompaniesHouse(
+            KEY, RequestBudget(Limits()), Limits(), "https://ch.test", transport,
+            Capture(tmp_path),
+        )  # fmt: skip
+        await ch.search(query, SUPPLIER)
+    index = json.loads((tmp_path / "index.json").read_text("utf-8"))
+    assert [e["body"] for e in index] == ["0001.json", "0002.json"]
+    assert "Beta" in index[1]["request"] and (tmp_path / "0001.json").is_file()
+
+
 async def test_the_capture_keeps_the_exchange_but_never_the_key(tmp_path: Path) -> None:
     transport, _ = answering(200, b'{"items": [], "total_results": 0}')
     limits = Limits()
@@ -230,3 +261,101 @@ async def test_the_capture_keeps_the_exchange_but_never_the_key(tmp_path: Path) 
     [entry] = json.loads((tmp_path / "index.json").read_text("utf-8"))
     assert entry["status"] == 200 and entry["request"].startswith("GET /search/companies?q=")
     assert not any(KEY in text for text in _texts(tmp_path))
+
+
+# --- A search is complete only when it read every result (R264-03) ---
+
+
+def pages(*bodies: object) -> tuple[httpx.MockTransport, list[str]]:
+    """Answer successive requests with these bodies; an int is a bare status."""
+    seen: list[str] = []
+    queue = list(bodies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        body = queue.pop(0)
+        if isinstance(body, int):
+            return httpx.Response(body, content=b"{}")
+        return httpx.Response(200, content=json.dumps(body).encode())
+
+    return httpx.MockTransport(handler), seen
+
+
+def item(number: object, title: object = "ACME WIDGETS LIMITED") -> dict[str, object]:
+    return {"company_number": number, "title": title, "company_status": "active"}
+
+
+async def test_a_complete_exact_search_is_complete() -> None:
+    transport, _ = pages({"items": [item("01234567")], "total_results": 1})
+    found = await client(transport).search("Acme Widgets Ltd", SUPPLIER)
+    assert found.incomplete is False and [c.number for c in found.listed] == ["01234567"]
+
+
+@pytest.mark.parametrize(
+    ("bodies", "why"),
+    [
+        (({"items": [item("01234567")], "total_results": 2},), "fewer rows than advertised"),
+        (({"items": [item("01234567"), item(None)], "total_results": 2},), "an unusable row"),
+        (({"items": [item("01234567"), item("12-34")], "total_results": 2},), "a bad number"),
+        (({"items": [item("01234567")]},), "no total"),
+        (({"items": [item("01234567")], "total_results": True},), "a non-integer total"),
+        (
+            ({"items": [item("01234567"), item("07654321", "B LTD")], "total_results": 3}, 404),
+            "a missing next page",
+        ),
+        (
+            ({"items": [item("01234567"), item("07654321", "B LTD")], "total_results": 3},
+             {"items": [], "total_results": 3}),
+            "an empty next page",
+        ),
+    ],
+)  # fmt: skip
+async def test_a_search_that_cannot_prove_it_read_everything_is_incomplete(
+    bodies: tuple[object, ...], why: str
+) -> None:
+    transport, _ = pages(*bodies)
+    found = await client(transport, Limits(page_size=2)).search("Acme Widgets Ltd", SUPPLIER)
+    assert found.incomplete is True, why
+    assert "01234567" in [c.number for c in found.listed]  # still evidence for an operator
+
+
+async def test_numbers_are_canonical_in_search_and_profile() -> None:
+    transport, seen = pages(
+        {"items": [item("1234567")], "total_results": 1},
+        {"company_number": "01234567", "company_name": "ACME WIDGETS LIMITED"},
+    )
+    ch = client(transport)
+    assert [c.number for c in (await ch.search("Acme", SUPPLIER)).listed] == ["01234567"]
+    assert (await ch.profile("1234567", SUPPLIER)).number == "01234567"
+    assert seen[1].endswith("/company/01234567")
+
+
+@pytest.mark.parametrize("returned", ["07654321", None, "sc123456x"])
+async def test_a_profile_for_any_other_number_is_unavailable(returned: object) -> None:
+    transport, _ = pages({"company_number": returned, "company_name": "ACME WIDGETS LIMITED"})
+    with pytest.raises(LookupFailedError) as failed:
+        await client(transport).profile("01234567", SUPPLIER)
+    assert failed.value.reason is Reason.CH_UNAVAILABLE
+
+
+# --- A 429 stops every later request; lower limits are honoured (R264-05) ---
+
+
+async def test_after_a_429_no_further_request_is_sent() -> None:
+    transport, seen = pages(429)
+    ch = client(transport)
+    with pytest.raises(LookupFailedError) as first:
+        await ch.search("Acme Widgets Ltd", SUPPLIER)
+    for call in (ch.search("Beta Paving Ltd", uuid4()), ch.profile("01234567", uuid4())):
+        with pytest.raises(LookupFailedError) as later:
+            await call
+        assert later.value.reason is Reason.CH_RATE_LIMITED
+    assert first.value.reason is Reason.CH_RATE_LIMITED and len(seen) == 1
+
+
+async def test_lower_page_limits_are_honoured() -> None:
+    full = {"items": [item("01234567"), item("07654321", "B LTD")], "total_results": 9}
+    transport, seen = pages(full, full, full)
+    found = await client(transport, Limits(pages=2, page_size=2)).search("Acme", SUPPLIER)
+    assert len(seen) == 2 and found.incomplete is True
+    assert all("items_per_page=2" in url for url in seen)

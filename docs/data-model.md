@@ -454,24 +454,30 @@ evidence a person can read and reverse, never a change to the grouping.
 
 | Table | Holds | Guarded by |
 | --- | --- | --- |
-| `company_check` | One record per Companies House read for a supplier: a search (the query, every candidate scored by the frozen `screen-name/1` rule, whether the result was capped) or a profile (number, name, raw status, incorporation and dissolution dates, previous names), with its outcome and the SHA-256 of the response | Only a found profile carries company facts, and only an answered read carries a digest; a failure (`NO_KEY`, `CH_UNAVAILABLE`, `CH_RATE_LIMITED`) is recorded too |
-| `supplier_company` | Each supplier's link history as numbered versions: `LINK` (number, method `AUTO_EXACT_CURRENT` or `OPERATOR_CONFIRMED`, and the profile check it rests on) or `UNLINK` | Versions run 1, 2, … with no gap (a self-reference to the previous one). A link cites a found profile of the same tenant, supplier and number. An unlink follows a link. An automatic link is only ever version 1, so a supplier a person has unlinked is never re-linked automatically |
+| `company_check` | One record per Companies House read for a supplier: a search (the query, every candidate scored by the frozen `screen-name/1` rule, whether it read every result) or a profile (number, name, raw status, incorporation and dissolution dates, previous names), with its outcome and the SHA-256 of the response | Only a found profile carries company facts, and only an answered read carries a digest; a failure (`NO_KEY`, `CH_UNAVAILABLE`, `CH_RATE_LIMITED`, or `CH_INCOMPLETE` at the per-supplier cap) is recorded too. Classification fixed to `STANDARD`, with the screening policy |
+| `supplier_company` | Each supplier's link history as numbered versions: `LINK` (number, method `AUTO_EXACT_CURRENT` or `OPERATOR_CONFIRMED`, and the profile check it rests on) or `UNLINK` | Versions run 1, 2, … with no gap (a self-reference to the previous one). A link cites a found profile of the same tenant, supplier and number. An unlink follows a link. An automatic link is only ever version 1, so a supplier a person has unlinked is never re-linked automatically. Classification fixed to `STANDARD` |
 
 - **Applicability by legal form.** Identity applies only to a supplier whose name ends
   in a company legal form (Ltd, PLC, LLP and their long forms); anyone else is
-  `NOT_APPLICABLE`, never pending, even if linked.
+  `NOT_APPLICABLE`, never searched or verified, never pending, even if linked.
 - **Automatic links are narrow.** Exactly one active company whose current name equals
-  the supplier's after normalization, on an uncapped search, and confirmed by a profile
-  read. Everything else waits for a person to confirm a number.
+  the supplier's after normalization, on a complete search (a total was given and every
+  row arrived and was usable, within five pages), confirmed by a profile read of that
+  same number. Everything else waits for a person to confirm a number at a prompt.
+- **Re-checks.** A failed or empty read of the linked number leaves the link in place
+  but the identity not screened, with its reason, until a later read succeeds. A
+  confirmed profile with changed facts becomes a new link version, so the dated view
+  follows it; the same facts write nothing. Reads of other numbers never displace it.
 - **Status on a payment date** comes only from the linked profile's incorporation and
   dissolution dates: before incorporation, existed, after dissolution, or unknown when
   a date is missing or the dates disagree. The current status is shown apart.
 - **Immutable and tenant-scoped**, as for suppliers: insert-only, forced RLS and the
   tenant policy. The worker writes; the API only reads. Migration `0017` is refused
   on downgrade if any row exists.
-- **Request limits** are settings: 550 requests per 300 s, 250 per supplier, five
-  pages of 100 per search, no retry. A capped or failed read leaves the supplier
-  pending with its reason, never "no company".
+- **Request limits** are settings: 550 requests per 300 s, 250 per supplier, at most
+  five pages of 100 per search, no retry. After a 429 nothing more is sent in that run.
+  An incomplete or failed read leaves the supplier pending with its reason, never "no
+  company".
 
 ## Duplicate candidates
 

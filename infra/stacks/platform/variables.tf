@@ -73,7 +73,7 @@ variable "envelope_secret_name" {
 }
 
 variable "companies_house_secret_name" {
-  description = "Key Vault secret holding the Companies House API key for on-demand screening, given to worker jobs as COMPANIES_HOUSE_API_KEY. Null (the default) wires nothing."
+  description = "Key Vault secret holding the Companies House API key for on-demand screening, given to the worker job only as COMPANIES_HOUSE_API_KEY. Null (the default) wires nothing."
   type        = string
   default     = null
 }

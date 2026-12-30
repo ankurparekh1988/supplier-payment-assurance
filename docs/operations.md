@@ -116,10 +116,13 @@ docker compose run --rm screening company verify --tenant "$TENANT" --supplier "
 docker compose run --rm screening company unlink --tenant "$TENANT" --supplier "$SUPPLIER"
 ```
 
-`--all` searches every supplier with a company legal form that has never been linked.
-`verify` shows the company's profile and asks before linking (`--yes` skips the
-question). `pending` lists each supplier still waiting, with its reason, then the counts.
-Request limits are the `SPA_SCREENING_*` settings in `.env.example`.
+`--all` searches every supplier with a company legal form that has never been linked;
+a supplier without one is refused before any request. `verify` shows the company's
+profile and links only when you answer `y`. `pending` lists each supplier still waiting,
+with its reason, then the counts. Request limits are the `SPA_SCREENING_*` settings in
+`.env.example` (lower them freely; searches read at most five pages). If Companies
+House answers 429, the run stops, says how many suppliers it didn't search, and exits
+3; nothing is retried.
 
 `--capture` keeps every request and response under `./captures`, which git ignores. The
 key is never written there. Before any of it is committed as a test fixture, scrub it:

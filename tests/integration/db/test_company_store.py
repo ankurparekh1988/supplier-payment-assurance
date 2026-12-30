@@ -91,7 +91,7 @@ async def test_search_verify_and_unlink_persist_as_immutable_versions(env: Env) 
     assert confirmed.linked is not None
     [profile] = await env.sql(
         "SELECT company_number, company_name, raw_status, incorporated_on, previous_names, "
-        "response_sha256, candidates, capped FROM spa.company_check "
+        "response_sha256, candidates, incomplete FROM spa.company_check "
         "WHERE supplier_id = :s AND kind = 'PROFILE'",
         s=ids["Acme Widgets Ltd"],
     )
@@ -100,7 +100,7 @@ async def test_search_verify_and_unlink_persist_as_immutable_versions(env: Env) 
         "active",
         date(2010, 1, 4),
     )
-    assert profile.previous_names == [] and profile.candidates == [] and not profile.capped
+    assert profile.previous_names == [] and profile.candidates == [] and not profile.incomplete
     [search] = await env.sql(
         "SELECT outcome, candidates FROM spa.company_check WHERE supplier_id = :s "
         "AND kind = 'SEARCH'",
@@ -162,8 +162,8 @@ async def test_identical_names_in_two_tenants_stay_apart(env: Env) -> None:
     [check] = await env.sql("SELECT id FROM spa.company_check WHERE kind = 'PROFILE'")
     insert = (
         "INSERT INTO spa.supplier_company (tenant_id, supplier_id, version, action, method, "
-        "company_number, profile_check_id, rule_version) VALUES (:t, :s, 1, 'LINK', "
-        "'OPERATOR_CONFIRMED', '01234567', :c, 'screen-name/1')"
+        "company_number, profile_check_id, rule_version, restricted_class) VALUES (:t, :s, 1, "
+        "'LINK', 'OPERATOR_CONFIRMED', '01234567', :c, 'screen-name/1', 'STANDARD')"
     )
     assert await refused(env, insert, TENANT_B, t=TENANT_B, s=b, c=check.id) == "23503"
 
@@ -179,17 +179,21 @@ async def test_the_schema_refuses_links_the_rules_forbid(env: Env) -> None:
     search_id = uuid4()
     await env.as_worker(
         "INSERT INTO spa.company_check (tenant_id, id, supplier_id, kind, outcome, rule_version, "
-        "query, candidates, capped, response_sha256) VALUES (:t, :id, :s, 'SEARCH', 'NOT_FOUND', "
-        "'screen-name/1', 'Acme', '[]', false, repeat('a', 64))",
+        "query, candidates, incomplete, response_sha256, restricted_class) VALUES (:t, :id, :s, "
+        "'SEARCH', 'NOT_FOUND', 'screen-name/1', 'Acme', '[]', false, repeat('a', 64), "
+        "'STANDARD')",
         t=TENANT_A, id=search_id, s=acme,
     )  # fmt: skip
     insert = (
         "INSERT INTO spa.supplier_company (tenant_id, supplier_id, version, action, method, "
-        "company_number, profile_check_id, rule_version) VALUES (:t, :s, :v, :a, :m, :n, :c, "
-        "'screen-name/1')"
+        "company_number, profile_check_id, rule_version, restricted_class) VALUES (:t, :s, :v, "
+        ":a, :m, :n, :c, 'screen-name/1', :class)"
     )
     base = {"t": TENANT_A, "s": acme, "v": 1, "a": "LINK", "m": "OPERATOR_CONFIRMED",
-            "n": "01234567", "c": check.id}  # fmt: skip
+            "n": "01234567", "c": check.id, "class": "STANDARD"}  # fmt: skip
+    # Company evidence is fixed STANDARD: SCREENING is refused, by the screening policy
+    # (the worker holds no screening permission) or the fixed-class check.
+    assert await refused(env, insert, **{**base, "class": "SCREENING"}) in {"42501", "23514"}
     # Another supplier's profile, a search instead of a profile, or another number.
     assert await refused(env, insert, **{**base, "s": beta}) == "23503"
     assert await refused(env, insert, **{**base, "c": search_id}) == "23503"
@@ -207,14 +211,14 @@ async def test_the_schema_refuses_links_the_rules_forbid(env: Env) -> None:
     # A found profile carries its facts; a search carries no profile facts.
     profile_without_number = (
         "INSERT INTO spa.company_check (tenant_id, id, supplier_id, kind, outcome, rule_version, "
-        "candidates, capped, response_sha256) VALUES (:t, :id, :s, 'PROFILE', 'FOUND', "
-        "'screen-name/1', '[]', false, repeat('a', 64))"
+        "candidates, incomplete, response_sha256, restricted_class) VALUES (:t, :id, :s, "
+        "'PROFILE', 'FOUND', 'screen-name/1', '[]', false, repeat('a', 64), 'STANDARD')"
     )
     assert await refused(env, profile_without_number, t=TENANT_A, id=uuid4(), s=acme) == "23514"
     failed_with_digest = (
         "INSERT INTO spa.company_check (tenant_id, id, supplier_id, kind, outcome, rule_version, "
-        "candidates, capped, response_sha256) VALUES (:t, :id, :s, 'SEARCH', 'CH_UNAVAILABLE', "
-        "'screen-name/1', '[]', false, repeat('a', 64))"
+        "candidates, incomplete, response_sha256, restricted_class) VALUES (:t, :id, :s, "
+        "'SEARCH', 'CH_UNAVAILABLE', 'screen-name/1', '[]', false, repeat('a', 64), 'STANDARD')"
     )
     assert await refused(env, failed_with_digest, t=TENANT_A, id=uuid4(), s=acme) == "23514"
 
@@ -250,8 +254,8 @@ async def test_the_app_reads_company_evidence_but_never_writes_it(env: Env) -> N
             "SELECT first_manifest_id FROM spa.supplier_alias",
             "SELECT created_at FROM spa.supplier",
             "INSERT INTO spa.supplier_company (tenant_id, supplier_id, version, action, "
-            "rule_version) VALUES (gen_random_uuid(), gen_random_uuid(), 1, 'UNLINK', "
-            "'screen-name/1')",
+            "rule_version, restricted_class) VALUES (gen_random_uuid(), gen_random_uuid(), 1, "
+            "'UNLINK', 'screen-name/1', 'STANDARD')",
             "DELETE FROM spa.company_check",
         ):
             with pytest.raises(DBAPIError) as caught:

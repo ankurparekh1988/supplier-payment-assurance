@@ -17,6 +17,7 @@ threshold or the Unicode database is a new rule version.
 
 import hashlib
 import json
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -178,7 +179,7 @@ class Assessment:
     Attributes:
         candidates (tuple[Candidate, ...]): Qualifying companies, best first.
         auto_link (Candidate | None): The one active company whose current name equals
-            the supplier's exactly, when the search wasn't capped.
+            the supplier's exactly, when the search was complete.
     """
 
     candidates: tuple[Candidate, ...]
@@ -194,18 +195,40 @@ class Assessment:
         return len(self.candidates) > 1
 
 
-def assess(aliases: Sequence[str], listed: Sequence[Listed], capped: bool) -> Assessment:
+_NUMBER = re.compile(r"^[A-Z0-9]{8}$")
+
+
+def canonical_number(value: str) -> str | None:
+    """Return a company number in Companies House's canonical form.
+
+    Upper case, and an all-digit number padded to eight digits ("1234567" is
+    "01234567"); anything else that isn't eight letters and digits is no number.
+
+    Args:
+        value (str): A number as typed or returned.
+
+    Returns:
+        str | None: The canonical number, or None when it isn't one.
+    """
+    text = value.strip().upper()
+    if text.isdigit() and len(text) < 8:
+        text = text.zfill(8)
+    return text if _NUMBER.match(text) else None
+
+
+def assess(aliases: Sequence[str], listed: Sequence[Listed], incomplete: bool) -> Assessment:
     """Score a search result against a supplier's spellings.
 
     Auto-links only when exactly one active company's normalised current name equals a
-    normalised spelling and the search wasn't capped. Previous names aren't in
+    normalised spelling and the search was complete. Previous names aren't in
     ``listed``; dissolved companies, fuzzy scores (even 100) and two exact active
     companies never auto-link.
 
     Args:
         aliases (Sequence[str]): The supplier's published spellings.
         listed (Sequence[Listed]): Every company the search returned.
-        capped (bool): The search stopped at its page limit with more results left.
+        incomplete (bool): The search didn't prove it read every result (page limit,
+            a short or unusable page, or no total).
 
     Returns:
         Assessment: Qualifying candidates and any automatic link.
@@ -221,7 +244,7 @@ def assess(aliases: Sequence[str], listed: Sequence[Listed], capped: bool) -> As
         )
     candidates = tuple(sorted(found.values(), key=lambda c: (-c.score, c.number)))
     exact = [c for c in candidates if c.exact and c.status == ACTIVE]
-    auto = exact[0] if len(exact) == 1 and not capped else None
+    auto = exact[0] if len(exact) == 1 and not incomplete else None
     return Assessment(candidates, auto)
 
 

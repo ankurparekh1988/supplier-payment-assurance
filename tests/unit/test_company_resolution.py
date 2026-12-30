@@ -21,6 +21,7 @@ from spa.app.screening import (
     Link,
     LookupFailedError,
     Method,
+    NotApplicableError,
     Outcome,
     Pending,
     Profile,
@@ -69,13 +70,27 @@ class MemoryStore:
 
     async def latest(self, tenant_id: UUID) -> dict[UUID, LatestChecks]:
         found: dict[UUID, LatestChecks] = {}
-        for t, s, _, check in self.checks:
+        for t, s, check_id, check in self.checks:
             if t != tenant_id:
                 continue
             last = found.get(s, LatestChecks())
-            search = check.outcome if check.kind is Kind.SEARCH else last.last_search
-            found[s] = LatestChecks(check.outcome, search)
+            searched = check.kind is Kind.SEARCH
+            profiles = dict(last.profiles)
+            if not searched and check.query is not None:
+                profiles[check.query] = (check_id, check.outcome)
+            found[s] = LatestChecks(
+                check.outcome,
+                check.outcome if searched else last.last_search,
+                check.incomplete if searched else last.search_incomplete,
+                profiles,
+            )
         return found
+
+    async def profile(self, tenant_id: UUID, check_id: UUID) -> Profile | None:
+        for t, _, c, check in self.checks:
+            if (t, c) == (tenant_id, check_id) and check.outcome is Outcome.FOUND:
+                return check.profile
+        return None
 
     async def write_link(self, tenant_id: UUID, supplier_id: UUID, link: Link) -> None:
         history = self.versions.setdefault((tenant_id, supplier_id), [])
@@ -104,8 +119,9 @@ class Registry:
 
     listed: dict[str, tuple[Listed, ...]] = field(default_factory=dict)
     profiles: dict[str, Profile] = field(default_factory=dict)
-    capped: bool = False
+    incomplete: bool = False
     failure: Reason | None = None
+    profile_failure: Reason | None = None
     calls: list[str] = field(default_factory=list)
 
     def company(self, number: str, name: str, status: str = "active", **kw: object) -> None:
@@ -118,12 +134,12 @@ class Registry:
         items = self.listed.get(query)
         if items is None:
             items = tuple(Listed(p.number, p.name, p.status) for p in self.profiles.values())
-        return Search(items, self.capped, "s" * 64)
+        return Search(items, self.incomplete, "s" * 64)
 
     async def profile(self, number: str, supplier: UUID) -> Profile:
         self.calls.append(f"profile:{number}")
-        if self.failure is not None:
-            raise LookupFailedError(self.failure)
+        if (self.failure or self.profile_failure) is not None:
+            raise LookupFailedError(self.failure or self.profile_failure)  # type: ignore[arg-type]
         if number not in self.profiles:
             raise ProfileNotFoundError
         return self.profiles[number]
@@ -327,13 +343,15 @@ async def test_two_qualifying_profiles_without_a_confirmed_choice_stay_ambiguous
     assert (await r.identity(TENANT_A, supplier)).state is CheckState.COMPLETE
 
 
-async def test_a_capped_search_never_auto_links(store: MemoryStore, registry: Registry) -> None:
+async def test_a_search_stopped_at_its_page_limit_never_auto_links(
+    store: MemoryStore, registry: Registry
+) -> None:
     supplier = store.add(TENANT_A, "Acme Widgets Ltd")
     registry.company("01234567", "ACME WIDGETS LIMITED")
-    registry.capped = True
+    registry.incomplete = True
     result = await resolver(store, registry).search(TENANT_A, supplier)
-    assert (result.capped, result.linked) == (True, None)
-    assert store.recorded(supplier)[0].capped
+    assert (result.incomplete, result.linked) == (True, None)
+    assert store.recorded(supplier)[0].incomplete
 
 
 async def test_a_profile_that_no_longer_matches_is_not_auto_linked(
@@ -444,21 +462,50 @@ async def test_a_failed_profile_after_an_exact_search_leaves_no_link(
 # --- Non-company suppliers (O-1) ---
 
 
+async def seed_link(store: MemoryStore, supplier: UUID, company: Profile) -> Link:
+    """Write a found profile check and a confirmed link directly, as older evidence."""
+    check = CheckRecord(Kind.PROFILE, Outcome.FOUND, company.number, company, digest="d" * 64)
+    check_id = await store.record(TENANT_A, supplier, check)
+    current = await store.link(TENANT_A, supplier)
+    link = Link(
+        (current.version if current else 0) + 1, True, company.number,
+        Method.OPERATOR_CONFIRMED, check_id,
+    )  # fmt: skip
+    await store.write_link(TENANT_A, supplier, link)
+    return link
+
+
 @pytest.mark.parametrize("linked", [False, True])
-async def test_a_non_company_supplier_is_not_applicable_linked_or_not(
+async def test_a_non_company_supplier_is_never_looked_up_linked_or_not(
     store: MemoryStore, registry: Registry, linked: bool
 ) -> None:
-    supplier = store.add(TENANT_A, "Leeds Community Trust")
-    registry.company("01234567", "LEEDS COMMUNITY TRUST")
+    supplier = store.add(TENANT_A, "North Community Trust")
+    registry.company("01234567", "NORTH COMMUNITY TRUST")
     r = resolver(store, registry)
-    if linked:
-        assert (await r.verify(TENANT_A, supplier, "01234567", yes)).linked is not None
+    held = (
+        await seed_link(store, supplier, profile("01234567", "NORTH COMMUNITY TRUST"))
+        if linked
+        else None
+    )
+    before = (list(store.checks), list(store.versions.get((TENANT_A, supplier), [])))
+    with pytest.raises(NotApplicableError):
+        await r.search(TENANT_A, supplier)
+    with pytest.raises(NotApplicableError):
+        await r.verify(TENANT_A, supplier, "01234567", yes)
+    # Nothing was requested, recorded or linked.
+    assert registry.calls == []
+    assert (store.checks, store.versions.get((TENANT_A, supplier), [])) == before
     state = await r.identity(TENANT_A, supplier)
     assert state.state is CheckState.NOT_APPLICABLE and state.reason is None
-    assert (state.link is not None) is linked  # kept as evidence, never making it apply
+    assert state.link == held  # kept as evidence, never making it apply
     assert await r.pending(TENANT_A) == []
     counts = await r.counts(TENANT_A)
     assert (counts.suppliers, counts.not_applicable, counts.not_screened) == (1, 1, {})
+    if held is not None and held.profile_check_id is not None:
+        # Its dated evidence stays readable, and unlink still reverses it.
+        assert await store.profile(TENANT_A, held.profile_check_id) is not None
+        assert await r.unlink(TENANT_A, supplier) == Link(2, False)
+        assert registry.calls == []
 
 
 async def test_counts_split_links_by_method_and_failures_by_reason(
@@ -477,3 +524,142 @@ async def test_counts_split_links_by_method_and_failures_by_reason(
     assert counts.suppliers == 4 and counts.not_applicable == 1
     assert counts.linked == {"AUTO_EXACT_CURRENT": 1, "OPERATOR_CONFIRMED": 1}
     assert counts.not_screened == {"COMPANY_UNVERIFIED": 1}
+
+
+# --- Evidence an automatic link needs (R264-03) ---
+
+
+async def test_an_incomplete_search_never_auto_links_and_is_pending_as_incomplete(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    registry.incomplete = True
+    r = resolver(store, registry)
+    result = await r.search(TENANT_A, supplier)
+    assert (result.linked, result.identity.reason) == (None, Reason.CH_INCOMPLETE)
+    assert registry.calls == ["search:Acme Widgets Ltd"]  # no profile read either
+    assert await r.pending(TENANT_A) == [Pending(supplier, Reason.CH_INCOMPLETE)]
+    # The evidence still supports an operator's verification.
+    assert (await r.verify(TENANT_A, supplier, "01234567", yes)).linked is not None
+
+
+async def test_a_profile_for_another_number_never_links_on_either_path(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.listed["Acme Widgets Ltd"] = (Listed("01234567", "ACME WIDGETS LIMITED", "active"),)
+    registry.profiles["01234567"] = profile("07654321", "ACME WIDGETS LIMITED")
+    r = resolver(store, registry)
+    assert (await r.search(TENANT_A, supplier)).linked is None
+    shown: list[Profile] = []
+
+    async def confirm(p: Profile) -> bool:
+        shown.append(p)
+        return True
+
+    result = await r.verify(TENANT_A, supplier, "1234567", confirm)  # canonical 01234567
+    assert (result.outcome, result.profile, result.linked, shown) == (
+        Outcome.CH_UNAVAILABLE, None, None, [],
+    )  # fmt: skip
+    assert registry.calls == ["search:Acme Widgets Ltd", "profile:01234567", "profile:01234567"]
+    assert [c.outcome for c in store.recorded(supplier)][1:] == [Outcome.CH_UNAVAILABLE] * 2
+    assert await store.link(TENANT_A, supplier) is None
+
+
+# --- Re-checking a linked company (R264-04) ---
+
+
+async def test_a_failed_recheck_of_the_linked_company_is_pending_until_it_recovers(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    r = resolver(store, registry)
+    await r.verify(TENANT_A, supplier, "01234567", yes)
+    registry.failure = Reason.CH_RATE_LIMITED
+    failed = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert (failed.identity.state, failed.identity.reason) == (
+        CheckState.NOT_SCREENED, Reason.CH_RATE_LIMITED,
+    )  # fmt: skip
+    assert failed.identity.link is not None  # the link stays; it isn't currently checked
+    assert await r.pending(TENANT_A) == [Pending(supplier, Reason.CH_RATE_LIMITED)]
+    registry.failure = None
+    recovered = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert (recovered.linked, recovered.identity.state) == (None, CheckState.COMPLETE)
+    assert len(store.versions[(TENANT_A, supplier)]) == 1  # same facts: idempotent
+    assert await r.pending(TENANT_A) == []
+
+
+async def test_a_company_that_is_no_longer_found_is_pending(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    r = resolver(store, registry)
+    await r.verify(TENANT_A, supplier, "01234567", yes)
+    del registry.profiles["01234567"]
+    gone = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert (gone.outcome, gone.identity.reason) == (Outcome.NOT_FOUND, Reason.COMPANY_UNVERIFIED)
+
+
+async def test_confirmed_changed_facts_become_the_linked_evidence(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    r = resolver(store, registry)
+    first = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert first.linked is not None
+    registry.company("01234567", "ACME WIDGETS LIMITED", "dissolved", dissolved=date(2026, 9, 6))
+    refused = await r.verify(TENANT_A, supplier, "01234567", no)
+    assert refused.linked is None and len(store.versions[(TENANT_A, supplier)]) == 1
+    changed = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert changed.linked is not None
+    assert (changed.linked.version, changed.linked.method) == (2, Method.OPERATOR_CONFIRMED)
+    assert changed.linked.profile_check_id != first.linked.profile_check_id
+    held = await store.profile(TENANT_A, changed.linked.profile_check_id)  # type: ignore[arg-type]
+    assert held is not None and (held.status, held.dissolved_on) == ("dissolved", date(2026, 9, 6))
+    # Earlier versions and checks are kept.
+    assert store.versions[(TENANT_A, supplier)][0].profile_check_id == (
+        first.linked.profile_check_id
+    )
+    again = await r.verify(TENANT_A, supplier, "01234567", yes)
+    assert again.linked is None and len(store.versions[(TENANT_A, supplier)]) == 2
+
+
+async def test_an_unrelated_candidate_never_displaces_a_valid_link(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    registry.company("07654321", "ACME WIDGETS (NORTH) LIMITED")
+    r = resolver(store, registry)
+    linked = (await r.verify(TENANT_A, supplier, "01234567", yes)).linked
+    await r.verify(TENANT_A, supplier, "07654321", no)  # shown, refused
+    registry.failure = Reason.CH_UNAVAILABLE
+    await r.verify(TENANT_A, supplier, "07654321", yes)  # another number fails
+    await r.search(TENANT_A, supplier)  # a search fails
+    state = await r.identity(TENANT_A, supplier)
+    assert (state.state, state.link) == (CheckState.COMPLETE, linked)
+    assert await r.pending(TENANT_A) == []
+
+
+# --- Throttling stops the run (R264-05) ---
+
+
+async def test_a_429_marks_the_result_throttled_on_search_and_on_the_automatic_profile(
+    store: MemoryStore, registry: Registry
+) -> None:
+    searched = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    registry.profile_failure = Reason.CH_RATE_LIMITED
+    r = resolver(store, registry)
+    result = await r.search(TENANT_A, searched)
+    assert result.throttled and result.linked is None
+    assert result.identity.reason is Reason.CH_RATE_LIMITED
+    registry.profile_failure, registry.failure = None, Reason.CH_RATE_LIMITED
+    other = store.add(TENANT_A, "Beta Paving Ltd")
+    assert (await r.search(TENANT_A, other)).throttled
+    registry.failure = Reason.CH_UNAVAILABLE
+    assert not (await r.search(TENANT_A, other)).throttled

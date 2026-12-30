@@ -5,23 +5,26 @@ Run one of::
     python -m spa.screening company search --tenant <uuid> (--supplier <uuid> | --all)
                                            [--capture DIR]
     python -m spa.screening company verify --tenant <uuid> --supplier <uuid> --number N
-                                           [--yes] [--capture DIR]
+                                           [--capture DIR]
     python -m spa.screening company unlink --tenant <uuid> --supplier <uuid>
     python -m spa.screening pending --tenant <uuid>
 
-``search`` records candidates and links only a unique exact current active name.
-``--all`` searches every supplier whose spellings have a company legal form and no link
-yet. ``verify`` prints the profile and links only when the operator answers ``y`` (or
-``--yes``, for fixture replay). ``pending`` lists every supplier whose applicable
-identity check is not screened, with its reason, then the tenant's counts.
+``search`` records candidates and links only a unique exact current active name from a
+complete search. ``--all`` searches every supplier whose spellings have a company legal
+form and no link yet. ``verify`` prints the profile and links only when the operator
+answers ``y`` at the prompt; there is no way to skip it. A supplier without a company
+legal form is refused by both, before any request. ``pending`` lists every supplier
+whose applicable identity check is not screened, with its reason, then the counts.
 
-No retries, schedule or follow-up. ``--capture`` keeps each Companies House exchange
-under DIR for an operator's local development session; scrub before committing any of
-it. Output names suppliers and companies for the operator only: never paste it into
-public material.
+No retries, schedule or follow-up. After a 429 nothing more is sent: ``--all`` stops,
+says how many suppliers it didn't search, and exits 3. ``--capture`` keeps each
+Companies House exchange under DIR for an operator's local development session; scrub
+before committing any of it. Output names suppliers and companies for the operator
+only: never paste it into public material.
 
 Exit status: 0 when the command ran, including outcomes that leave identity not
-screened; 1 on a failure, an unknown supplier or a refused write; 2 on bad arguments.
+screened; 1 on a failure, an unknown or non-company supplier, or a refused write; 2 on
+bad arguments; 3 when Companies House throttled the run (429) and it stopped.
 """
 
 import argparse
@@ -38,6 +41,8 @@ from spa.app.screening import (
     CompanyResolver,
     ConcurrentLinkError,
     Confirm,
+    NotApplicableError,
+    Outcome,
     Profile,
     SearchResult,
     SupplierNotFoundError,
@@ -46,7 +51,7 @@ from spa.app.screening import (
 from spa.db.engine import identity_engine, require_identity
 from spa.db.screening import PostgresCompanyStore
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.domain.screening import applies
+from spa.domain.screening import applies, canonical_number
 from spa.settings import DatabaseJobSettings, ScreeningSettings
 
 logger = logging.getLogger("spa.screening")
@@ -71,10 +76,15 @@ def _uuid(value: str) -> UUID:
     return parsed
 
 
+THROTTLED = 3
+"""Exit status when Companies House answered 429 and the run stopped."""
+
+
 def _number(value: str) -> str:
-    if not value.isalnum() or not 1 <= len(value) <= 10:
+    number = canonical_number(value)
+    if number is None:
         raise argparse.ArgumentTypeError("expected a company number")
-    return value.upper()
+    return number
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -101,7 +111,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     verify.add_argument("--tenant", type=_uuid, required=True)
     verify.add_argument("--supplier", type=_uuid, required=True)
     verify.add_argument("--number", type=_number, required=True)
-    verify.add_argument("--yes", action="store_true", help="confirm without asking")
     verify.add_argument("--capture", type=Path)
     unlink = company.add_parser("unlink")
     unlink.add_argument("--tenant", type=_uuid, required=True)
@@ -141,7 +150,7 @@ def show_search(result: SearchResult) -> None:
     state = result.identity
     print(
         f"supplier {result.supplier_id}: search {result.outcome.value}"
-        f"{' (capped)' if result.capped else ''}; identity {state.state.value}"
+        f"{' (incomplete)' if result.incomplete else ''}; identity {state.state.value}"
         f"{' ' + state.reason.value if state.reason else ''}"
     )
     for c in result.candidates:
@@ -181,12 +190,13 @@ def show_verify(result: VerifyResult) -> None:
     )
 
 
-def confirmer(supplier: UUID, assume_yes: bool) -> Confirm:
-    """Return the confirmation step: show the profile, then ask (or assume yes).
+def confirmer(supplier: UUID) -> Confirm:
+    """Return the confirmation step: show the profile, then ask the operator.
+
+    Only ``y`` links; anything else, or no input at all, refuses.
 
     Args:
         supplier (UUID): The supplier being linked.
-        assume_yes (bool): ``--yes``.
 
     Returns:
         Confirm: The step.
@@ -194,10 +204,11 @@ def confirmer(supplier: UUID, assume_yes: bool) -> Confirm:
 
     async def confirm(profile: Profile) -> bool:
         show_profile(profile)
-        if assume_yes:
-            return True
         prompt = f"Link supplier {supplier} to company {profile.number}? [y/N] "
-        answer = await asyncio.to_thread(input, prompt)
+        try:
+            answer = await asyncio.to_thread(input, prompt)
+        except EOFError:
+            return False
         return answer.strip().lower() == "y"
 
     return confirm
@@ -227,21 +238,37 @@ async def run(args: argparse.Namespace, resolver: CompanyResolver) -> int:
             return 0
         if args.action == "search":
             if args.supplier is not None:
-                show_search(await resolver.search(args.tenant, args.supplier))
-                return 0
-            for supplier, state in await resolver.states(args.tenant):
-                if applies(supplier.aliases) and state.link is None:
-                    show_search(await resolver.search(args.tenant, supplier.id))
+                result = await resolver.search(args.tenant, args.supplier)
+                show_search(result)
+                return THROTTLED if result.throttled else 0
+            queue = [
+                supplier.id
+                for supplier, state in await resolver.states(args.tenant)
+                if applies(supplier.aliases) and state.link is None
+            ]
+            for done, supplier_id in enumerate(queue, start=1):
+                result = await resolver.search(args.tenant, supplier_id)
+                show_search(result)
+                if result.throttled:
+                    print(
+                        f"stopped: Companies House answered 429; {len(queue) - done} "
+                        "suppliers not searched, nothing retried"
+                    )
+                    return THROTTLED
             return 0
         if args.action == "verify":
-            confirm = confirmer(args.supplier, args.yes)
-            show_verify(await resolver.verify(args.tenant, args.supplier, args.number, confirm))
-            return 0
+            confirm = confirmer(args.supplier)
+            verified = await resolver.verify(args.tenant, args.supplier, args.number, confirm)
+            show_verify(verified)
+            return THROTTLED if verified.outcome is Outcome.CH_RATE_LIMITED else 0
         unlinked = await resolver.unlink(args.tenant, args.supplier)
         print("unlinked" if unlinked else "not linked: nothing to reverse")
         return 0
     except SupplierNotFoundError:
         logger.error("screening.refused reason=supplier_not_found")
+        return 1
+    except NotApplicableError:
+        logger.error("screening.refused reason=not_applicable no company legal form")
         return 1
     except ConcurrentLinkError:
         logger.error("screening.refused reason=concurrent_link")

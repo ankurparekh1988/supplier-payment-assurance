@@ -857,3 +857,65 @@ run "agent_check_subject_is_validated" {
 
   expect_failures = [var.agent_check_subject]
 }
+
+run "companies_house_key_absent_by_default" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      length([for s in job.secret : s if s.name == "companies-house-key"]) == 0
+      && !contains([for e in job.template[0].container[0].env : e.name], "COMPANIES_HOUSE_API_KEY")
+    ])
+    error_message = "With no secret name, no job gets the Companies House key."
+  }
+}
+
+run "companies_house_key_reaches_the_worker_job_only" {
+  command = apply
+
+  variables {
+    image_digest                = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    companies_house_secret_name = "spa-companies-house-key"
+  }
+
+  assert {
+    condition = {
+      for name, job in azurerm_container_app_job.this : name => [
+        for e in job.template[0].container[0].env : e.secret_name if e.name == "COMPANIES_HOUSE_API_KEY"
+      ]
+      } == {
+      worker        = ["companies-house-key"]
+      maintenance   = []
+      daily         = []
+      campaign      = []
+      startup       = []
+      "agent-check" = []
+    }
+    error_message = "The key reaches the worker job only, by secret reference."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      length([for s in job.secret : s if s.name == "companies-house-key"]) == (name == "worker" ? 1 : 0)
+    ])
+    error_message = "Only the worker job holds the Key Vault reference."
+  }
+
+  assert {
+    condition = [
+      for s in azurerm_container_app_job.this["worker"].secret : s.key_vault_secret_id if s.name == "companies-house-key"
+    ] == ["${azurerm_key_vault.this.vault_uri}secrets/spa-companies-house-key"]
+    error_message = "The worker's reference names the configured secret."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app.api[0].template[0].container[0].env : e.name], "COMPANIES_HOUSE_API_KEY")
+    error_message = "The API never gets the key."
+  }
+}

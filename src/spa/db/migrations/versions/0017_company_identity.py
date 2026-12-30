@@ -14,9 +14,11 @@ LINK. Versions run 1, 2, 3 with no gap, so two writers racing for the next versi
 can't both commit. An automatic link (exact current name) is only ever version 1: once
 anything has been linked or unlinked, every later link is an operator's.
 
-Both tables are STANDARD company evidence, not screening results: no classification
-column. The worker writes them; the app reads them, and the supplier spellings that
-lead from a payment to its supplier, for the case-detail member company status.
+Both tables are STANDARD company evidence, not screening results: each carries the
+classification column fixed to STANDARD, with the restrictive screening policy, like
+duplicate evidence. The worker writes them; the app reads them, and the supplier
+spellings that lead from a payment to its supplier, for the case-detail member company
+status.
 """
 
 # SQL here is assembled from module constants only, never from input.
@@ -24,7 +26,7 @@ lead from a payment to its supplier, for the case-detail member company status.
 
 from alembic import op
 
-from spa.db.rls import forced_rls, tenant_policy
+from spa.db.rls import classification_column, classification_policy, forced_rls, tenant_policy
 
 revision = "0017"
 down_revision = "0016"
@@ -32,7 +34,7 @@ branch_labels = None
 depends_on = None
 
 RULE = "text NOT NULL CHECK ({0} = 'screen-name/1')"
-FAILURES = "('NO_KEY', 'CH_UNAVAILABLE', 'CH_RATE_LIMITED')"
+FAILURES = "('NO_KEY', 'CH_UNAVAILABLE', 'CH_RATE_LIMITED', 'CH_INCOMPLETE')"
 FOUND_PROFILE = "(kind = 'PROFILE' AND outcome = 'FOUND')"
 
 TABLES = [
@@ -42,7 +44,7 @@ TABLES = [
         supplier_id uuid NOT NULL,
         kind text NOT NULL CHECK (kind IN ('SEARCH', 'PROFILE')),
         outcome text NOT NULL CHECK (outcome IN ('FOUND', 'NOT_FOUND', 'AMBIGUOUS', 'NO_KEY',
-            'CH_UNAVAILABLE', 'CH_RATE_LIMITED')),
+            'CH_UNAVAILABLE', 'CH_RATE_LIMITED', 'CH_INCOMPLETE')),
         rule_version {RULE.format("rule_version")},
         query text CHECK (char_length(query) BETWEEN 1 AND 2000),
         company_number text CHECK (company_number ~ '^[A-Z0-9]{{1,10}}$'),
@@ -54,9 +56,10 @@ TABLES = [
         postcode text CHECK (char_length(postcode) BETWEEN 1 AND 16),
         candidates jsonb NOT NULL CHECK (jsonb_typeof(candidates) = 'array'
             AND jsonb_array_length(candidates) <= 500),
-        capped boolean NOT NULL,
+        incomplete boolean NOT NULL,
         response_sha256 text CHECK (response_sha256 ~ '^[0-9a-f]{{64}}$'),
         checked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        {classification_column()},
         PRIMARY KEY (tenant_id, id),
         -- A link cites a found profile of its own supplier and number through this key.
         UNIQUE (tenant_id, id, supplier_id, company_number),
@@ -65,10 +68,12 @@ TABLES = [
             AND raw_status IS NOT NULL AND previous_names IS NOT NULL)),
         CHECK ({FOUND_PROFILE} OR (incorporated_on IS NULL AND dissolved_on IS NULL
             AND postcode IS NULL)),
-        CHECK (kind = 'SEARCH' OR (jsonb_array_length(candidates) = 0 AND NOT capped)),
+        CHECK (kind = 'SEARCH' OR (jsonb_array_length(candidates) = 0 AND NOT incomplete)),
         CHECK (kind = 'SEARCH' OR outcome <> 'AMBIGUOUS'),
         CHECK (outcome NOT IN {FAILURES} OR response_sha256 IS NULL),
-        CHECK (outcome <> 'FOUND' OR response_sha256 IS NOT NULL)
+        CHECK (outcome <> 'FOUND' OR response_sha256 IS NOT NULL),
+        -- Fixed class: company evidence is STANDARD, never SCREENING.
+        CHECK (restricted_class = 'STANDARD')
     )""",
     f"""CREATE TABLE spa.supplier_company (
         tenant_id uuid NOT NULL REFERENCES spa.tenant (id),
@@ -81,6 +86,7 @@ TABLES = [
         profile_check_id uuid,
         rule_version {RULE.format("rule_version")},
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        {classification_column()},
         PRIMARY KEY (tenant_id, supplier_id, version),
         FOREIGN KEY (tenant_id, supplier_id) REFERENCES spa.supplier (tenant_id, id),
         FOREIGN KEY (tenant_id, supplier_id, previous_version)
@@ -91,7 +97,8 @@ TABLES = [
             AND profile_check_id IS NOT NULL)),
         CHECK (action = 'LINK' OR (method IS NULL AND company_number IS NULL
             AND profile_check_id IS NULL)),
-        CHECK (method IS DISTINCT FROM 'AUTO_EXACT_CURRENT' OR version = 1)
+        CHECK (method IS DISTINCT FROM 'AUTO_EXACT_CURRENT' OR version = 1),
+        CHECK (restricted_class = 'STANDARD')
     )""",
 ]
 
@@ -121,11 +128,11 @@ INSERTS = {
     "company_check": (
         "tenant_id, id, supplier_id, kind, outcome, rule_version, query, company_number, "
         "company_name, raw_status, previous_names, incorporated_on, dissolved_on, postcode, "
-        "candidates, capped, response_sha256"
+        "candidates, incomplete, response_sha256, restricted_class"
     ),
     "supplier_company": (
         "tenant_id, supplier_id, version, action, method, company_number, profile_check_id, "
-        "rule_version"
+        "rule_version, restricted_class"
     ),
 }
 APP_ALIAS = "tenant_id, rule_version, exact_name, name_key"
@@ -163,7 +170,11 @@ def upgrade() -> None:
     """Add the company evidence tables, their guard, policies and grants."""
     security: list[str] = []
     for name in _TABLE_NAMES:
-        security += [*forced_rls(f"spa.{name}"), tenant_policy(f"spa.{name}")]
+        security += [
+            *forced_rls(f"spa.{name}"),
+            tenant_policy(f"spa.{name}"),
+            classification_policy(f"spa.{name}"),
+        ]
     immutable = [s for name in _TABLE_NAMES for s in _immutable(name)]
     _execute([*TABLES, *GUARDS, *immutable, *security, *GRANTS])
 

@@ -237,9 +237,9 @@ resource "azurerm_container_app_job" "this" {
     key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.envelope_secret_name}"
   }
 
-  # Screening's Companies House key, the same way, for worker jobs only once it is named.
+  # Screening's Companies House key, the same way, for the worker job only, once named.
   dynamic "secret" {
-    for_each = var.companies_house_secret_name != null && each.value.identity == "worker" ? [1] : []
+    for_each = var.companies_house_secret_name != null && each.key == "worker" ? [1] : []
     content {
       name                = "companies-house-key"
       identity            = azurerm_user_assigned_identity.runtime[each.value.identity].id
@@ -323,7 +323,7 @@ resource "azurerm_container_app_job" "this" {
       }
 
       dynamic "env" {
-        for_each = var.companies_house_secret_name != null && each.value.identity == "worker" ? [1] : []
+        for_each = var.companies_house_secret_name != null && each.key == "worker" ? [1] : []
         content {
           name        = "COMPANIES_HOUSE_API_KEY"
           secret_name = "companies-house-key"

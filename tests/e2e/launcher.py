@@ -47,7 +47,9 @@ from spa.app.cases import CaseService
 from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.investigations import InvestigationService
 from spa.app.rate_limit import StepUpLimiter
+from spa.app.screening import CompanyResolver
 from spa.db.auth_store import PostgresAuthStore
+from spa.db.screening import PostgresCompanyStore
 from tests.e2e.worker import work
 from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
 from tests.integration.db.case_env import published as publish
@@ -79,6 +81,7 @@ from tests.integration.db.support import (
     run,
 )
 from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
+from tests.unit.test_company_resolution import Registry
 
 MOVER = UUID("22000000-0000-4000-8000-000000000009")
 """An analyst whose one live membership a test can move from tenant A to tenant B."""
@@ -257,6 +260,44 @@ async def place_mover(env: Env, tenant: UUID) -> None:
     )  # fmt: skip
 
 
+# Acme's company is incorporated on 4 September 2026, between its payments on the 2nd
+# and the 5th; Beta's long before. Numbers and names are synthetic.
+_COMPANIES = {
+    "Acme Widgets Ltd": ("01500001", "ACME WIDGETS LIMITED", date(2026, 9, 4)),
+    "Beta Gadgets Ltd": ("01500002", "BETA GADGETS LIMITED", date(2010, 1, 4)),
+}
+
+
+async def link_companies_in(env: Env) -> int:
+    """Link tenant A's company suppliers through the real resolver, offline.
+
+    Args:
+        env (Env): The ingestion environment.
+
+    Returns:
+        int: The links written.
+    """
+    registry = Registry()
+    for number, name, incorporated in _COMPANIES.values():
+        registry.company(number, name, incorporated=incorporated)
+    resolver = CompanyResolver(PostgresCompanyStore(env.worker), registry)
+
+    async def confirmed(_: object) -> bool:
+        return True
+
+    linked = 0
+    for spelling, (number, _, _) in _COMPANIES.items():
+        [supplier] = await env.sql(
+            "SELECT s.id FROM spa.supplier s JOIN spa.supplier_alias a "
+            "ON a.tenant_id = s.tenant_id AND a.name_key = s.origin_key "
+            "WHERE s.tenant_id = :t AND a.exact_name = :n",
+            t=TENANT_A, n=spelling,
+        )  # fmt: skip
+        result = await resolver.verify(TENANT_A, supplier.id, number, confirmed)
+        linked += result.linked is not None
+    return linked
+
+
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
     """Clear every case and ingestion row, then build the named world.
 
@@ -402,6 +443,11 @@ def build_app(
     async def step_up(body: StepUpRequest) -> dict[str, str]:
         access, id_token = signer.sign_in(body.person, body.nonce)
         return {"access_token": access, "id_token": id_token}
+
+    @router.post("/link-companies")
+    async def link_companies() -> dict[str, int]:
+        # Tenant A's two company suppliers, operator-confirmed to synthetic companies.
+        return {"linked": await link_companies_in(state["env"])}
 
     @router.post("/move")
     async def move() -> dict[str, str]:

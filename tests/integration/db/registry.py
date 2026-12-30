@@ -163,11 +163,11 @@ _RESOLUTION_INSERT = (
 _COMPANY_CHECK_INSERT = (
     "tenant_id, id, supplier_id, kind, outcome, rule_version, query, company_number, "
     "company_name, raw_status, previous_names, incorporated_on, dissolved_on, postcode, "
-    "candidates, capped, response_sha256"
+    "candidates, incomplete, response_sha256, restricted_class"
 )
 _SUPPLIER_COMPANY_INSERT = (
     "tenant_id, supplier_id, version, action, method, company_number, profile_check_id, "
-    "rule_version"
+    "rule_version, restricted_class"
 )
 # The app's path from a member payment's spelling to its supplier (SPA-15), and no more.
 _APP_SUPPLIER_READ = "tenant_id, id, origin_rule_version, origin_key"
@@ -518,14 +518,15 @@ TABLES: dict[str, Table] = {
     # it for the case-detail member company status.
     "spa.company_check": Table(
         "tenant",
-        policies=frozenset({TENANT_POLICY}),
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
         grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
         column_grants=frozenset(_columns(_COMPANY_CHECK_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset({TENANT_FK, _supplier_fk("supplier_id")}),
+        classification="root",
     ),
     "spa.supplier_company": Table(
         "tenant",
-        policies=frozenset({TENANT_POLICY}),
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
         grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
         column_grants=frozenset(_columns(_SUPPLIER_COMPANY_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset(
@@ -546,6 +547,7 @@ TABLES: dict[str, Table] = {
                 ),
             }
         ),
+        classification="root",
     ),
     # Duplicate detection (SPA-09): worker-only, immutable, published by a seal.
     "spa.duplicate_run": Table(
@@ -1210,7 +1212,16 @@ for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_o
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
 
-CLASSIFICATION_ROOTS = frozenset({"spa.review_case", "spa.screening_result", "spa.duplicate_flag"})
+# Company evidence is a root fixed to STANDARD, like duplicate flags.
+CLASSIFICATION_ROOTS = frozenset(
+    {
+        "spa.review_case",
+        "spa.screening_result",
+        "spa.duplicate_flag",
+        "spa.company_check",
+        "spa.supplier_company",
+    }
+)
 """The only tables allowed to set their own class (a screening result may precede any
 case). Every other classified table is a dependent of one of these, directly or not."""
 

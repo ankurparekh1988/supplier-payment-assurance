@@ -6,10 +6,13 @@ equals the supplier's exactly after normalisation (method ``AUTO_EXACT_CURRENT``
 after its profile is read). Every other link is an operator's explicit confirmation
 against the returned profile (``OPERATOR_CONFIRMED``). ``unlink`` reverses either kind
 with a new version. Nothing is retried: a missing key, a 429, a 5xx or a timeout is
-recorded as that check's outcome and leaves identity ``NOT_SCREENED``.
+recorded as that check's outcome and leaves identity ``NOT_SCREENED``, and so does a
+failed re-check of the linked company. A search that didn't read every result is
+incomplete (``CH_INCOMPLETE``) and never auto-links.
 
 Identity applies only to suppliers with a company legal form; for any other supplier
-it is ``NOT_APPLICABLE`` with no pending entry, linked or not.
+it is ``NOT_APPLICABLE``, nothing is requested or recorded, and there is no pending
+entry, linked or not.
 """
 
 import hashlib
@@ -26,6 +29,7 @@ from spa.domain.screening import (
     Listed,
     applies,
     assess,
+    canonical_number,
     exact_current,
     normalise,
 )
@@ -45,8 +49,11 @@ class Reason(StrEnum):
     RELATED_NOT_RUN = "RELATED_NOT_RUN"
 
 
-LOOKUP_FAILURES = (Reason.NO_KEY, Reason.CH_UNAVAILABLE, Reason.CH_RATE_LIMITED)
-"""The reasons a Companies House call can fail with."""
+LOOKUP_FAILURES = (
+    Reason.NO_KEY, Reason.CH_UNAVAILABLE, Reason.CH_RATE_LIMITED, Reason.CH_INCOMPLETE,
+)  # fmt: skip
+"""The reasons a Companies House call can fail with (``CH_INCOMPLETE``: the local
+per-supplier cap stopped it)."""
 
 
 class CheckState(StrEnum):
@@ -73,6 +80,7 @@ class Outcome(StrEnum):
     NO_KEY = "NO_KEY"
     CH_UNAVAILABLE = "CH_UNAVAILABLE"
     CH_RATE_LIMITED = "CH_RATE_LIMITED"
+    CH_INCOMPLETE = "CH_INCOMPLETE"
 
 
 class Method(StrEnum):
@@ -95,7 +103,7 @@ class LookupFailedError(Exception):
         """Keep the reason.
 
         Args:
-            reason (Reason): ``NO_KEY``, ``CH_UNAVAILABLE`` or ``CH_RATE_LIMITED``.
+            reason (Reason): One of ``LOOKUP_FAILURES``.
         """
         super().__init__(reason.value)
         self.reason = reason
@@ -109,6 +117,10 @@ class SupplierNotFoundError(Exception):
     """No such supplier in this tenant."""
 
 
+class NotApplicableError(Exception):
+    """The supplier has no company legal form: identity isn't checked, nothing is sent."""
+
+
 class ConcurrentLinkError(Exception):
     """Another link or unlink for this supplier committed first; nothing was written."""
 
@@ -119,12 +131,13 @@ class Search:
 
     Attributes:
         listed (tuple[Listed, ...]): Every company returned.
-        capped (bool): More results remained past the page limit.
+        incomplete (bool): Not every result was read: the page limit, a short, missing or
+            unusable page, or no total.
         digest (str): SHA-256 over the pages' response digests, in order.
     """
 
     listed: tuple[Listed, ...]
-    capped: bool
+    incomplete: bool
     digest: str
 
 
@@ -197,7 +210,7 @@ class CheckRecord:
         query (str | None): The spellings searched, joined by `` | `` (search only).
         profile (Profile | None): The profile read (found profiles only).
         candidates (tuple[Candidate, ...]): Qualifying candidates (search only).
-        capped (bool): The search stopped at its page limit.
+        incomplete (bool): The search didn't read every result.
         digest (str | None): SHA-256 of what was read; None when nothing answered.
     """
 
@@ -206,7 +219,7 @@ class CheckRecord:
     query: str | None = None
     profile: Profile | None = None
     candidates: tuple[Candidate, ...] = ()
-    capped: bool = False
+    incomplete: bool = False
     digest: str | None = None
 
 
@@ -236,10 +249,15 @@ class LatestChecks:
     Attributes:
         last (Outcome | None): The latest check of any kind.
         last_search (Outcome | None): The latest search.
+        search_incomplete (bool): The latest search didn't read every result.
+        profiles (dict[str, tuple[UUID, Outcome]]): The latest profile check per
+            requested company number: its id and outcome.
     """
 
     last: Outcome | None = None
     last_search: Outcome | None = None
+    search_incomplete: bool = False
+    profiles: dict[str, tuple[UUID, Outcome]] = field(default_factory=dict)
 
 
 class CompanyStore(Protocol):
@@ -269,6 +287,10 @@ class CompanyStore(Protocol):
         """Return every checked supplier's latest check outcomes."""
         ...
 
+    async def profile(self, tenant_id: UUID, check_id: UUID) -> Profile | None:
+        """Return the facts of one found profile check, or None."""
+        ...
+
     async def write_link(self, tenant_id: UUID, supplier_id: UUID, link: Link) -> None:
         """Insert one link version.
 
@@ -296,9 +318,11 @@ class Identity:
 def identity(supplier: Supplier, link: Link | None, latest: LatestChecks | None) -> Identity:
     """Return a supplier's identity state.
 
-    Not applicable without a company legal form, whether linked or not; complete when
-    linked; otherwise not screened, for the latest failure, an ambiguous last search,
-    or no confirmed company.
+    Not applicable without a company legal form, whether linked or not. When linked,
+    complete unless the latest read of the linked number since the link failed or found
+    nothing (a re-check of another number never displaces the link). Otherwise not
+    screened: for the latest failure, an ambiguous or incomplete last search, or no
+    confirmed company.
 
     Args:
         supplier (Supplier): The supplier.
@@ -311,14 +335,30 @@ def identity(supplier: Supplier, link: Link | None, latest: LatestChecks | None)
     current = link if link is not None and link.linked else None
     if not applies(supplier.aliases):
         return Identity(CheckState.NOT_APPLICABLE, None, current)
-    if current is not None:
-        return Identity(CheckState.COMPLETE, None, current)
     checks = latest or LatestChecks()
+    if current is not None:
+        recheck = checks.profiles.get(current.number or "")
+        if recheck is not None and recheck[0] != current.profile_check_id:
+            if recheck[1].value in {r.value for r in LOOKUP_FAILURES}:
+                return Identity(CheckState.NOT_SCREENED, Reason(recheck[1].value), current)
+            if recheck[1] is Outcome.NOT_FOUND:
+                return Identity(CheckState.NOT_SCREENED, Reason.COMPANY_UNVERIFIED, current)
+        return Identity(CheckState.COMPLETE, None, current)
     if checks.last is not None and checks.last.value in {r.value for r in LOOKUP_FAILURES}:
         return Identity(CheckState.NOT_SCREENED, Reason(checks.last.value))
     if checks.last_search is Outcome.AMBIGUOUS:
         return Identity(CheckState.NOT_SCREENED, Reason.COMPANY_AMBIGUOUS)
+    if checks.last_search is not None and checks.search_incomplete:
+        return Identity(CheckState.NOT_SCREENED, Reason.CH_INCOMPLETE)
     return Identity(CheckState.NOT_SCREENED, Reason.COMPANY_UNVERIFIED)
+
+
+def _facts(profile: Profile) -> tuple[object, ...]:
+    # What a link shows; the body digest may change with fields nothing reads.
+    return (
+        profile.number, profile.name, profile.status, profile.incorporated_on,
+        profile.dissolved_on, profile.postcode, profile.previous_names,
+    )  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,17 +369,19 @@ class SearchResult:
         supplier_id (UUID): The supplier.
         outcome (Outcome): The search's recorded outcome.
         candidates (tuple[Candidate, ...]): Qualifying candidates, best first.
-        capped (bool): The search hit its page limit.
+        incomplete (bool): The search didn't read every result.
         linked (Link | None): A link this call made.
         identity (Identity): The supplier's identity afterwards.
+        throttled (bool): Companies House answered 429; nothing more will be sent.
     """
 
     supplier_id: UUID
     outcome: Outcome
     candidates: tuple[Candidate, ...]
-    capped: bool
+    incomplete: bool
     linked: Link | None
     identity: Identity
+    throttled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,26 +497,30 @@ class CompanyResolver:
 
         Raises:
             SupplierNotFoundError: Not in this tenant.
+            NotApplicableError: No company legal form: nothing requested or recorded.
             ConcurrentLinkError: Another link committed first.
         """
-        supplier = await self._supplier(tenant_id, supplier_id)
+        supplier = await self._applicable(tenant_id, supplier_id)
         queries = _searches(supplier.aliases)
         listed: list[Listed] = []
         digests: list[str] = []
-        capped = False
+        incomplete = False
         try:
             for query in queries:
                 found = await self._registry.search(query, supplier_id)
                 listed.extend(found.listed)
                 digests.append(found.digest)
-                capped = capped or found.capped
+                incomplete = incomplete or found.incomplete
         except LookupFailedError as exc:
             await self._store.record(
                 tenant_id, supplier_id,
                 CheckRecord(Kind.SEARCH, Outcome(exc.reason.value), " | ".join(queries)),
             )  # fmt: skip
-            return await self._searched(tenant_id, supplier, Outcome(exc.reason.value))
-        assessment = assess(supplier.aliases, listed, capped)
+            outcome = Outcome(exc.reason.value)
+            return await self._searched(
+                tenant_id, supplier, outcome, throttled=outcome is Outcome.CH_RATE_LIMITED
+            )
+        assessment = assess(supplier.aliases, listed, incomplete)
         outcome = (
             Outcome.AMBIGUOUS
             if assessment.ambiguous
@@ -483,28 +529,39 @@ class CompanyResolver:
             else Outcome.NOT_FOUND
         )
         record = CheckRecord(
-            Kind.SEARCH, outcome, " | ".join(queries), None, assessment.candidates, capped,
+            Kind.SEARCH, outcome, " | ".join(queries), None, assessment.candidates, incomplete,
             _combined(digests),
         )  # fmt: skip
         await self._store.record(tenant_id, supplier_id, record)
-        linked = await self._auto_link(tenant_id, supplier, assessment)
-        return await self._searched(tenant_id, supplier, outcome, assessment, capped, linked)
+        linked, profiled = await self._auto_link(tenant_id, supplier, assessment)
+        return await self._searched(
+            tenant_id, supplier, outcome, assessment, incomplete, linked,
+            throttled=profiled is Outcome.CH_RATE_LIMITED,
+        )  # fmt: skip
+
+    async def _applicable(self, tenant_id: UUID, supplier_id: UUID) -> Supplier:
+        supplier = await self._supplier(tenant_id, supplier_id)
+        if not applies(supplier.aliases):
+            raise NotApplicableError
+        return supplier
 
     async def _auto_link(
         self, tenant_id: UUID, supplier: Supplier, assessment: Assessment
-    ) -> Link | None:
+    ) -> tuple[Link | None, Outcome | None]:
         if assessment.auto_link is None:
-            return None
+            return None, None
         # Only a never-linked supplier: after any link or unlink, a person decides.
         if await self._store.link(tenant_id, supplier.id) is not None:
-            return None
-        number = assessment.auto_link.number
-        profile_id, profile, _ = await self._read_profile(tenant_id, supplier.id, number)
+            return None, None
+        number = canonical_number(assessment.auto_link.number)
+        if number is None:
+            return None, None
+        profile_id, profile, outcome = await self._read_profile(tenant_id, supplier.id, number)
         if profile is None or not exact_current(supplier.aliases, profile.name, profile.status):
-            return None
+            return None, outcome
         link = Link(1, True, profile.number, Method.AUTO_EXACT_CURRENT, profile_id)
         await self._store.write_link(tenant_id, supplier.id, link)
-        return link
+        return link, outcome
 
     async def _read_profile(
         self, tenant_id: UUID, supplier_id: UUID, number: str
@@ -512,6 +569,10 @@ class CompanyResolver:
         profile: Profile | None = None
         try:
             profile = await self._registry.profile(number, supplier_id)
+            if profile.number != number:
+                # A profile for another number says nothing about this one.
+                profile = None
+                raise LookupFailedError(Reason.CH_UNAVAILABLE)
             digest = profile.digest
             record = CheckRecord(Kind.PROFILE, Outcome.FOUND, number, profile, digest=digest)
         except ProfileNotFoundError:
@@ -526,20 +587,25 @@ class CompanyResolver:
         supplier: Supplier,
         outcome: Outcome,
         assessment: Assessment | None = None,
-        capped: bool = False,
+        incomplete: bool = False,
         linked: Link | None = None,
+        *,
+        throttled: bool = False,
     ) -> SearchResult:
         link = await self._store.link(tenant_id, supplier.id)
         latest = (await self._store.latest(tenant_id)).get(supplier.id)
         return SearchResult(
-            supplier.id, outcome, assessment.candidates if assessment else (), capped, linked,
-            identity(supplier, link, latest),
+            supplier.id, outcome, assessment.candidates if assessment else (), incomplete, linked,
+            identity(supplier, link, latest), throttled,
         )  # fmt: skip
 
     async def verify(
         self, tenant_id: UUID, supplier_id: UUID, number: str, confirm: Confirm
     ) -> VerifyResult:
         """Read a company's profile and link it only on the operator's confirmation.
+
+        Confirming the linked number again writes a new version only when the profile's
+        facts changed, so the dated view follows the newest confirmed profile.
 
         Args:
             tenant_id (UUID): The tenant.
@@ -552,15 +618,27 @@ class CompanyResolver:
 
         Raises:
             SupplierNotFoundError: Not in this tenant.
+            NotApplicableError: No company legal form: nothing requested or recorded.
             ConcurrentLinkError: Another link committed first.
         """
-        supplier = await self._supplier(tenant_id, supplier_id)
-        profile_id, profile, outcome = await self._read_profile(tenant_id, supplier_id, number)
+        supplier = await self._applicable(tenant_id, supplier_id)
+        requested = canonical_number(number) or number
+        profile_id, profile, outcome = await self._read_profile(tenant_id, supplier_id, requested)
         linked: Link | None = None
         if profile is not None and await confirm(profile):
             current = await self._store.link(tenant_id, supplier_id)
-            if current is not None and current.linked and current.number == profile.number:
-                linked = None  # already linked to this company: no new version
+            held = (
+                await self._store.profile(tenant_id, current.profile_check_id)
+                if current is not None and current.linked and current.profile_check_id
+                else None
+            )
+            if (
+                current is not None
+                and current.linked
+                and current.number == profile.number
+                and (held is not None and _facts(held) == _facts(profile))
+            ):
+                linked = None  # the same company with the same facts: no new version
             else:
                 linked = Link(
                     (current.version if current else 0) + 1, True, profile.number,
