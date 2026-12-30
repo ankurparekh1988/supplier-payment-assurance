@@ -1,8 +1,25 @@
 """Re-screening (SPA-18 AC2): a newer list changes results, a replay adds nothing."""
 
-from spa.domain.sanctions import Result
-from tests.unit.test_company_resolution import TENANT_A
-from tests.unit.test_direct_screening import World
+from collections.abc import Awaitable, Callable
+from datetime import date
+from uuid import UUID
+
+import pytest
+
+from spa.adapters.uksl import parse_file
+from spa.app.sanctions import (
+    LatestDirect,
+    ListLoader,
+    Paid,
+    PlannedHit,
+    RunRecord,
+    Screener,
+    ScreeningStore,
+    SupersededRunError,
+)
+from spa.domain.sanctions import Agreement, Corroboration, Result
+from tests.unit.test_company_resolution import TENANT_A, yes
+from tests.unit.test_direct_screening import NOW, World
 from tests.unit.uksl_xml import Designation, ListFile
 
 OLD = ListFile("28/12/2026", [Designation("SYN1", ("SYNTHETIC SANCTIONED TRADING",))])
@@ -100,3 +117,79 @@ async def test_new_evidence_on_the_same_list_moves_the_head_and_a_replay_adds_no
     assert world.screening.hits[TENANT_A][-1].digest == next(
         h.digest for h in world.screening.hits[TENANT_A] if h.hit_id == first
     )
+
+
+async def test_a_different_agreeing_number_moves_the_case_once_and_keeps_the_first() -> None:
+    world = World()
+    supplier = world.companies.add(TENANT_A, "Synthetic Sanctioned Trading Ltd")
+    for number in ("01234567", "07654321"):
+        world.registry.company(number, "SYNTHETIC SANCTIONED TRADING LIMITED")
+    listed = Designation(
+        "SYN1", ("SYNTHETIC SANCTIONED TRADING",), registration_numbers=("01234567", "07654321")
+    )
+    await world.load(ListFile("28/12/2026", [listed]))
+    await world.resolver.verify(TENANT_A, supplier, "01234567", yes)
+    await world.screen()
+    [case] = world.screening.cases[TENANT_A].values()
+    await world.resolver.verify(TENANT_A, supplier, "07654321", yes)
+    moved = await world.screen()
+    assert (moved.new_hits, moved.moved, case.version) == (1, 1, 2)
+    again = await world.screen()
+    assert (again.new_hits, again.moved, case.version) == (0, 0, 2)
+    hits = world.screening.hits[TENANT_A]
+    assert [(h.result, h.agreed) for h in hits] == [
+        ("STRONG", (Agreement(Corroboration.COMPANY_NUMBER, "01234567"),)),
+        ("STRONG", (Agreement(Corroboration.COMPANY_NUMBER, "07654321"),)),
+    ]  # the earlier evidence stays
+    assert case.head == hits[1].hit_id
+
+
+class Paused:
+    """A screening store that lets something else happen just before a run publishes."""
+
+    def __init__(self, inner: ScreeningStore, meanwhile: Callable[[], Awaitable[None]]) -> None:
+        self._inner = inner
+        self._meanwhile = meanwhile
+
+    async def write_run(self, tenant_id: UUID, record: RunRecord) -> list[PlannedHit]:
+        await self._meanwhile()
+        return await self._inner.write_run(tenant_id, record)
+
+    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
+        return await self._inner.latest_direct(tenant_id)
+
+    async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
+        return await self._inner.paid_since(tenant_id, supplier_id, since)
+
+
+REDESIGNATED = ListFile(
+    "30/12/2026", [Designation("SYN1", ("SYNTHETIC SANCTIONED TRADING",), designated="15/06/2023")]
+)
+
+
+@pytest.mark.parametrize("replaced", ["valid", "failed"])
+async def test_a_run_against_a_superseded_list_publishes_nothing(replaced: str) -> None:
+    world = World()
+    world.companies.add(TENANT_A, "Synthetic Sanctioned Trading Ltd")
+    await world.load(OLD)
+    await world.screen()
+    [case] = world.screening.cases[TENANT_A].values()
+
+    async def meanwhile() -> None:
+        if replaced == "valid":
+            await world.load(REDESIGNATED)
+            await world.screen()  # the newer list's run moves the case
+        else:
+            await ListLoader(world.lists, parse_file).load(b"<not a list", None)
+
+    stale = Screener(
+        world.lists, Paused(world.screening, meanwhile), world.companies, world.resolver,
+        lambda: NOW,
+    )  # fmt: skip
+    with pytest.raises(SupersededRunError):
+        await stale.screen(TENANT_A, None)
+    runs, hits = world.screening.runs[TENANT_A], world.screening.hits[TENANT_A]
+    if replaced == "valid":
+        assert (len(runs), len(hits), case.version, case.head) == (2, 2, 2, hits[1].hit_id)
+    else:
+        assert (len(runs), len(hits), case.version, case.head) == (1, 1, 1, hits[0].hit_id)

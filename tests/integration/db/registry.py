@@ -196,7 +196,7 @@ _SCREENING_CASE_INSERT = (
 )
 _SCREENING_HIT_INSERT = (
     "tenant_id, id, case_id, run_id, supplier_id, subject_kind, subject_key, subject_form, "
-    "list_id, unique_id, matched_form, score, corroboration, result, relationship, "
+    "list_id, unique_id, matched_form, score, corroboration, agreed, result, relationship, "
     "evidence_digest, restricted_class"
 )
 _APP_ALIAS_READ = "tenant_id, rule_version, exact_name, name_key"

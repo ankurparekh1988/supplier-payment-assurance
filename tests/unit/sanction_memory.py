@@ -14,11 +14,12 @@ from spa.app.sanctions import (
     Paid,
     PlannedHit,
     RunRecord,
+    SupersededRunError,
     key_of,
     plan_hits,
 )
 from spa.app.screening import Reason
-from spa.domain.sanctions import Action, Entry, LoadState, decide
+from spa.domain.sanctions import Action, Agreement, Entry, LoadState, decide
 
 
 @dataclass
@@ -110,6 +111,7 @@ class StoredHit:
     list_id: UUID
     digest: str
     result: str
+    agreed: tuple[Agreement, ...] = ()
 
 
 @dataclass
@@ -120,8 +122,14 @@ class MemoryScreeningStore:
     cases: dict[UUID, dict[str, Case]] = field(default_factory=dict)
     hits: dict[UUID, list[StoredHit]] = field(default_factory=dict)
     payments: dict[tuple[UUID, UUID], list[tuple[date, Decimal]]] = field(default_factory=dict)
+    lists: MemorySanctionStore | None = None
 
     async def write_run(self, tenant_id: UUID, record: RunRecord) -> list[PlannedHit]:
+        if (
+            self.lists is not None
+            and (await self.lists.active()).sequence != record.active.sequence
+        ):
+            raise SupersededRunError
         self.runs.setdefault(tenant_id, []).append(record)
         cases = self.cases.setdefault(tenant_id, {})
         hits = self.hits.setdefault(tenant_id, [])
@@ -143,7 +151,7 @@ class MemoryScreeningStore:
                 case = cases[key]
                 case.head, case.version, case.status = p.hit_id, p.version, "OPEN"
             hits.append(StoredHit(p.hit_id, p.case_id, record.active.list_id, p.hit.digest(),
-                                  p.hit.result.value))  # fmt: skip
+                                  p.hit.result.value, p.hit.agreed))  # fmt: skip
         return planned
 
     async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:

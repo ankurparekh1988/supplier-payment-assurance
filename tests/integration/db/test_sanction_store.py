@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -17,7 +18,14 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.adapters.uksl import parse_file
-from spa.app.sanctions import ConcurrentWorkError, ListLoader, SchemaFile, Screener
+from spa.app.sanctions import (
+    ConcurrentWorkError,
+    Invalid,
+    ListLoader,
+    SchemaFile,
+    Screener,
+    SupersededRunError,
+)
 from spa.app.screening import CompanyResolver, Pending, Reason
 from spa.db import context
 from spa.db.sanctions import (
@@ -40,7 +48,8 @@ from tests.integration.db.ingest_env import (
 from tests.integration.db.support import connect, require_database
 from tests.integration.db.test_company_store import suppliers, yes
 from tests.unit.test_company_resolution import Registry
-from tests.unit.uksl_xml import SCHEMA, sample
+from tests.unit.test_rescreen import Paused
+from tests.unit.uksl_xml import SCHEMA, Designation, ListFile, sample
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -49,6 +58,12 @@ A_28 = sample("28/12/2026").xml()
 C_27 = sample("27/12/2026").xml()
 D_30 = sample("30/12/2026").xml()
 B_29 = sample("29/12/2026").xml().replace(b"<DesignationSource>UK</DesignationSource>", b"", 1)
+# D's date with SYN0001 redesignated: changed evidence for the same entry.
+E_30 = D_30.replace(
+    b"<DateDesignated>01/03/2022</DateDesignated>",
+    b"<DateDesignated>15/06/2023</DateDesignated>",
+    1,
+)
 TRADING = "Synthetic Sanctioned Trading Ltd"
 PAVING = "Northern Paving Ltd"
 
@@ -58,13 +73,19 @@ def loader(env: Env) -> ListLoader:
 
 
 XSD = SchemaFile(SCHEMA.name, SCHEMA.read_bytes())
+REJECTING = SchemaFile(
+    "rejecting.xsd",
+    b'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Other"/>'
+    b"</xs:schema>",
+)
 
 
-def screener(env: Env) -> Screener:
+def screener(env: Env, screening: Any = None, registry: Registry | None = None) -> Screener:
     companies = PostgresCompanyStore(env.worker)
     return Screener(
-        PostgresSanctionStore(env.worker), PostgresScreeningStore(env.worker), companies,
-        CompanyResolver(companies, Registry()), lambda: datetime(2026, 12, 30, 12, tzinfo=UTC),
+        PostgresSanctionStore(env.worker), screening or PostgresScreeningStore(env.worker),
+        companies, CompanyResolver(companies, registry or Registry()),
+        lambda: datetime(2026, 12, 30, 12, tzinfo=UTC),
     )  # fmt: skip
 
 
@@ -116,6 +137,24 @@ async def test_loads_follow_the_activation_rule_with_no_rollback(env: Env) -> No
     entry = await store.entries(newer.list_id)
     assert [e.unique_id for e in entry] == ["SYN0001", "SYN0002", "SYN0003"]
     assert entry[0].registration_numbers == ("01234567",) and entry[1].designated_on is None
+
+
+async def test_the_active_file_failing_its_schema_fails_then_revalidation_reactivates(
+    env: Env,
+) -> None:
+    a = await loader(env).load(A_28, XSD)
+    failed = await loader(env).load(A_28, REJECTING)
+    assert (failed.action, failed.sequence, failed.reason) == (Action.FAILED, 2, Invalid.SCHEMA)
+    store = PostgresSanctionStore(env.worker)
+    assert (await store.active()).reason is Reason.LIST_INVALID
+    again = await loader(env).load(A_28, XSD)
+    assert (again.action, again.list_id, again.sequence) == (Action.REACTIVATED, a.list_id, 3)
+    assert (await count(env, "sanction_list"), await count(env, "sanction_entry")) == (1, 3)
+    loads = await env.sql("SELECT outcome, reason, schema_path FROM spa.sanction_load ORDER BY 1")
+    assert sorted(tuple(r) for r in loads) == [
+        ("FAILED", "SCHEMA", "rejecting.xsd"), ("SUCCEEDED", None, SCHEMA.name),
+        ("SUCCEEDED", None, SCHEMA.name),
+    ]  # fmt: skip
 
 
 async def test_a_concurrent_load_is_refused_with_nothing_written(env: Env) -> None:
@@ -177,6 +216,84 @@ async def test_a_new_link_on_the_same_list_moves_the_case_to_the_strong_hit(env:
         )  # fmt: skip
         assert [tuple(r) for r in found] == [(2, "STRONG")]
     assert await count(env, "screening_hit") == 2
+
+
+async def test_a_different_agreeing_number_is_kept_and_moves_the_case_once(env: Env) -> None:
+    ids = await suppliers(env, [TRADING])
+    listed = Designation(
+        "SYN1", ("SYNTHETIC SANCTIONED TRADING",), registration_numbers=("01234567", "07654321")
+    )
+    await loader(env).load(ListFile("28/12/2026", [listed]).xml(), None)
+    registry = Registry()
+    for number in ("01234567", "07654321"):
+        registry.company(number, "SYNTHETIC SANCTIONED TRADING LIMITED")
+    resolver = CompanyResolver(PostgresCompanyStore(env.worker), registry)
+    await resolver.verify(TENANT_A, ids[TRADING], "01234567", yes)
+    await screener(env).screen(TENANT_A, None)
+    await resolver.verify(TENANT_A, ids[TRADING], "07654321", yes)
+    moved = await screener(env).screen(TENANT_A, None)
+    again = await screener(env).screen(TENANT_A, None)
+    assert ((moved.new_hits, moved.moved), (again.new_hits, again.moved)) == ((1, 1), (0, 0))
+    async with restricted(env) as connection:
+        found = await connection.execute(
+            text("SELECT h.result, h.agreed, c.version, c.head_hit_id = h.id "
+                 "FROM spa.screening_hit h JOIN spa.screening_case c "
+                 "ON c.tenant_id = h.tenant_id AND c.id = h.case_id ORDER BY h.created_at")
+        )  # fmt: skip
+        assert [tuple(r) for r in found] == [
+            ("STRONG", [["COMPANY_NUMBER", "01234567"]], 2, False),
+            ("STRONG", [["COMPANY_NUMBER", "07654321"]], 2, True),
+        ]
+
+
+@pytest.mark.parametrize("replaced", ["valid", "failed"])
+async def test_a_run_against_a_replaced_list_writes_nothing(env: Env, replaced: str) -> None:
+    await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    await screener(env).screen(TENANT_A, None)
+
+    async def meanwhile() -> None:
+        if replaced == "valid":
+            await loader(env).load(E_30, None)
+            await screener(env).screen(TENANT_A, None)
+        else:
+            await loader(env).load(B_29, XSD)
+
+    stale = screener(env, Paused(PostgresScreeningStore(env.worker), meanwhile))
+    with pytest.raises(SupersededRunError):
+        await stale.screen(TENANT_A, None)
+    runs = 2 if replaced == "valid" else 1
+    assert (await count(env, "screening_run"), await count(env, "screening_hit")) == (runs, runs)
+    async with restricted(env) as connection:
+        head = await connection.execute(
+            text("SELECT c.version, h.list_id = (SELECT list_id FROM spa.sanction_load "
+                 "WHERE list_id IS NOT NULL ORDER BY sequence DESC LIMIT 1) "
+                 "FROM spa.screening_case c JOIN spa.screening_hit h "
+                 "ON h.tenant_id = c.tenant_id AND h.id = c.head_hit_id")
+        )  # fmt: skip
+        assert [tuple(r) for r in head] == [(runs, True)]  # the newest list's hit stays head
+
+
+async def test_a_run_cannot_publish_while_a_load_holds_the_lock(env: Env) -> None:
+    await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    async with connect(env.cluster, "admin", database=DATABASE) as holder, holder.begin():
+        await holder.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _LOAD_LOCK})
+        with pytest.raises(ConcurrentWorkError):
+            await screener(env).screen(TENANT_A, None)
+    assert await count(env, "screening_run") == 0
+
+
+async def test_pending_moves_from_the_old_failure_to_the_active_list(env: Env) -> None:
+    ids = await suppliers(env, [TRADING])
+    await screener(env).screen(TENANT_A, None)  # NO_ACTIVE_LIST
+    await loader(env).load(A_28, None)
+    unverified = Pending(ids[TRADING], Reason.COMPANY_UNVERIFIED)
+    assert await screener(env).pending(TENANT_A) == [
+        unverified, Pending(ids[TRADING], Reason.DIRECT_NOT_RUN),
+    ]  # fmt: skip
+    await screener(env).screen(TENANT_A, None)
+    assert await screener(env).pending(TENANT_A) == [unverified]
 
 
 async def test_a_run_with_no_active_list_records_not_screened_and_opens_no_case(env: Env) -> None:

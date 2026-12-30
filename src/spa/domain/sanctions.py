@@ -3,11 +3,12 @@
 Names are scored with rule ``screen-name/2``: the ``screen-name/1`` normalisation
 (:mod:`spa.domain.screening`), then ``token_set_ratio``, except that when either name
 is a single word the whole strings are compared with ``ratio``, so a word contained in
-a longer name doesn't score 100. It qualifies at 85. A qualifying name is a Possible
-hit; it is Strong when an identifier agrees as well. For a supplier that is its linked
-company's number matching a listed registration number, or its registered-office
-postcode matching a listed postcode. Disagreement never weakens a hit, and a missing
-identifier is never evidence of anything.
+a longer name doesn't score 100. It qualifies at 85. Every kind of designation is
+screened. A qualifying name is a Possible hit; it is Strong when an identifier agrees
+as well. Only a listed entity can agree with a company: the linked company's number
+matching a listed registration number, or its registered-office postcode matching a
+listed postcode. Disagreement never weakens a hit, and a missing identifier is never
+evidence of anything.
 """
 
 import hashlib
@@ -18,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
-from typing import Final
+from typing import Final, NamedTuple
 
 from rapidfuzz import fuzz, process
 
@@ -107,6 +108,18 @@ class Corroboration(StrEnum):
     POSTCODE = "POSTCODE"
 
 
+class Agreement(NamedTuple):
+    """One identifier on which a subject and a listed entity agree.
+
+    Attributes:
+        kind (Corroboration): Which identifier.
+        value (str): The agreeing value, in its compared form.
+    """
+
+    kind: Corroboration
+    value: str
+
+
 class HitResult(StrEnum):
     """How strong one hit is."""
 
@@ -155,14 +168,23 @@ class Hit:
         subject_form (str): The subject's spelling.
         matched_form (str): The listed name it matched.
         score (float): 85 to 100.
-        corroboration (tuple[Corroboration, ...]): Agreeing identifiers, sorted.
+        agreed (tuple[Agreement, ...]): The identifiers that agree and their values, sorted.
     """
 
     entry: Entry
     subject_form: str
     matched_form: str
     score: float
-    corroboration: tuple[Corroboration, ...]
+    agreed: tuple[Agreement, ...] = ()
+
+    @property
+    def corroboration(self) -> tuple[Corroboration, ...]:
+        """Return which identifiers agree.
+
+        Returns:
+            tuple[Corroboration, ...]: Sorted, without repeats.
+        """
+        return tuple(sorted({a.kind for a in self.agreed}))
 
     @property
     def result(self) -> HitResult:
@@ -190,7 +212,7 @@ class Hit:
             "subject_form": self.subject_form,
             "matched_form": self.matched_form,
             "score": round(self.score, 2),
-            "corroboration": [c.value for c in self.corroboration],
+            "agreed": [[a.kind.value, a.value] for a in self.agreed],
         }
         payload = json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
@@ -226,23 +248,27 @@ def postcode_key(value: str) -> str | None:
     return key if _POSTCODE.match(key) else None
 
 
-def corroborate(subject: Subject, entry: Entry) -> tuple[Corroboration, ...]:
-    """Return the identifiers on which a subject and an entry agree.
+def corroborate(subject: Subject, entry: Entry) -> tuple[Agreement, ...]:
+    """Return the company identifiers on which a subject and a listed entity agree.
+
+    A listed individual or ship is never corroborated by a company's identifiers.
 
     Args:
         subject (Subject): The subject.
         entry (Entry): The entry.
 
     Returns:
-        tuple[Corroboration, ...]: Sorted; empty when none agrees or none is known.
+        tuple[Agreement, ...]: Sorted; empty when none agrees or none is known.
     """
-    found: set[Corroboration] = set()
+    if entry.kind is not EntryKind.ENTITY:
+        return ()
+    found: list[Agreement] = []
     number = canonical_number(subject.company_number or "")
     if number and number in {registration_key(n) for n in entry.registration_numbers}:
-        found.add(Corroboration.COMPANY_NUMBER)
+        found.append(Agreement(Corroboration.COMPANY_NUMBER, number))
     postcode = postcode_key(subject.postcode or "")
     if postcode and postcode in {postcode_key(p) for p in entry.postcodes}:
-        found.add(Corroboration.POSTCODE)
+        found.append(Agreement(Corroboration.POSTCODE, postcode))
     return tuple(sorted(found))
 
 
@@ -347,7 +373,7 @@ def case_key(supplier: str, subject_kind: str, subject_key: str, unique_id: str)
 class Action(StrEnum):
     """What a list load does."""
 
-    NOOP = "NOOP"  # the active list's own file again
+    NOOP = "NOOP"  # the active list's own file again, validated again
     REFUSED_STALE = "REFUSED_STALE"  # not later than the last version: no attempt row
     FAILED = "FAILED"  # a failed attempt: screening stops on LIST_INVALID
     REACTIVATED = "REACTIVATED"  # the last version's own file, validated again
@@ -374,6 +400,8 @@ class LoadState:
 def decide(state: LoadState, sha256: str, generated: date | None, valid: bool) -> Action:
     """Decide a load: no rollback, and an old success never masks a newer failure.
 
+    Only a replay that validates is a no-op; the active file failing is a failed attempt.
+
     Args:
         state (LoadState): The tables before the load.
         sha256 (str): The file's digest.
@@ -383,7 +411,7 @@ def decide(state: LoadState, sha256: str, generated: date | None, valid: bool) -
     Returns:
         Action: What to write.
     """
-    if state.latest_succeeded and sha256 == state.latest_sha256:
+    if valid and state.latest_succeeded and sha256 == state.latest_sha256:
         return Action.NOOP
     if sha256 == state.version_sha256:
         return Action.REACTIVATED if valid else Action.FAILED

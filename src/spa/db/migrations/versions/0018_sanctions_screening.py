@@ -174,6 +174,9 @@ SCREENING_TABLES = [
         score numeric(5, 2) NOT NULL CHECK (score BETWEEN 85 AND 100),
         corroboration text[] NOT NULL CHECK (corroboration
             <@ ARRAY['COMPANY_NUMBER', 'POSTCODE', 'BIRTH_MONTH', 'NATIONALITY']),
+        -- What agreed, as compared: [[identifier, value], ...]; the digest covers it.
+        agreed jsonb NOT NULL CHECK (jsonb_typeof(agreed) = 'array'
+            AND jsonb_array_length(agreed) = cardinality(corroboration)),
         result text NOT NULL CHECK (result IN ('STRONG', 'POSSIBLE')),
         relationship text CHECK (char_length(relationship) BETWEEN 1 AND 200),
         evidence_digest {SHA.format("evidence_digest")},
@@ -181,7 +184,7 @@ SCREENING_TABLES = [
         {classification_column()},
         PRIMARY KEY (tenant_id, id),
         UNIQUE (tenant_id, id, case_id),
-        -- One hit per case and list version: a replay adds nothing.
+        -- One hit per case in a run.
         UNIQUE (tenant_id, case_id, run_id),
         FOREIGN KEY (tenant_id, case_id, supplier_id, subject_kind, subject_key, unique_id)
             REFERENCES spa.screening_case
@@ -246,8 +249,8 @@ INSERTS = {
     ),
     "screening_hit": (
         "tenant_id, id, case_id, run_id, supplier_id, subject_kind, subject_key, subject_form, "
-        "list_id, unique_id, matched_form, score, corroboration, result, relationship, "
-        "evidence_digest, restricted_class"
+        "list_id, unique_id, matched_form, score, corroboration, agreed, result, "
+        "relationship, evidence_digest, restricted_class"
     ),
 }
 CASE_UPDATE = "status, version, head_hit_id"

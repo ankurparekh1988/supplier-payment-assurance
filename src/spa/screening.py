@@ -33,9 +33,10 @@ before committing any of it. Output names suppliers and companies for the operat
 only: never paste it into public material.
 
 Exit status: 0 when the command ran, including outcomes that leave identity not
-screened; 1 on a failure, an unknown or non-company supplier, a refused write or a
-list file that failed or was refused; 2 on bad arguments; 3 when Companies House
-throttled the run (429) and it stopped.
+screened; 1 on a failure, an unknown or non-company supplier, a refused write (such as
+a run whose list was replaced while it scored) or a list file that failed or was
+refused; 2 on bad arguments; 3 when Companies House throttled the run (429) and it
+stopped.
 """
 
 import argparse
@@ -56,6 +57,7 @@ from spa.app.sanctions import (
     RunSummary,
     SchemaFile,
     Screener,
+    SupersededRunError,
     summary_lines,
 )
 from spa.app.screening import (
@@ -402,6 +404,9 @@ async def run(
         return 1
     except ConcurrentWorkError:
         logger.error("screening.refused reason=concurrent_%s", args.command)
+        return 1
+    except SupersededRunError:
+        logger.error("screening.refused reason=superseded_list a load came first; run again")
         return 1
     except SchemaUnreadableError:
         logger.error("screening.refused reason=schema_unreadable")

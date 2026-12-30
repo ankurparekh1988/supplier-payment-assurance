@@ -4,7 +4,9 @@ A list load and a screening run each write in one transaction, so a reader sees 
 of it or none. They are the two bulk writes here: up to 60 s per statement and 120 s
 overall instead of the usual 2 s and 10 s, still with a 2 s lock wait. Each takes a
 try-lock first (one for loads, one per tenant for runs); a second load or run at the
-same time is refused with nothing written. The list tables are shared reference data
+same time is refused with nothing written. A run publishes only if no load has been
+recorded since it read the list, checked under the load lock held shared, so a run
+scored against a replaced list writes nothing. The list tables are shared reference data
 with no tenant; screening rows are the tenant's, written under its service context
 with the screening permission, since they are SCREENING-class.
 """
@@ -34,6 +36,7 @@ from spa.app.sanctions import (
     ParsedList,
     PlannedHit,
     RunRecord,
+    SupersededRunError,
     key_of,
     plan_hits,
 )
@@ -55,6 +58,9 @@ def _lock_key(*parts: str) -> int:
 
 _LOAD_LOCK: Final = _lock_key("spa.sanction_load")
 _TRY_LOCK = text("SELECT pg_try_advisory_xact_lock(:key)")
+# A run holds the load lock shared while it publishes: no load can start meanwhile.
+_TRY_SHARED_LOCK = text("SELECT pg_try_advisory_xact_lock_shared(:key)")
+_LATEST_SEQUENCE = text("SELECT max(sequence) FROM spa.sanction_load")
 _LATEST_LOAD = text(
     "SELECT l.sequence, l.file_sha256, l.outcome, l.list_id, v.generated_on, v.entries "
     "FROM spa.sanction_load l LEFT JOIN spa.sanction_list v ON v.id = l.list_id "
@@ -121,13 +127,14 @@ _INSERT_CASES = text(
 )
 _INSERT_HITS = text(
     "INSERT INTO spa.screening_hit (tenant_id, id, case_id, run_id, supplier_id, subject_kind, "
-    "subject_key, subject_form, list_id, unique_id, matched_form, score, corroboration, result, "
-    "relationship, evidence_digest, restricted_class) SELECT :t, r.id, r.case_id, :run, "
+    "subject_key, subject_form, list_id, unique_id, matched_form, score, corroboration, agreed, "
+    "result, relationship, evidence_digest, restricted_class) SELECT :t, r.id, r.case_id, :run, "
     "r.supplier_id, 'SUPPLIER', r.subject_key, r.subject_form, :list, r.unique_id, "
-    "r.matched_form, r.score, r.corroboration, r.result, NULL, r.digest, 'SCREENING' "
-    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (id uuid, case_id uuid, "
+    "r.matched_form, r.score, r.corroboration, r.agreed, r.result, NULL, r.digest, "
+    "'SCREENING' FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (id uuid, case_id uuid, "
     "supplier_id uuid, subject_key text, subject_form text, unique_id text, "
-    "matched_form text, score numeric, corroboration text[], result text, digest text)"
+    "matched_form text, score numeric, corroboration text[], agreed jsonb, result text, "
+    "digest text)"
 )
 # A changed head reopens the case; its earlier decision rows (PR 3) are kept.
 _MOVE_HEADS = text(
@@ -183,8 +190,8 @@ async def bulk(engine: AsyncEngine, limits: BulkLimits) -> AsyncIterator[AsyncCo
         yield connection
 
 
-async def _try_lock(connection: AsyncConnection, key: int) -> None:
-    if not (await connection.execute(_TRY_LOCK, {"key": key})).scalar_one():
+async def _try_lock(connection: AsyncConnection, key: int, statement: Any = _TRY_LOCK) -> None:
+    if not (await connection.execute(statement, {"key": key})).scalar_one():
         raise ConcurrentWorkError
 
 
@@ -369,13 +376,18 @@ class PostgresScreeningStore:
             list[PlannedHit]: The hit rows written.
 
         Raises:
-            ConcurrentWorkError: Another run of this tenant holds the lock.
+            ConcurrentWorkError: Another run of this tenant, or a load, holds its lock.
+            SupersededRunError: A load came after the run read the list; nothing written.
         """
         active = record.active
         async with bulk(self._engine, self._limits) as connection:
             await use_screening(connection, tenant_id)
             await require_active(connection, tenant_id)
             await _try_lock(connection, _lock_key("spa.screening_run", str(tenant_id)))
+            await _try_lock(connection, _LOAD_LOCK, _TRY_SHARED_LOCK)
+            latest = (await connection.execute(_LATEST_SEQUENCE)).scalar_one()
+            if latest != active.sequence:
+                raise SupersededRunError
             await connection.execute(
                 _INSERT_RUN,
                 {
@@ -425,6 +437,7 @@ class PostgresScreeningStore:
                 "unique_id": p.hit.entry.unique_id, "matched_form": p.hit.matched_form,
                 "score": str(round(Decimal(p.hit.score), 2)),
                 "corroboration": [c.value for c in p.hit.corroboration],
+                "agreed": [[a.kind.value, a.value] for a in p.hit.agreed],
                 "result": p.hit.result.value, "digest": p.hit.digest(),
             }
             for p in planned

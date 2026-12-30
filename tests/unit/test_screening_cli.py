@@ -297,3 +297,25 @@ async def test_a_missing_list_or_schema_file_is_refused_before_any_attempt(
         assert await run_with(world, argv) == 1
     assert world.lists.attempts == []
     assert caplog.text.count("screening.refused reason=file_unreadable") == 2
+
+
+async def test_a_run_superseded_by_a_load_exits_1_and_writes_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from spa.app.sanctions import Screener
+    from tests.unit.test_direct_screening import NOW
+    from tests.unit.test_rescreen import Paused
+    from tests.unit.uksl_xml import sample
+
+    world, listed, schema = sanctions(tmp_path)
+    world.companies.add(TENANT_A, "Synthetic Sanctioned Trading Ltd")
+    await run_with(world, ["list", "load", "--file", str(listed), "--schema", str(schema)])
+
+    async def newer() -> None:
+        await ListLoader(world.lists, parse_file).load(sample("30/12/2026").xml(), None)
+
+    stale = Screener(world.lists, Paused(world.screening, newer), world.companies,
+                     world.resolver, lambda: NOW)  # fmt: skip
+    assert await run(parse_args(["screen", "--tenant", T, "--all"]), world.resolver, stale) == 1
+    assert "screening.refused reason=superseded_list" in caplog.text
+    assert TENANT_A not in world.screening.runs

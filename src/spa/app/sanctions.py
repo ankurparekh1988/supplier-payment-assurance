@@ -5,7 +5,8 @@ that validates becomes the active version, one that fails leaves no active list 
 screening stops on ``LIST_INVALID``, never on an older success), and an older file is
 refused outright. ``Screener.screen`` scores every supplier spelling against the active
 list, records each supplier's result and check states, and opens or extends a
-restricted case for each hit. Related checks (officers, PSCs) don't run yet: every
+restricted case for each hit. A run whose list was replaced while it scored is refused
+with nothing written. Related checks (officers, PSCs) don't run yet: every
 supplier records ``RELATED_NOT_RUN``, a release-level block that clears nobody and is
 not on the re-run list, since a re-run can't lift it.
 """
@@ -80,6 +81,10 @@ class ListInvalidError(Exception):
 
 class ConcurrentWorkError(Exception):
     """Another load or run holds the lock: this one wrote nothing."""
+
+
+class SupersededRunError(Exception):
+    """A newer list load came first: the run's results are stale and nothing was written."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,7 +487,8 @@ class Screener:
         self._now = now
 
     async def _subject(self, tenant_id: UUID, supplier: Supplier, identity: Identity) -> Subject:
-        link = identity.link
+        # A non-company keeps an old link as evidence, but its identifiers corroborate nothing.
+        link = identity.link if identity.state is not CheckState.NOT_APPLICABLE else None
         number = postcode = None
         if link is not None and link.linked and link.profile_check_id is not None:
             number = link.number
@@ -502,7 +508,8 @@ class Screener:
 
         Raises:
             SupplierNotFoundError: The supplier isn't in this tenant.
-            ConcurrentWorkError: Another run holds the tenant's lock.
+            ConcurrentWorkError: Another run holds the tenant's lock, or a load is running.
+            SupersededRunError: A list load came after this run read the list.
         """
         started = self._now()
         states = await self._resolver.states(tenant_id)
@@ -559,9 +566,10 @@ class Screener:
         """Return the re-run list: every applicable check not screened, by supplier.
 
         Identity comes from the current company evidence. The direct check is pending
-        with its latest result's reason, or, when that result is missing or complete
-        against another list, with the active list's reason (``DIRECT_NOT_RUN`` when a
-        list is active). ``RELATED_NOT_RUN`` is never listed.
+        with the current list's reason while no list is active, and otherwise with
+        ``DIRECT_NOT_RUN`` until the supplier's latest result is complete against the
+        active list. An earlier failure's reason is kept in its run, not repeated here.
+        ``RELATED_NOT_RUN`` is never listed.
 
         Args:
             tenant_id (UUID): The tenant.
@@ -575,9 +583,11 @@ class Screener:
         rerun = active.reason or Reason.DIRECT_NOT_RUN
         for supplier, _ in await self._resolver.states(tenant_id):
             last = latest.get(supplier.id)
-            if last is not None and last.reason is not None:
-                found.add((supplier.id, last.reason))
-            elif last is None or active.list_id is None or last.list_id != active.list_id:
+            complete = (
+                active.list_id is not None and last is not None and last.reason is None
+                and last.list_id == active.list_id
+            )  # fmt: skip
+            if not complete:
                 found.add((supplier.id, rerun))
         return [Pending(s, r) for s, r in sorted(found, key=lambda p: (str(p[0]), p[1].value))]
 

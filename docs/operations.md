@@ -145,7 +145,8 @@ docker compose run --rm screening pending --tenant "$TENANT"
 `list load` validates the file against the schema (or, with `--no-published-schema`
 when none is published for it, only the required fields) and refuses any document type
 declaration. A valid file newer than the last version becomes the active list; the
-same file again changes nothing; a file not newer than the last version is refused
+same file again changes nothing if it still validates (failing, it is a failed
+attempt); a file not newer than the last version is refused
 unless it is that version's own file. An invalid file is recorded as a failed attempt,
 and screening reports `LIST_INVALID` until a valid file loads: an older list never
 comes back by itself. It exits 1 when the file fails or is refused.
@@ -155,9 +156,11 @@ with the `screen-name/2` rule (`screen-name/1`, except that a single-word name i
 compared whole, so a word contained in a longer name doesn't score 100) and prints counts by result, never names; for one
 supplier it also prints each hit, with the payments made on or after the entry's date
 of designation. Officer and PSC checks don't run yet, so no supplier is cleared:
-a supplier with no hit is `NOT_SCREENED`. `pending` adds each supplier not yet
-screened against the active list: with its last run's reason, or `DIRECT_NOT_RUN` when a
-list is active and it hasn't been screened against it.
+a supplier with no hit is `NOT_SCREENED`. Only a listed entity can be `STRONG`, from
+the linked company's number or postcode. A run refuses to write, and exits 1, if a list
+was loaded while it scored: run it again. `pending` adds each supplier not yet screened
+against the active list: with `NO_ACTIVE_LIST` or `LIST_INVALID` while no list is
+active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list.
 
 The scrubbed list fixture is made the same way as the Companies House one:
 `uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`

@@ -12,9 +12,11 @@ from spa.app.screening import CheckState, Pending, Reason, SupplierNotFoundError
 from spa.domain.sanctions import (
     EXPECTED_FINGERPRINT,
     RULE,
+    Agreement,
     Corroboration,
     Entry,
     EntryKind,
+    Hit,
     HitResult,
     Index,
     Result,
@@ -87,6 +89,40 @@ def test_either_company_identifier_makes_a_hit_strong(
     assert hit.result is (HitResult.STRONG if expected else HitResult.POSSIBLE)
 
 
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [(EntryKind.ENTITY, HitResult.STRONG), (EntryKind.INDIVIDUAL, HitResult.POSSIBLE),
+     (EntryKind.SHIP, HitResult.POSSIBLE)],
+)  # fmt: skip
+def test_only_a_listed_entity_is_corroborated_by_company_identifiers(
+    kind: EntryKind, expected: HitResult
+) -> None:
+    listed = Entry(
+        "SYN1", kind, "Synthetic Regime", date(2022, 3, 1), ("SYNTHETIC TRADING LIMITED",),
+        registration_numbers=("01234567",), postcodes=("ZZ1 1ZZ",),
+    )  # fmt: skip
+    [hit] = Index([listed]).screen(Subject("s", ("Synthetic Trading Ltd",), "01234567", "ZZ11ZZ"))
+    assert hit.result is expected  # every kind is still name-screened
+
+
+def test_the_digest_binds_the_agreeing_values_and_ignores_their_formatting() -> None:
+    listed = entry(
+        "SYN1", "SYNTHETIC TRADING LIMITED", registration_numbers=("01234567", "07654321"),
+        postcodes=("ZZ1 1ZZ", "ZZ2 2ZZ"),
+    )  # fmt: skip
+
+    def hit(number: str | None, postcode: str | None) -> Hit:
+        [found] = Index([listed]).screen(Subject("s", ("Synthetic Trading Ltd",), number, postcode))
+        return found
+
+    first = hit("01234567", None)
+    assert first.agreed == (Agreement(Corroboration.COMPANY_NUMBER, "01234567"),)
+    assert hit("1234567", None).digest() == first.digest()  # the same company number
+    assert hit("07654321", None).digest() != first.digest()
+    assert hit(None, "zz11zz").digest() == hit(None, "ZZ1 1ZZ").digest()
+    assert hit(None, "ZZ2 2ZZ").digest() != hit(None, "ZZ1 1ZZ").digest()
+
+
 def test_every_alias_on_both_sides_is_scored_and_the_best_pair_kept() -> None:
     listed = entry("SYN1", "SYNTHETIC EMBARGO HOLDINGS", "SYN EMBARGO GROUP")
     [hit] = Index([listed]).screen(Subject("s", ("Unrelated Paving Ltd", "Syn Embargo Group Ltd")))
@@ -130,7 +166,7 @@ class World:
         self.companies = MemoryStore()
         self.registry = Registry()
         self.lists = MemorySanctionStore()
-        self.screening = MemoryScreeningStore()
+        self.screening = MemoryScreeningStore(lists=self.lists)
         self.resolver = resolver(self.companies, self.registry)
         self.screener = Screener(
             self.lists, self.screening, self.companies, self.resolver, lambda: NOW
@@ -189,6 +225,23 @@ async def test_a_non_company_supplier_with_a_retained_link_is_still_screened_dir
     found = result_of(await world.screen(), supplier)
     assert found.result is Result.POSSIBLE
     assert found.identity[0] is CheckState.NOT_APPLICABLE
+    assert await world.screener.pending(TENANT_A) == []
+
+
+async def test_a_retained_link_never_corroborates_a_non_company_supplier() -> None:
+    world = World()
+    # No legal form, so not a company; its old link's number is the one SYN0001 lists.
+    supplier = world.companies.add(TENANT_A, "Synthetic Sanctioned Trading")
+    await seed_link(world.companies, supplier, profile("01234567", "SYNTHETIC SANCTIONED TRADING"))
+    await world.load(sample())
+    summary = await world.screen()
+    found = result_of(summary, supplier)
+    assert found.identity[0] is CheckState.NOT_APPLICABLE
+    assert (found.result, [h.result for h in found.hits]) == (
+        Result.POSSIBLE, [HitResult.POSSIBLE],
+    )  # fmt: skip
+    assert summary.new_cases == 1
+    assert found.related == (CheckState.NOT_SCREENED, Reason.RELATED_NOT_RUN)
     assert await world.screener.pending(TENANT_A) == []
 
 
@@ -290,6 +343,36 @@ async def test_a_supplier_not_screened_against_the_active_list_is_pending() -> N
     # A newer list: the earlier complete check no longer counts.
     await world.load(sample("30/12/2026"))
     assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.DIRECT_NOT_RUN)]
+    await ListLoader(world.lists, parse_file).load(b"<not a list", None)
+    assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.LIST_INVALID)]
+
+
+@pytest.mark.parametrize(
+    "invalid", [False, True], ids=["missing to active", "invalid to recovered"]
+)
+async def test_pending_gives_the_current_reason_not_an_earlier_failure(invalid: bool) -> None:
+    world = World()
+    person = world.companies.add(TENANT_A, "J Smith")
+    company = world.companies.add(TENANT_A, "Northern Paving Ltd")
+    if invalid:
+        await ListLoader(world.lists, parse_file).load(b"<not a list", None)
+    await world.screen()  # fails: no list, or an invalid one
+    await world.load(sample())
+    # The identity reason is independent and stays; the direct check needs a re-run.
+    assert await world.screener.pending(TENANT_A) == sorted(
+        [Pending(person, Reason.DIRECT_NOT_RUN), Pending(company, Reason.DIRECT_NOT_RUN),
+         Pending(company, Reason.COMPANY_UNVERIFIED)],
+        key=lambda p: (str(p.supplier_id), p.reason.value),
+    )  # fmt: skip
+    assert len(world.screening.runs[TENANT_A]) == 1  # the failed run is kept
+    await world.screen()
+    assert await world.screener.pending(TENANT_A) == [Pending(company, Reason.COMPANY_UNVERIFIED)]
+
+
+async def test_an_earlier_failure_gives_way_to_the_current_unavailable_reason() -> None:
+    world = World()
+    person = world.companies.add(TENANT_A, "J Smith")
+    await world.screen()  # NO_ACTIVE_LIST
     await ListLoader(world.lists, parse_file).load(b"<not a list", None)
     assert await world.screener.pending(TENANT_A) == [Pending(person, Reason.LIST_INVALID)]
 

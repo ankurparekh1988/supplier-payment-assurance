@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from spa.adapters.uksl import parse_file
-from spa.app.sanctions import ListLoader, SchemaFile
+from spa.app.sanctions import Invalid, ListLoader, SchemaFile
 from spa.app.screening import Reason
 from spa.domain.sanctions import Action, LoadState, decide
 from tests.unit.sanction_memory import MemorySanctionStore
@@ -17,6 +17,12 @@ C_27 = sample("27/12/2026").xml()
 D_30 = sample("30/12/2026").xml()
 # Valid XML that fails its schema, dated 29 Dec.
 B_29 = sample("29/12/2026").xml().replace(b"<DesignationSource>UK</DesignationSource>", b"", 1)
+# A readable schema that rejects every list file.
+REJECTING = SchemaFile(
+    "rejecting.xsd",
+    b'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Other"/>'
+    b"</xs:schema>",
+)
 
 
 def loader(store: MemorySanctionStore) -> ListLoader:
@@ -50,6 +56,22 @@ async def test_replaying_the_active_file_writes_nothing() -> None:
     again = await loader(store).load(A_28, XSD)
     assert (again.action, again.list_id) == (Action.NOOP, first.list_id)
     assert len(store.attempts) == 1 and len(store.versions) == 1
+
+
+@pytest.mark.parametrize("first", [XSD, None], ids=["published schema", "fields only"])
+async def test_the_active_file_failing_its_schema_fails_and_a_valid_replay_reactivates(
+    first: SchemaFile | None,
+) -> None:
+    store = MemorySanctionStore()
+    a = await loader(store).load(A_28, first)
+    failed = await loader(store).load(A_28, REJECTING)
+    assert (failed.action, failed.sequence, failed.list_id) == (Action.FAILED, 2, None)
+    assert failed.reason is Invalid.SCHEMA
+    assert (await store.active()).reason is Reason.LIST_INVALID
+    again = await loader(store).load(A_28, XSD)
+    assert (again.action, again.list_id, again.sequence) == (Action.REACTIVATED, a.list_id, 3)
+    assert len(store.versions) == 1  # no duplicate entries
+    assert (await loader(store).load(A_28, XSD)).action is Action.NOOP
 
 
 async def test_a_newer_file_is_a_new_version() -> None:
@@ -122,6 +144,9 @@ async def test_an_older_file_is_refused_while_a_newer_one_is_active() -> None:
         (LoadState(), "a", None, False, Action.FAILED),
         (LoadState("a", True, "a", date(2026, 12, 28)), "a", date(2026, 12, 28), True,
          Action.NOOP),
+        # Only a replay that validates is a no-op: the active file failing is a failure.
+        (LoadState("a", True, "a", date(2026, 12, 28)), "a", date(2026, 12, 28), False,
+         Action.FAILED),
         (LoadState("b", False, "a", date(2026, 12, 28)), "a", date(2026, 12, 28), True,
          Action.REACTIVATED),
         (LoadState("b", False, "a", date(2026, 12, 28)), "a", date(2026, 12, 28), False,
