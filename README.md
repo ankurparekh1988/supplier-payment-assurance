@@ -17,7 +17,8 @@ each one against the evidence and writes the sentence itself.
 > scoring are built. A hosted run on synthetic data produced a live AI draft that matched the
 > case's records, for about US$0.003, and the evaluation's three synthetic cases each drafted
 > correctly on their one live run. Supplier identity from Companies House is built and has
-> run locally on real data; sanctions screening, invoice holds and MCP are planned.
+> run locally on real data; direct sanctions screening is built and tested offline;
+> ownership screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -65,10 +66,10 @@ flowchart LR
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
   W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(called on synthetic data)"]
-  W --> CH["Companies House<br/>(planned)"]
-  W --> UKSL["UK Sanctions List<br/>(planned)"]
+  W --> CH["Companies House<br/>(on demand)"]
+  W --> UKSL["UK Sanctions List<br/>(downloaded file, loaded on demand)"]
   classDef planned stroke-dasharray: 5 5
-  class MCP,CH,UKSL planned
+  class MCP planned
 ```
 
 Dashed components are planned. It's one modular monolith: the API, jobs and workers share a
@@ -165,7 +166,8 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
 | AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Run hosted**; measured once, results above |
-| Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
+| Direct sanctions screening: UK Sanctions List XML verified against its published schema, versions with no rollback, every supplier spelling scored against every listed name, restricted cases ([ADR 0010](docs/adr/0010-uk-sanctions-list-ingested-as-xml.md)) | **Measured** locally on 30 Dec 2026, with that day's list (6,478 entries) against Leeds suppliers (Sep 2026): 4,248 suppliers in 40 s, 50 with possible matches (80 cases), none strong, none cleared; the cases wait for the review screen. A frozen set of 22 planted matches and 12 non-matches found 21 and raised no false hit |
+| Invoice holds before payment, anomaly detection, ownership screening (officers and PSCs), retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
 
@@ -245,6 +247,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 - Staged records can be read for at most 168 hours; a later re-check needs the publisher to serve the same bytes.
 - The review screen has no phone or tablet layout, and auditors can't read cases yet.
 - Company status on a payment date comes from incorporation and dissolution dates only, because that is the evidence Companies House gives for free. Missing dates show as unknown, a current status is never applied to a past date, and a supplier links to a company only when a person confirms it or a complete search finds exactly one active company with the same current name. Companies House name searches report thousands of results, so in the local run no search was complete and every supplier waited for a person.
+- Point-in-time sanctions snapshot (UK Sanctions List as published on 30 December 2026) and on-demand company checks. No continuous monitoring, since hosted resources are stopped after demos. Sanctions screening matches names only, corroborated for a listed entity by company number or postcode. A name given by initials alone (the frozen set's one miss) can fall below the threshold. A single word must match a whole listed name, because a word inside a longer name scored 100 (118 of 121 perfect scores on the first Leeds run); that cut matches from 197 to 80, and nobody has yet judged the rest. Officer and PSC checks don't run yet, so screening clears no supplier.
 
 ## Getting started
 

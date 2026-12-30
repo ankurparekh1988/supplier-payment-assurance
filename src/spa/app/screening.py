@@ -47,6 +47,8 @@ class Reason(StrEnum):
     NO_ACTIVE_LIST = "NO_ACTIVE_LIST"
     LIST_INVALID = "LIST_INVALID"
     RELATED_NOT_RUN = "RELATED_NOT_RUN"
+    # Re-run list only, never stored: no result against the active list yet.
+    DIRECT_NOT_RUN = "DIRECT_NOT_RUN"
 
 
 LOOKUP_FAILURES = (
@@ -407,7 +409,7 @@ class Pending:
 
     Attributes:
         supplier_id (UUID): The supplier.
-        reason (Reason): Why its identity check is not screened.
+        reason (Reason): Why one of its checks is not screened.
     """
 
     supplier_id: UUID

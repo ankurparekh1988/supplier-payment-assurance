@@ -13,3 +13,6 @@ Dockerfile text eol=lf
 *.gif binary
 *.jpg binary
 *.ico binary
+
+# Published schemas stay byte-for-byte as GOV.UK serves them, so their SHA-256 matches.
+tests/fixtures/screening/uksl/*.xsd binary

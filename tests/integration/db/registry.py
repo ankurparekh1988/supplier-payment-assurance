@@ -171,6 +171,34 @@ _SUPPLIER_COMPANY_INSERT = (
 )
 # The app's path from a member payment's spelling to its supplier (SPA-15), and no more.
 _APP_SUPPLIER_READ = "tenant_id, id, origin_rule_version, origin_key"
+_SANCTION_LIST_INSERT = (
+    "id, file_sha256, generated_on, validation, schema_path, schema_sha256, entries, names"
+)
+_SANCTION_ENTRY_INSERT = (
+    "list_id, unique_id, kind, regime, designated_on, names, registration_numbers, postcodes, "
+    "birth_months, nationalities"
+)
+_SANCTION_LOAD_INSERT = (
+    "sequence, file_sha256, outcome, reason, list_id, validation, schema_path, schema_sha256, "
+    "generated_on"
+)
+_SCREENING_RUN_INSERT = (
+    "tenant_id, id, load_sequence, list_id, rule_version, scope, suppliers, strong, possible, "
+    "not_screened, no_match, started_at, restricted_class"
+)
+_SCREENING_RESULT_INSERT = (
+    "tenant_id, run_id, supplier_id, result, direct_state, direct_reason, identity_state, "
+    "identity_reason, related_state, related_reason, hits, restricted_class"
+)
+_SCREENING_CASE_INSERT = (
+    "tenant_id, id, case_key, supplier_id, subject_kind, subject_key, unique_id, status, "
+    "version, head_hit_id, restricted_class"
+)
+_SCREENING_HIT_INSERT = (
+    "tenant_id, id, case_id, run_id, supplier_id, subject_kind, subject_key, subject_form, "
+    "list_id, unique_id, matched_form, score, corroboration, agreed, result, relationship, "
+    "evidence_digest, restricted_class"
+)
 _APP_ALIAS_READ = "tenant_id, rule_version, exact_name, name_key"
 ENGAGEMENT_PAYMENT: Policy = (
     "engagement_scope",
@@ -545,6 +573,110 @@ TABLES: dict[str, Table] = {
                     ("tenant_id", "id", "supplier_id", "company_number"),
                     "a",
                 ),
+            }
+        ),
+        classification="root",
+    ),
+    # The UK Sanctions List (SPA-17): shared reference data, no tenant; worker-written,
+    # immutable, read by the app and the worker.
+    "spa.sanction_list": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_LIST_INSERT, ("spa_worker",), "INSERT")),
+    ),
+    "spa.sanction_entry": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_ENTRY_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({(("list_id",), "spa.sanction_list", ("id",), "a")}),
+    ),
+    "spa.sanction_load": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_LOAD_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                (("previous_sequence",), "spa.sanction_load", ("sequence",), "a"),
+                (("list_id", "file_sha256"), "spa.sanction_list", ("id", "file_sha256"), "a"),
+            }
+        ),
+    ),
+    # Direct screening (SPA-18): the tenant's restricted results, worker-written; reads
+    # reach the app with the review routes. Each is a root fixed to SCREENING.
+    "spa.screening_run": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_SCREENING_RUN_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (("load_sequence",), "spa.sanction_load", ("sequence",), "a"),
+                (("list_id",), "spa.sanction_list", ("id",), "a"),
+                (("load_sequence", "list_id"), "spa.sanction_load", ("sequence", "list_id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_result": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_SCREENING_RESULT_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (("tenant_id", "run_id"), "spa.screening_run", ("tenant_id", "id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_case": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_SCREENING_CASE_INSERT, ("spa_worker",), "INSERT")
+            | _columns("status, version, head_hit_id", ("spa_worker",), "UPDATE")
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (
+                    ("tenant_id", "head_hit_id", "id"),
+                    "spa.screening_hit",
+                    ("tenant_id", "id", "case_id"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_hit": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(_columns(_SCREENING_HIT_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    (
+                        "tenant_id",
+                        "case_id",
+                        "supplier_id",
+                        "subject_kind",
+                        "subject_key",
+                        "unique_id",
+                    ),
+                    "spa.screening_case",
+                    ("tenant_id", "id", "supplier_id", "subject_kind", "subject_key", "unique_id"),
+                    "a",
+                ),
+                (("tenant_id", "run_id"), "spa.screening_run", ("tenant_id", "id"), "a"),
+                (("list_id", "unique_id"), "spa.sanction_entry", ("list_id", "unique_id"), "a"),
             }
         ),
         classification="root",
@@ -934,6 +1066,7 @@ FUNCTIONS: dict[str, Function] = {
     "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_company()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_screening_case()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_unsealed()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_slot()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_flag()": Function(owner="spa_migrator", security_definer=False),
@@ -1212,23 +1345,26 @@ for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_o
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
 
-# Company evidence is a root fixed to STANDARD, like duplicate flags.
+# Company evidence is a root fixed to STANDARD, like duplicate flags; screening rows are
+# roots fixed to SCREENING.
 CLASSIFICATION_ROOTS = frozenset(
     {
         "spa.review_case",
-        "spa.screening_result",
         "spa.duplicate_flag",
         "spa.company_check",
         "spa.supplier_company",
+        "spa.screening_run",
+        "spa.screening_result",
+        "spa.screening_case",
+        "spa.screening_hit",
     }
 )
-"""The only tables allowed to set their own class (a screening result may precede any
-case). Every other classified table is a dependent of one of these, directly or not."""
+"""The only tables allowed to set their own class. Every other classified table is a
+dependent of one of these, directly or not."""
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
-    "spa.fanout_root": "SPA-17 (first UKSL activation)",
-    "spa.screening_result": "screening PR (classified)",
+    "spa.fanout_root": "scheduled list refresh (Later: on-demand loads need no fan-out)",
     "spa.document_asset": "SPA-28 (scanner functions)",
 }
 """Planned tables. Each is absent today; adding one without a registry entry fails."""
