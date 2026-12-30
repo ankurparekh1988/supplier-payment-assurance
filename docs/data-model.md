@@ -480,6 +480,35 @@ evidence a person can read and reverse, never a change to the grouping.
   An incomplete or failed read leaves the supplier pending with its reason, never "no
   company".
 
+## Sanctions screening
+
+The UK Sanctions List is reference data shared by every tenant, so its tables have no
+tenant column; what a tenant's suppliers matched is the tenant's own restricted data.
+
+| Table | Holds | Guarded by |
+| --- | --- | --- |
+| `sanction_list` | One version per distinct file: its SHA-256, DateGenerated, how it was validated (the published schema's path and SHA-256, or fields only) and its counts | Shared, insert-only; read by the app and the worker |
+| `sanction_entry` | Each designation of a version: Unique ID, kind (individual, entity, ship), regime, date designated, every name and alias, registration numbers, postcodes, birth months, nationalities | Shared, insert-only, keyed by version and Unique ID |
+| `sanction_load` | Every load attempt, numbered 1, 2, … with no gap: `SUCCEEDED` with the version it activated, or `FAILED` with its reason (`NOT_XML`, `DOCTYPE`, `SCHEMA`, `FIELDS`) | Shared, insert-only. The latest attempt alone decides the active list |
+| `screening_run` | One run for a tenant: the attempt and version it used (none when no list is active), the rule, and counts by result | Tenant-scoped, insert-only, classification fixed to `SCREENING` |
+| `screening_result` | Each supplier's result in a run, with the direct, identity and related check states and reasons | As above. A hit count goes with `STRONG` or `POSSIBLE`; `NO_MATCH` needs every check complete |
+| `screening_case` | One case per supplier and listed entry: status (`OPEN`, `CONFIRMED`, `FALSE_POSITIVE`), version and current hit | As above; never deleted. Only status, version and head move, the version by exactly one |
+| `screening_hit` | Each hit's evidence: both names, the score, the identifiers that agreed, the result, and a digest of that evidence | As above, insert-only; one hit per case and list version |
+
+- **Activation never rolls back.** The active list is the latest attempt's version if
+  it succeeded, otherwise none (`NO_ACTIVE_LIST`, `LIST_INVALID`). A file not newer than
+  the last version is refused without an attempt, except that version's own file,
+  which is validated again and reactivated. Loads take a lock and a concurrent one is
+  refused.
+- **Results.** `STRONG` is a name scoring 85 or more with an agreeing company number or
+  postcode; `POSSIBLE` is the name alone. A check that couldn't run makes the result
+  `NOT_SCREENED`, and so does any hit-free result while officer and PSC checks are
+  missing.
+- **Cases keep their evidence.** A later list's hit on the same entry is added to the
+  case; the head and version move, and the case reopens, only when the evidence
+  digest changes. Runs and loads are numbered, never rewritten. Migration `0018` is
+  refused on downgrade if any row exists.
+
 ## Duplicate candidates
 
 Detection pairs payments that may be duplicates. A candidate is a lead for review, never
@@ -784,6 +813,6 @@ Each check is also run against a deliberately broken schema to prove it fires.
 
 ## Planned tables
 
-Added by later increments, each with a registry entry and the same template:
-the shared sanctions list root; sanctions and related-party screening results; documents, with the scanner's
-constrained functions.
+Added by later increments, each with a registry entry and the same template: the
+fan-out root for scheduled list refreshes; related-party (officer and PSC) screening;
+documents, with the scanner's constrained functions.

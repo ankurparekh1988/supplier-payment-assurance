@@ -8,13 +8,23 @@ Run one of::
                                            [--capture DIR]
     python -m spa.screening company unlink --tenant <uuid> --supplier <uuid>
     python -m spa.screening pending --tenant <uuid>
+    python -m spa.screening list load --file PATH (--schema XSD | --no-published-schema)
+    python -m spa.screening screen --tenant <uuid> (--supplier <uuid> | --all)
 
 ``search`` records candidates and links only a unique exact current active name from a
 complete search. ``--all`` searches every supplier whose spellings have a company legal
 form and no link yet. ``verify`` prints the profile and links only when the operator
 answers ``y`` at the prompt; there is no way to skip it. A supplier without a company
 legal form is refused by both, before any request. ``pending`` lists every supplier
-whose applicable identity check is not screened, with its reason, then the counts.
+with an applicable check not screened (identity, or its latest direct screening), with
+the reason, then the identity counts.
+
+``list load`` validates one UK Sanctions List XML file, against the XSD published for
+it unless ``--no-published-schema`` says none is, and records the attempt: a valid file
+becomes the active list, a failed one leaves none, and a file not later than the last
+version is refused. ``screen`` scores supplier spellings against the active list and
+records the results and restricted cases; officers and PSCs don't run yet, so nobody
+is cleared.
 
 No retries, schedule or follow-up. After a 429 nothing more is sent: ``--all`` stops,
 says how many suppliers it didn't search, and exits 3. ``--capture`` keeps each
@@ -23,19 +33,31 @@ before committing any of it. Output names suppliers and companies for the operat
 only: never paste it into public material.
 
 Exit status: 0 when the command ran, including outcomes that leave identity not
-screened; 1 on a failure, an unknown or non-company supplier, or a refused write; 2 on
-bad arguments; 3 when Companies House throttled the run (429) and it stopped.
+screened; 1 on a failure, an unknown or non-company supplier, a refused write or a
+list file that failed or was refused; 2 on bad arguments; 3 when Companies House
+throttled the run (429) and it stopped.
 """
 
 import argparse
 import asyncio
 import logging
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
 from spa.adapters.companies_house import Capture, CompaniesHouse, Limits, RequestBudget
+from spa.adapters.uksl import SchemaUnreadableError, parse_file
 from spa.app.lifecycle import Gate, Job, RunMode, window_provider
+from spa.app.sanctions import (
+    ConcurrentWorkError,
+    ListLoader,
+    LoadOutcome,
+    RunSummary,
+    SchemaFile,
+    Screener,
+    summary_lines,
+)
 from spa.app.screening import (
     METHOD_LABEL,
     CompanyResolver,
@@ -50,8 +72,10 @@ from spa.app.screening import (
     VerifyResult,
 )
 from spa.db.engine import identity_engine, require_identity
+from spa.db.sanctions import BulkLimits, PostgresSanctionStore, PostgresScreeningStore
 from spa.db.screening import PostgresCompanyStore
 from spa.db.window_state import Admission, DatabaseWindow
+from spa.domain.sanctions import Action
 from spa.domain.screening import applies, canonical_number
 from spa.settings import DatabaseJobSettings, ScreeningSettings
 
@@ -118,6 +142,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     unlink.add_argument("--supplier", type=_uuid, required=True)
     pending = commands.add_parser("pending")
     pending.add_argument("--tenant", type=_uuid, required=True)
+    lists = commands.add_parser("list", help="the UK Sanctions List").add_subparsers(
+        dest="action", required=True
+    )
+    load = lists.add_parser("load")
+    load.add_argument("--file", type=Path, required=True)
+    validation = load.add_mutually_exclusive_group(required=True)
+    validation.add_argument("--schema", type=Path, help="the XSD published for this file")
+    validation.add_argument(
+        "--no-published-schema", action="store_true",
+        help="only when GOV.UK publishes no XSD for this file: required fields only",
+    )  # fmt: skip
+    screen = commands.add_parser("screen", help="screen suppliers against the active list")
+    screen.add_argument("--tenant", type=_uuid, required=True)
+    scope = screen.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--supplier", type=_uuid)
+    scope.add_argument("--all", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -228,19 +268,91 @@ def confirmer(supplier: Supplier) -> Confirm:
     return confirm
 
 
-async def run(args: argparse.Namespace, resolver: CompanyResolver) -> int:
-    """Run one command against the resolver.
+def show_load(outcome: LoadOutcome) -> None:
+    """Print what a list load did.
+
+    Args:
+        outcome (LoadOutcome): The outcome.
+    """
+    generated = outcome.generated.isoformat() if outcome.generated else "unreadable"
+    detail = {
+        Action.ACTIVATED: f"active: {outcome.entries} entries",
+        Action.REACTIVATED: f"active again: {outcome.entries} entries, no new entries",
+        Action.NOOP: "already the active list: nothing written",
+        Action.FAILED: f"failed ({outcome.reason.value if outcome.reason else '-'}): "
+        "no list is active until a valid file loads",
+        Action.REFUSED_STALE: "refused: not later than the last version; nothing written",
+    }[outcome.action]
+    attempt = f"attempt {outcome.sequence}" if outcome.sequence else "no attempt recorded"
+    print(f"list {outcome.action.value}: dated {generated}; {attempt}; {detail}")
+
+
+async def show_run(summary: RunSummary, screener: Screener, tenant: UUID, one: bool) -> None:
+    """Print a run's counts, and for one supplier its hits.
+
+    Args:
+        summary (RunSummary): The run.
+        screener (Screener): For payments after each hit's designation.
+        tenant (UUID): The tenant.
+        one (bool): A single-supplier run: list its hits.
+    """
+    for line in summary_lines(summary):
+        print(line)
+    if not one:
+        return
+    for result in summary.results:
+        print(f"supplier {result.supplier_id}: {result.result.value}")
+        for state, reason in (result.direct, result.identity, result.related):
+            print(f"  check {state.value}{' ' + reason.value if reason else ''}")
+        for hit in result.hits:
+            paid = await screener.paid_while_matched(tenant, result.supplier_id, hit)
+            since = (
+                f"{paid.payments} paid on or after {hit.entry.designated_on}" if paid
+                else "undated: payments after designation unknown"
+            )  # fmt: skip
+            corroboration = ", ".join(c.value for c in hit.corroboration) or "none"
+            print(
+                f"  {hit.result.value} {hit.entry.unique_id} {hit.score:6.2f} "
+                f"'{hit.subject_form}' ~ '{hit.matched_form}'; agrees: {corroboration}; {since}"
+            )
+
+
+async def run(
+    args: argparse.Namespace,
+    resolver: CompanyResolver,
+    screener: Screener | None = None,
+    loader: ListLoader | None = None,
+) -> int:
+    """Run one command against the use cases.
 
     Args:
         args (argparse.Namespace): The parsed command.
-        resolver (CompanyResolver): The use cases.
+        resolver (CompanyResolver): Supplier identity.
+        screener (Screener | None): Direct screening; also the full pending list.
+        loader (ListLoader | None): List loads.
 
     Returns:
         int: The exit status.
     """
     try:
+        if args.command == "list":
+            if loader is None:
+                raise RuntimeError("list load needs a loader")
+            schema = None
+            if args.schema is not None:
+                schema = SchemaFile(str(args.schema), args.schema.read_bytes())
+            outcome = await loader.load(args.file.read_bytes(), schema)
+            show_load(outcome)
+            return 1 if outcome.action in (Action.FAILED, Action.REFUSED_STALE) else 0
+        if args.command == "screen":
+            if screener is None:
+                raise RuntimeError("screen needs a screener")
+            summary = await screener.screen(args.tenant, args.supplier)
+            await show_run(summary, screener, args.tenant, args.supplier is not None)
+            return 0
         if args.command == "pending":
-            for item in await resolver.pending(args.tenant):
+            pending = screener.pending if screener else resolver.pending
+            for item in await pending(args.tenant):
                 print(f"{item.supplier_id}  {item.reason.value}")
             c = await resolver.counts(args.tenant)
             linked = ", ".join(f"{k} {v}" for k, v in sorted(c.linked.items())) or "none"
@@ -288,6 +400,12 @@ async def run(args: argparse.Namespace, resolver: CompanyResolver) -> int:
     except ConcurrentLinkError:
         logger.error("screening.refused reason=concurrent_link")
         return 1
+    except ConcurrentWorkError:
+        logger.error("screening.refused reason=concurrent_%s", args.command)
+        return 1
+    except SchemaUnreadableError:
+        logger.error("screening.refused reason=schema_unreadable")
+        return 1
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -302,10 +420,16 @@ async def _main(args: argparse.Namespace) -> int:
         await Gate(provider, RunMode.NORMAL).check(Job.INGEST)
         await require_identity(engine, "spa_worker")
         capture = getattr(args, "capture", None)
-        resolver = CompanyResolver(
-            PostgresCompanyStore(engine), registry(ScreeningSettings(), capture)
-        )
-        return await run(args, resolver)
+        limits = ScreeningSettings()
+        bulk = BulkLimits(limits.bulk_seconds, limits.statement_seconds)
+        companies = PostgresCompanyStore(engine)
+        resolver = CompanyResolver(companies, registry(limits, capture))
+        lists = PostgresSanctionStore(engine, bulk)
+        screener = Screener(
+            lists, PostgresScreeningStore(engine, bulk), companies, resolver,
+            lambda: datetime.now(UTC),
+        )  # fmt: skip
+        return await run(args, resolver, screener, ListLoader(lists, parse_file))
 
 
 def main(argv: list[str] | None = None) -> int:

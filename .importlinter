@@ -64,6 +64,7 @@ forbidden_modules =
     cryptography
     azure
     aiohttp
+    lxml
 
 [importlinter:contract:entrypoints-use-app]
 name = Entry points call application use cases only (rule 5)
@@ -127,6 +128,10 @@ source_modules =
     spa.app.screening
     spa.db.screening
     spa.adapters.companies_house
+    spa.domain.sanctions
+    spa.app.sanctions
+    spa.db.sanctions
+    spa.adapters.uksl
     spa.screening
 forbidden_modules =
     spa.agent

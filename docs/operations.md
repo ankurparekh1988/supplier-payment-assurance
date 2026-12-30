@@ -130,3 +130,34 @@ key is never written there. Before any of it is committed as a test fixture, scr
 keeps only statuses, types and dates, with synthetic names, numbers and addresses, and
 the replay tests then run on it offline.
 
+## Sanctions screening
+
+Download the UK Sanctions List XML and the schema GOV.UK publishes with it into
+`./captures` yourself (nothing here fetches it), then load it and screen, as the worker:
+
+```bash
+docker compose run --rm screening list load --file /captures/uksl/UK-Sanctions-List.xml --schema /captures/uksl/schema.xsd
+docker compose run --rm screening screen --tenant "$TENANT" --all
+docker compose run --rm screening screen --tenant "$TENANT" --supplier "$SUPPLIER"
+docker compose run --rm screening pending --tenant "$TENANT"
+```
+
+`list load` validates the file against the schema (or, with `--no-published-schema`
+when none is published for it, only the required fields) and refuses any document type
+declaration. A valid file newer than the last version becomes the active list; the
+same file again changes nothing; a file not newer than the last version is refused
+unless it is that version's own file. An invalid file is recorded as a failed attempt,
+and screening reports `LIST_INVALID` until a valid file loads: an older list never
+comes back by itself. It exits 1 when the file fails or is refused.
+
+`screen` scores every spelling of each supplier against every name on the active list
+with the `screen-name/1` rule and prints counts by result, never names; for one
+supplier it also prints each hit, with the payments made on or after the entry's date
+of designation. Officer and PSC checks don't run yet, so no supplier is cleared:
+a supplier with no hit is `NOT_SCREENED`. `pending` adds each supplier whose last
+direct check couldn't run, with its reason.
+
+The scrubbed list fixture is made the same way as the Companies House one:
+`uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`
+keeps twenty designations' structure and replaces every value.
+

@@ -744,7 +744,7 @@ def _storage_url(value: str | None, name: str, service: str, *, path: bool) -> s
 
 
 class ScreeningSettings(BaseSettings):
-    """Companies House limits (``SPA_SCREENING_*``) and its key, for the screening CLI.
+    """Screening limits (``SPA_SCREENING_*``) and the Companies House key, for its CLI.
 
     Every limit is a setting, changeable without a code change. The key is
     ``COMPANIES_HOUSE_API_KEY`` (hosted: a Key Vault secret); never logged or returned.
@@ -759,6 +759,8 @@ class ScreeningSettings(BaseSettings):
         pages (int): Search pages read at most (1 to 5).
         page_size (int): Results per search page.
         timeout_seconds (float): Per request.
+        bulk_seconds (float): A list load's or screening run's transaction, overall.
+        statement_seconds (float): Each statement in that transaction.
     """
 
     model_config = SettingsConfigDict(
@@ -776,6 +778,8 @@ class ScreeningSettings(BaseSettings):
     pages: int = Field(default=5, ge=1, le=5)
     page_size: int = Field(default=100, ge=1, le=100)
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    bulk_seconds: float = Field(default=120.0, gt=0)
+    statement_seconds: float = Field(default=60.0, gt=0)
 
     @field_validator("companies_house_url")
     @classmethod

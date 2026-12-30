@@ -1,15 +1,19 @@
 """The on-demand screening CLI: arguments, operator confirmation and the re-run list."""
 
 from collections.abc import Callable
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from spa.adapters.companies_house import RequestBudget
+from spa.adapters.uksl import parse_file
+from spa.app.sanctions import ListLoader
 from spa.app.screening import CompanyResolver, Reason
 from spa.screening import THROTTLED, parse_args, registry, run
 from spa.settings import ScreeningSettings
 from tests.unit.test_company_resolution import TENANT_A, MemoryStore, Registry
+from tests.unit.test_direct_screening import World
 
 T = str(TENANT_A)
 
@@ -176,3 +180,107 @@ def test_the_configured_limits_reach_the_client(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("SPA_SCREENING_PAGES", "6")
     with pytest.raises(ValueError, match="pages"):
         ScreeningSettings()
+
+
+# The UK Sanctions List and direct screening -------------------------------------------
+
+
+def test_bulk_transaction_limits_are_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (ScreeningSettings().bulk_seconds, ScreeningSettings().statement_seconds) == (120, 60)
+    monkeypatch.setenv("SPA_SCREENING_BULK_SECONDS", "300")
+    monkeypatch.setenv("SPA_SCREENING_STATEMENT_SECONDS", "90")
+    assert (ScreeningSettings().bulk_seconds, ScreeningSettings().statement_seconds) == (300, 90)
+    monkeypatch.setenv("SPA_SCREENING_BULK_SECONDS", "0")
+    with pytest.raises(ValueError, match="bulk_seconds"):
+        ScreeningSettings()
+
+
+def sanctions(tmp_path: Path) -> tuple[World, Path, Path]:
+    from tests.unit.uksl_xml import SCHEMA, sample
+
+    world = World()
+    listed = tmp_path / "UK-Sanctions-List.xml"
+    listed.write_bytes(sample().xml())
+    return world, listed, SCHEMA
+
+
+async def run_with(world: World, argv: list[str]) -> int:
+    loader = ListLoader(world.lists, parse_file)
+    return await run(parse_args(argv), world.resolver, world.screener, loader)
+
+
+def test_a_list_load_needs_a_schema_or_says_none_is_published() -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["list", "load", "--file", "x.xml"])
+    with pytest.raises(SystemExit):
+        parse_args(["list", "load", "--file", "x.xml", "--schema", "s.xsd",
+                    "--no-published-schema"])  # fmt: skip
+    assert parse_args(["list", "load", "--file", "x.xml", "--no-published-schema"]).schema is None
+    with pytest.raises(SystemExit):
+        parse_args(["screen", "--tenant", T])  # supplier or --all
+
+
+async def test_list_load_activates_then_refuses_an_older_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.unit.uksl_xml import sample
+
+    world, listed, schema = sanctions(tmp_path)
+    load = ["list", "load", "--file", str(listed), "--schema", str(schema)]
+    assert await run_with(world, load) == 0
+    assert (
+        "list ACTIVATED: dated 2026-12-28; attempt 1; active: 3 entries" in capsys.readouterr().out
+    )
+    older = tmp_path / "older.xml"
+    older.write_bytes(sample("27/12/2026").xml())
+    assert (
+        await run_with(world, ["list", "load", "--file", str(older), "--schema", str(schema)]) == 1
+    )
+    assert "refused: not later than the last version" in capsys.readouterr().out
+
+
+async def test_a_failed_list_exits_1_and_says_no_list_is_active(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world, listed, _ = sanctions(tmp_path)
+    listed.write_bytes(b"<Designations>")
+    assert await run_with(world, ["list", "load", "--file", str(listed),
+                                  "--no-published-schema"]) == 1  # fmt: skip
+    assert "failed (NOT_XML): no list is active" in capsys.readouterr().out
+
+
+async def test_an_unreadable_schema_is_refused_before_any_attempt(tmp_path: Path) -> None:
+    world, listed, _ = sanctions(tmp_path)
+    bad = tmp_path / "bad.xsd"
+    bad.write_bytes(b"not a schema")
+    assert await run_with(world, ["list", "load", "--file", str(listed), "--schema", str(bad)]) == 1
+    assert world.lists.attempts == []
+
+
+async def test_screen_one_supplier_shows_its_hits_and_payments_after_designation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world, listed, schema = sanctions(tmp_path)
+    supplier = world.companies.add(TENANT_A, "Synthetic Sanctioned Trading Ltd")
+    await run_with(world, ["list", "load", "--file", str(listed), "--schema", str(schema)])
+    capsys.readouterr()
+    assert await run_with(world, ["screen", "--tenant", T, "--supplier", str(supplier)]) == 0
+    out = capsys.readouterr().out
+    assert "list 2026-12-28 (load 1); suppliers 1: STRONG 0, POSSIBLE 1" in out
+    assert "cases opened 1; hits added 1" in out
+    assert f"supplier {supplier}: POSSIBLE" in out
+    assert "check NOT_SCREENED RELATED_NOT_RUN" in out
+    assert "POSSIBLE SYN0001 100.00" in out and "0 paid on or after 2022-03-01" in out
+
+
+async def test_screen_all_prints_counts_only_and_pending_adds_direct_reasons(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world, _, _ = sanctions(tmp_path)
+    supplier = world.companies.add(TENANT_A, "J Smith")
+    assert await run_with(world, ["screen", "--tenant", T, "--all"]) == 0
+    out = capsys.readouterr().out
+    assert "no list: NO_ACTIVE_LIST; suppliers 1: STRONG 0, POSSIBLE 0, NOT_SCREENED 1" in out
+    assert f"supplier {supplier}" not in out
+    assert await run_with(world, ["pending", "--tenant", T]) == 0
+    assert f"{supplier}  NO_ACTIVE_LIST" in capsys.readouterr().out

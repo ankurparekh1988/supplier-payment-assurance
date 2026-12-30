@@ -407,7 +407,7 @@ class Pending:
 
     Attributes:
         supplier_id (UUID): The supplier.
-        reason (Reason): Why its identity check is not screened.
+        reason (Reason): Why one of its checks is not screened.
     """
 
     supplier_id: UUID
