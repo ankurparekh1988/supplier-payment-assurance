@@ -173,9 +173,10 @@ against that list for the company it is linked to now.
 
 Compliance reviewers see the cases under **Supplier screening** in the app: Strong and
 Possible apart, the evidence and the supplier's open checks; payments since the
-designation are in `screen --supplier`. A decision is Confirmed or False positive with a comment and needs a fresh
-sign-in; it never changes a screening result, and a later run with changed evidence
-reopens the case.
+designation are in `screen --supplier`. The app doesn't judge a match: compliance checks
+it against documents and other sources, then records Confirmed or False positive with a
+comment, after a fresh sign-in. A decision never changes a screening result, and a later
+run with changed evidence reopens the case.
 
 The scrubbed list fixture is made the same way as the Companies House one:
 `uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`

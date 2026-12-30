@@ -1,0 +1,26 @@
+{
+  "kind": "officer-list",
+  "total_results": 1,
+  "items_per_page": 100,
+  "start_index": 0,
+  "active_count": 1,
+  "resigned_count": 0,
+  "inactive_count": 0,
+  "items": [
+    {
+      "officer_role": "director",
+      "appointed_on": "2018-10-03",
+      "links": {
+        "officer": {
+          "appointments": "/officers/syn-officer-38/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 30",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    }
+  ]
+}

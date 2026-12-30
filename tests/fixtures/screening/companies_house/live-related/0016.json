@@ -1,0 +1,32 @@
+{
+  "total_results": 1,
+  "items_per_page": 100,
+  "start_index": 0,
+  "active_count": 1,
+  "ceased_count": 0,
+  "items": [
+    {
+      "kind": "individual-person-with-significant-control",
+      "natures_of_control": [
+        "ownership-of-shares-75-to-100-percent",
+        "voting-rights-75-to-100-percent",
+        "right-to-appoint-and-remove-directors"
+      ],
+      "notified_on": "2018-10-03",
+      "ceased": false,
+      "links": {
+        "self": "/company/ZZ001000/persons-with-significant-control/individual/syn-psc-39"
+      },
+      "name": "Synthetic Person 31",
+      "name_elements": {
+        "forename": "Synthetic",
+        "surname": "Person 31"
+      },
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    }
+  ]
+}

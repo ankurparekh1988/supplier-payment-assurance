@@ -16,9 +16,9 @@ each one against the evidence and writes the sentence itself.
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
 > scoring are built. A hosted run on synthetic data produced a live AI draft that matched the
 > case's records, for about US$0.003, and the evaluation's three synthetic cases each drafted
-> correctly on their one live run. Supplier identity from Companies House is built and has
-> run locally on real data; direct sanctions screening is built and tested offline;
-> ownership screening, invoice holds and MCP are planned.
+> correctly on their one live run. Supplier identity from Companies House and sanctions
+> screening of suppliers and of linked companies' officers and PSCs are built and have run
+> locally on real data; invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -49,10 +49,10 @@ same-supplier matches under £5,000 with no matching reference rank Low.*
 | Stage | Who | Role | What they do | Status |
 | --- | --- | --- | --- | --- |
 | After payment | Payment assurance (recovery or counter-fraud) | `assurance_analyst` | Reviews duplicate cases and records each decision | API run hosted; review screen deployed |
+| Sanctions review | Compliance | `compliance_reviewer` | Reviews screening cases and records the outcome compliance reached | Tested offline |
 | Administration | The organisation's IT administrator | `admin` | Reads the audit log and recovers the organisation's own background work | API deployed; member management planned |
 
-Planned: AP clerk and approver (invoice holds), compliance reviewer (screening), auditor
-(read-only evidence).
+Planned: AP clerk and approver (invoice holds), auditor (read-only evidence).
 
 ## Solution architecture
 
@@ -167,7 +167,8 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
 | AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Run hosted**; measured once, results above |
 | Direct sanctions screening: UK Sanctions List XML verified against its published schema, versions with no rollback, every supplier spelling scored against every listed name, restricted cases ([ADR 0010](docs/adr/0010-uk-sanctions-list-ingested-as-xml.md)) | **Measured** locally on 30 Dec 2026, with that day's list (6,478 entries) against Leeds suppliers (Sep 2026): 4,248 suppliers in 40 s, 50 with possible matches (80 cases), none strong, none cleared; the cases wait for review. A frozen set of 22 planted matches and 12 non-matches found 21 and raised no false hit |
-| Officer and PSC screening for linked companies, and the compliance review screen (Confirmed or False positive with a comment) | **Implemented (tested offline)**, replaying scrubbed responses; the Leeds check is next |
+| Officer and PSC screening for linked companies | **Measured** locally on 30 Dec 2026 against the same list and month: a person linked 4 of 5 exact-name companies out of 40 suppliers searched; all 4 registers read complete; 2 corporate PSCs matched listed entities by name only (2 cases), no officer matched; a second run added nothing. Replays offline from the scrubbed capture |
+| Compliance review screen: Strong and Possible queues, the evidence, Confirmed or False positive with a comment, one decision per case version | **Implemented (tested offline)** with synthetic cases |
 | Invoice holds before payment, anomaly detection, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
@@ -248,7 +249,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 - Staged records can be read for at most 168 hours; a later re-check needs the publisher to serve the same bytes.
 - The review screen has no phone or tablet layout, and auditors can't read cases yet.
 - Company status on a payment date comes from incorporation and dissolution dates only, because that is the evidence Companies House gives for free. Missing dates show as unknown, a current status is never applied to a past date, and a supplier links to a company only when a person confirms it or a complete search finds exactly one active company with the same current name. Companies House name searches report thousands of results, so in the local run no search was complete and every supplier waited for a person.
-- Point-in-time sanctions snapshot (UK Sanctions List as published on 30 December 2026) and on-demand company checks. No continuous monitoring, since hosted resources are stopped after demos. Sanctions screening matches names only, corroborated for a listed entity by company number or postcode. A name given by initials alone (the frozen set's one miss) can fall below the threshold. A single word must match a whole listed name, because a word inside a longer name scored 100 (118 of 121 perfect scores on the first Leeds run); that cut matches from 197 to 80, and nobody has yet judged the rest. Officer and PSC checks read each linked company's register once; nationality is compared as written, so a country name and a nationality don't agree.
+- Point-in-time sanctions snapshot (UK Sanctions List as published on 30 December 2026) and on-demand company checks. No continuous monitoring, since hosted resources are stopped after demos. Sanctions screening matches names only, corroborated for a listed entity by company number or postcode. A name given by initials alone (the frozen set's one miss) can fall below the threshold. A single word must match a whole listed name, because a word inside a longer name scored 100 (118 of 121 perfect scores on the first Leeds run); that cut matches from 197 to 80. The project doesn't decide whether a possible match is real: that needs identifiers the published data lacks, the documents themselves and other sources, which is compliance and legal work; the review screen only records the outcome they reach. Officer and PSC checks read each linked company's register once; nationality is compared as written, so a country name and a nationality don't agree.
 
 ## Getting started
 

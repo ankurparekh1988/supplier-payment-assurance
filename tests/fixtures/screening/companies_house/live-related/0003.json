@@ -1,0 +1,18 @@
+{
+  "company_status": "active",
+  "type": "ltd",
+  "date_of_creation": "2007-02-19",
+  "company_number": "ZZ017002",
+  "company_name": "SYNTHETIC COMPANY 16880 LIMITED",
+  "registered_office_address": {
+    "postal_code": "ZZ1 1ZZ",
+    "locality": "Synthetic Town"
+  },
+  "previous_company_names": [
+    {
+      "name": "SYNTHETIC COMPANY 19076 LIMITED",
+      "effective_from": "2007-02-19",
+      "ceased_on": "2007-05-15"
+    }
+  ]
+}
