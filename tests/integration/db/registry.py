@@ -188,7 +188,7 @@ _SCREENING_RUN_INSERT = (
 )
 _SCREENING_RESULT_INSERT = (
     "tenant_id, run_id, supplier_id, result, direct_state, direct_reason, identity_state, "
-    "identity_reason, related_state, related_reason, hits, restricted_class"
+    "identity_reason, related_state, related_reason, hits, company_number, restricted_class"
 )
 _SCREENING_CASE_INSERT = (
     "tenant_id, id, case_key, supplier_id, subject_kind, subject_key, unique_id, status, "
@@ -197,8 +197,13 @@ _SCREENING_CASE_INSERT = (
 _SCREENING_HIT_INSERT = (
     "tenant_id, id, case_id, run_id, supplier_id, subject_kind, subject_key, subject_form, "
     "list_id, unique_id, matched_form, score, corroboration, agreed, result, relationship, "
-    "evidence_digest, restricted_class"
+    "control_band, source_date, evidence_digest, restricted_class"
 )
+_SCREENING_DECISION_INSERT = (
+    "tenant_id, id, case_id, case_version, hit_id, decision, comment, actor_pseudonym, "
+    "actor_role, idempotency_key, request_digest, restricted_class"
+)
+_SCREENING_READ = frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")})
 _APP_ALIAS_READ = "tenant_id, rule_version, exact_name, name_key"
 ENGAGEMENT_PAYMENT: Policy = (
     "engagement_scope",
@@ -601,12 +606,13 @@ TABLES: dict[str, Table] = {
             }
         ),
     ),
-    # Direct screening (SPA-18): the tenant's restricted results, worker-written; reads
-    # reach the app with the review routes. Each is a root fixed to SCREENING.
+    # Screening (SPA-18 to SPA-20): the tenant's restricted results, worker-written and
+    # read by the app's review routes; the app records decisions and sets case status.
+    # Each is a root fixed to SCREENING.
     "spa.screening_run": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=_SCREENING_READ,
         column_grants=frozenset(_columns(_SCREENING_RUN_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset(
             {
@@ -621,7 +627,7 @@ TABLES: dict[str, Table] = {
     "spa.screening_result": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=_SCREENING_READ,
         column_grants=frozenset(_columns(_SCREENING_RESULT_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset(
             {
@@ -635,10 +641,11 @@ TABLES: dict[str, Table] = {
     "spa.screening_case": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=_SCREENING_READ,
         column_grants=frozenset(
             _columns(_SCREENING_CASE_INSERT, ("spa_worker",), "INSERT")
             | _columns("status, version, head_hit_id", ("spa_worker",), "UPDATE")
+            | _columns("status", ("spa_app",), "UPDATE")
         ),
         foreign_keys=frozenset(
             {
@@ -657,7 +664,7 @@ TABLES: dict[str, Table] = {
     "spa.screening_hit": Table(
         "tenant",
         policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
-        grants=frozenset({("spa_worker", "SELECT")}),
+        grants=_SCREENING_READ,
         column_grants=frozenset(_columns(_SCREENING_HIT_INSERT, ("spa_worker",), "INSERT")),
         foreign_keys=frozenset(
             {
@@ -677,6 +684,24 @@ TABLES: dict[str, Table] = {
                 ),
                 (("tenant_id", "run_id"), "spa.screening_run", ("tenant_id", "id"), "a"),
                 (("list_id", "unique_id"), "spa.sanction_entry", ("list_id", "unique_id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_decision": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SCREENING_DECISION_INSERT, ("spa_app",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "hit_id", "case_id"),
+                    "spa.screening_hit",
+                    ("tenant_id", "id", "case_id"),
+                    "a",
+                ),
             }
         ),
         classification="root",
@@ -1341,6 +1366,22 @@ TABLES["spa.case_file_draft"] = Table(
 for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_once()"):
     FUNCTIONS[_function] = Function(owner="spa_migrator", security_definer=False)
 
+# A screening case shows the supplier's payments when read: the app reads the columns
+# behind payment_supplier.
+for _name in ("spa.month_current_version", "spa.current_payment", "spa.payment_supplier"):
+    TABLES[_name] = replace(TABLES[_name], grants=TABLES[_name].grants | {("spa_app", "SELECT")})
+for _name, _cols in {
+    "spa.import_run": "tenant_id, source, period, manifest_id, observation_seq",
+    "spa.source_manifest": "tenant_id, id, status, raw_disposition",
+    "spa.supplier_resolution": "tenant_id, manifest_id, rule_version",
+    "spa.supplier_key": "tenant_id, rule_version, name_key, exclusion",
+    "spa.supplier_alias": "exclusion",
+}.items():
+    TABLES[_name] = replace(
+        TABLES[_name],
+        column_grants=TABLES[_name].column_grants | _columns(_cols, ("spa_app",), "SELECT"),
+    )
+
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
@@ -1357,6 +1398,7 @@ CLASSIFICATION_ROOTS = frozenset(
         "spa.screening_result",
         "spa.screening_case",
         "spa.screening_hit",
+        "spa.screening_decision",
     }
 )
 """The only tables allowed to set their own class. Every other classified table is a

@@ -1,4 +1,4 @@
-"""Companies House public data API: search and profile, through shared request limits.
+"""Companies House public data API: search, profile, officers and PSCs, under shared limits.
 
 One thin client (httpx, HTTP Basic with the key as the user name). Every request first
 takes a slot from one in-process budget shared with the related-party checks: at most
@@ -11,6 +11,13 @@ number is ``CH_UNAVAILABLE``. With no key configured, no request is made (``NO_K
 A search is complete only when it read every result it was told of: a total was given,
 that many rows arrived within the page limit, and every row was usable. Anything less
 is marked incomplete, which never auto-links.
+
+The related-party read takes a company's officers, PSCs and PSC statements, each up to
+the same page limit, and keeps only active ones (no resignation or cessation). It is
+incomplete when any list wasn't read in full, a party has no name, a PSC is super-secure
+or of an unknown kind, an active statement says a PSC exists but isn't identified or
+confirmed (or anything other than that there is none), or there is neither a PSC nor a
+statement that there is none. A 404 is an empty list.
 
 Each response body's SHA-256 is kept as evidence. An optional capture directory, for an
 operator's local development session only, keeps each exchange for scrubbing before
@@ -32,6 +39,7 @@ from uuid import UUID
 
 import httpx
 
+from spa.app.sanctions import RelatedParties, RelatedParty
 from spa.app.screening import (
     LookupFailedError,
     Profile,
@@ -42,6 +50,11 @@ from spa.app.screening import (
 from spa.domain.screening import UNKNOWN, Listed, canonical_number
 
 BASE_URL: Final = "https://api.company-information.service.gov.uk"
+# The register's own spelling ("signficant") and the corrected one, in case it changes.
+NO_PSC_STATEMENTS: Final = frozenset({
+    "no-individual-or-entity-with-signficant-control",
+    "no-individual-or-entity-with-significant-control",
+})  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +228,84 @@ def _profile(body: dict[str, Any], digest: str, requested: str) -> Profile:
     )  # fmt: skip
 
 
+def _birth_month(value: object) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    month, year = value.get("month"), value.get("year")
+    if isinstance(month, int) and isinstance(year, int) and 1 <= month <= 12 and year > 0:
+        return f"{year:04d}-{month:02d}"
+    return None
+
+
+def _register_id(link: object) -> str | None:
+    # The last path segment that isn't "appointments": the register's own id.
+    parts = (
+        [p for p in link.split("/") if p and p != "appointments"] if isinstance(link, str) else []
+    )
+    return parts[-1] if parts else None
+
+
+def _corporate(item: dict[str, Any]) -> tuple[str | None, str | None]:
+    ident = item.get("identification")
+    number = _text(ident.get("registration_number")) if isinstance(ident, dict) else None
+    address = item.get("address")
+    postcode = _text(address.get("postal_code")) if isinstance(address, dict) else None
+    return number, postcode
+
+
+def _officer(number: str, item: dict[str, Any]) -> RelatedParty | None:
+    name = _text(item.get("name"))
+    if name is None:
+        return None
+    role = _text(item.get("officer_role")) or "officer"
+    links = item.get("links")
+    found = links.get("officer") if isinstance(links, dict) else None
+    ref = _register_id(found.get("appointments")) if isinstance(found, dict) else None
+    key = f"{number}:officer:{ref or hashlib.sha256(name.encode()).hexdigest()[:16]}"
+    when = _date(item.get("appointed_on"))
+    if role.startswith("corporate"):
+        reg, postcode = _corporate(item)
+        return RelatedParty("OFFICER", key, (name,), role, False, (), when, None, None, reg,
+                            postcode)  # fmt: skip
+    return RelatedParty(
+        "OFFICER", key, (name,), role, True, (), when, _birth_month(item.get("date_of_birth")),
+        _text(item.get("nationality")),
+    )  # fmt: skip
+
+
+def _psc(number: str, item: dict[str, Any]) -> RelatedParty | None:
+    """One active PSC; None when it can't be screened (no name, super-secure, unknown)."""
+    kind = _text(item.get("kind")) or ""
+    name = _text(item.get("name"))
+    person = kind.startswith("individual")
+    if name is None or not (person or kind.startswith(("corporate", "legal-person"))):
+        return None
+    links = item.get("links")
+    ref = _register_id(links.get("self")) if isinstance(links, dict) else None
+    key = f"{number}:psc:{ref or hashlib.sha256(name.encode()).hexdigest()[:16]}"
+    natures = item.get("natures_of_control")
+    band = tuple(n for n in natures if isinstance(n, str)) if isinstance(natures, list) else ()
+    when = _date(item.get("notified_on"))
+    if not person:
+        reg, postcode = _corporate(item)
+        return RelatedParty("PSC", key, (name,), kind, False, band, when, None, None, reg, postcode)
+    elements = item.get("name_elements")
+    parts = (
+        [_text(elements.get(k)) for k in ("forename", "middle_name", "surname")]
+        if isinstance(elements, dict) else []
+    )  # fmt: skip
+    composed = " ".join(p for p in parts if p)
+    forms = (name, composed) if composed and composed != name else (name,)
+    return RelatedParty(
+        "PSC", key, forms, kind, True, band, when, _birth_month(item.get("date_of_birth")),
+        _text(item.get("nationality")),
+    )  # fmt: skip
+
+
+def _active(item: dict[str, Any]) -> bool:
+    return not (item.get("resigned_on") or item.get("ceased_on") or item.get("ceased") is True)
+
+
 class CompaniesHouse:
     """The registry port over Companies House's public data API."""
 
@@ -331,6 +422,79 @@ class CompaniesHouse:
         )  # fmt: skip
         combined = hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
         return Search(tuple(listed), not complete, combined)
+
+    async def _pages(self, path: str, supplier: UUID) -> tuple[list[object], bool]:
+        """Read one list up to the page limit: its items, and whether every one was read."""
+        items: list[object] = []
+        advertised: int | None = None
+        size = self._limits.page_size
+        for page in range(self._limits.pages):
+            params = {"items_per_page": str(size), "start_index": str(page * size)}
+            status, body = await self._get(path, params, supplier)
+            if status == 404:
+                return items, page == 0
+            parsed = self._json(body)
+            rows = parsed.get("items", [])
+            if not isinstance(rows, list):
+                raise LookupFailedError(Reason.CH_UNAVAILABLE)
+            items += rows
+            total = _total(parsed.get("total_results"))
+            if page == 0:
+                advertised = total
+            elif total != advertised:
+                return items, False  # the list moved between pages
+            if total is None or len(rows) < size or len(items) >= total:
+                break
+        return items, advertised is not None and len(items) == advertised
+
+    async def related(self, number: str, supplier: UUID) -> RelatedParties:
+        """Read a company's active officers and PSCs, and its PSC statements, once.
+
+        Args:
+            number (str): The linked company's number.
+            supplier (UUID): The supplier, for its request cap.
+
+        Returns:
+            RelatedParties: Every active officer and screenable PSC, and whether anything
+            was left unread or can't be screened.
+
+        Raises:
+            LookupFailedError: No key, rate-limited, unavailable or past the cap.
+        """
+        requested = canonical_number(number)
+        if requested is None:
+            raise LookupFailedError(Reason.CH_UNAVAILABLE)
+        base = f"/company/{requested}"
+        officers, officers_read = await self._pages(f"{base}/officers", supplier)
+        pscs, pscs_read = await self._pages(f"{base}/persons-with-significant-control", supplier)
+        statements, statements_read = await self._pages(
+            f"{base}/persons-with-significant-control-statements", supplier
+        )
+        incomplete = not (officers_read and pscs_read and statements_read)
+        parties: list[RelatedParty] = []
+        for item in officers:
+            if not isinstance(item, dict):
+                incomplete = True
+            elif _active(item):
+                found = _officer(requested, item)
+                incomplete = incomplete or found is None
+                parties += [found] if found else []
+        active_pscs = 0
+        for item in pscs:
+            if not isinstance(item, dict):
+                incomplete = True
+            elif _active(item):
+                active_pscs += 1
+                found = _psc(requested, item)
+                incomplete = incomplete or found is None
+                parties += [found] if found else []
+        incomplete = incomplete or any(not isinstance(s, dict) for s in statements)
+        said = {_text(s.get("statement")) for s in statements if isinstance(s, dict) and _active(s)}
+        if any(s not in NO_PSC_STATEMENTS for s in said):
+            incomplete = True  # a PSC exists but isn't identified or confirmed, or unknown
+        if active_pscs == 0 and not said & NO_PSC_STATEMENTS:
+            incomplete = True  # no PSC, and no statement that there is none
+        return RelatedParties(tuple(parties), incomplete)
 
     async def profile(self, number: str, supplier: UUID) -> Profile:
         """Read one company's profile.

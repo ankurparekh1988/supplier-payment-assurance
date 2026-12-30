@@ -9,7 +9,7 @@ import { SignInRequired, type TokenSource } from '../auth/session'
 import { formatMoment, label } from '../format'
 import Button from '@mui/material/Button'
 import Radio from '@mui/material/Radio'
-import { canChooseAnother, DECISION_CODES, type DecisionCode, type PendingOperation, reduce } from './decision'
+import { canChooseAnother, DECISION_CODES, type DecisionCode, type DuplicateBody, type PendingOperation, reduce } from './decision'
 
 // Both dismissals close the case; what they record differs: a false alarm, or a real
 // duplicate already repaid (which still counts as one in the control's figures).
@@ -54,7 +54,7 @@ const scopeOf = (op: PendingOperation): Scope => ({ epoch: op.epoch, account: op
 const isFresh = (me: Me): boolean => me.fresh_auth_at !== null && Date.now() - Date.parse(me.fresh_auth_at) < FRESH_MS
 
 export function DecisionPanel({ client, source, account, me, detail, onOutcome, onNotice }: Props) {
-  const [state, dispatch] = useReducer(reduce, { kind: 'idle' })
+  const [state, dispatch] = useReducer(reduce<DuplicateBody>, { kind: 'idle' })
   const [choice, setChoice] = useState<DecisionCode | null>(null)
   const [fresh, setFresh] = useState(() => isFresh(me))
   const [nonce, setNonce] = useState<{ value: string; at: number } | null>(null)

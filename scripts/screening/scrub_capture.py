@@ -5,9 +5,12 @@ Usage:
 
 SOURCE_DIR is what ``python -m spa.screening ... --capture`` wrote during a local
 development session (``index.json`` plus one body per exchange). The scrub keeps only
-an allowlist of fields: kinds, counts, statuses, company types and dates. Every company
-number becomes a synthetic one, every company and supplier name a numbered synthetic
-name keeping its legal form, and every address one synthetic postcode. Anything not on
+an allowlist of fields: kinds, counts, statuses, company types, roles, natures of
+control, statements and dates. Every company number becomes a synthetic one, every
+company and supplier name a numbered synthetic name keeping its legal form, every
+officer or PSC a numbered synthetic person with one synthetic birth month and
+nationality, every register id a numbered synthetic one, and every address one
+synthetic postcode. Anything not on
 the allowlist is dropped, so a field Companies House adds later never leaks through.
 The requests in the index are rewritten to match, so the result replays offline.
 """
@@ -25,6 +28,12 @@ ADDRESS = {"postal_code": "ZZ1 1ZZ", "locality": "Synthetic Town"}
 SEARCH_KEYS = ("kind", "total_results", "items_per_page", "start_index", "page_number")
 ITEM_KEYS = ("kind", "company_status", "company_type", "date_of_creation", "date_of_cessation")
 PROFILE_KEYS = ("company_status", "type", "date_of_creation", "date_of_cessation")
+LIST_KEYS = ("kind", "total_results", "items_per_page", "start_index", "active_count",
+             "resigned_count", "inactive_count", "ceased_count")  # fmt: skip
+OFFICER_KEYS = ("officer_role", "appointed_on", "resigned_on")
+PSC_KEYS = ("kind", "natures_of_control", "notified_on", "ceased_on", "ceased", "description")
+STATEMENT_KEYS = ("kind", "statement", "notified_on", "ceased_on")
+PERSON = {"date_of_birth": {"month": 1, "year": 1970}, "nationality": "Syntheticland"}
 NOT_FOUND = {"errors": [{"error": "company-profile-not-found", "type": "ch:service"}]}
 
 
@@ -36,6 +45,8 @@ class Scrubber:
         self.numbers: dict[str, str] = {}
         self.names: dict[str, str] = {}
         self.queries: dict[str, str] = {}
+        self.people: dict[str, int] = {}
+        self.refs: dict[str, str] = {}
 
     def number(self, real: str) -> str:
         """Return the synthetic number for a real one.
@@ -80,6 +91,147 @@ class Scrubber:
             form = self._form(real).title() if " " in real.strip() else "Ltd"
             self.queries[real] = f"Synthetic Supplier {len(self.queries) + 1} {form}"
         return self.queries[real]
+
+    def person(self, real: str) -> int:
+        """Return the synthetic person number for a real name.
+
+        Args:
+            real (str): An officer's or PSC's name.
+
+        Returns:
+            int: The same number for the same name.
+        """
+        key = re.sub(r"\W+", " ", real.casefold()).strip()
+        return self.people.setdefault(key, len(self.people) + 1)
+
+    def ref(self, real: object, prefix: str) -> str:
+        """Return the synthetic register id for a real one.
+
+        Args:
+            real (object): An officer's or PSC's link.
+            prefix (str): ``officer`` or ``psc``.
+
+        Returns:
+            str: ``syn-<prefix>-n``, the same for the same link.
+        """
+        return self.refs.setdefault(f"{prefix}:{real}", f"syn-{prefix}-{len(self.refs) + 1}")
+
+    def _corporate(self, item: dict[str, Any], kept: dict[str, Any]) -> None:
+        kept["name"] = self.name(str(item.get("name", "")))
+        ident = item.get("identification")
+        if isinstance(ident, dict):
+            out = {k: ident[k] for k in ("legal_form", "legal_authority") if k in ident}
+            if isinstance(ident.get("registration_number"), str):
+                out["registration_number"] = self.number(ident["registration_number"])
+            kept["identification"] = out
+        kept["address"] = dict(ADDRESS)
+
+    def officers(self, number: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one page of a company's officers.
+
+        Args:
+            number (str): The synthetic company number.
+            body (dict[str, Any]): The page.
+
+        Returns:
+            dict[str, Any]: Allowlisted fields and synthetic officers.
+        """
+        out = {k: body[k] for k in LIST_KEYS if k in body}
+        items = []
+        for item in body.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            kept = {k: item[k] for k in OFFICER_KEYS if k in item}
+            links = item.get("links")
+            found = links.get("officer") if isinstance(links, dict) else None
+            real = found.get("appointments") if isinstance(found, dict) else item.get("name")
+            ref = self.ref(real, "officer")
+            kept["links"] = {"officer": {"appointments": f"/officers/{ref}/appointments"}}
+            if str(item.get("officer_role", "")).startswith("corporate"):
+                self._corporate(item, kept)
+            elif isinstance(item.get("name"), str):
+                kept["name"] = f"SYNTHETIC, Officer {self.person(item['name'])}"
+                kept.update(PERSON)
+            items.append(kept)
+        out["items"] = items
+        return out
+
+    def pscs(self, number: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one page of a company's persons with significant control.
+
+        Args:
+            number (str): The synthetic company number.
+            body (dict[str, Any]): The page.
+
+        Returns:
+            dict[str, Any]: Allowlisted fields and synthetic people and companies.
+        """
+        out = {k: body[k] for k in LIST_KEYS if k in body}
+        items = []
+        for item in body.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            kept = {k: item[k] for k in PSC_KEYS if k in item}
+            kind = str(item.get("kind", ""))
+            links = item.get("links")
+            real = links.get("self") if isinstance(links, dict) else item.get("name")
+            ref = self.ref(real, "psc")
+            path = "individual" if kind.startswith("individual") else "corporate-entity"
+            kept["links"] = {
+                "self": f"/company/{number}/persons-with-significant-control/{path}/{ref}"
+            }
+            if kind.startswith("individual") and isinstance(item.get("name"), str):
+                n = self.person(item["name"])
+                kept["name"] = f"Synthetic Person {n}"
+                kept["name_elements"] = {"forename": "Synthetic", "surname": f"Person {n}"}
+                kept.update(PERSON)
+            elif kind.startswith(("corporate", "legal-person")):
+                self._corporate(item, kept)
+            items.append(kept)
+        out["items"] = items
+        return out
+
+    @staticmethod
+    def statements(body: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one page of PSC statements (they name nobody).
+
+        Args:
+            body (dict[str, Any]): The page.
+
+        Returns:
+            dict[str, Any]: Allowlisted fields only.
+        """
+        out = {k: body[k] for k in LIST_KEYS if k in body}
+        out["items"] = [
+            {k: item[k] for k in STATEMENT_KEYS if k in item}
+            for item in body.get("items") or []
+            if isinstance(item, dict)
+        ]
+        return out
+
+    def body(self, request: str, raw: dict[str, Any]) -> dict[str, Any]:
+        """Scrub one answered body by what was asked for.
+
+        Args:
+            request (str): The captured request line.
+            raw (dict[str, Any]): The body.
+
+        Returns:
+            dict[str, Any]: The scrubbed body.
+        """
+        path = urlsplit(request.split(" ", 1)[1]).path
+        parts = path.strip("/").split("/")
+        if parts[0] != "company":
+            return self.search(raw)
+        number = self.number(parts[1])
+        tail = parts[2] if len(parts) > 2 else ""
+        if tail == "officers":
+            return self.officers(number, raw)
+        if tail == "persons-with-significant-control":
+            return self.pscs(number, raw)
+        if tail == "persons-with-significant-control-statements":
+            return self.statements(raw)
+        return self.profile(raw)
 
     def search(self, body: dict[str, Any]) -> dict[str, Any]:
         """Scrub one search page.
@@ -139,7 +291,10 @@ class Scrubber:
         method, target = request.split(" ", 1)
         parts = urlsplit(target)
         if parts.path.startswith("/company/"):
-            return f"{method} /company/{self.number(parts.path.rsplit('/', 1)[1])}"
+            segments = parts.path.strip("/").split("/")
+            segments[1] = self.number(segments[1])
+            kept = f"?{parts.query}" if parts.query else ""
+            return f"{method} /{'/'.join(segments)}{kept}"
         query = [(k, self.query(v) if k == "q" else v) for k, v in parse_qsl(parts.query)]
         return f"{method} {parts.path}?{urlencode(query)}"
 
@@ -163,7 +318,7 @@ def scrub(source: Path, target: Path) -> int:
         body: Any = {}
         if status == 200:
             raw = json.loads((source / entry["body"]).read_text("utf-8"))
-            body = scrubber.search(raw) if "/search/" in request else scrubber.profile(raw)
+            body = scrubber.body(request, raw)
         elif status == 404:
             body = NOT_FOUND
         name = f"{len(out) + 1:04d}.json"

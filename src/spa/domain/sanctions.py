@@ -5,10 +5,12 @@ Names are scored with rule ``screen-name/2``: the ``screen-name/1`` normalisatio
 is a single word the whole strings are compared with ``ratio``, so a word contained in
 a longer name doesn't score 100. It qualifies at 85. Every kind of designation is
 screened. A qualifying name is a Possible hit; it is Strong when an identifier agrees
-as well. Only a listed entity can agree with a company: the linked company's number
-matching a listed registration number, or its registered-office postcode matching a
-listed postcode. Disagreement never weakens a hit, and a missing identifier is never
-evidence of anything.
+as well. A company (the supplier, or a corporate officer or PSC) agrees only with a
+listed entity: its number matching a listed registration number, or its postcode a
+listed postcode. A person (an officer or PSC) agrees only with a listed individual: a
+reported birth month and year matching a listed one, or a reported nationality a listed
+one. Disagreement never weakens a hit, and a missing identifier is never evidence of
+anything.
 """
 
 import hashlib
@@ -106,10 +108,12 @@ class Corroboration(StrEnum):
 
     COMPANY_NUMBER = "COMPANY_NUMBER"
     POSTCODE = "POSTCODE"
+    BIRTH_MONTH = "BIRTH_MONTH"
+    NATIONALITY = "NATIONALITY"
 
 
 class Agreement(NamedTuple):
-    """One identifier on which a subject and a listed entity agree.
+    """One identifier on which a subject and a listed designation agree.
 
     Attributes:
         kind (Corroboration): Which identifier.
@@ -137,7 +141,26 @@ class Result(StrEnum):
 
 
 SUPPLIER: Final = "SUPPLIER"
-"""The subject kind of direct screening (officers and PSCs come later)."""
+"""The subject kind of direct screening."""
+OFFICER: Final = "OFFICER"
+"""An active officer of the supplier's linked company."""
+PSC: Final = "PSC"
+"""An active person with significant control of the supplier's linked company."""
+
+
+@dataclass(frozen=True, slots=True)
+class Relationship:
+    """How a related subject stands to the supplier's company, as the register reports it.
+
+    Attributes:
+        role (str): The officer role or PSC kind.
+        band (tuple[str, ...]): The PSC's natures of control, where reported.
+        source_date (date | None): Appointed or notified on, where reported.
+    """
+
+    role: str
+    band: tuple[str, ...] = ()
+    source_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +170,13 @@ class Subject:
     Attributes:
         key (str): Stable key within the supplier (the supplier id for itself).
         forms (tuple[str, ...]): Every published spelling.
-        company_number (str | None): The linked company's number.
-        postcode (str | None): The linked company's registered-office postcode.
-        kind (str): ``SUPPLIER``.
+        company_number (str | None): A company's number.
+        postcode (str | None): A company's postcode.
+        kind (str): ``SUPPLIER``, ``OFFICER`` or ``PSC``.
+        person (bool): A person rather than a company.
+        birth_month (str | None): A person's reported ``YYYY-MM``.
+        nationality (str | None): A person's reported nationality.
+        relationship (Relationship | None): An officer's or PSC's standing.
     """
 
     key: str
@@ -157,6 +184,10 @@ class Subject:
     company_number: str | None = None
     postcode: str | None = None
     kind: str = SUPPLIER
+    person: bool = False
+    birth_month: str | None = None
+    nationality: str | None = None
+    relationship: Relationship | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +200,9 @@ class Hit:
         matched_form (str): The listed name it matched.
         score (float): 85 to 100.
         agreed (tuple[Agreement, ...]): The identifiers that agree and their values, sorted.
+        subject_kind (str): ``SUPPLIER``, ``OFFICER`` or ``PSC``.
+        subject_key (str): The subject within the supplier.
+        relationship (Relationship | None): A related subject's standing.
     """
 
     entry: Entry
@@ -176,6 +210,9 @@ class Hit:
     matched_form: str
     score: float
     agreed: tuple[Agreement, ...] = ()
+    subject_kind: str = SUPPLIER
+    subject_key: str = ""
+    relationship: Relationship | None = None
 
     @property
     def corroboration(self) -> tuple[Corroboration, ...]:
@@ -201,7 +238,7 @@ class Hit:
         Returns:
             str: SHA-256, hex, of the hit and the entry facts it rests on.
         """
-        evidence = {
+        evidence: dict[str, object] = {
             "rule": RULE,
             "unique_id": self.entry.unique_id,
             "kind": self.entry.kind.value,
@@ -214,6 +251,16 @@ class Hit:
             "score": round(self.score, 2),
             "agreed": [[a.kind.value, a.value] for a in self.agreed],
         }
+        # Added only for related subjects, so a supplier hit's digest stays as it was.
+        if self.subject_kind != SUPPLIER:
+            evidence["subject"] = [self.subject_kind, self.subject_key]
+        if self.relationship is not None:
+            r = self.relationship
+            evidence["relationship"] = [
+                r.role,
+                list(r.band),
+                r.source_date.isoformat() if r.source_date else None,
+            ]
         payload = json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
@@ -248,10 +295,23 @@ def postcode_key(value: str) -> str | None:
     return key if _POSTCODE.match(key) else None
 
 
-def corroborate(subject: Subject, entry: Entry) -> tuple[Agreement, ...]:
-    """Return the company identifiers on which a subject and a listed entity agree.
+def nationality_key(value: str) -> str:
+    """Return a nationality for comparison: case-folded, single-spaced.
 
-    A listed individual or ship is never corroborated by a company's identifiers.
+    Args:
+        value (str): As reported or published.
+
+    Returns:
+        str: The key; empty when nothing is left.
+    """
+    return " ".join(value.casefold().split())
+
+
+def corroborate(subject: Subject, entry: Entry) -> tuple[Agreement, ...]:
+    """Return the identifiers on which a subject and a listed designation agree.
+
+    A company agrees only with a listed entity, a person only with a listed individual;
+    a ship is never corroborated.
 
     Args:
         subject (Subject): The subject.
@@ -260,9 +320,18 @@ def corroborate(subject: Subject, entry: Entry) -> tuple[Agreement, ...]:
     Returns:
         tuple[Agreement, ...]: Sorted; empty when none agrees or none is known.
     """
+    found: list[Agreement] = []
+    if subject.person:
+        if entry.kind is not EntryKind.INDIVIDUAL:
+            return ()
+        if subject.birth_month and subject.birth_month in entry.birth_months:
+            found.append(Agreement(Corroboration.BIRTH_MONTH, subject.birth_month))
+        nationality = nationality_key(subject.nationality or "")
+        if nationality and nationality in {nationality_key(n) for n in entry.nationalities}:
+            found.append(Agreement(Corroboration.NATIONALITY, nationality))
+        return tuple(sorted(found))
     if entry.kind is not EntryKind.ENTITY:
         return ()
-    found: list[Agreement] = []
     number = canonical_number(subject.company_number or "")
     if number and number in {registration_key(n) for n in entry.registration_numbers}:
         found.append(Agreement(Corroboration.COMPANY_NUMBER, number))
@@ -329,9 +398,10 @@ class Index:
                 if held is None or value > held[0]:
                     best[position] = (float(value), spelling, name)
         hits = [
-            Hit(self._entries[p], s, n, v, corroborate(subject, self._entries[p]))
+            Hit(self._entries[p], s, n, v, corroborate(subject, self._entries[p]),
+                subject.kind, subject.key, subject.relationship)
             for p, (v, s, n) in best.items()
-        ]
+        ]  # fmt: skip
         return sorted(hits, key=lambda h: h.entry.unique_id)
 
 

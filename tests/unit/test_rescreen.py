@@ -8,7 +8,7 @@ import pytest
 
 from spa.adapters.uksl import parse_file
 from spa.app.sanctions import (
-    LatestDirect,
+    LatestResult,
     ListLoader,
     Paid,
     PlannedHit,
@@ -155,8 +155,8 @@ class Paused:
         await self._meanwhile()
         return await self._inner.write_run(tenant_id, record)
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
-        return await self._inner.latest_direct(tenant_id)
+    async def latest_results(self, tenant_id: UUID) -> dict[UUID, LatestResult]:
+        return await self._inner.latest_results(tenant_id)
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
         return await self._inner.paid_since(tenant_id, supplier_id, since)

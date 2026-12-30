@@ -9,6 +9,8 @@ import {
   isFlagRow, isLinkRow, isMe, isMemberRow, isProblem, isRowsPage, isTenantSummary,
   type DecisionRow, type FlagRow, type LinkRow, type MemberRow,
   type Investigation, type InvestigationState, isInvestigation, isInvestigationState,
+  type ScreeningDecisionResponse, type ScreeningDetail, type ScreeningPage, type ScreeningStatus,
+  isScreeningDecisionResponse, isScreeningDetail, isScreeningPage,
 } from './contracts'
 
 export class ApiError extends Error {
@@ -24,6 +26,8 @@ export class ApiError extends Error {
 }
 
 export type DecisionBody = { decision: string; expected_version: number; revision_no: number }
+export type ScreeningDecisionBody = { decision: 'CONFIRMED' | 'FALSE_POSITIVE'; comment: string; expected_version: number }
+export type ScreeningQuery = { status?: ScreeningStatus[]; limit?: number; offset?: number }
 /** Who an operation was made for: the session epoch, account and tenant at the time. */
 export type Scope = { epoch: number; account: string | null; tenant: string | null }
 /** Why the page's sign-in no longer holds: the session ended, or the account or tenant changed. */
@@ -57,6 +61,10 @@ export type ApiClient = {
   requestInvestigation(id: string, key: string): Promise<InvestigationState>
   /** Sent only while the session is still the scope the decision was made in. */
   decide(id: string, body: DecisionBody, key: string, scope: Scope): Promise<DecisionResponse>
+  screeningCases(q: ScreeningQuery): Promise<ScreeningPage>
+  screeningDetail(id: string): Promise<ScreeningDetail>
+  /** Sent only while the session is still the scope the decision was made in. */
+  decideScreening(id: string, body: ScreeningDecisionBody, key: string, scope: Scope): Promise<ScreeningDecisionResponse>
   /** The nonce a sign-in carries; asked for before anyone is signed in. */
   signInNonce(): Promise<Challenge>
   challenge(): Promise<Challenge>
@@ -209,6 +217,19 @@ export function createClient(
       }),
     decide: (caseId, body, key, s) =>
       call(`/api/v1/cases/${id(caseId)}/decisions`, isDecisionResponse, {
+        method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
+      }),
+    screeningCases: (q) => {
+      const params = new URLSearchParams()
+      for (const s of q.status ?? []) params.append('status', s)
+      if (q.limit !== undefined) params.set('limit', String(q.limit))
+      if (q.offset) params.set('offset', String(q.offset))
+      const text = params.toString()
+      return call(`/api/v1/cases/screening${text ? `?${text}` : ''}`, isScreeningPage, { read: true })
+    },
+    screeningDetail: (caseId) => call(`/api/v1/cases/screening/${id(caseId)}`, isScreeningDetail, { read: true }),
+    decideScreening: (caseId, body, key, s) =>
+      call(`/api/v1/cases/screening/${id(caseId)}/decisions`, isScreeningDecisionResponse, {
         method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
       }),
     signInNonce,

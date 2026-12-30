@@ -124,7 +124,7 @@ async def test_the_scrubbed_live_capture_replays_a_search_and_a_profile() -> Non
     profiles = [
         (path.rsplit("/", 1)[1], status)
         for (_, path, _), (status, _) in replay.exchanges.items()
-        if path.startswith("/company/") and status in (200, 404)
+        if path.count("/") == 2 and path.startswith("/company/") and status in (200, 404)
     ]
     assert first_pages, "the capture needs an answered search"
     assert any(status == 200 for _, status in profiles), "the capture needs a found profile"

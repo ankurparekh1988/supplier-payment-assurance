@@ -155,12 +155,27 @@ comes back by itself. It exits 1 when the file fails or is refused.
 with the `screen-name/2` rule (`screen-name/1`, except that a single-word name is
 compared whole, so a word contained in a longer name doesn't score 100) and prints counts by result, never names; for one
 supplier it also prints each hit, with the payments made on or after the entry's date
-of designation. Officer and PSC checks don't run yet, so no supplier is cleared:
-a supplier with no hit is `NOT_SCREENED`. Only a listed entity can be `STRONG`, from
-the linked company's number or postcode. A run refuses to write, and exits 1, if a list
+of designation, and an officer's or PSC's role. For each supplier with a verified
+company it reads that company's officers, PSCs and PSC statements once (up to five
+pages each, within the same request limits) and screens every active one: a person
+against listed individuals, corroborated by birth month or nationality, a company
+against listed entities by number or postcode. A register read in part, a PSC that
+exists but isn't identified or confirmed, or a failed read leaves the related check
+`NOT_SCREENED` with its reason; only a supplier whose every applicable check completed
+with no hit is `NO_MATCH`. After a 429 nothing more is sent: the run finishes with the
+remaining related checks not screened, says how many, and exits 3. `--capture` works
+here too, and the scrub also covers officers, PSCs and statements. A run refuses to write, and exits 1, if a list
 was loaded while it scored: run it again. `pending` adds each supplier not yet screened
 against the active list: with `NO_ACTIVE_LIST` or `LIST_INVALID` while no list is
-active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list.
+active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list, and
+`RELATED_NOT_RUN` (or the last failure's reason) until its related check completed
+against that list for the company it is linked to now.
+
+Compliance reviewers see the cases under **Supplier screening** in the app: Strong and
+Possible apart, the evidence, payments since the designation, and the supplier's open
+checks. A decision is Confirmed or False positive with a comment and needs a fresh
+sign-in; it never changes a screening result, and a later run with changed evidence
+reopens the case.
 
 The scrubbed list fixture is made the same way as the Companies House one:
 `uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`

@@ -10,24 +10,27 @@ Run one of::
     python -m spa.screening pending --tenant <uuid>
     python -m spa.screening list load --file PATH (--schema XSD | --no-published-schema)
     python -m spa.screening screen --tenant <uuid> (--supplier <uuid> | --all)
+                                   [--capture DIR]
 
 ``search`` records candidates and links only a unique exact current active name from a
 complete search. ``--all`` searches every supplier whose spellings have a company legal
 form and no link yet. ``verify`` prints the profile and links only when the operator
 answers ``y`` at the prompt; there is no way to skip it. A supplier without a company
 legal form is refused by both, before any request. ``pending`` lists every supplier
-with an applicable check not screened (identity, or its latest direct screening), with
-the reason, then the identity counts.
+with an applicable check not screened (identity, or its latest direct or related
+screening), with the reason, then the identity counts.
 
 ``list load`` validates one UK Sanctions List XML file, against the XSD published for
 it unless ``--no-published-schema`` says none is, and records the attempt: a valid file
 becomes the active list, a failed one leaves none, and a file not later than the last
-version is refused. ``screen`` scores supplier spellings against the active list and
-records the results and restricted cases; officers and PSCs don't run yet, so nobody
-is cleared.
+version is refused. ``screen`` scores supplier spellings against the active list, and
+for each verified company its active officers and PSCs (one read of each, through the
+same request limits), and records the results and restricted cases. Only a supplier
+whose every applicable check completed with no hit is ``NO_MATCH``.
 
 No retries, schedule or follow-up. After a 429 nothing more is sent: ``--all`` stops,
-says how many suppliers it didn't search, and exits 3. ``--capture`` keeps each
+says how many suppliers it didn't search, and exits 3; ``screen`` finishes the run with
+the rest of the related checks not screened, says how many, and exits 3. ``--capture`` keeps each
 Companies House exchange under DIR for an operator's local development session; scrub
 before committing any of it. Output names suppliers and companies for the operator
 only: never paste it into public material.
@@ -68,6 +71,7 @@ from spa.app.screening import (
     NotApplicableError,
     Outcome,
     Profile,
+    Reason,
     SearchResult,
     Supplier,
     SupplierNotFoundError,
@@ -160,6 +164,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     scope = screen.add_mutually_exclusive_group(required=True)
     scope.add_argument("--supplier", type=_uuid)
     scope.add_argument("--all", action="store_true")
+    screen.add_argument("--capture", type=Path)
     return parser.parse_args(argv)
 
 
@@ -313,8 +318,11 @@ async def show_run(summary: RunSummary, screener: Screener, tenant: UUID, one: b
                 else "undated: payments after designation unknown"
             )  # fmt: skip
             corroboration = ", ".join(c.value for c in hit.corroboration) or "none"
+            via = (
+                f" {hit.subject_kind.lower()} ({hit.relationship.role})" if hit.relationship else ""
+            )
             print(
-                f"  {hit.result.value} {hit.entry.unique_id} {hit.score:6.2f} "
+                f"  {hit.result.value} {hit.entry.unique_id} {hit.score:6.2f}{via} "
                 f"'{hit.subject_form}' ~ '{hit.matched_form}'; agrees: {corroboration}; {since}"
             )
 
@@ -351,6 +359,11 @@ async def run(
                 raise RuntimeError("screen needs a screener")
             summary = await screener.screen(args.tenant, args.supplier)
             await show_run(summary, screener, args.tenant, args.supplier is not None)
+            throttled = sum(r.related[1] is Reason.CH_RATE_LIMITED for r in summary.results)
+            if throttled:
+                print(f"Companies House throttled the run (429): {throttled} related checks "
+                      "not screened; run again later")  # fmt: skip
+                return THROTTLED
             return 0
         if args.command == "pending":
             pending = screener.pending if screener else resolver.pending
@@ -431,11 +444,13 @@ async def _main(args: argparse.Namespace) -> int:
         limits = ScreeningSettings()
         bulk = BulkLimits(limits.bulk_seconds, limits.statement_seconds)
         companies = PostgresCompanyStore(engine)
-        resolver = CompanyResolver(companies, registry(limits, capture))
+        # One client, so identity and related reads share one request budget.
+        house = registry(limits, capture)
+        resolver = CompanyResolver(companies, house)
         lists = PostgresSanctionStore(engine, bulk)
         screener = Screener(
             lists, PostgresScreeningStore(engine, bulk), companies, resolver,
-            lambda: datetime.now(UTC),
+            lambda: datetime.now(UTC), house,
         )  # fmt: skip
         return await run(args, resolver, screener, ListLoader(lists, parse_file))
 

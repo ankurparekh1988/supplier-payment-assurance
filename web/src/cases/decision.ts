@@ -1,7 +1,8 @@
 // The decision panel's state machine, pure so every transition is unit-tested. The server
 // enforces everything; this only keeps the UI honest about what it knows. An uncertain
 // outcome keeps the exact body and key until a same-key retry or a moved readback
-// resolves it, and an operation is never carried to another account or tenant.
+// resolves it, and an operation is never carried to another account or tenant. The same
+// machine serves duplicate decisions and screening decisions; only the body differs.
 
 export type DecisionCode = 'NOT_DUPLICATE' | 'CREDIT_CLEARED' | 'DUPLICATE_RECOVERY_REQUESTED' | 'BUDGET_HOLDER_QUERY'
 
@@ -9,34 +10,38 @@ export const DECISION_CODES: readonly DecisionCode[] = [
   'NOT_DUPLICATE', 'CREDIT_CLEARED', 'DUPLICATE_RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY',
 ]
 
-export type PendingOperation = {
+/** A request body that quotes what the person saw; screening cases have no revision. */
+export type Versioned = { expected_version: number; revision_no?: number }
+export type DuplicateBody = { decision: DecisionCode; expected_version: number; revision_no: number }
+
+export type PendingOperation<B extends Versioned = DuplicateBody> = {
   /** The session epoch, account and tenant it was made in; it is never sent outside them. */
   epoch: number
   account: string
   tenant: string
   caseId: string
-  body: { decision: DecisionCode; expected_version: number; revision_no: number }
+  body: B
   key: string
 }
 
-export type DecisionState =
+export type DecisionState<B extends Versioned = DuplicateBody> =
   | { kind: 'idle' }
-  | { kind: 'submitting'; op: PendingOperation }
-  | { kind: 'needs-step-up'; op: PendingOperation; nonce?: string; cancelled?: true }
+  | { kind: 'submitting'; op: PendingOperation<B> }
+  | { kind: 'needs-step-up'; op: PendingOperation<B>; nonce?: string; cancelled?: true }
   | { kind: 'recorded'; replayed: boolean }
   | { kind: 'changed' }
   | { kind: 'refused'; code: string }
-  | { kind: 'unknown'; op: PendingOperation }
+  | { kind: 'unknown'; op: PendingOperation<B> }
 
-export type DecisionEvent =
-  | { type: 'submit'; op: PendingOperation }
+export type DecisionEvent<B extends Versioned = DuplicateBody> =
+  | { type: 'submit'; op: PendingOperation<B> }
   | { type: 'recorded'; replayed: boolean }
   | { type: 'error'; code: string; status?: number }
   | { type: 'challenge'; nonce: string }
   | { type: 'cancelled' }
   | { type: 'stepped-up' }
   | { type: 'retry' }
-  | { type: 'readback'; version: number; revision_no: number }
+  | { type: 'readback'; version: number; revision_no?: number }
   | { type: 'session'; account: string | null; tenant: string | null }
   | { type: 'reset' }
 
@@ -45,11 +50,11 @@ const CHANGED = new Set(['conflict_version', 'not_decidable'])
 // Answers that leave the outcome unknown: the request may or may not have committed.
 const UNKNOWN = new Set(['network', 'unexpected', 'service_unavailable', 'retry_later', 'reauth_required', 'rate_limited'])
 
-const opOf = (s: DecisionState): PendingOperation | null =>
+const opOf = <B extends Versioned>(s: DecisionState<B>): PendingOperation<B> | null =>
   s.kind === 'submitting' || s.kind === 'needs-step-up' || s.kind === 'unknown' ? s.op : null
 
 /** Apply one event. */
-export function reduce(state: DecisionState, event: DecisionEvent): DecisionState {
+export function reduce<B extends Versioned = DuplicateBody>(state: DecisionState<B>, event: DecisionEvent<B>): DecisionState<B> {
   const op = opOf(state)
   switch (event.type) {
     case 'submit':
@@ -87,4 +92,4 @@ export function reduce(state: DecisionState, event: DecisionEvent): DecisionStat
 }
 
 /** Whether the person may pick a different decision now. */
-export const canChooseAnother = (state: DecisionState): boolean => opOf(state) === null
+export const canChooseAnother = <B extends Versioned>(state: DecisionState<B>): boolean => opOf(state) === null

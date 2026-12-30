@@ -29,6 +29,7 @@ from spa.db import context
 from spa.db.cases import PostgresCaseTransaction
 from spa.db.investigations import PostgresInvestigations
 from spa.db.outbox import PostgresRecoveryTransaction
+from spa.db.screening_cases import PostgresScreeningCases
 from spa.db.window_state import admit
 
 # Idle limit from the service; the token must come from the session's latest sign-in or a
@@ -348,6 +349,14 @@ class PostgresAuthTransaction:
             PostgresInvestigations: Investigation operations on this connection.
         """
         return PostgresInvestigations(self._connection)
+
+    def screening(self) -> PostgresScreeningCases:
+        """Screening case reads and decisions in this same transaction, after authorization.
+
+        Returns:
+            PostgresScreeningCases: Screening case operations on this connection.
+        """
+        return PostgresScreeningCases(self._connection)
 
 
 class PostgresAuthStore:

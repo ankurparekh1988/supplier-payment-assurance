@@ -11,6 +11,9 @@ import { Announcer } from './announce'
 import { CasePage } from './cases/CasePage'
 import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
+import { ScreeningCasePage } from './cases/ScreeningCasePage'
+import { ScreeningDecisionPanel } from './cases/ScreeningDecisionPanel'
+import { ScreeningQueuePage } from './cases/ScreeningQueuePage'
 import { label, organisationName } from './format'
 import { Loader } from './Loader'
 import { Themed } from './Themed'
@@ -20,11 +23,22 @@ import Button from '@mui/material/Button'
 import Divider from '@mui/material/Divider'
 import Popover from '@mui/material/Popover'
 import Typography from '@mui/material/Typography'
-import { AppShell } from './layout/AppShell'
+import { type Area, AppShell } from './layout/AppShell'
 import { MicrosoftLogo } from './layout/icons'
 import { SignInCard, SignInLayout } from './layout/SignInLayout'
 import { PageContainer } from './PageContainer'
-import { parseRoute, useRoute } from './routes'
+import { parseRoute, type Route, useRoute } from './routes'
+
+/** The nav area a route sits in, and whether it is that area's list or a page inside it. */
+const AREA: Partial<Record<Route['kind'], { area: Area; page: 'list' | 'item' }>> = {
+  queue: { area: 'recovery', page: 'list' },
+  case: { area: 'recovery', page: 'item' },
+  screening: { area: 'screening', page: 'list' },
+  'screening-case': { area: 'screening', page: 'item' },
+}
+
+const CHANGED_TEXT = 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.'
+const MOVED_TEXT = "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
 
 type SignIn =
   | { kind: 'checking' }
@@ -236,7 +250,7 @@ export function App({ source, config }: Props) {
         </a>
         {signIn.kind === 'signed-in' && client !== null ? (
           <AppShell
-            current={route.kind === 'queue' ? 'queue' : route.kind === 'case' ? 'section' : 'none'}
+            current={AREA[route.kind] ?? null}
             permissions={signIn.me.permissions}
             organisation={organisationName(signIn.me.tenant_name)}
             account={
@@ -269,12 +283,35 @@ export function App({ source, config }: Props) {
                       onOutcome={(o) =>
                         o.kind === 'recorded'
                           ? settle(o.text, 'success')
-                          : settle(
-                              o.kind === 'moved'
-                                ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
-                                : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
-                              'warning',
-                            )
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
+                      }
+                    />
+                  )
+                }
+              />
+            )}
+            {route.kind === 'screening' && <ScreeningQueuePage client={client} focus={changes > 0} />}
+            {route.kind === 'screening-case' && (
+              <ScreeningCasePage
+                key={route.id}
+                client={client}
+                id={route.id}
+                me={signIn.me}
+                focus={changes > 0}
+                decision={({ detail, settle, notify }) =>
+                  source !== null && (
+                    <ScreeningDecisionPanel
+                      key={detail.case.version}
+                      client={client}
+                      source={source}
+                      account={signIn.account}
+                      me={signIn.me}
+                      detail={detail}
+                      onNotice={notify}
+                      onOutcome={(o) =>
+                        o.kind === 'recorded'
+                          ? settle(o.text, 'success')
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
                       }
                     />
                   )

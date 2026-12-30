@@ -269,7 +269,7 @@ async def test_screen_one_supplier_shows_its_hits_and_payments_after_designation
     assert "list 2026-12-28 (load 1); suppliers 1: STRONG 0, POSSIBLE 1" in out
     assert "cases opened 1; hits added 1" in out
     assert f"supplier {supplier}: POSSIBLE" in out
-    assert "check NOT_SCREENED RELATED_NOT_RUN" in out
+    assert "check NOT_SCREENED COMPANY_UNVERIFIED" in out  # identity, and related waits on it
     assert "POSSIBLE SYN0001 100.00" in out and "0 paid on or after 2022-03-01" in out
 
 
@@ -319,3 +319,32 @@ async def test_a_run_superseded_by_a_load_exits_1_and_writes_nothing(
     assert await run(parse_args(["screen", "--tenant", T, "--all"]), world.resolver, stale) == 1
     assert "screening.refused reason=superseded_list" in caplog.text
     assert TENANT_A not in world.screening.runs
+
+
+async def test_screen_shows_related_hits_and_exits_3_when_throttled(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from spa.app.sanctions import RelatedParties
+    from tests.unit.test_company_resolution import yes
+    from tests.unit.test_related_screening import DIRECTOR, LISTED, Related
+
+    related = Related(
+        {"01234567": RelatedParties((DIRECTOR,), False), "07654321": Reason.CH_RATE_LIMITED}
+    )
+    world = World(related=related)
+    listed = tmp_path / "list.xml"
+    listed.write_bytes(LISTED.xml())
+    first = world.companies.add(TENANT_A, "Leeds Synthetic Supplies Ltd")
+    second = world.companies.add(TENANT_A, "Northern Synthetic Works Ltd")
+    for supplier, number, name in (
+        (first, "01234567", "LEEDS SYNTHETIC SUPPLIES LIMITED"),
+        (second, "07654321", "NORTHERN SYNTHETIC WORKS LIMITED"),
+    ):
+        world.registry.company(number, name)
+        await world.resolver.verify(TENANT_A, supplier, number, yes)
+    await run_with(world, ["list", "load", "--file", str(listed), "--no-published-schema"])
+    capsys.readouterr()
+    assert await run_with(world, ["screen", "--tenant", T, "--supplier", str(first)]) == 0
+    assert "STRONG SYN9001 100.00 officer (director)" in capsys.readouterr().out
+    assert await run_with(world, ["screen", "--tenant", T, "--all"]) == THROTTLED
+    assert "throttled the run (429): 1 related checks not screened" in capsys.readouterr().out

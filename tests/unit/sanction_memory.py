@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from spa.app.sanctions import (
     ActiveList,
     CaseHead,
-    LatestDirect,
+    LatestResult,
     LoadOutcome,
     LoadRequest,
     Paid,
@@ -102,6 +102,7 @@ class Case:
     version: int
     head: UUID
     status: str = "OPEN"
+    subject_kind: str = "SUPPLIER"
 
 
 @dataclass
@@ -146,7 +147,8 @@ class MemoryScreeningStore:
         for p in planned:
             key = key_of(p.supplier_id, p.hit)
             if p.new_case:
-                cases[key] = Case(p.case_id, key, p.supplier_id, p.hit.entry.unique_id, 1, p.hit_id)
+                cases[key] = Case(p.case_id, key, p.supplier_id, p.hit.entry.unique_id, 1, p.hit_id,
+                                  subject_kind=p.hit.subject_kind)  # fmt: skip
             elif p.moves_head:
                 case = cases[key]
                 case.head, case.version, case.status = p.hit_id, p.version, "OPEN"
@@ -154,11 +156,14 @@ class MemoryScreeningStore:
                                   p.hit.result.value, p.hit.agreed))  # fmt: skip
         return planned
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
-        found: dict[UUID, LatestDirect] = {}
+    async def latest_results(self, tenant_id: UUID) -> dict[UUID, LatestResult]:
+        found: dict[UUID, LatestResult] = {}
         for record in self.runs.get(tenant_id, []):
-            for result in record.results:
-                found[result.supplier_id] = LatestDirect(result.direct[1], record.active.list_id)
+            for r in record.results:
+                found[r.supplier_id] = LatestResult(
+                    r.direct[1], record.active.list_id, r.related[0], r.related[1],
+                    r.company_number,
+                )  # fmt: skip
         return found
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from spa.app.cases import CaseTransaction
     from spa.app.investigations import InvestigationRows
     from spa.app.ops import RecoveryTransaction
+    from spa.app.screening_cases import ScreeningCases
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +297,9 @@ class AuthTransaction(Protocol):
 
     def investigations(self) -> "InvestigationRows":
         """Investigation rows in this same transaction, after authorization."""
+
+    def screening(self) -> "ScreeningCases":
+        """Screening case reads and decisions in this same transaction, after authorization."""
 
 
 class AuthStore(Protocol):

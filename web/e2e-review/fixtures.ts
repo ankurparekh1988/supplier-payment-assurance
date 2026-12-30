@@ -3,7 +3,7 @@
 import { expect, type Locator, type Page, test as base } from '@playwright/test'
 
 export type SeededCase = { id: string; tenant: 'a' | 'b'; version: number; revision_no: number }
-export type World = 'two-cases' | 'stale' | 'partial' | 'none'
+export type World = 'two-cases' | 'stale' | 'partial' | 'none' | 'screening'
 
 export async function reset(page: Page, world: World = 'two-cases', otherTenant = false): Promise<SeededCase[]> {
   const response = await page.request.post('/__e2e/reset', { data: { world, other_tenant: otherTenant } })
