@@ -1,0 +1,1248 @@
+{
+  "kind": "search#companies",
+  "total_results": 10000,
+  "items_per_page": 100,
+  "start_index": 100,
+  "page_number": 2,
+  "items": [
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2007-04-02",
+      "date_of_cessation": "2010-11-27",
+      "company_number": "ZZ002095",
+      "title": "SYNTHETIC COMPANY 2088 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2007-03-06",
+      "date_of_cessation": "2013-06-04",
+      "company_number": "ZZ002096",
+      "title": "SYNTHETIC COMPANY 2089 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2005-12-21",
+      "company_number": "ZZ002097",
+      "title": "SYNTHETIC COMPANY 2090 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2014-08-28",
+      "date_of_cessation": "2026-01-21",
+      "company_number": "ZZ002098",
+      "title": "SYNTHETIC COMPANY 2091 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2013-02-01",
+      "company_number": "ZZ002099",
+      "title": "SYNTHETIC COMPANY 2092 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2014-08-12",
+      "date_of_cessation": "2026-12-07",
+      "company_number": "ZZ002100",
+      "title": "SYNTHETIC COMPANY 2093 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2022-04-12",
+      "company_number": "ZZ002101",
+      "title": "SYNTHETIC COMPANY 2094 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2016-12-02",
+      "company_number": "ZZ002102",
+      "title": "SYNTHETIC COMPANY 2095 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2020-10-22",
+      "company_number": "ZZ002103",
+      "title": "SYNTHETIC COMPANY 2096 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2023-01-05",
+      "date_of_cessation": "2026-01-13",
+      "company_number": "ZZ002104",
+      "title": "SYNTHETIC COMPANY 2097 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2025-02-13",
+      "date_of_cessation": "2026-08-11",
+      "company_number": "ZZ002105",
+      "title": "SYNTHETIC COMPANY 2098 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2013-06-05",
+      "company_number": "ZZ002106",
+      "title": "SYNTHETIC COMPANY 2099 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2004-12-16",
+      "company_number": "ZZ002107",
+      "title": "SYNTHETIC COMPANY 2100 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2007-05-17",
+      "company_number": "ZZ002108",
+      "title": "SYNTHETIC COMPANY 2101 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-08-08",
+      "company_number": "ZZ002109",
+      "title": "SYNTHETIC COMPANY 2102 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2020-10-09",
+      "company_number": "ZZ002110",
+      "title": "SYNTHETIC COMPANY 2103 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2016-08-16",
+      "company_number": "ZZ002111",
+      "title": "SYNTHETIC COMPANY 2104 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2007-03-01",
+      "company_number": "ZZ002112",
+      "title": "SYNTHETIC COMPANY 2105 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2026-09-21",
+      "company_number": "ZZ002113",
+      "title": "SYNTHETIC COMPANY 2106 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2006-04-24",
+      "date_of_cessation": "2026-02-03",
+      "company_number": "ZZ002114",
+      "title": "SYNTHETIC COMPANY 2107 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2015-05-22",
+      "company_number": "ZZ002115",
+      "title": "SYNTHETIC COMPANY 2108 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2026-07-08",
+      "company_number": "ZZ002116",
+      "title": "SYNTHETIC COMPANY 2109 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-01-22",
+      "company_number": "ZZ002117",
+      "title": "SYNTHETIC COMPANY 2110 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2006-01-22",
+      "company_number": "ZZ002118",
+      "title": "SYNTHETIC COMPANY 2111 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2012-07-31",
+      "company_number": "ZZ002119",
+      "title": "SYNTHETIC COMPANY 2112 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2023-03-03",
+      "company_number": "ZZ002120",
+      "title": "SYNTHETIC COMPANY 2113 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "llp",
+      "date_of_creation": "2018-11-13",
+      "date_of_cessation": "2026-04-28",
+      "company_number": "ZZ002121",
+      "title": "SYNTHETIC COMPANY 2114 LLP",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2004-01-14",
+      "company_number": "ZZ002122",
+      "title": "SYNTHETIC COMPANY 2115 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2023-02-17",
+      "company_number": "ZZ002123",
+      "title": "SYNTHETIC COMPANY 2116 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2022-03-07",
+      "company_number": "ZZ002124",
+      "title": "SYNTHETIC COMPANY 2117 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2006-12-06",
+      "company_number": "ZZ002125",
+      "title": "SYNTHETIC COMPANY 2118 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2020-01-02",
+      "company_number": "ZZ002126",
+      "title": "SYNTHETIC COMPANY 2119 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2021-11-17",
+      "company_number": "ZZ002127",
+      "title": "SYNTHETIC COMPANY 2120 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2021-10-26",
+      "company_number": "ZZ002128",
+      "title": "SYNTHETIC COMPANY 2121 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2019-10-21",
+      "company_number": "ZZ002129",
+      "title": "SYNTHETIC COMPANY 2122 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2010-09-02",
+      "company_number": "ZZ002130",
+      "title": "SYNTHETIC COMPANY 2123 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-10-21",
+      "company_number": "ZZ002131",
+      "title": "SYNTHETIC COMPANY 2124 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2020-07-23",
+      "date_of_cessation": "2026-09-22",
+      "company_number": "ZZ002132",
+      "title": "SYNTHETIC COMPANY 2125 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2020-05-27",
+      "company_number": "ZZ002133",
+      "title": "SYNTHETIC COMPANY 2126 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2014-08-22",
+      "date_of_cessation": "2025-10-07",
+      "company_number": "ZZ002134",
+      "title": "SYNTHETIC COMPANY 2127 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2015-12-11",
+      "date_of_cessation": "2025-07-01",
+      "company_number": "ZZ002135",
+      "title": "SYNTHETIC COMPANY 2128 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2018-01-30",
+      "date_of_cessation": "2025-07-01",
+      "company_number": "ZZ002136",
+      "title": "SYNTHETIC COMPANY 2129 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2011-09-20",
+      "date_of_cessation": "2013-04-30",
+      "company_number": "ZZ002137",
+      "title": "SYNTHETIC COMPANY 2130 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2019-06-10",
+      "date_of_cessation": "2024-08-06",
+      "company_number": "ZZ002138",
+      "title": "SYNTHETIC COMPANY 2131 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2004-01-21",
+      "date_of_cessation": "2024-05-28",
+      "company_number": "ZZ002139",
+      "title": "SYNTHETIC COMPANY 2132 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2018-09-13",
+      "date_of_cessation": "2024-04-09",
+      "company_number": "ZZ002140",
+      "title": "SYNTHETIC COMPANY 2133 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2014-12-19",
+      "date_of_cessation": "2024-04-09",
+      "company_number": "ZZ002141",
+      "title": "SYNTHETIC COMPANY 2134 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2013-02-12",
+      "date_of_cessation": "2024-02-06",
+      "company_number": "ZZ002142",
+      "title": "SYNTHETIC COMPANY 2135 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2019-07-06",
+      "date_of_cessation": "2023-12-05",
+      "company_number": "ZZ002143",
+      "title": "SYNTHETIC COMPANY 2136 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2017-03-01",
+      "date_of_cessation": "2023-08-22",
+      "company_number": "ZZ002144",
+      "title": "SYNTHETIC COMPANY 2137 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2003-08-12",
+      "date_of_cessation": "2023-07-18",
+      "company_number": "ZZ002145",
+      "title": "SYNTHETIC COMPANY 2138 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2013-01-15",
+      "date_of_cessation": "2023-06-27",
+      "company_number": "ZZ002146",
+      "title": "SYNTHETIC COMPANY 2139 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2020-03-18",
+      "date_of_cessation": "2023-04-04",
+      "company_number": "ZZ002147",
+      "title": "SYNTHETIC COMPANY 2140 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2017-02-07",
+      "date_of_cessation": "2023-02-14",
+      "company_number": "ZZ002148",
+      "title": "SYNTHETIC COMPANY 2141 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2008-12-11",
+      "date_of_cessation": "2023-01-03",
+      "company_number": "ZZ002149",
+      "title": "SYNTHETIC COMPANY 2142 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2016-09-08",
+      "date_of_cessation": "2023-01-03",
+      "company_number": "ZZ002150",
+      "title": "SYNTHETIC COMPANY 2143 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2016-11-29",
+      "date_of_cessation": "2022-12-13",
+      "company_number": "ZZ002151",
+      "title": "SYNTHETIC COMPANY 2144 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2017-01-17",
+      "date_of_cessation": "2022-10-11",
+      "company_number": "ZZ002152",
+      "title": "SYNTHETIC COMPANY 2145 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2004-06-29",
+      "date_of_cessation": "2022-09-10",
+      "company_number": "ZZ002153",
+      "title": "SYNTHETIC COMPANY 2146 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2013-04-25",
+      "date_of_cessation": "2022-07-26",
+      "company_number": "ZZ002154",
+      "title": "SYNTHETIC COMPANY 2097 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2018-03-16",
+      "date_of_cessation": "2022-06-28",
+      "company_number": "ZZ002155",
+      "title": "SYNTHETIC COMPANY 2147 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2018-02-05",
+      "date_of_cessation": "2022-06-28",
+      "company_number": "ZZ002156",
+      "title": "SYNTHETIC COMPANY 2148 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2018-03-19",
+      "date_of_cessation": "2022-05-31",
+      "company_number": "ZZ002157",
+      "title": "SYNTHETIC COMPANY 2149 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2011-10-31",
+      "date_of_cessation": "2022-05-10",
+      "company_number": "ZZ002158",
+      "title": "SYNTHETIC COMPANY 2150 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2017-05-15",
+      "date_of_cessation": "2022-04-19",
+      "company_number": "ZZ002159",
+      "title": "SYNTHETIC COMPANY 2151 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2019-10-23",
+      "date_of_cessation": "2022-03-29",
+      "company_number": "ZZ002160",
+      "title": "SYNTHETIC COMPANY 2152 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "1996-01-29",
+      "date_of_cessation": "2013-01-08",
+      "company_number": "ZZ002161",
+      "title": "SYNTHETIC COMPANY 2153 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2023-04-24",
+      "company_number": "ZZ002162",
+      "title": "SYNTHETIC COMPANY 2154 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "1936-06-05",
+      "company_number": "ZZ002163",
+      "title": "SYNTHETIC COMPANY 2155 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2013-02-18",
+      "company_number": "ZZ002164",
+      "title": "SYNTHETIC COMPANY 2156 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-08-12",
+      "company_number": "ZZ002165",
+      "title": "SYNTHETIC COMPANY 2157 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "liquidation",
+      "company_type": "ltd",
+      "date_of_creation": "2009-04-24",
+      "company_number": "ZZ002166",
+      "title": "SYNTHETIC COMPANY 2158 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-05-15",
+      "company_number": "ZZ002167",
+      "title": "SYNTHETIC COMPANY 2159 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2019-07-05",
+      "company_number": "ZZ002168",
+      "title": "SYNTHETIC COMPANY 2160 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2023-05-08",
+      "date_of_cessation": "2026-04-07",
+      "company_number": "ZZ002169",
+      "title": "SYNTHETIC COMPANY 2161 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2016-07-05",
+      "company_number": "ZZ002170",
+      "title": "SYNTHETIC COMPANY 2162 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2020-07-19",
+      "company_number": "ZZ002171",
+      "title": "SYNTHETIC COMPANY 2163 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2021-03-30",
+      "company_number": "ZZ002172",
+      "title": "SYNTHETIC COMPANY 2164 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-10-28",
+      "company_number": "ZZ002173",
+      "title": "SYNTHETIC COMPANY 2165 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2003-02-13",
+      "company_number": "ZZ002174",
+      "title": "SYNTHETIC COMPANY 2166 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2014-05-29",
+      "company_number": "ZZ002175",
+      "title": "SYNTHETIC COMPANY 2167 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-05-15",
+      "company_number": "ZZ002176",
+      "title": "SYNTHETIC COMPANY 2168 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2004-01-21",
+      "company_number": "ZZ002177",
+      "title": "SYNTHETIC COMPANY 2169 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2026-07-24",
+      "company_number": "ZZ002178",
+      "title": "SYNTHETIC COMPANY 2170 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-01-29",
+      "company_number": "ZZ002179",
+      "title": "SYNTHETIC COMPANY 2171 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "dissolved",
+      "company_type": "private-limited-guarant-nsc",
+      "date_of_creation": "2026-07-03",
+      "date_of_cessation": "2026-10-20",
+      "company_number": "ZZ002180",
+      "title": "SYNTHETIC COMPANY 2172 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2016-10-11",
+      "company_number": "ZZ002181",
+      "title": "SYNTHETIC COMPANY 2172 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "llp",
+      "date_of_creation": "2017-03-09",
+      "company_number": "ZZ002182",
+      "title": "SYNTHETIC COMPANY 2173 LLP",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-09-12",
+      "company_number": "ZZ002183",
+      "title": "SYNTHETIC COMPANY 2174 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2025-09-23",
+      "company_number": "ZZ002184",
+      "title": "SYNTHETIC COMPANY 2175 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2011-05-31",
+      "company_number": "ZZ002185",
+      "title": "SYNTHETIC COMPANY 2176 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2023-09-04",
+      "company_number": "ZZ002186",
+      "title": "SYNTHETIC COMPANY 2177 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2011-09-19",
+      "company_number": "ZZ002187",
+      "title": "SYNTHETIC COMPANY 2178 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2011-06-23",
+      "company_number": "ZZ002188",
+      "title": "SYNTHETIC COMPANY 2179 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-07-08",
+      "company_number": "ZZ002189",
+      "title": "SYNTHETIC COMPANY 2180 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-01-30",
+      "company_number": "ZZ002190",
+      "title": "SYNTHETIC COMPANY 2181 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2012-10-31",
+      "company_number": "ZZ002191",
+      "title": "SYNTHETIC COMPANY 2182 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-08-05",
+      "company_number": "ZZ002192",
+      "title": "SYNTHETIC COMPANY 2183 LTD",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2024-11-18",
+      "company_number": "ZZ002193",
+      "title": "SYNTHETIC COMPANY 2184 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2023-03-20",
+      "company_number": "ZZ002194",
+      "title": "SYNTHETIC COMPANY 2185 LIMITED",
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    }
+  ]
+}

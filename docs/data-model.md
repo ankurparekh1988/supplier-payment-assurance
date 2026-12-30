@@ -19,7 +19,7 @@ Any login role may be fenced with `NOLOGIN`; a role that never logs in may never
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
-| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change; `payment` (read only, under the engagement policy) |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change; `payment` (read only, under the engagement policy); supplier identity evidence and the spelling-to-supplier columns (read only) |
 | `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion and normalization tables (import runs, source manifests, raw staging, rejections and the current-version views), which no other runtime role can reach |
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
@@ -404,8 +404,9 @@ never an edit.
 
 - **Immutable and tenant-scoped.** Every supplier row is insert-only: updates, deletes
   and truncation are refused, even for the owner. Each table has forced RLS and the
-  tenant policy. Only the worker reads or writes them, and the views are
-  `security_invoker`.
+  tenant policy. Only the worker writes them, and the views are `security_invoker`.
+  The API reads only the columns that join a published spelling to its supplier
+  (column grants), to show a member's company.
 - **Short transactions, then publication.** Payments aren't changed. A version's keys,
   suppliers and aliases are written in chunks of 5,000 spellings, each its own
   transaction. Each chunk is idempotent, so a crash between chunks leaves only correct
@@ -444,6 +445,40 @@ never an edit.
   refused if any supplier row exists.
 - **Within the worker's own code**, as for payments: these rules protect the worker's
   path, not against a compromised worker.
+
+## Supplier identity
+
+A supplier is a name grouping, not a company. Linking it to a Companies House company is
+a separate, on-demand step (`python -m spa.screening company ...`), and the link is
+evidence a person can read and reverse, never a change to the grouping.
+
+| Table | Holds | Guarded by |
+| --- | --- | --- |
+| `company_check` | One record per Companies House read for a supplier: a search (the query, every candidate scored by the frozen `screen-name/1` rule, whether it read every result) or a profile (number, name, raw status, incorporation and dissolution dates, previous names), with its outcome and the SHA-256 of the response | Only a found profile carries company facts, and only an answered read carries a digest; a failure (`NO_KEY`, `CH_UNAVAILABLE`, `CH_RATE_LIMITED`, or `CH_INCOMPLETE` at the per-supplier cap) is recorded too. Classification fixed to `STANDARD`, with the screening policy |
+| `supplier_company` | Each supplier's link history as numbered versions: `LINK` (number, method `AUTO_EXACT_CURRENT` or `OPERATOR_CONFIRMED`, and the profile check it rests on) or `UNLINK` | Versions run 1, 2, … with no gap (a self-reference to the previous one). A link cites a found profile of the same tenant, supplier and number. An unlink follows a link. An automatic link is only ever version 1, so a supplier a person has unlinked is never re-linked automatically. Classification fixed to `STANDARD` |
+
+- **Applicability by legal form.** Identity applies only to a supplier whose name ends
+  in a company legal form (Ltd, PLC, LLP and their long forms); anyone else is
+  `NOT_APPLICABLE`, never searched or verified, never pending, even if linked.
+- **Automatic links are narrow.** Exactly one active company whose current name equals
+  the supplier's after normalization, no other exact name with an unknown status, on a
+  complete search (every page gave the same total, that many distinct usable companies
+  arrived, within five pages), confirmed by a profile read of that same number.
+  Everything else waits for a person to confirm a number at a prompt.
+- **Re-checks.** A failed or empty read of the linked number leaves the link in place
+  but the identity not screened, with its reason, until a later read succeeds. A
+  confirmed profile with changed facts becomes a new link version, so the dated view
+  follows it; the same facts write nothing. Reads of other numbers never displace it.
+- **Status on a payment date** comes only from the linked profile's incorporation and
+  dissolution dates: before incorporation, existed, after dissolution, or unknown when
+  a date is missing or the dates disagree. The current status is shown apart.
+- **Immutable and tenant-scoped**, as for suppliers: insert-only, forced RLS and the
+  tenant policy. The worker writes; the API only reads. Migration `0017` is refused
+  on downgrade if any row exists.
+- **Request limits** are settings: 550 requests per 300 s, 250 per supplier, at most
+  five pages of 100 per search, no retry. After a 429 nothing more is sent in that run.
+  An incomplete or failed read leaves the supplier pending with its reason, never "no
+  company".
 
 ## Duplicate candidates
 
@@ -750,5 +785,5 @@ Each check is also run against a deliberately broken schema to prove it fires.
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-the shared sanctions list root; screening results; documents, with the scanner's
+the shared sanctions list root; sanctions and related-party screening results; documents, with the scanner's
 constrained functions.

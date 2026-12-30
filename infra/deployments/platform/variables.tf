@@ -157,3 +157,9 @@ variable "agent_check_subject" {
   type        = string
   default     = null
 }
+
+variable "companies_house_secret_name" {
+  description = "Key Vault secret holding the Companies House API key, for the worker job only. Null (the default) wires nothing; the secret itself is set outside Terraform."
+  type        = string
+  default     = null
+}

@@ -16,7 +16,8 @@ each one against the evidence and writes the sentence itself.
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
 > scoring are built. A hosted run on synthetic data produced a live AI draft that matched the
 > case's records, for about US$0.003, and the evaluation's three synthetic cases each drafted
-> correctly on their one live run. Screening, invoice holds and MCP are planned.
+> correctly on their one live run. Supplier identity from Companies House is built and has
+> run locally on real data; sanctions screening, invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -155,6 +156,7 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Council ingestion, normalization and supplier resolution (Leeds) | **Run hosted** on synthetic months; **Measured** locally on real ones |
 | Duplicate detection across months, with credit handling and sealed evidence | **Run hosted** on synthetic months; **Measured** locally on synthetic data at the design cap |
 | Review cases and audited human decisions | API **Run hosted**; review screen **Deployed**, hosted browser check not run |
+| Supplier identity from Companies House: on-demand search, operator-confirmed links, company status on each payment date | **Implemented (tested offline)**, replaying scrubbed real responses; **Measured** locally on 10 real Leeds suppliers (Sep 2026): 51 requests, all answered; no automatic links, because every search reported 5,279 to 10,000 results and stopped at five pages; all 10 left for a person as ambiguous |
 | AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Run hosted** on synthetic data |
 | AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Run hosted**, with a daily snapshot |
 | Investigation requests: one at a time per tenant, in priority order | **Run hosted**; requests may be deferred when disabled or over budget. |
@@ -242,6 +244,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 - Councils publish different things, so totals aren't like-for-like ([coverage](docs/data-sources.md#what-each-council-says-its-data-covers)).
 - Staged records can be read for at most 168 hours; a later re-check needs the publisher to serve the same bytes.
 - The review screen has no phone or tablet layout, and auditors can't read cases yet.
+- Company status on a payment date comes from incorporation and dissolution dates only, because that is the evidence Companies House gives for free. Missing dates show as unknown, a current status is never applied to a past date, and a supplier links to a company only when a person confirms it or a complete search finds exactly one active company with the same current name. Companies House name searches report thousands of results, so in the local run no search was complete and every supplier waited for a person.
 
 ## Getting started
 

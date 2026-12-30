@@ -160,6 +160,18 @@ _RESOLUTION_INSERT = (
     "absent_payments, distinct_spellings, resolved_spellings, excluded_spellings, "
     "exact_only_spellings, resolved_payments, excluded_payments"
 )
+_COMPANY_CHECK_INSERT = (
+    "tenant_id, id, supplier_id, kind, outcome, rule_version, query, company_number, "
+    "company_name, raw_status, previous_names, incorporated_on, dissolved_on, postcode, "
+    "candidates, incomplete, response_sha256, restricted_class"
+)
+_SUPPLIER_COMPANY_INSERT = (
+    "tenant_id, supplier_id, version, action, method, company_number, profile_check_id, "
+    "rule_version, restricted_class"
+)
+# The app's path from a member payment's spelling to its supplier (SPA-15), and no more.
+_APP_SUPPLIER_READ = "tenant_id, id, origin_rule_version, origin_key"
+_APP_ALIAS_READ = "tenant_id, rule_version, exact_name, name_key"
 ENGAGEMENT_PAYMENT: Policy = (
     "engagement_scope",
     "RESTRICTIVE",
@@ -443,7 +455,10 @@ TABLES: dict[str, Table] = {
         "tenant",
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", "SELECT")}),
-        column_grants=frozenset(_columns(_SUPPLIER_INSERT, ("spa_worker",), "INSERT")),
+        column_grants=frozenset(
+            _columns(_SUPPLIER_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_APP_SUPPLIER_READ, ("spa_app",), "SELECT")
+        ),
         foreign_keys=frozenset(
             {
                 TENANT_FK,
@@ -467,7 +482,10 @@ TABLES: dict[str, Table] = {
         "tenant",
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", "SELECT")}),
-        column_grants=frozenset(_columns(_ALIAS_INSERT, ("spa_worker",), "INSERT")),
+        column_grants=frozenset(
+            _columns(_ALIAS_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_APP_ALIAS_READ, ("spa_app",), "SELECT")
+        ),
         foreign_keys=frozenset(
             {
                 TENANT_FK,
@@ -496,6 +514,41 @@ TABLES: dict[str, Table] = {
     ),
     "spa.payment_supplier": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
     "spa.month_supplier_coverage": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    # Supplier identity (SPA-15): worker-written, immutable company evidence; the app reads
+    # it for the case-detail member company status.
+    "spa.company_check": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_COMPANY_CHECK_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK, _supplier_fk("supplier_id")}),
+        classification="root",
+    ),
+    "spa.supplier_company": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SUPPLIER_COMPANY_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (
+                    ("tenant_id", "supplier_id", "previous_version"),
+                    "spa.supplier_company",
+                    ("tenant_id", "supplier_id", "version"),
+                    "a",
+                ),
+                (
+                    ("tenant_id", "profile_check_id", "supplier_id", "company_number"),
+                    "spa.company_check",
+                    ("tenant_id", "id", "supplier_id", "company_number"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
     # Duplicate detection (SPA-09): worker-only, immutable, published by a seal.
     "spa.duplicate_run": Table(
         "tenant",
@@ -880,6 +933,7 @@ FUNCTIONS: dict[str, Function] = {
     "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_supplier_company()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_unsealed()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_slot()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_flag()": Function(owner="spa_migrator", security_definer=False),
@@ -1158,7 +1212,16 @@ for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_o
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
 
-CLASSIFICATION_ROOTS = frozenset({"spa.review_case", "spa.screening_result", "spa.duplicate_flag"})
+# Company evidence is a root fixed to STANDARD, like duplicate flags.
+CLASSIFICATION_ROOTS = frozenset(
+    {
+        "spa.review_case",
+        "spa.screening_result",
+        "spa.duplicate_flag",
+        "spa.company_check",
+        "spa.supplier_company",
+    }
+)
 """The only tables allowed to set their own class (a screening result may precede any
 case). Every other classified table is a dependent of one of these, directly or not."""
 

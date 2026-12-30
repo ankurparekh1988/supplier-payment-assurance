@@ -72,6 +72,12 @@ variable "envelope_secret_name" {
   default     = "spa-envelope-key"
 }
 
+variable "companies_house_secret_name" {
+  description = "Key Vault secret holding the Companies House API key for on-demand screening, given to the worker job only as COMPANIES_HOUSE_API_KEY. Null (the default) wires nothing."
+  type        = string
+  default     = null
+}
+
 variable "entra_api_client_id" {
   description = "The API registration's client ID (sign-in)."
   type        = string

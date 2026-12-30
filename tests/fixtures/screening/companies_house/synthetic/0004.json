@@ -1,0 +1,40 @@
+{
+  "kind": "search#companies",
+  "total_results": 9,
+  "items_per_page": 2,
+  "start_index": 0,
+  "items": [
+    {
+      "kind": "searchresults#company",
+      "company_number": "09000000",
+      "title": "GENERIC SERVICES 0 LIMITED",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2018-01-01",
+      "address": {
+        "postal_code": "LS1 4AP",
+        "locality": "Leeds"
+      },
+      "address_snippet": "1 Example Street, Leeds, LS1 4AP",
+      "links": {
+        "self": "/company/09000000"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_number": "09000001",
+      "title": "GENERIC SERVICES 1 LIMITED",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2018-01-01",
+      "address": {
+        "postal_code": "LS1 4AP",
+        "locality": "Leeds"
+      },
+      "address_snippet": "1 Example Street, Leeds, LS1 4AP",
+      "links": {
+        "self": "/company/09000001"
+      }
+    }
+  ]
+}

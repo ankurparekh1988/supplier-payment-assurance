@@ -1,0 +1,58 @@
+{
+  "kind": "search#companies",
+  "total_results": 3,
+  "items_per_page": 100,
+  "start_index": 0,
+  "page_number": 1,
+  "items": [
+    {
+      "kind": "searchresults#company",
+      "company_number": "01234567",
+      "title": "ACME WIDGETS LIMITED",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2010-01-04",
+      "address": {
+        "postal_code": "LS1 4AP",
+        "locality": "Leeds"
+      },
+      "address_snippet": "1 Example Street, Leeds, LS1 4AP",
+      "links": {
+        "self": "/company/01234567"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_number": "07654321",
+      "title": "ACME WIDGETS (NORTH) LIMITED",
+      "company_status": "active",
+      "company_type": "ltd",
+      "date_of_creation": "2015-06-01",
+      "address": {
+        "postal_code": "LS1 4AP",
+        "locality": "Leeds"
+      },
+      "address_snippet": "1 Example Street, Leeds, LS1 4AP",
+      "links": {
+        "self": "/company/07654321"
+      }
+    },
+    {
+      "kind": "searchresults#company",
+      "company_number": "04444444",
+      "title": "ACME WIDGETS LIMITED",
+      "company_status": "dissolved",
+      "company_type": "ltd",
+      "date_of_creation": "2001-02-03",
+      "address": {
+        "postal_code": "LS1 4AP",
+        "locality": "Leeds"
+      },
+      "address_snippet": "1 Example Street, Leeds, LS1 4AP",
+      "links": {
+        "self": "/company/04444444"
+      },
+      "date_of_cessation": "2009-09-30"
+    }
+  ]
+}

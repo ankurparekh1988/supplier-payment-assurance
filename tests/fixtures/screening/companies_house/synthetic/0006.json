@@ -1,0 +1,10 @@
+{
+  "company_number": "04444444",
+  "company_name": "ACME WIDGETS LIMITED",
+  "company_status": "dissolved",
+  "date_of_creation": "2001-02-03",
+  "date_of_cessation": "2009-09-30",
+  "registered_office_address": {
+    "postal_code": "LS2 9JT"
+  }
+}

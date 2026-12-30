@@ -26,7 +26,9 @@ from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.rate_limit import StepUpLimiter
+from spa.app.screening import CompanyResolver, Reason
 from spa.db.auth_store import PostgresAuthStore
+from spa.db.screening import PostgresCompanyStore
 from tests.integration.db.case_env import (
     GATE,
     THREE,
@@ -58,6 +60,7 @@ from tests.integration.db.people import (
 from tests.integration.db.support import Cluster, connect, require_database
 from tests.integration.db.test_auth_api import Person, assert_problem
 from tests.tokens import DIRECTORY, OTHER_DIRECTORY, Issuer, verifier
+from tests.unit.test_company_resolution import Registry
 
 require_database()
 pytestmark = pytest.mark.integration
@@ -635,6 +638,93 @@ async def test_members_list_the_original_first_then_copies_by_date_across_pages(
     assert {(m["source"], m["source_name"]) for m in seen} == {
         ("leeds-spending", "Leeds City Council")
     }
+
+
+async def test_members_show_the_linked_company_dated_on_each_payment(api: ApiEnv) -> None:
+    # SPA-15: payments on 2, 5 and 8 September; the company existed from the 4th until
+    # its dissolution on the 8th. Its current status (dissolved) is never backdated.
+    [case] = await _covered(api)
+    [supplier] = await api.sql(
+        "SELECT id FROM spa.supplier WHERE tenant_id = :t AND origin_key = 'n:acme widgets ltd'",
+        t=TENANT_A,
+    )
+    registry = Registry()
+    registry.company(
+        "01234567", "ACME WIDGETS LIMITED", "dissolved",
+        incorporated=date(2026, 9, 4), dissolved=date(2026, 9, 8),
+    )  # fmt: skip
+    resolver = CompanyResolver(PostgresCompanyStore(api.data.worker), registry)
+
+    async def yes(_: object) -> bool:
+        return True
+
+    assert (await resolver.verify(TENANT_A, supplier.id, "01234567", yes)).linked is not None
+    analyst = await signed_in(api, ANALYST)
+    url = f"/api/v1/cases/{case.id}/members"
+    rows = (await analyst.get(url, TENANT_A)).json()["items"]
+    assert [(m["payment_date"], m["company_on_payment_date"]) for m in rows] == [
+        ("2026-09-02", "BEFORE_INCORPORATION"), ("2026-09-05", "EXISTED"),
+        ("2026-09-08", "AFTER_DISSOLUTION"),
+    ]  # fmt: skip
+    assert {(m["company_number"], m["company_status"], m["company_link"]) for m in rows} == {
+        ("01234567", "dissolved", "OPERATOR_CONFIRMED")
+    }
+    assert {m["company_incorporated_on"] for m in rows} == {"2026-09-04"}
+    # Unlinked, the members carry no company at all.
+    assert await resolver.unlink(TENANT_A, supplier.id) is not None
+    rows = (await analyst.get(url, TENANT_A)).json()["items"]
+    assert {(m["company_number"], m["company_on_payment_date"]) for m in rows} == {(None, None)}
+
+
+async def test_a_confirmed_change_of_company_facts_moves_the_dated_status(api: ApiEnv) -> None:
+    # Linked while active; a throttled re-check changes nothing shown; a confirmed
+    # profile now dissolved on the 6th moves the 8 September payment to after dissolution.
+    [case] = await _covered(api)
+    [supplier] = await api.sql(
+        "SELECT id FROM spa.supplier WHERE tenant_id = :t AND origin_key = 'n:acme widgets ltd'",
+        t=TENANT_A,
+    )
+    registry = Registry()
+    registry.company("01234567", "ACME WIDGETS LIMITED", incorporated=date(2026, 9, 1))
+    resolver = CompanyResolver(PostgresCompanyStore(api.data.worker), registry)
+
+    async def yes(_: object) -> bool:
+        return True
+
+    analyst = await signed_in(api, ANALYST)
+    url = f"/api/v1/cases/{case.id}/members"
+
+    async def shown() -> list[tuple[str, str | None, str | None]]:
+        rows = (await analyst.get(url, TENANT_A)).json()["items"]
+        return [
+            (m["payment_date"], m["company_on_payment_date"], m["company_status"]) for m in rows
+        ]
+
+    assert (await resolver.verify(TENANT_A, supplier.id, "01234567", yes)).linked is not None
+    before = [("2026-09-02", "EXISTED", "active"), ("2026-09-05", "EXISTED", "active"),
+              ("2026-09-08", "EXISTED", "active")]  # fmt: skip
+    assert await shown() == before
+    registry.failure = Reason.CH_RATE_LIMITED
+    failed = await resolver.verify(TENANT_A, supplier.id, "01234567", yes)
+    assert failed.identity.reason is Reason.CH_RATE_LIMITED
+    assert await shown() == before  # the last confirmed evidence, never a failed read
+    registry.failure = None
+    registry.company(
+        "01234567", "ACME WIDGETS LIMITED", "dissolved",
+        incorporated=date(2026, 9, 1), dissolved=date(2026, 9, 6),
+    )  # fmt: skip
+    changed = await resolver.verify(TENANT_A, supplier.id, "01234567", yes)
+    assert changed.linked is not None and changed.linked.version == 2
+    assert await shown() == [
+        ("2026-09-02", "EXISTED", "dissolved"), ("2026-09-05", "EXISTED", "dissolved"),
+        ("2026-09-08", "AFTER_DISSOLUTION", "dissolved"),
+    ]  # fmt: skip
+    # Both versions are kept.
+    versions = await api.sql(
+        "SELECT version FROM spa.supplier_company WHERE supplier_id = :s ORDER BY version",
+        s=supplier.id,
+    )
+    assert [v.version for v in versions] == [1, 2]
 
 
 async def test_cases_carry_their_data_sources_by_name(api: ApiEnv) -> None:

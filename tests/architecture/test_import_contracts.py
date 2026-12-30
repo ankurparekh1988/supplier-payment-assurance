@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_CONTRACTS = 8
+EXPECTED_CONTRACTS = 9
 LINT_IMPORTS = shutil.which("lint-imports")
 
 
@@ -68,6 +68,8 @@ def test_all_contracts_load_and_pass_on_real_code() -> None:
             "The application layer never imports the agent",
         ),
         ({"spa/domain/x.py": "import spa.agent.pack\n"}, "Domain is pure"),
+        # Screening makes no model calls: its modules never import a model client.
+        ({"spa/db/screening.py": "import spa.app.ai\n"}, "Screening code never imports"),
     ],
 )
 def test_contract_fails_on_planted_violation(

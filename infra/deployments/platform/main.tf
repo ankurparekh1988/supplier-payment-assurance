@@ -27,4 +27,6 @@ module "platform" {
   ai_mode                   = var.ai_mode
   agent_prompt              = var.agent_prompt
   agent_check_subject       = var.agent_check_subject
+
+  companies_house_secret_name = var.companies_house_secret_name
 }
