@@ -39,7 +39,7 @@ from spa.app.screening import (
     Reason,
     Search,
 )
-from spa.domain.screening import Listed, canonical_number
+from spa.domain.screening import UNKNOWN, Listed, canonical_number
 
 BASE_URL: Final = "https://api.company-information.service.gov.uk"
 
@@ -189,7 +189,7 @@ def _listed(item: object) -> Listed | None:
     name = _text(item.get("title"))
     if number is None or name is None:
         return None
-    return Listed(number, name, _text(item.get("company_status")) or "unknown")
+    return Listed(number, name, _text(item.get("company_status")) or UNKNOWN)
 
 
 def _total(value: object) -> int | None:
@@ -209,7 +209,7 @@ def _profile(body: dict[str, Any], digest: str, requested: str) -> Profile:
         n for p in previous if isinstance(p, dict) and (n := _text(p.get("name")))
     ) if isinstance(previous, list) else ()  # fmt: skip
     return Profile(
-        number, name, _text(body.get("company_status")) or "unknown",
+        number, name, _text(body.get("company_status")) or UNKNOWN,
         _date(body.get("date_of_creation")), _date(body.get("date_of_cessation")),
         postcode, names, digest,
     )  # fmt: skip
@@ -294,7 +294,8 @@ class CompaniesHouse:
         """
         listed: list[Listed] = []
         digests: list[str] = []
-        received, total, unusable, missing = 0, None, False, False
+        numbers: set[str] = set()
+        received, advertised, steady, unusable, missing = 0, None, True, False, False
         size = self._limits.page_size
         for page in range(self._limits.pages):
             params = {"q": query, "items_per_page": str(size), "start_index": str(page * size)}
@@ -312,12 +313,22 @@ class CompaniesHouse:
                 unusable = unusable or found is None
                 if found is not None:
                     listed.append(found)
+                    numbers.add(found.number)
             received += len(items)
             total = _total(parsed.get("total_results"))
+            if page == 0:
+                advertised = total
+            elif total != advertised:
+                steady = False  # the result set moved between pages
+                break
             # No total, a short page or every row read: no further page can help.
             if total is None or len(items) < size or received >= total:
                 break
-        complete = total is not None and received == total and not unusable and not missing
+        # Complete means one steady total, met by that many distinct companies.
+        complete = (
+            advertised is not None and steady and len(numbers) == advertised
+            and not unusable and not missing
+        )  # fmt: skip
         combined = hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
         return Search(tuple(listed), not complete, combined)
 

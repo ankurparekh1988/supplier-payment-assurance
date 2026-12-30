@@ -36,6 +36,7 @@ COMPANY_FORMS: Final = frozenset(form for _, form in LEGAL_FORMS)
 CEASED: Final = frozenset({"dissolved", "converted-closed", "removed", "closed"})
 """Companies House statuses for a company that no longer exists."""
 ACTIVE: Final = "active"
+UNKNOWN: Final = "unknown"  # Companies House gave no status
 EXPECTED_FINGERPRINT: Final = "4e362cfa0e5ba05e248457747260ccd4b34b4529737667c32b1265040229eea5"
 
 
@@ -220,9 +221,9 @@ def assess(aliases: Sequence[str], listed: Sequence[Listed], incomplete: bool) -
     """Score a search result against a supplier's spellings.
 
     Auto-links only when exactly one active company's normalised current name equals a
-    normalised spelling and the search was complete. Previous names aren't in
-    ``listed``; dissolved companies, fuzzy scores (even 100) and two exact active
-    companies never auto-link.
+    normalised spelling, no other exact name has an unknown status, and the search was
+    complete. Previous names aren't in ``listed``; dissolved companies, fuzzy scores
+    (even 100) and two exact active companies never auto-link.
 
     Args:
         aliases (Sequence[str]): The supplier's published spellings.
@@ -244,7 +245,9 @@ def assess(aliases: Sequence[str], listed: Sequence[Listed], incomplete: bool) -
         )
     candidates = tuple(sorted(found.values(), key=lambda c: (-c.score, c.number)))
     exact = [c for c in candidates if c.exact and c.status == ACTIVE]
-    auto = exact[0] if len(exact) == 1 and not incomplete else None
+    # An exact name whose status is unknown may be a second active company.
+    unknown = any(c.exact and c.status == UNKNOWN for c in candidates)
+    auto = exact[0] if len(exact) == 1 and not unknown and not incomplete else None
     return Assessment(candidates, auto)
 
 

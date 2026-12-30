@@ -326,6 +326,22 @@ async def test_two_exact_active_companies_never_auto_link_and_are_ambiguous(
     ]
 
 
+async def test_an_exact_name_with_unknown_status_blocks_the_automatic_link(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    registry.company("07654321", "ACME WIDGETS LTD", "unknown")  # status missing
+    r = resolver(store, registry)
+    result = await r.search(TENANT_A, supplier)
+    assert result.linked is None
+    assert registry.calls == ["search:Acme Widgets Ltd"]  # no automatic profile read
+    assert {c.number for c in result.candidates} == {"01234567", "07654321"}
+    assert (await r.identity(TENANT_A, supplier)).reason is Reason.COMPANY_AMBIGUOUS
+    await r.verify(TENANT_A, supplier, "01234567", yes)  # an operator still can
+    assert (await r.identity(TENANT_A, supplier)).state is CheckState.COMPLETE
+
+
 async def test_two_qualifying_profiles_without_a_confirmed_choice_stay_ambiguous(
     store: MemoryStore, registry: Registry
 ) -> None:

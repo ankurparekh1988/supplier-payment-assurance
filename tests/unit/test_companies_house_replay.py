@@ -319,6 +319,40 @@ async def test_a_search_that_cannot_prove_it_read_everything_is_incomplete(
     assert "01234567" in [c.number for c in found.listed]  # still evidence for an operator
 
 
+def dissolved(number: str, title: str) -> dict[str, object]:
+    return {"company_number": number, "title": title, "company_status": "dissolved"}
+
+
+A = dissolved("01000001", "ACME WIDGETS (NORTH) LIMITED")
+B = item("01000002")
+C = dissolved("01000003", "ACME WIDGETS HOLDINGS LIMITED")
+
+
+@pytest.mark.parametrize(
+    ("bodies", "why"),
+    [
+        (({"items": [A, B], "total_results": 3}, {"items": [B], "total_results": 3}),
+         "a repeated row fills the advertised count"),
+        (({"items": [A, B], "total_results": 4}, {"items": [C], "total_results": 3}),
+         "the advertised total changed between pages"),
+    ],
+)  # fmt: skip
+async def test_completeness_counts_distinct_companies_against_one_total(
+    bodies: tuple[object, ...], why: str
+) -> None:
+    transport, _ = pages(*bodies)
+    found = await client(transport, Limits(page_size=2)).search("Acme Widgets Ltd", SUPPLIER)
+    assert found.incomplete is True, why
+    assert "01000002" in [c.number for c in found.listed]  # kept for an operator
+
+
+async def test_three_distinct_companies_under_a_steady_total_are_complete() -> None:
+    transport, _ = pages({"items": [A, B], "total_results": 3}, {"items": [C], "total_results": 3})
+    found = await client(transport, Limits(page_size=2)).search("Acme Widgets Ltd", SUPPLIER)
+    assert found.incomplete is False
+    assert [c.number for c in found.listed] == ["01000001", "01000002", "01000003"]
+
+
 async def test_numbers_are_canonical_in_search_and_profile() -> None:
     transport, seen = pages(
         {"items": [item("1234567")], "total_results": 1},
