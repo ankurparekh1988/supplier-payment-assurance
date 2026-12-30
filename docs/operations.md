@@ -172,8 +172,8 @@ active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list,
 against that list for the company it is linked to now.
 
 Compliance reviewers see the cases under **Supplier screening** in the app: Strong and
-Possible apart, the evidence, payments since the designation, and the supplier's open
-checks. A decision is Confirmed or False positive with a comment and needs a fresh
+Possible apart, the evidence and the supplier's open checks; payments since the
+designation are in `screen --supplier`. A decision is Confirmed or False positive with a comment and needs a fresh
 sign-in; it never changes a screening result, and a later run with changed evidence
 reopens the case.
 

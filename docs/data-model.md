@@ -518,8 +518,8 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   and `0019` are refused on downgrade if any row exists.
 - **Review.** The app reads these tables only for a compliance reviewer, whose
   transaction holds the screening permission; any other role, or another tenant, sees
-  no row and no count. It also reads the columns behind `payment_supplier`, so a case
-  shows the supplier's current payments on or after the designation when it is opened.
+  no row and no count. Payments since a designation stay a worker read (the CLI's
+  single-supplier `screen`): the app reaches payments only through the base table.
 
 ## Duplicate candidates
 

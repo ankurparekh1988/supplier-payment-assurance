@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
@@ -165,7 +164,7 @@ class CheckRecord:
 
 @dataclass(frozen=True, slots=True)
 class ScreeningCaseDetail:
-    """A case with its head hit, bounded history, payments and open checks.
+    """A case with its head hit, bounded history and the supplier's open checks.
 
     Attributes:
         case (ScreeningCaseRow): The case.
@@ -174,9 +173,6 @@ class ScreeningCaseDetail:
         hits_total (int): All of the case's hits.
         decisions (tuple[DecisionRecord, ...]): The latest decisions, newest first.
         decisions_total (int): All of them.
-        paid_payments (int | None): Current payments on or after the designation; None
-            when the entry is undated.
-        paid_total (Decimal | None): Their sum.
         checks (tuple[CheckRecord, ...]): The supplier's latest result's checks.
         supplier_result (str | None): That result.
     """
@@ -187,8 +183,6 @@ class ScreeningCaseDetail:
     hits_total: int
     decisions: tuple[DecisionRecord, ...]
     decisions_total: int
-    paid_payments: int | None
-    paid_total: Decimal | None
     checks: tuple[CheckRecord, ...]
     supplier_result: str | None
 

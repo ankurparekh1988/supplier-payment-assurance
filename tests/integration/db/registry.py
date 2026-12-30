@@ -1366,22 +1366,6 @@ TABLES["spa.case_file_draft"] = Table(
 for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_once()"):
     FUNCTIONS[_function] = Function(owner="spa_migrator", security_definer=False)
 
-# A screening case shows the supplier's payments when read: the app reads the columns
-# behind payment_supplier.
-for _name in ("spa.month_current_version", "spa.current_payment", "spa.payment_supplier"):
-    TABLES[_name] = replace(TABLES[_name], grants=TABLES[_name].grants | {("spa_app", "SELECT")})
-for _name, _cols in {
-    "spa.import_run": "tenant_id, source, period, manifest_id, observation_seq",
-    "spa.source_manifest": "tenant_id, id, status, raw_disposition",
-    "spa.supplier_resolution": "tenant_id, manifest_id, rule_version",
-    "spa.supplier_key": "tenant_id, rule_version, name_key, exclusion",
-    "spa.supplier_alias": "exclusion",
-}.items():
-    TABLES[_name] = replace(
-        TABLES[_name],
-        column_grants=TABLES[_name].column_grants | _columns(_cols, ("spa_app",), "SELECT"),
-    )
-
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})

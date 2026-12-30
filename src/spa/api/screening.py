@@ -5,9 +5,6 @@ only the compliance reviewer has them. A decision is Confirmed or False positive
 comment on the version the person saw; it never changes a screening result. A decision
 carries an ``Idempotency-Key``: a retry of the same request returns the first result,
 the same key for anything else is 409. Another tenant's case is 404.
-
-Payments are exact strings, never JSON numbers, and count only current payments on or
-after the entry's Date Designated: earlier payments and undated entries are unknowns.
 """
 
 from datetime import date, datetime
@@ -117,16 +114,8 @@ class CheckView(BaseModel):
     reason: str | None
 
 
-class PaidView(BaseModel):
-    """Current payments on or after the designation; null when the entry is undated."""
-
-    payments: int
-    total: str = Field(pattern=r"^-?[0-9]{1,17}\.[0-9]{2}$")
-    since: date
-
-
 class ScreeningCaseDetailView(BaseModel):
-    """A case with its head hit, the latest 20 hits and decisions, payments and checks."""
+    """A case with its head hit, the latest 20 hits and decisions, and the open checks."""
 
     case: ScreeningCaseView
     head: HitView
@@ -134,7 +123,6 @@ class ScreeningCaseDetailView(BaseModel):
     hits_total: int
     decisions: list[ScreeningDecisionView]
     decisions_total: int
-    paid_while_matched: PaidView | None
     supplier_result: str | None
     checks: list[CheckView]
 
@@ -249,15 +237,10 @@ def screening_router() -> APIRouter:
             ScreeningCaseDetailView: The case.
         """
         d = await service.detail(token, tenant, case_id)
-        paid = None
-        if d.paid_payments is not None and d.head.designated_on is not None:
-            paid = PaidView(
-                payments=d.paid_payments, total=f"{d.paid_total:.2f}", since=d.head.designated_on
-            )
         return ScreeningCaseDetailView(
             case=_case(d.case), head=_hit(d.head), hits=[_hit(h) for h in d.hits],
             hits_total=d.hits_total, decisions=[_decision(x) for x in d.decisions],
-            decisions_total=d.decisions_total, paid_while_matched=paid,
+            decisions_total=d.decisions_total,
             supplier_result=d.supplier_result,
             checks=[CheckView(check=c.check, state=c.state, reason=c.reason) for c in d.checks],
         )  # fmt: skip

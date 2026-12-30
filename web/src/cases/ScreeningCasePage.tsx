@@ -1,11 +1,11 @@
 // One screening case: the facts across the full width, then the evidence tabs (the
 // compliance evidence for the head hit, the hit history and the decisions) beside the
-// decision, as on a duplicate case. What agreed, what was paid and what is still
-// unscreened are shown as the server reported them; nothing is inferred here.
+// decision, as on a duplicate case. What agreed and what is still unscreened are shown as
+// the server reported them; nothing is inferred here.
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { Me, ScreeningDetail, ScreeningHit } from '../api/contracts'
-import { formatDate, formatMoment, formatMoney, label, shortId } from '../format'
+import { formatDate, formatMoment, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { PageContainer, SCREENING } from '../PageContainer'
 import type { CaseView } from './CasePage'
@@ -43,14 +43,6 @@ export function screeningNotDecidable(me: Me, detail: ScreeningDetail): string |
 }
 
 /** Payments to the supplier while it matched, or why that can't be said. */
-export function paidText(detail: ScreeningDetail): string {
-  const paid = detail.paid_while_matched
-  if (paid === null) return 'Undated: payments after designation unknown.'
-  const since = formatDate(paid.since)
-  if (paid.payments === 0) return `No current payments on or after ${since}.`
-  return `${paid.payments} ${paid.payments === 1 ? 'payment' : 'payments'} totalling ${formatMoney(paid.total)} on or after ${since}.`
-}
-
 /** What agreed besides the name, in words. */
 export function agreedText(hit: Pick<ScreeningHit, 'agreed'>): string {
   if (hit.agreed.length === 0) return 'Name only: no identifier agrees.'
@@ -131,11 +123,6 @@ function Compliance({ detail }: { detail: ScreeningDetail }) {
         Evidence for this version
       </Typography>
       <HitFacts hit={detail.head} />
-      <Typography component="h3" variant="h3" sx={{ mt: 2 }}>
-        Paid while matched
-      </Typography>
-      <p>{paidText(detail)}</p>
-      <p className="caption">Payments before the designation date are not counted, and a later list says nothing about earlier dates.</p>
       <Typography component="h3" variant="h3" sx={{ mt: 2 }}>
         The supplier&apos;s latest screening
       </Typography>

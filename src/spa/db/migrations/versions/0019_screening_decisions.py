@@ -18,13 +18,10 @@ notified date in ``source_date``. A result records the linked company its relate
 read, so a later link to another company is a re-run.
 
 The app reads the screening tables, inserts decisions and sets case status, under the
-same forced RLS: its tenant only, and only with the screening permission. It also reads
-the columns behind ``payment_supplier``, so a case shows the supplier's payments on or
-after the designation when it is read.
+same forced RLS: its tenant only, and only with the screening permission.
 """
 
 # Statements are built only from the constants below, never from input.
-# ruff: noqa: S608
 from alembic import op
 
 from spa.db.rls import classification_column, classification_policy, forced_rls, tenant_policy
@@ -102,24 +99,12 @@ DECISION_INSERT = (
 _READ = ("screening_run", "screening_result", "screening_case", "screening_hit",
          "screening_decision")  # fmt: skip
 
-# The columns the payment_supplier view chain reads (all security_invoker).
-_PAYMENT_PATH = {
-    "import_run": "tenant_id, source, period, manifest_id, observation_seq",
-    "source_manifest": "tenant_id, id, status, raw_disposition",
-    "supplier_resolution": "tenant_id, manifest_id, rule_version",
-    "supplier_key": "tenant_id, rule_version, name_key, exclusion",
-    "supplier_alias": "exclusion",
-}
-_PAYMENT_VIEWS = "spa.month_current_version, spa.current_payment, spa.payment_supplier"
-
 GRANTS = [
     "GRANT INSERT (company_number) ON spa.screening_result TO spa_worker",
     "GRANT INSERT (control_band, source_date) ON spa.screening_hit TO spa_worker",
     f"GRANT SELECT ON {', '.join(f'spa.{t}' for t in _READ)} TO spa_app",
     f"GRANT INSERT ({DECISION_INSERT}) ON spa.screening_decision TO spa_app",
     "GRANT UPDATE (status) ON spa.screening_case TO spa_app",
-    f"GRANT SELECT ON {_PAYMENT_VIEWS} TO spa_app",
-    *(f"GRANT SELECT ({cols}) ON spa.{t} TO spa_app" for t, cols in _PAYMENT_PATH.items()),
 ]
 
 
@@ -156,8 +141,6 @@ def downgrade() -> None:
             "ALTER TABLE spa.screening_decision ADD CONSTRAINT "
             "screening_decision_downgrade_refused CHECK (false)",
             "REVOKE UPDATE (status) ON spa.screening_case FROM spa_app",
-            f"REVOKE SELECT ON {_PAYMENT_VIEWS} FROM spa_app",
-            *(f"REVOKE SELECT ({c}) ON spa.{t} FROM spa_app" for t, c in _PAYMENT_PATH.items()),
             "REVOKE SELECT ON spa.screening_run, spa.screening_result, spa.screening_case, "
             "spa.screening_hit FROM spa_app",
             "DROP TABLE spa.screening_decision",

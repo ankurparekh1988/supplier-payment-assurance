@@ -168,18 +168,16 @@ test('a screening page and its cases as the API returns them', async () => {
   expect(isScreeningPage({ items: [screeningCase] })).toBe(false)
 })
 
-test('a screening case detail, with or without payments after designation', async () => {
+test('a screening case detail', async () => {
   const { isScreeningDetail } = await import('./contracts')
   const detail = {
     case: screeningCase, head: hit, hits: [hit], hits_total: 1, decisions: [screeningDecision], decisions_total: 1,
-    paid_while_matched: { payments: 1, total: '1250.00', since: '2022-03-01' }, supplier_result: 'POSSIBLE',
+    supplier_result: 'POSSIBLE',
     checks: [{ check: 'DIRECT', state: 'COMPLETE', reason: null }, { check: 'RELATED', state: 'NOT_SCREENED', reason: 'COMPANY_UNVERIFIED' }],
   }
   expect(isScreeningDetail(detail)).toBe(true)
-  expect(isScreeningDetail({ ...detail, paid_while_matched: null })).toBe(true)
   const officer = { ...hit, subject_kind: 'OFFICER', relationship: 'director', agreed: [{ kind: 'BIRTH_MONTH', value: '1970-05' }], source_date: '2020-01-06' }
   expect(isScreeningDetail({ ...detail, head: officer, hits: [officer] })).toBe(true)
-  expect(isScreeningDetail({ ...detail, paid_while_matched: { payments: 1, total: 1250, since: '2022-03-01' } })).toBe(false)
   expect(isScreeningDetail({ ...detail, head: { ...hit, agreed: ['BIRTH_MONTH'] } })).toBe(false)
   expect(isScreeningDetail({ ...detail, checks: [{ check: 'OTHER', state: 'COMPLETE', reason: null }] })).toBe(false)
   expect(isScreeningDetail({ ...detail, decisions: [{ ...screeningDecision, decision: 'DISMISSED' }] })).toBe(false)

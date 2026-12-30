@@ -332,7 +332,6 @@ export const isScreeningDecision = shape<ScreeningDecision>({
 })
 
 export type ScreeningCheck = { check: string; state: string; reason: string | null }
-export type PaidWhileMatched = { payments: number; total: string; since: string }
 
 export type ScreeningDetail = {
   case: ScreeningCase
@@ -342,14 +341,12 @@ export type ScreeningDetail = {
   decisions: ScreeningDecision[]
   decisions_total: number
   /** Current payments on or after the designation; null when the entry is undated. */
-  paid_while_matched: PaidWhileMatched | null
   supplier_result: string | null
   checks: ScreeningCheck[]
 }
 export const isScreeningDetail = shape<ScreeningDetail>({
   case: isScreeningCase, head: isScreeningHit, hits: list(isScreeningHit), hits_total: num,
   decisions: list(isScreeningDecision), decisions_total: num,
-  paid_while_matched: nullable(shape<PaidWhileMatched>({ payments: num, total: (x: unknown): x is string => typeof x === 'string' && /^-?\d+\.\d{2}$/.test(x), since: str })),
   supplier_result: nullable(str),
   checks: list(shape<ScreeningCheck>({ check: oneOf('DIRECT', 'IDENTITY', 'RELATED'), state: str, reason: nullable(str) })),
 })

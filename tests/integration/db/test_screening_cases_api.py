@@ -93,7 +93,6 @@ async def test_a_reviewer_reads_the_queue_and_the_evidence(api: ApiEnv) -> None:
         "ENTITY",
     )
     assert head["list_generated_on"] == "2026-12-28" and head["load_sequence"] == 1
-    assert body["paid_while_matched"] == {"payments": 1, "total": "1250.00", "since": "2022-03-01"}
     assert body["supplier_result"] == "POSSIBLE"
     assert {c["check"]: c["state"] for c in body["checks"]} == {
         "DIRECT": "COMPLETE", "IDENTITY": "NOT_SCREENED", "RELATED": "NOT_SCREENED",

@@ -29,7 +29,6 @@ test('a compliance reviewer dismisses a possible match as a false positive', asy
   await expect(evidence).toContainText('Name only: no identifier agrees.')
   await expect(evidence).toContainText('01/03/2022')
   await expect(evidence).toContainText(/28\/12\/2026 \(load \d+\)/)
-  await expect(evidence).toContainText('1 payment totalling £1,250.00 on or after 01/03/2022.')
 
   const record = page.getByRole('button', { name: 'Record decision' })
   await page.getByRole('radio', { name: /^False positive/ }).check()

@@ -10,7 +10,6 @@ permission, so a role without it reads nothing here, not even counts.
 
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -84,12 +83,6 @@ _LATEST = text(
     "ON u.tenant_id = r.tenant_id AND u.id = r.run_id "
     f"WHERE r.tenant_id = {CURRENT_TENANT} AND r.supplier_id = :s "
     "ORDER BY u.finished_at DESC, u.id LIMIT 1"
-)
-_PAID = text(
-    "SELECT count(*) AS payments, coalesce(sum(p.amount), 0) AS total "
-    "FROM spa.payment_supplier s JOIN spa.payment p "
-    "ON p.tenant_id = s.tenant_id AND p.id = s.payment_id "
-    f"WHERE s.tenant_id = {CURRENT_TENANT} AND s.supplier_id = :s AND p.payment_date >= :since"
 )
 _LOCK = text(
     "SELECT status, version, head_hit_id FROM spa.screening_case "
@@ -173,7 +166,7 @@ class PostgresScreeningCases:
         return [_row(r) for r in rows], int(total)
 
     async def detail(self, case_id: UUID, history: int) -> ScreeningCaseDetail | None:
-        """Return one case with its head, history, payments and the supplier's checks.
+        """Return one case with its head, history and the supplier's checks.
 
         Args:
             case_id (UUID): The case.
@@ -190,12 +183,6 @@ class PostgresScreeningCases:
         hit_rows = (await self._run(_HITS, params)).all()
         decided = (await self._run(_DECISIONS, {"c": case_id, "limit": history})).all()
         head = _hit(hit_rows[0])
-        paid_payments: int | None = None
-        paid_total: Decimal | None = None
-        if head.designated_on is not None:
-            since = {"s": case.supplier_id, "since": head.designated_on}
-            paid = (await self._run(_PAID, since)).one()
-            paid_payments, paid_total = int(paid.payments), Decimal(paid.total)
         latest = (await self._run(_LATEST, {"s": case.supplier_id})).first()
         checks: tuple[CheckRecord, ...] = ()
         if latest is not None:
@@ -210,7 +197,7 @@ class PostgresScreeningCases:
         return ScreeningCaseDetail(
             case, head, tuple(_hit(r) for r in hit_rows), int(hit_rows[0].total),
             tuple(_decision(r) for r in decided), int(decided[0].total) if decided else 0,
-            paid_payments, paid_total, checks, latest.result if latest else None,
+            checks, latest.result if latest else None,
         )  # fmt: skip
 
     async def lock(self, case_id: UUID) -> LockedScreeningCase | None:
