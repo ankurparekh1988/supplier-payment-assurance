@@ -117,9 +117,13 @@ class Unavailable:
 
     Attributes:
         reason (str): Why.
+        rules (Measures | None): The rules' queue results, when both queues were built.
+        model (Measures | None): The model's queue results, when both queues were built.
     """
 
     reason: str
+    rules: Measures | None = None
+    model: Measures | None = None
 
 
 # --- Population and queues ---------------------------------------------------------------
@@ -361,7 +365,7 @@ def compare(
     by_amount, by_score = amount_queue(pool, rows, k), score_queue(pool, scores, rows, k)
     rules, scored = measure(by_amount, pool, labels), measure(by_score, pool, labels)
     if rules.precision is None or scored.precision is None:
-        return Unavailable("unavailable precision")
+        return Unavailable("unavailable precision", rules, scored)
     assert rules.recall is not None and scored.recall is not None  # noqa: S101 - positives > 0
     return Comparison(
         rules=rules,
@@ -424,6 +428,7 @@ class _SplitRun:
     rows: dict[UUID, dup.Row]
     pool: list[UUID]
     features: dict[UUID, feat.Features]
+    background: dict[UUID, feat.Features]
     labels: dict[UUID, Plant]
     flags: set[UUID]
     counts: dict[str, int]
@@ -433,34 +438,49 @@ def _prepare(
     policy: dup.SourcePolicy, data: data_dir.Data, record: frozen.Frozen, split: Split
 ) -> _SplitRun:
     own = record.allocation[split.name]
-    real = [p for p in data.rows if p.row.supplier in own]
     # History is per supplier, so the split's own third is all its features and flags read.
-    everything = real + record.plants[split.name]
-    rows = {p.row.id: p.row for p in everything}
-    found = feat.features(policy, everything, data.slots, split.month)
-    evaluation = anom.evaluate(policy, split.month, [p.row for p in everything], data.slots, {})
-    flags = {f.payment.id for f in evaluation.flags}
-    labels = {p.row.id: record.labels[p.row.id] for p in record.plants[split.name]}
-    unlabelled = {k for k, p in labels.items() if p.label is Label.COMPANION}
-    chosen = planted.targets(everything, split, record.allocation)
-    pool = eligible(chosen, found, flags, unlabelled)
-    mine = [k for k in chosen if k not in labels]
-    known = _labelled(labels, pool)
+    real = [p for p in data.rows if p.row.supplier in own]
+    real_targets = planted.targets(real, split, record.allocation)
+    # The background first, without plants: its eligibility, history and rule flags, and
+    # the training window, never depend on a planted row.
+    found = feat.features(policy, real, data.slots, split.month)
+    run = anom.evaluate(policy, split.month, [p.row for p in real], data.slots, {})
+    flags = {f.payment.id for f in run.flags}
+    background = eligible(real_targets, found, flags, set())
+    # Plants are then scored over the real rows and their own split's plants, so a burst
+    # keeps its companions' history; only labelled plants join the population.
+    plants = record.plants[split.name]
+    labels = {p.row.id: record.labels[p.row.id] for p in plants}
+    companions = {k for k, p in labels.items() if p.label is Label.COMPANION}
+    with_plants = real + plants
+    planted_found = feat.features(policy, with_plants, data.slots, split.month)
+    planted_run = anom.evaluate(policy, split.month, [p.row for p in with_plants], data.slots, {})
+    planted_flags = {f.payment.id for f in planted_run.flags} & set(labels)
+    measured = eligible(
+        planted.targets(plants, split, record.allocation), planted_found, planted_flags, companions
+    )
+    rows = {p.row.id: p.row for p in with_plants}
+    pool = sorted(background + measured, key=lambda k: rows[k].order)
+    scoreable = {k: f for k in background if isinstance(f := found[k], feat.Features)}
+    window = dict(scoreable)
+    scoreable |= {k: f for k in measured if isinstance(f := planted_found[k], feat.Features)}
+    known = _labelled(labels, measured)
     counts = {
         "source_rows": data.source_rows.get(split.month, 0),
         "resolved_rows": sum(1 for p in real if p.row.period == split.month),
-        "date_covered_rows": sum(1 for k in mine if found[k] is not feat.Unscored.HISTORY_GAP),
-        "scoreable_rows": sum(1 for k in mine if isinstance(found[k], feat.Features)),
-        "eligible_rows": sum(1 for k in pool if k not in labels),
-        "rule_flagged_rows": sum(1 for k in mine if k in flags),
+        "date_covered_rows": sum(
+            1 for k in real_targets if found[k] is not feat.Unscored.HISTORY_GAP
+        ),
+        "scoreable_rows": sum(1 for k in real_targets if isinstance(found[k], feat.Features)),
+        "eligible_rows": len(background),
+        "rule_flagged_rows": sum(1 for k in real_targets if k in flags),
         "planted_positives": sum(1 for p in labels.values() if p.label is Label.POSITIVE),
         "planted_negatives": sum(1 for p in labels.values() if p.label is Label.NEGATIVE),
         "eligible_planted_positives": sum(1 for v in known.values() if v is Label.POSITIVE),
         "eligible_planted_negatives": sum(1 for v in known.values() if v is Label.NEGATIVE),
         "eligible_population": len(pool),
     }
-    scoreable = {k: f for k in pool if isinstance(f := found[k], feat.Features)}
-    return _SplitRun(rows, pool, scoreable, labels, flags, counts)
+    return _SplitRun(rows, pool, scoreable, window, labels, flags | planted_flags, counts)
 
 
 def _overlap(data: data_dir.Data, record: frozen.Frozen) -> bool:
@@ -603,7 +623,8 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
     grid: list[dict[str, Any]] = []
     best: tuple[Fraction, model.Model] | None = None
     for n_estimators, max_samples in spec.grid:
-        fitted = model.fit(dev.features, model.Params(spec.model_seed, n_estimators, max_samples))
+        params = model.Params(spec.model_seed, n_estimators, max_samples)
+        fitted = model.fit(dev.background, params)
         queue = score_queue(val.pool, fitted.score(val.features), val.rows)
         recall = measure(queue, val.pool, val.labels).recall
         grid.append(
@@ -620,7 +641,7 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
     report["development"] = {"recall_check": _num(measure(dev_queue, dev.pool, dev.labels).recall)}
 
     scores = chosen.score(test.features)
-    again = model.fit(dev.features, chosen.params)
+    again = model.fit(dev.background, chosen.params)
     report["repeat_run_match"] = again.hash == chosen.hash and again.score(test.features) == scores
     report["versions"]["model"] = chosen.hash
     by_amount = amount_queue(test.pool, test.rows)
@@ -633,6 +654,17 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
     }
     result = compare(test.pool, test.rows, scores, test.labels)
     if isinstance(result, Unavailable):
+        if result.rules is not None and result.model is not None:
+            # Both queues were measured: keep them, with no precision or decision made up.
+            r, m = result.rules.recall, result.model.recall
+            report["test"] |= {
+                "rules": _measures(result.rules),
+                "rules_plus_model": _measures(result.model),
+                "difference": {
+                    "recall": None if r is None or m is None else float(m - r),
+                    "precision": None,
+                },
+            }
         return unavailable(result.reason)
     report["test"] |= {
         "rules": _measures(result.rules),

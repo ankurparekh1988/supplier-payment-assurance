@@ -1,6 +1,7 @@
 """Rules alone against rules plus model, on the same incremental capacity (SPA-35)."""
 
 import json
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -17,6 +18,7 @@ from spa.ml import compare, frozen, model
 from spa.ml.data import Data
 from spa.ml.planted import Label, Plant
 from tests.unit.ml import background
+from tests.unit.ml.conftest import SPEC
 
 LEEDS = dup.POLICIES["leeds-spending"]
 POS, NEG = Plant(Label.POSITIVE, "BURST"), Plant(Label.NEGATIVE, "ON_CYCLE")
@@ -346,3 +348,100 @@ def test_planted_rows_never_lift_a_split_over_its_floor(
     report, _ = compare.eligibility(data, record, sha)
     assert report["eligible"] is False
     assert report["reason"].startswith("development has ")
+
+
+# --- Background before plants ------------------------------------------------------------
+
+
+def _payment(supplier: UUID, n: int, day: date, amount: str) -> feat.Payment:
+    period = day.replace(day=1)
+    row = dup.Row(
+        UUID(int=n), UUID(int=period.month), period, n, day, Decimal(amount), None, None, supplier
+    )
+    return feat.Payment(background.TENANT, row)
+
+
+def _record_with_one_borrowed_history() -> tuple[Data, frozen.Frozen]:
+    """999 eligible July payments, and one whose fourth history payment is a plant."""
+    rows, n = [], 0
+    dates = [date(2026, 4, 20), date(2026, 5, 10), date(2026, 6, 1), date(2026, 6, 20)]
+    for s in range(999):
+        supplier = UUID(int=10**6 + s)
+        for day in [*dates, date(2026, 7, 15)]:
+            n += 1
+            rows.append(_payment(supplier, n, day, "100.00"))
+    host = UUID(int=2 * 10**6)
+    borrowed = [date(2026, 4, 2), date(2026, 5, 15), date(2026, 6, 1), date(2026, 6, 25)]
+    for day in [*borrowed, date(2026, 7, 31)]:
+        n += 1
+        rows.append(_payment(host, n, day, "100.00"))
+    spike = _payment(host, 10**7, date(2026, 7, 2), "300.00")
+    spec = frozen.read_spec(SPEC)
+    own = frozenset({p.row.supplier for p in rows})
+    allocation = {"development": own, "validation": frozenset(), "test": frozenset()}
+    plants = {"development": [spike], "validation": [], "test": []}
+    labels = {spike.row.id: Plant(Label.POSITIVE, "AMOUNT_SPIKE")}
+    return background.data(rows), frozen.Frozen(spec, allocation, plants, labels, "")
+
+
+def test_a_plant_never_makes_a_background_payment_eligible() -> None:
+    data, record = _record_with_one_borrowed_history()
+    report, runs = compare.eligibility(data, record, "0" * 64)
+    counts = report["splits"]["development"]["counts"]
+    assert counts["eligible_rows"] == 999
+    assert counts["eligible_planted_positives"] == 1
+    assert report["eligible"] is False
+    assert report["reason"] == "development has 999 eligible rows (< 1000)"
+    assert UUID(int=10**7) in runs["development"].pool  # the plant itself is still measured
+
+
+def test_the_training_window_does_not_depend_on_the_development_plants(
+    data: Data, record: frozen.Frozen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[UUID, feat.Features]] = []
+
+    class StopFitError(Exception):
+        pass
+
+    def capture(features: dict[UUID, feat.Features], params: model.Params) -> model.Model:
+        seen.append(dict(features))
+        raise StopFitError
+
+    monkeypatch.setattr(model, "fit", capture)
+    without = replace(record, plants={**record.plants, "development": []})
+    for r in (record, without):
+        with pytest.raises(StopFitError):
+            compare.evaluate(data, r, "0" * 64)
+    planted_ids = {p.row.id for p in record.plants["development"]}
+    assert seen[0] == seen[1]
+    assert planted_ids.isdisjoint(seen[0])
+    alone = feat.features(LEEDS, data.rows, data.slots, date(2026, 7, 1))
+    assert all(alone[k] == f for k, f in seen[0].items())
+
+
+def test_an_unavailable_precision_keeps_both_queue_results(
+    data: Data, record: frozen.Frozen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planted_ids = set(record.labels)
+
+    class Fixed:
+        params = model.Params(1, 1, 1)
+        hash = "f" * 64
+
+        def score(self, features: dict[UUID, feat.Features]) -> dict[UUID, float]:
+            # Every planted row ranks below every real one: no labelled row in the 100.
+            return {
+                k: (0.0 if k in planted_ids else 1.0 + f.log_amount_z) for k, f in features.items()
+            }
+
+    monkeypatch.setattr(model, "fit", lambda *_: Fixed())
+    report = compare.evaluate(data, record, "0" * 64)
+    assert report["decision"] == "UNAVAILABLE" and report["reason"] == "unavailable precision"
+    test = report["test"]
+    rules, scored = test["rules"], test["rules_plus_model"]
+    assert rules["precision"] is not None and rules["labelled_in_k"] > 0
+    assert scored["precision"] is None and scored["labelled_in_k"] == 0
+    assert scored["recall"] == 0.0 and scored["unlabelled_in_k"] == compare.K
+    assert test["difference"] == {"recall": -rules["recall"], "precision": None}
+    assert set(test["family_recall"]["rules_plus_model"]) == {"BURST", "UNUSUAL_DAY"}
+    assert "bootstrap" not in test
