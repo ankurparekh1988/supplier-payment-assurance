@@ -13,12 +13,13 @@ Run one of::
                                    [--capture DIR]
 
 ``search`` records candidates and links only a unique exact current active name, even
-from a search that stopped at its page limit (recorded as incomplete). ``--all`` searches every supplier whose spellings have a company legal
-form and no link yet. ``verify`` prints the profile and links only when the operator
-answers ``y`` at the prompt; there is no way to skip it. A supplier without a company
-legal form is refused by both, before any request. ``pending`` lists every supplier
-with an applicable check not screened (identity, or its latest direct or related
-screening), with the reason, then the identity counts.
+from a search that stopped at its page limit (recorded as incomplete). ``--all``
+searches every supplier whose spellings have a company legal form and no link yet.
+``verify`` prints the profile and links only when the operator answers ``y`` at the
+prompt; there is no way to skip it. A supplier without a company legal form is refused
+by both, before any request. ``pending`` lists every supplier with an applicable check
+not screened (identity, or its latest direct or related screening), with the reason,
+then the identity counts.
 
 ``list load`` validates one UK Sanctions List XML file, against the XSD published for
 it unless ``--no-published-schema`` says none is, and records the attempt: a valid file
