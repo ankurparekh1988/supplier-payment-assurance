@@ -1366,6 +1366,129 @@ TABLES["spa.case_file_draft"] = Table(
 for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_once()"):
     FUNCTIONS[_function] = Function(owner="spa_migrator", security_definer=False)
 
+# Payment anomalies (SPA-16, migration 0020): worker runs and cases, people's decisions.
+_W_ANOMALY_RUN = (
+    "tenant_id, id, manifest_id, source, period, rule_version, rule_fingerprint, "
+    "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, company_rows, "
+    "counts, outcome"
+)
+_W_ANOMALY_FLAG = (
+    "tenant_id, id, run_id, payment_id, kind, severity, outcomes, reversal, credit_id, "
+    "amount, digest, exposure, credit_unresolved"
+)
+_W_ANOMALY_CASE = (
+    "tenant_id, id, case_key, payment_id, source, period, status, version, head_run_id, "
+    "digest, kinds, severity, exposure, credit_unresolved"
+)
+_W_ANOMALY_CASE_UPDATE = (
+    "status, version, head_run_id, digest, kinds, severity, exposure, credit_unresolved, updated_at"
+)
+_A_ANOMALY_DECISION = (
+    "tenant_id, id, case_id, case_version, head_run_id, digest, decision, actor_directory, "
+    "actor_oid, actor_pseudonym, actor_role, label_source, label_kind, rule_fingerprint, "
+    "idempotency_key, request_digest"
+)
+ANOMALY_CURRENCY_READS = {
+    "spa.anomaly_run": (
+        "tenant_id, id, manifest_id, source, period, dup_run_id, slots, company_watermark, "
+        "company_rows, sealed_at"
+    ),
+    "spa.supplier_company": "tenant_id, created_at",
+    "spa.company_check": "tenant_id, checked_at",
+}
+"""The currency role's reads for ``spa.anomaly_evidence_state()``."""
+ANOMALY_SEAL_READS = {"spa.duplicate_run_seal": "sealed_at"}
+"""Plus the seal time, on a table that already admits the currency role."""
+_ANOMALY_RUN_FK: ForeignKey = (("tenant_id", "run_id"), "spa.anomaly_run", ("tenant_id", "id"), "a")
+TABLES.update(
+    {
+        "spa.anomaly_run": Table(
+            "tenant",
+            policies=_CASE_POLICIES | {CURRENCY_POLICY},
+            grants=_BOTH_READ,
+            column_grants=frozenset(
+                _columns(_W_ANOMALY_RUN, ("spa_worker",), "INSERT")
+                | _columns(
+                    ANOMALY_CURRENCY_READS["spa.anomaly_run"], ("spa_case_currency",), "SELECT"
+                )
+            ),
+            foreign_keys=frozenset(
+                {
+                    TENANT_FK,
+                    (
+                        ("tenant_id", "manifest_id", "source", "period"),
+                        "spa.source_manifest",
+                        ("tenant_id", "id", "source", "period"),
+                        "a",
+                    ),
+                    (("tenant_id", "dup_run_id"), "spa.duplicate_run", ("tenant_id", "id"), "a"),
+                }
+            ),
+        ),
+        "spa.anomaly_flag": _case_table(
+            _W_ANOMALY_FLAG,
+            {_ANOMALY_RUN_FK, _payment_fk("payment_id"), _payment_fk("credit_id")},
+        ),
+        "spa.anomaly_case": _case_table(
+            _W_ANOMALY_CASE,
+            {
+                _payment_fk("payment_id"),
+                (
+                    ("tenant_id", "head_run_id", "source", "period"),
+                    "spa.anomaly_run",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
+            },
+            extra_columns=_columns(_W_ANOMALY_CASE_UPDATE, ("spa_worker",), "UPDATE")
+            | _columns("status, version, updated_at", ("spa_app",), "UPDATE"),
+        ),
+        "spa.anomaly_decision": Table(
+            "tenant",
+            policies=_CASE_POLICIES,
+            grants=_BOTH_READ,
+            column_grants=frozenset(_columns(_A_ANOMALY_DECISION, ("spa_app",), "INSERT")),
+            foreign_keys=frozenset(
+                {
+                    TENANT_FK,
+                    (("tenant_id", "case_id"), "spa.anomaly_case", ("tenant_id", "id"), "a"),
+                    (("tenant_id", "head_run_id"), "spa.anomaly_run", ("tenant_id", "id"), "a"),
+                }
+            ),
+        ),
+    }
+)
+for _name in ("spa.supplier_company", "spa.company_check"):
+    TABLES[_name] = replace(
+        TABLES[_name],
+        policies=TABLES[_name].policies | {CURRENCY_POLICY},
+        column_grants=TABLES[_name].column_grants
+        | _columns(ANOMALY_CURRENCY_READS[_name], ("spa_case_currency",), "SELECT"),
+    )
+TABLES["spa.duplicate_run_seal"] = replace(
+    TABLES["spa.duplicate_run_seal"],
+    column_grants=TABLES["spa.duplicate_run_seal"].column_grants
+    | _columns(ANOMALY_SEAL_READS["spa.duplicate_run_seal"], ("spa_case_currency",), "SELECT"),
+)
+FUNCTIONS.update(
+    {
+        **{
+            f"spa.{name}()": Function(owner="spa_migrator", security_definer=False)
+            for name in (
+                "guard_anomaly_case",
+                "guard_anomaly_decision",
+                "require_anomaly_transition",
+            )
+        },
+        "spa.anomaly_evidence_state()": Function(
+            owner="spa_case_currency",
+            security_definer=True,
+            search_path="pg_catalog",
+            execute=("spa_app", "spa_worker"),
+        ),
+    }
+)
+
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})

@@ -16,7 +16,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -577,6 +577,28 @@ class CaseDetail:
 
 
 @dataclass(frozen=True, slots=True)
+class PostDissolution:
+    """The value of payments made after the supplier company's dissolution date.
+
+    Gross: a payment later reversed by a matched credit still counts at its amount. It
+    may overlap the duplicate figure and is never added to it.
+
+    Attributes:
+        gross_value (str | None): The distinct flagged payments' gross amount.
+        payments (int | None): How many.
+        credit_unresolved (int | None): How many have a contested, ambiguous or
+            incomplete credit.
+        current (bool): Every month with a current version has a run on current
+            evidence; the other fields are null unless it does.
+    """
+
+    gross_value: str | None
+    payments: int | None
+    credit_unresolved: int | None
+    current: bool
+
+
+@dataclass(frozen=True, slots=True)
 class TenantSummary:
     """The tenant's case evidence at a glance.
 
@@ -594,6 +616,7 @@ class TenantSummary:
             before any build.
         exposure_by_status (dict[str, str]): The aggregate's cases' potential exposure by
             live status; empty unless the aggregate is shown.
+        post_dissolution (PostDissolution): The separate anomaly figure.
     """
 
     state: str
@@ -606,6 +629,9 @@ class TenantSummary:
     sources: tuple[SourceRef, ...] = ()
     provenance: str | None = None
     exposure_by_status: dict[str, str] = field(default_factory=dict)
+    post_dissolution: PostDissolution = field(
+        default_factory=lambda: PostDissolution(None, None, None, current=False)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -846,8 +872,12 @@ class CaseService:
         Returns:
             TenantSummary: State, coverage, aggregate and live counts.
         """
-        async with self._reading(token, tenant) as cases_tx:
-            return await cases_tx.summary()
+        async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
+            _refuse_auditors(request.principal)
+            summary = await request.transaction.cases().summary()
+            # The anomaly figure sits beside the duplicate one; it is never added to it.
+            second = await request.transaction.anomalies().post_dissolution()
+            return replace(summary, post_dissolution=second)
 
     async def list_cases(
         self,

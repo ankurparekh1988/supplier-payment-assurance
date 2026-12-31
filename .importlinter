@@ -141,3 +141,25 @@ forbidden_modules =
     spa.app.ai_text
     spa.app.investigations
     spa.main
+
+[importlinter:contract:anomaly-no-ai]
+name = Anomaly rules and cases never import the agent or a model client (no model calls)
+# Direct imports only, as for screening.
+type = forbidden
+allow_indirect_imports = True
+source_modules =
+    spa.domain.anomalies
+    spa.domain.anomaly_cases
+    spa.app.anomalies
+    spa.app.anomaly_cases
+    spa.db.anomalies
+    spa.db.anomaly_cases
+    spa.api.anomalies
+forbidden_modules =
+    spa.agent
+    spa.adapters.metered
+    spa.app.ai
+    spa.app.ai_cache
+    spa.app.ai_text
+    spa.app.investigations
+    spa.main

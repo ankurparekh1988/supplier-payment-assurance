@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_CONTRACTS = 9
+EXPECTED_CONTRACTS = 10
 LINT_IMPORTS = shutil.which("lint-imports")
 
 
@@ -127,3 +127,18 @@ def test_the_helper_reads_lint_imports_output_as_utf8(monkeypatch: pytest.Monkey
     env = seen["env"]
     assert isinstance(env, dict)
     assert (seen["encoding"], env["PYTHONIOENCODING"]) == ("utf-8", "utf-8")
+
+
+def test_the_rules_only_contracts_forbid_every_model_path() -> None:
+    # One pasted block can split another's list; the count alone would still pass.
+    import configparser
+
+    config = configparser.ConfigParser()
+    config.read(REPO / ".importlinter", encoding="utf-8")
+    model_paths = {
+        "spa.agent", "spa.adapters.metered", "spa.app.ai", "spa.app.ai_cache",
+        "spa.app.ai_text", "spa.app.investigations", "spa.main",
+    }  # fmt: skip
+    for name in ("screening-no-ai", "anomaly-no-ai"):
+        forbidden = set(config[f"importlinter:contract:{name}"]["forbidden_modules"].split())
+        assert forbidden == model_paths, name

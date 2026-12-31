@@ -60,11 +60,27 @@ export type TenantSummary = {
   provenance: Provenance | null
   /** potential_exposure split by each case's live status; empty when that figure is null. */
   exposure_by_status: Record<string, string>
+  /** The second, separate figure; never added to potential_exposure. */
+  post_dissolution: PostDissolution
 }
+
+/** Payments after the supplier company's dissolution, gross; null fields unless current. */
+export type PostDissolution = {
+  gross_value: string | null
+  payments: number | null
+  credit_unresolved: number | null
+  current: boolean
+  label: string
+}
+const isPostDissolution = shape<PostDissolution>({
+  gross_value: nullable(str), payments: nullable(num), credit_unresolved: nullable(num), current: bool, label: str,
+})
+
 export const isTenantSummary = shape<TenantSummary>({
   state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
   counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
   sources: list(isSourceRef), provenance: nullable(isProvenance), exposure_by_status: record(str),
+  post_dissolution: isPostDissolution,
 })
 
 export type CaseSummary = {
@@ -354,4 +370,101 @@ export const isScreeningDetail = shape<ScreeningDetail>({
 export type ScreeningDecisionResponse = { decision: ScreeningDecision; case: ScreeningCase; replayed: boolean }
 export const isScreeningDecisionResponse = shape<ScreeningDecisionResponse>({
   decision: isScreeningDecision, case: isScreeningCase, replayed: bool,
+})
+
+// Anomaly cases (rule flags on single payments). Amounts stay exact strings.
+export const ANOMALY_STATUSES = ['REVIEW_REQUIRED', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED'] as const
+export const ANOMALY_KINDS = ['UNMATCHED_CREDIT', 'POST_DISSOLUTION', 'UNUSUAL_AMOUNT', 'OFF_CYCLE'] as const
+export const ANOMALY_DECISIONS = ['NO_ISSUE', 'CREDIT_CLEARED', 'RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY'] as const
+export type AnomalyStatus = (typeof ANOMALY_STATUSES)[number]
+export type AnomalyKind = (typeof ANOMALY_KINDS)[number]
+export type AnomalyDecisionCode = (typeof ANOMALY_DECISIONS)[number]
+const isAnomalyStatus = oneOf(...ANOMALY_STATUSES)
+const isAnomalyKind = oneOf(...ANOMALY_KINDS)
+const isDecisionCode = oneOf(...ANOMALY_DECISIONS)
+
+export type AnomalyCase = {
+  id: string
+  payment_id: string
+  source: string
+  source_name: string
+  period: string
+  payment_date: string
+  supplier: string | null
+  status: AnomalyStatus
+  severity: string
+  kinds: AnomalyKind[]
+  amount: string
+  /** Null when no rule that flagged it has an exposure measure, or once superseded. */
+  exposure: string | null
+  credit_unresolved: boolean
+  evidence_current: boolean
+  version: number
+  /** Paid by procurement card, where the publisher says. */
+  card_payment: boolean | null
+}
+export const isAnomalyCase = shape<AnomalyCase>({
+  id: str, payment_id: str, source: str, source_name: str, period: str, payment_date: str,
+  supplier: nullable(str), status: isAnomalyStatus, severity: oneOf('HIGH', 'MEDIUM', 'LOW'),
+  kinds: list(isAnomalyKind), amount: str, exposure: nullable(str), credit_unresolved: bool,
+  evidence_current: bool, version: num, card_payment: nullable(bool),
+})
+
+export type AnomalyPage = {
+  items: AnomalyCase[]
+  next_cursor: string | null
+  /** Rows not evaluated, by KIND.REASON, over each month's latest run; whatever the filters. */
+  gaps: Record<string, number>
+}
+export const isAnomalyPage = shape<AnomalyPage>({ items: list(isAnomalyCase), next_cursor: nullable(str), gaps: record(num) })
+
+export type RuleOutcome = {
+  kind: AnomalyKind
+  verdict: 'FLAGGED' | 'CLEAR' | 'GAP' | 'NOT_APPLICABLE'
+  gap: string | null
+  evidence: Record<string, string>
+}
+const isRuleOutcome = shape<RuleOutcome>({
+  kind: isAnomalyKind, verdict: oneOf('FLAGGED', 'CLEAR', 'GAP', 'NOT_APPLICABLE'), gap: nullable(str), evidence: record(str),
+})
+
+export type AnomalyDecisionRecord = {
+  id: string
+  decision: AnomalyDecisionCode
+  final: boolean
+  case_version: number
+  actor_role: string
+  decided_at: string
+}
+const isAnomalyDecisionRecord = shape<AnomalyDecisionRecord>({
+  id: str, decision: isDecisionCode, final: bool, case_version: num, actor_role: str, decided_at: str,
+})
+
+export type AnomalyDetail = {
+  case: AnomalyCase
+  head_run_id: string
+  /** The payment's reversal status in the head run, when a credit was looked for. */
+  reversal: string | null
+  credit_id: string | null
+  rules: RuleOutcome[]
+  decisions: AnomalyDecisionRecord[]
+  /** The earlier payments both history rules used, as published by the as-of month. */
+  history: HistoryPayment[]
+}
+export type HistoryPayment = { payment_id: string; payment_date: string; amount: string; card_payment: boolean | null }
+const isHistoryPayment = shape<HistoryPayment>({ payment_id: str, payment_date: str, amount: str, card_payment: nullable(bool) })
+export const isAnomalyDetail = shape<AnomalyDetail>({
+  case: isAnomalyCase, head_run_id: str, reversal: nullable(str), credit_id: nullable(str),
+  rules: list(isRuleOutcome), decisions: list(isAnomalyDecisionRecord), history: list(isHistoryPayment),
+})
+
+export type AnomalyDecisionResponse = {
+  decision_id: string
+  decision: AnomalyDecisionCode
+  final: boolean
+  replayed: boolean
+  case: AnomalyCase
+}
+export const isAnomalyDecisionResponse = shape<AnomalyDecisionResponse>({
+  decision_id: str, decision: isDecisionCode, final: bool, replayed: bool, case: isAnomalyCase,
 })

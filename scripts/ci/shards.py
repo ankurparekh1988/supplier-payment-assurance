@@ -37,6 +37,8 @@ INTEGRATION: Final[dict[str, tuple[str, ...]]] = {
         "tests/integration/test_checkpoint_store.py",  # 0.5
         "tests/integration/db/test_bootstrap.py",  # 0.2
         "tests/integration/db/test_seed_member.py",  # 0.2
+        "tests/integration/db/test_anomaly_store.py",  # 46.0 in CI; moved off unit
+        "tests/integration/db/test_anomaly_schema.py",  # 13.8 in CI; moved off unit
     ),
     "integration-2": (  # 140.1 s
         "tests/integration/db/test_migrations.py",  # 73.0
@@ -53,6 +55,7 @@ INTEGRATION: Final[dict[str, tuple[str, ...]]] = {
         "tests/integration/db/test_qualify.py",  # 0.7
         "tests/integration/db/test_constraints.py",  # 0.5
         "tests/integration/db/test_live_execution.py",  # ~110 locally; moved off unit
+        "tests/integration/db/test_anomaly_cases_api.py",  # 141.0 in CI; moved off unit
     ),
     "integration-3": (  # 140.0 s
         "tests/integration/db/test_cases_schema.py",  # 26.8
