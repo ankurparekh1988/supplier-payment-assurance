@@ -32,6 +32,7 @@ require_database()
 pytestmark = pytest.mark.integration
 
 OCTOBER = date(2026, 10, 1)
+JANUARY = date(2027, 1, 1)
 SEPTEMBER_LINES = [
     line(1, "Acme Widgets Ltd", "1250.00", "02/09/2026"),
     line(2, "Beta Gadgets Ltd", "300.00", "04/09/2026"),
@@ -261,16 +262,13 @@ async def _failed_check(env: Env, supplier: UUID) -> None:
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("change", ["link", "failed_check", "new_version", "dup_seal"])
+@pytest.mark.parametrize("change", ["link", "failed_check", "new_version", "duplicate_only"])
 async def test_evidence_state_is_stale_after_a_new_link_recheck_or_version(
     env: Env, change: str
 ) -> None:
     manifest = await published(env, SEPTEMBER_LINES)
     supplier = await _supplier(env)
     check = await _profile(env, supplier) if change == "link" else None
-    if change == "dup_seal":
-        # October changes September's detection scope; its latest seal is still the old run.
-        await published(env, [line(7, "Quiet Supplier Ltd", "75.00", "10/10/2026")], OCTOBER)
     run_id = await insert_run(env, manifest)
     assert [(s.run_id, s.state) for s in await states(env)] == [(run_id, "CURRENT")]
 
@@ -282,10 +280,26 @@ async def test_evidence_state_is_stale_after_a_new_link_recheck_or_version(
     elif change == "new_version":
         await published(env, [line(7, "Quiet Supplier Ltd", "75.00", "10/10/2026")], OCTOBER)
     else:
-        await redetect(env)
+        # January is past September's anomaly scope but inside its duplicate run's.
+        await published(env, [line(7, "Quiet Supplier Ltd", "75.00", "10/01/2027")], JANUARY)
     assert [(s.run_id, s.state) for s in await states(env)] == [(run_id, "STALE")]
 
+    await redetect(env)
     rerun = await insert_run(env, manifest)  # pinned to everything as it now stands
+    assert [(s.run_id, s.state) for s in await states(env)] == [(rerun, "CURRENT")]
+
+
+async def test_a_run_pinned_to_an_out_of_date_duplicate_run_is_stale_until_both_rerun(
+    env: Env,
+) -> None:
+    manifest = await published(env, SEPTEMBER_LINES)
+    # October changes September's detection scope; its latest seal is still the old run.
+    await published(env, [line(7, "Quiet Supplier Ltd", "75.00", "10/10/2026")], OCTOBER)
+    run_id = await insert_run(env, manifest)
+    assert [(s.run_id, s.state) for s in await states(env)] == [(run_id, "STALE")]
+    await redetect(env)  # a newer seal: still stale
+    assert [(s.run_id, s.state) for s in await states(env)] == [(run_id, "STALE")]
+    rerun = await insert_run(env, manifest)
     assert [(s.run_id, s.state) for s in await states(env)] == [(rerun, "CURRENT")]
 
 
