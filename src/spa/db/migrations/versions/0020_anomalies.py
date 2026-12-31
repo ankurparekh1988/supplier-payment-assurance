@@ -220,6 +220,12 @@ FUNCTION = f"""CREATE FUNCTION spa.anomaly_evidence_state()
                      AND {_DUP_CURRENT}
                      AND {_COMPANY_CURRENT} THEN 'CURRENT' ELSE 'STALE' END
           FROM r, w
+        UNION ALL
+        -- A month with a current version and no run yet: its figure isn't current.
+        SELECT DISTINCT c.source, c.period, NULL::uuid, 'MISSING'
+          FROM spa.month_supplier_coverage c, t
+         WHERE c.tenant_id = t.id AND c.version_state = 'CURRENT'
+           AND NOT EXISTS (SELECT 1 FROM r WHERE r.source = c.source AND r.period = c.period)
     $$"""
 
 # The currency role's extra reads, only through the function. duplicate_run_seal already

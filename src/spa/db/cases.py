@@ -1185,7 +1185,10 @@ class PostgresCaseTransaction:
         Returns:
             TenantSummary: State, coverage, aggregate and live counts.
         """
+        from spa.db.anomaly_cases import post_dissolution
+
         r = (await self._connection.execute(_SUMMARY)).one()
+        second = await post_dissolution(self._connection)
         counts = {str(k): int(v) for k, v in _json(r.counts).items()} if r.counts else {}
         if r.state != "CURRENT":
             historical = None
@@ -1198,7 +1201,10 @@ class PostgresCaseTransaction:
                               "sealed_at": r.last_sealed_at.isoformat()}  # fmt: skip
                 if shown is not None:
                     historical["aggregate"] = shown
-            return TenantSummary(r.state, None, None, {}, 0, 0, historical, (), r.provenance)
+            return TenantSummary(
+                r.state, None, None, {}, 0, 0, historical, (), r.provenance,
+                post_dissolution=second,
+            )  # fmt: skip
         coverage, shown = _coverage(
             int(r.targets), int(r.gaps), int(r.incomplete_components), r.aggregate
         )
@@ -1217,6 +1223,7 @@ class PostgresCaseTransaction:
             sources,
             r.provenance,
             split,
+            second,
         )
 
     async def list_cases(

@@ -26,6 +26,7 @@ from spa.app.identity import (
     SessionKey,
 )
 from spa.db import context
+from spa.db.anomaly_cases import PostgresAnomalyCases
 from spa.db.cases import PostgresCaseTransaction
 from spa.db.investigations import PostgresInvestigations
 from spa.db.outbox import PostgresRecoveryTransaction
@@ -341,6 +342,14 @@ class PostgresAuthTransaction:
             PostgresCaseTransaction: Case operations on this connection.
         """
         return PostgresCaseTransaction(self._connection)
+
+    def anomalies(self) -> PostgresAnomalyCases:
+        """Anomaly case reads and decisions in this same transaction, after authorization.
+
+        Returns:
+            PostgresAnomalyCases: Anomaly case operations on this connection.
+        """
+        return PostgresAnomalyCases(self._connection)
 
     def investigations(self) -> PostgresInvestigations:
         """Investigation rows in this same transaction, after authorization.

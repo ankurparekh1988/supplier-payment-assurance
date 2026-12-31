@@ -9,12 +9,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from spa.app.anomalies import AnomalyRunner
+from spa.app.anomalies import AnomalyRunner, Outcome
 from spa.db import context
 from spa.db.anomalies import PostgresAnomalyStore
 from spa.domain import anomalies as anom
-from tests.integration.db.case_env import DECIDER_OID, DECIDER_TID, GATE
-from tests.integration.db.ingest_env import DATABASE, TENANT_A, Env
+from tests.integration.db.case_env import DECIDER_OID, DECIDER_TID, GATE, line, published, redetect
+from tests.integration.db.ingest_env import DATABASE, SEPTEMBER, TENANT_A, Env
 from tests.integration.db.support import connect
 
 
@@ -68,10 +68,17 @@ async def decide(env: Env, case_id: UUID, decision: str) -> None:
         )
 
 
-async def states(env: Env, tenant: UUID = TENANT_A) -> list[Any]:
-    """Every target's latest run and whether its evidence is current."""
+async def states(env: Env, tenant: UUID = TENANT_A, missing: bool = False) -> list[Any]:
+    """Every target's latest run and whether its evidence is current; ``missing`` adds the
+    current months without a run."""
     async with env.worker_transaction(tenant) as worker:
-        found = await worker.execute(text("SELECT * FROM spa.anomaly_evidence_state()"))
+        found = await worker.execute(
+            text(
+                "SELECT * FROM spa.anomaly_evidence_state() "
+                "WHERE CAST(:missing AS boolean) OR run_id IS NOT NULL ORDER BY period, source"
+            ),
+            {"missing": missing},
+        )
         return list(found)
 
 
@@ -130,3 +137,45 @@ async def anomaly_cases(env: Env) -> list[Any]:
         "FROM spa.anomaly_case c JOIN spa.payment p ON p.tenant_id = c.tenant_id "
         "AND p.id = c.payment_id ORDER BY p.amount"
     )
+
+
+SEPTEMBER_LINES = [
+    line(901, "Acme Widgets Ltd", "6000.00", "15/09/2026", "GOLF"),
+    line(902, "Beta Gadgets Ltd", "-300.00", "20/09/2026", "HOTEL"),
+]
+_ACME = ("17/06", "29/06", "13/07", "27/07", "10/08", "24/08")
+_REFS = ("ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT")
+
+
+def _month(period: date, september: list[list[str]] | None) -> list[list[str]]:
+    n = 100 * period.month
+    found = [line(n, "Quiet Supplier Ltd", "75.00", f"05/{period.month:02d}/2026", f"Q{n}")]
+    for i, (day, ref) in enumerate(zip(_ACME, _REFS, strict=True)):
+        if int(day[3:]) == period.month:
+            found.append(line(n + 1 + i, "Acme Widgets Ltd", "100.00", f"{day}/2026", ref))
+    if period == SEPTEMBER:
+        found = SEPTEMBER_LINES if september is None else september
+    return found
+
+
+async def world(env: Env, september: list[list[str]] | None = None) -> dict[date, UUID]:
+    """Publish June to December (September as given), then re-detect every month.
+
+    Acme is paid 100.00 every fortnight from June to August; every month also holds one
+    quiet payment. By default September holds Acme's 6000.00 (an unusual amount) and
+    Beta's credit with no equal payment in any publication (an unmatched credit).
+    """
+    manifests = {}
+    for month in range(6, 13):
+        period = date(2026, month, 1)
+        manifests[period] = await published(env, _month(period, september), period)
+    await redetect(env)
+    return manifests
+
+
+async def evaluated(env: Env, manifest: UUID) -> UUID:
+    """Run the anomaly rules for one target; return the run written."""
+    result = await runner(env).run(TENANT_A, manifest)
+    assert result.outcome is Outcome.EVALUATED, result
+    assert result.run_id is not None
+    return result.run_id

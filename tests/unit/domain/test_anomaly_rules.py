@@ -143,6 +143,16 @@ def test_after_dissolution_is_high(paid: date, verdict: anom.Verdict) -> None:
     assert severities == ([HIGH] if verdict is V.FLAGGED else [])
 
 
+def test_the_company_evidence_names_its_facts_check_and_link_method() -> None:
+    target = row(date(2026, 9, 2), "250.00", period=SEP)
+    found = outcome(evaluate([target], companies={S: DISSOLVED}), target, K.POST_DISSOLUTION)
+    assert dict(found.evidence) == {
+        "company": "01234567", "status": "dissolved", "incorporated_on": "2010-01-01",
+        "dissolved_on": "2026-09-01", "checked_at": "2026-12-31T04:00:00+00:00",
+        "method": "AUTO_EXACT_CURRENT", "check": str(DISSOLVED.check_id),
+    }  # fmt: skip
+
+
 def test_a_non_company_supplier_is_not_applicable() -> None:
     target = row(date(2026, 9, 2), "250.00")
     assert outcome(evaluate([target]), target, K.POST_DISSOLUTION).verdict is V.NOT_APPLICABLE

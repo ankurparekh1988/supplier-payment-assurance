@@ -20,6 +20,319 @@
         "title": "AgreedView",
         "type": "object"
       },
+      "AnomalyCaseView": {
+        "description": "An anomaly case: one flagged payment, its rules, status and version.",
+        "properties": {
+          "amount": {
+            "pattern": "^-?[0-9]{1,12}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "credit_unresolved": {
+            "title": "Credit Unresolved",
+            "type": "boolean"
+          },
+          "evidence_current": {
+            "title": "Evidence Current",
+            "type": "boolean"
+          },
+          "exposure": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "UNMATCHED_CREDIT",
+                "POST_DISSOLUTION",
+                "UNUSUAL_AMOUNT",
+                "OFF_CYCLE"
+              ],
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "payment_date": {
+            "title": "Payment Date",
+            "type": "string"
+          },
+          "payment_id": {
+            "format": "uuid",
+            "title": "Payment Id",
+            "type": "string"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_name": {
+            "title": "Source Name",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "REVIEW_REQUIRED",
+              "CONFIRMED_BY_HUMAN",
+              "DISMISSED_BY_HUMAN",
+              "SUPERSEDED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "supplier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplier"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "payment_id",
+          "source",
+          "source_name",
+          "period",
+          "payment_date",
+          "supplier",
+          "status",
+          "severity",
+          "kinds",
+          "amount",
+          "exposure",
+          "credit_unresolved",
+          "evidence_current",
+          "version"
+        ],
+        "title": "AnomalyCaseView",
+        "type": "object"
+      },
+      "AnomalyDecisionRequest": {
+        "additionalProperties": false,
+        "description": "The decision, on the version the person saw.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "NO_ISSUE",
+              "CREDIT_CLEARED",
+              "RECOVERY_REQUESTED",
+              "BUDGET_HOLDER_QUERY"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "expected_version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decision",
+          "expected_version"
+        ],
+        "title": "AnomalyDecisionRequest",
+        "type": "object"
+      },
+      "AnomalyDecisionResponse": {
+        "description": "The decision and the case after it; ``replayed`` for a repeated request.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/AnomalyCaseView"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "decision_id": {
+            "format": "uuid",
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision_id",
+          "decision",
+          "final",
+          "replayed",
+          "case"
+        ],
+        "title": "AnomalyDecisionResponse",
+        "type": "object"
+      },
+      "AnomalyDecisionView": {
+        "description": "A recorded decision (who decided is in the audit log, not here).",
+        "properties": {
+          "actor_role": {
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "case_version": {
+            "title": "Case Version",
+            "type": "integer"
+          },
+          "decided_at": {
+            "title": "Decided At",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "final",
+          "case_version",
+          "actor_role",
+          "decided_at"
+        ],
+        "title": "AnomalyDecisionView",
+        "type": "object"
+      },
+      "AnomalyDetailView": {
+        "description": "A case with every rule's outcome in its head run and its latest 20 decisions.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/AnomalyCaseView"
+          },
+          "credit_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credit Id"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyDecisionView"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "head_run_id": {
+            "format": "uuid",
+            "title": "Head Run Id",
+            "type": "string"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleOutcomeView"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case",
+          "head_run_id",
+          "reversal",
+          "credit_id",
+          "rules",
+          "decisions"
+        ],
+        "title": "AnomalyDetailView",
+        "type": "object"
+      },
+      "AnomalyPageView": {
+        "description": "A page of anomaly cases, highest severity and amount first.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyCaseView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "AnomalyPageView",
+        "type": "object"
+      },
       "AuditEventView": {
         "description": "One audit event: bounded metadata only.",
         "properties": {
@@ -1243,6 +1556,62 @@
         "title": "OutboxTaskView",
         "type": "object"
       },
+      "PostDissolutionView": {
+        "description": "The second, separate figure: payments after dissolution in current anomaly runs.\n\n``gross_value``, ``payments`` and ``credit_unresolved`` are null unless ``current``:\nevery month with a current version has an anomaly run on current evidence.",
+        "properties": {
+          "credit_unresolved": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credit Unresolved"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "gross_value": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Value"
+          },
+          "label": {
+            "default": "Value of payments made after the supplier company's dissolution date, gross. It may overlap the duplicate figure and is never added to it.",
+            "title": "Label",
+            "type": "string"
+          },
+          "payments": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payments"
+          }
+        },
+        "required": [
+          "gross_value",
+          "payments",
+          "credit_unresolved",
+          "current"
+        ],
+        "title": "PostDissolutionView",
+        "type": "object"
+      },
       "Problem": {
         "description": "RFC 9457 problem details, with a stable ``code``.",
         "properties": {
@@ -1341,6 +1710,57 @@
           "next_cursor"
         ],
         "title": "RowsView",
+        "type": "object"
+      },
+      "RuleOutcomeView": {
+        "description": "One rule's outcome for the payment, with what the rule read.\n\nFlagged, clear, a gap with its reason, or not applicable.",
+        "properties": {
+          "evidence": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "object"
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap"
+          },
+          "kind": {
+            "enum": [
+              "UNMATCHED_CREDIT",
+              "POST_DISSOLUTION",
+              "UNUSUAL_AMOUNT",
+              "OFF_CYCLE"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "FLAGGED",
+              "CLEAR",
+              "GAP",
+              "NOT_APPLICABLE"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "verdict",
+          "gap",
+          "evidence"
+        ],
+        "title": "RuleOutcomeView",
         "type": "object"
       },
       "ScreeningCaseDetailView": {
@@ -1731,6 +2151,9 @@
             "title": "Label",
             "type": "string"
           },
+          "post_dissolution": {
+            "$ref": "#/components/schemas/PostDissolutionView"
+          },
           "potential_exposure": {
             "anyOf": [
               {
@@ -1788,7 +2211,8 @@
           "historical",
           "sources",
           "provenance",
-          "exposure_by_status"
+          "exposure_by_status",
+          "post_dissolution"
         ],
         "title": "TenantSummaryView",
         "type": "object"
@@ -2218,6 +2642,484 @@
         "summary": "List Cases",
         "tags": [
           "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/anomalies": {
+      "get": {
+        "description": "Return a page of anomaly cases, highest severity and amount first.\n\nArgs:\n    service (AnomalyCaseService): The anomaly case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; open ones by default.\n    kind (str | None): Only cases flagged by this rule.\n    severity (str | None): A severity filter.\n    limit (int): 1 to 100.\n    cursor (str | None): The previous page's cursor.\n\nReturns:\n    AnomalyPageView: The page.",
+        "operationId": "list_cases_api_v1_cases_anomalies_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "REVIEW_REQUIRED",
+                      "CONFIRMED_BY_HUMAN",
+                      "DISMISSED_BY_HUMAN",
+                      "SUPERSEDED"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "UNMATCHED_CREDIT",
+                    "POST_DISSOLUTION",
+                    "UNUSUAL_AMOUNT",
+                    "OFF_CYCLE"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "HIGH",
+                    "MEDIUM",
+                    "LOW"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Severity"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyPageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable, evidence_not_current or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Cases",
+        "tags": [
+          "anomalies"
+        ]
+      }
+    },
+    "/api/v1/cases/anomalies/{case_id}": {
+      "get": {
+        "description": "Return one anomaly case with its rule outcomes and decisions.\n\nArgs:\n    case_id (UUID): The case.\n    service (AnomalyCaseService): The anomaly case use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    AnomalyDetailView: The case.",
+        "operationId": "detail_api_v1_cases_anomalies__case_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyDetailView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Detail",
+        "tags": [
+          "anomalies"
+        ]
+      }
+    },
+    "/api/v1/cases/anomalies/{case_id}/decisions": {
+      "post": {
+        "description": "Record a person's decision on the version they saw.\n\nArgs:\n    case_id (UUID): The case.\n    body (AnomalyDecisionRequest): The decision and the quoted version.\n    service (AnomalyCaseService): The anomaly case use cases.\n    token (str): The bearer access token.\n    idempotency_key (UUID): The ``Idempotency-Key`` header.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    AnomalyDecisionResponse: The decision and the case after it.",
+        "operationId": "decide_api_v1_cases_anomalies__case_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnomalyDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyDecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable, evidence_not_current or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Decide",
+        "tags": [
+          "anomalies"
         ]
       }
     },

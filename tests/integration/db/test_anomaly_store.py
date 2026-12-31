@@ -7,7 +7,6 @@ quiet payment.
 """
 
 from datetime import date
-from uuid import UUID
 
 import pytest
 from sqlalchemy import text
@@ -17,14 +16,15 @@ from spa.app.anomalies import Outcome
 from tests.integration.db.anomaly_env import (
     anomaly_cases,
     decide,
+    evaluated,
     link,
     profile,
     runner,
     search,
     states,
     supplier_of,
+    world,
 )
-from tests.integration.db.case_env import line, published, redetect
 from tests.integration.db.ingest_env import (
     AUGUST,
     SEPTEMBER,
@@ -38,40 +38,6 @@ from tests.integration.db.support import require_database
 
 require_database()
 pytestmark = pytest.mark.integration
-
-_ACME = ("15/06", "29/06", "13/07", "27/07", "10/08", "24/08")
-_REFS = ("ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT")
-
-
-def _month(period: date) -> list[list[str]]:
-    n = 100 * period.month
-    found = [line(n, "Quiet Supplier Ltd", "75.00", f"05/{period.month:02d}/2026", f"Q{n}")]
-    for i, (day, ref) in enumerate(zip(_ACME, _REFS, strict=True)):
-        if int(day[3:]) == period.month:
-            found.append(line(n + 1 + i, "Acme Widgets Ltd", "100.00", f"{day}/2026", ref))
-    if period == SEPTEMBER:
-        found = [
-            line(n + 1, "Acme Widgets Ltd", "6000.00", "15/09/2026", "GOLF"),
-            line(n + 2, "Beta Gadgets Ltd", "-300.00", "20/09/2026", "HOTEL"),
-        ]
-    return found
-
-
-async def world(env: Env) -> dict[date, UUID]:
-    """Publish June to December, then re-detect every month."""
-    manifests = {}
-    for month in range(6, 13):
-        period = date(2026, month, 1)
-        manifests[period] = await published(env, _month(period), period)
-    await redetect(env)
-    return manifests
-
-
-async def evaluated(env: Env, manifest: UUID) -> UUID:
-    result = await runner(env).run(TENANT_A, manifest)
-    assert result.outcome is Outcome.EVALUATED, result
-    assert result.run_id is not None
-    return result.run_id
 
 
 async def runs(env: Env) -> int:

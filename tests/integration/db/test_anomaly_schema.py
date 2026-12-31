@@ -286,6 +286,15 @@ async def test_evidence_state_is_stale_after_a_new_link_recheck_or_version(
     assert [(s.run_id, s.state) for s in await states(env)] == [(rerun, "CURRENT")]
 
 
+async def test_a_current_month_without_a_run_is_missing(env: Env) -> None:
+    manifest = await published(env, SEPTEMBER_LINES)
+    assert [(s.period, s.run_id, s.state) for s in await states(env, missing=True)] == [
+        (SEPTEMBER, None, "MISSING")
+    ]
+    run_id = await insert_run(env, manifest)
+    assert [(s.run_id, s.state) for s in await states(env, missing=True)] == [(run_id, "CURRENT")]
+
+
 async def test_the_decision_trigger_refuses_a_stale_head_run(env: Env) -> None:
     _, _, case_id = await world(env)
     await decide(env, case_id, "BUDGET_HOLDER_QUERY")  # current: the control commits

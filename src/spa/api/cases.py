@@ -109,6 +109,26 @@ class CaseDetailView(BaseModel):
     links_total: int
 
 
+POST_DISSOLUTION_LABEL = (
+    "Value of payments made after the supplier company's dissolution date, gross. It may "
+    "overlap the duplicate figure and is never added to it."
+)
+
+
+class PostDissolutionView(BaseModel):
+    """The second, separate figure: payments after dissolution in current anomaly runs.
+
+    ``gross_value``, ``payments`` and ``credit_unresolved`` are null unless ``current``:
+    every month with a current version has an anomaly run on current evidence.
+    """
+
+    gross_value: str | None = Field(pattern=MONEY)
+    payments: int | None
+    credit_unresolved: int | None
+    current: bool
+    label: str = POST_DISSOLUTION_LABEL
+
+
 class TenantSummaryView(BaseModel):
     """The tenant's case evidence. ``potential_exposure`` is null unless current.
 
@@ -127,6 +147,7 @@ class TenantSummaryView(BaseModel):
     sources: list[SourceView]
     provenance: Provenance | None
     exposure_by_status: dict[str, Annotated[str, Field(pattern=EXPOSURE)]]
+    post_dissolution: PostDissolutionView
 
 
 class RowsView(BaseModel):
@@ -250,6 +271,12 @@ def cases_router() -> APIRouter:
             historical=s.historical,
             sources=[SourceView(code=x.code, name=x.name) for x in s.sources],
             provenance=s.provenance, exposure_by_status=s.exposure_by_status,
+            post_dissolution=PostDissolutionView(
+                gross_value=s.post_dissolution.gross_value,
+                payments=s.post_dissolution.payments,
+                credit_unresolved=s.post_dissolution.credit_unresolved,
+                current=s.post_dissolution.current,
+            ),
         )  # fmt: skip
 
     @router.get("", responses=_CONFLICT)

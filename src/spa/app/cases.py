@@ -577,6 +577,28 @@ class CaseDetail:
 
 
 @dataclass(frozen=True, slots=True)
+class PostDissolution:
+    """The value of payments made after the supplier company's dissolution date.
+
+    Gross: a payment later reversed by a matched credit still counts at its amount. It
+    may overlap the duplicate figure and is never added to it.
+
+    Attributes:
+        gross_value (str | None): The distinct flagged payments' gross amount.
+        payments (int | None): How many.
+        credit_unresolved (int | None): How many have a contested, ambiguous or
+            incomplete credit.
+        current (bool): Every month with a current version has a run on current
+            evidence; the other fields are null unless it does.
+    """
+
+    gross_value: str | None
+    payments: int | None
+    credit_unresolved: int | None
+    current: bool
+
+
+@dataclass(frozen=True, slots=True)
 class TenantSummary:
     """The tenant's case evidence at a glance.
 
@@ -594,6 +616,7 @@ class TenantSummary:
             before any build.
         exposure_by_status (dict[str, str]): The aggregate's cases' potential exposure by
             live status; empty unless the aggregate is shown.
+        post_dissolution (PostDissolution): The separate anomaly figure.
     """
 
     state: str
@@ -606,6 +629,9 @@ class TenantSummary:
     sources: tuple[SourceRef, ...] = ()
     provenance: str | None = None
     exposure_by_status: dict[str, str] = field(default_factory=dict)
+    post_dissolution: PostDissolution = field(
+        default_factory=lambda: PostDissolution(None, None, None, current=False)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -667,7 +693,7 @@ class CaseTransaction(Protocol):
     """Case reads and decision writes in the caller's authorized transaction."""
 
     async def summary(self) -> TenantSummary:
-        """The tenant summary (one statement)."""
+        """The tenant summary: duplicates in one statement, then the anomaly figure."""
 
     async def list_cases(
         self, status: Sequence[str], family: str | None, severity: str | None, limit: int,
@@ -829,6 +855,15 @@ class CaseService:
         """
         self._identity = identity
         self._gate = gate
+
+    @property
+    def gate(self) -> Gate:
+        """The gate decisions wait on; anomaly case decisions share it.
+
+        Returns:
+            Gate: The gate.
+        """
+        return self._gate
 
     @asynccontextmanager
     async def _reading(self, token: str, tenant: str | None) -> AsyncIterator[CaseTransaction]:

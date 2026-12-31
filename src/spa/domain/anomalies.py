@@ -394,6 +394,8 @@ class _Run:
             "incorporated_on": evidence.incorporated_on,
             "dissolved_on": evidence.dissolved_on,
             "checked_at": evidence.checked_at.astimezone(UTC).isoformat(),
+            "method": evidence.method,
+            "check": evidence.check_id,
         }
         if status in ("", UNKNOWN) or (status == ACTIVE and evidence.dissolved_on is not None):
             return _outcome(kind, Verdict.GAP, Gap.COMPANY_STATUS_UNKNOWN, **facts)

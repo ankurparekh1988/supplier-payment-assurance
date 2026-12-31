@@ -14,11 +14,13 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from spa import __version__
+from spa.api.anomalies import anomalies_router
 from spa.api.auth import auth_router, install_problem_handler
 from spa.api.cases import cases_router
 from spa.api.investigations import investigations_router
 from spa.api.outbox import outbox_router
 from spa.api.screening import screening_router
+from spa.app.anomaly_cases import AnomalyCaseService
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService
 from spa.app.investigations import InvestigationService
@@ -163,6 +165,12 @@ def create_app(
                 if case_provider is not None and app.state.identity is not None
                 else None
             )
+            # Anomaly decisions wait on the same gate as duplicate case decisions.
+            app.state.anomalies = (
+                AnomalyCaseService(app.state.identity, app.state.cases.gate)
+                if app.state.cases is not None
+                else None
+            )
             # Screening review needs only the identity service.
             app.state.screening = (
                 ScreeningCaseService(app.state.identity) if app.state.identity is not None else None
@@ -223,6 +231,7 @@ def create_app(
     # Before the case routes, whose "/{case_id}/{kind}" would otherwise take these paths.
     app.include_router(investigations_router())
     app.include_router(screening_router())
+    app.include_router(anomalies_router())  # before the case id routes
     app.include_router(cases_router())
 
     if web_dist_dir is not None and (web_dist_dir / "index.html").is_file():
