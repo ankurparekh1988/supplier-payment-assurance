@@ -22,6 +22,7 @@ measurements and evaluation outputs. No secrets, personal data or restricted sou
 - [One real Leeds month normalized](normalize-leeds-2026-09.md)
 - [Two real Leeds months resolved into suppliers](resolve-leeds-2026-08-09.md)
 - [Duplicate detection at full historical size](detect-full-size-local.md)
+- [One real Leeds month through detection, company identity and screening](screen-leeds-2026-09.md)
 
 ## Hosted
 
