@@ -22,11 +22,12 @@ from spa.app.sanctions import (
     ConcurrentWorkError,
     Invalid,
     ListLoader,
+    RelatedParties,
     SchemaFile,
     Screener,
     SupersededRunError,
 )
-from spa.app.screening import CompanyResolver, Pending, Reason
+from spa.app.screening import CheckState, CompanyResolver, Pending, Reason
 from spa.db import context
 from spa.db.sanctions import (
     _LOAD_LOCK,
@@ -80,12 +81,14 @@ REJECTING = SchemaFile(
 )
 
 
-def screener(env: Env, screening: Any = None, registry: Registry | None = None) -> Screener:
+def screener(
+    env: Env, screening: Any = None, registry: Registry | None = None, related: Any = None
+) -> Screener:
     companies = PostgresCompanyStore(env.worker)
     return Screener(
         PostgresSanctionStore(env.worker), screening or PostgresScreeningStore(env.worker),
         companies, CompanyResolver(companies, registry or Registry()),
-        lambda: datetime(2026, 12, 30, 12, tzinfo=UTC),
+        lambda: datetime(2026, 12, 30, 12, tzinfo=UTC), related,
     )  # fmt: skip
 
 
@@ -218,6 +221,71 @@ async def test_a_new_link_on_the_same_list_moves_the_case_to_the_strong_hit(env:
     assert await count(env, "screening_hit") == 2
 
 
+async def test_related_hits_keep_their_subject_and_standing_and_the_result_its_company(
+    env: Env,
+) -> None:
+    from tests.unit.test_related_screening import DIRECTOR, OWNER, Related
+
+    ids = await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    registry = Registry()
+    registry.company("01234567", "SYNTHETIC SANCTIONED TRADING LIMITED")
+    companies = PostgresCompanyStore(env.worker)
+    await CompanyResolver(companies, registry).verify(TENANT_A, ids[TRADING], "01234567", yes)
+    related = Related({"01234567": RelatedParties((DIRECTOR, OWNER), False)})
+    summary = await screener(env, registry=registry, related=related).screen(TENANT_A, None)
+    [result] = summary.results
+    assert (result.result, result.related, result.company_number) == (
+        Result.STRONG, (CheckState.COMPLETE, None), "01234567",
+    )  # fmt: skip
+    async with restricted(env) as connection:
+        hits = await connection.execute(
+            text("SELECT h.subject_kind, h.subject_key, h.unique_id, h.result, h.relationship, "
+                 "h.control_band, h.source_date, c.subject_kind = h.subject_kind "
+                 "FROM spa.screening_hit h JOIN spa.screening_case c "
+                 "ON c.tenant_id = h.tenant_id AND c.id = h.case_id ORDER BY h.subject_kind")
+        )  # fmt: skip
+        found = [tuple(r) for r in hits]
+        stored = await connection.execute(text("SELECT company_number FROM spa.screening_result"))
+        assert [r[0] for r in stored] == ["01234567"]
+    assert found == [
+        ("OFFICER", DIRECTOR.key, "SYN0003", "STRONG", "director", [], date(2020, 1, 6), True),
+        ("PSC", OWNER.key, "SYN0002", "POSSIBLE", OWNER.role, list(OWNER.band),
+         date(2021, 4, 6), True),
+        ("SUPPLIER", str(ids[TRADING]), "SYN0001", "STRONG", None, [], None, True),
+    ]  # fmt: skip
+    assert await screener(env, registry=registry, related=related).pending(TENANT_A) == []
+
+
+async def test_two_appointments_of_one_officer_are_two_cases_and_a_repeat_adds_none(
+    env: Env,
+) -> None:
+    from dataclasses import replace
+
+    from tests.unit.test_related_screening import DIRECTOR, Related
+
+    secretary = replace(DIRECTOR, key="01234567:officer:syn-appt-9", role="secretary")
+    ids = await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    registry = Registry()
+    registry.company("01234567", "SYNTHETIC SANCTIONED TRADING LIMITED")
+    companies = PostgresCompanyStore(env.worker)
+    await CompanyResolver(companies, registry).verify(TENANT_A, ids[TRADING], "01234567", yes)
+    # The same appointment twice, from a register that repeated it: one case, not a clash.
+    related = Related({"01234567": RelatedParties((DIRECTOR, secretary, DIRECTOR), False)})
+    first = await screener(env, registry=registry, related=related).screen(TENANT_A, None)
+    assert first.new_cases == 3  # the supplier's own, the director's and the secretary's
+    async with restricted(env) as connection:
+        rows = await connection.execute(
+            text("SELECT h.relationship FROM spa.screening_hit h "
+                 "WHERE h.subject_kind = 'OFFICER' ORDER BY h.relationship")
+        )  # fmt: skip
+        assert [r[0] for r in rows] == ["director", "secretary"]
+    again = await screener(env, registry=registry, related=related).screen(TENANT_A, None)
+    assert (again.new_cases, again.new_hits) == (0, 0)
+    assert await count(env, "screening_case") == 3
+
+
 async def test_a_different_agreeing_number_is_kept_and_moves_the_case_once(env: Env) -> None:
     ids = await suppliers(env, [TRADING])
     listed = Designation(
@@ -322,18 +390,19 @@ async def test_screening_rows_need_the_permission_and_stay_in_their_tenant(env: 
     async with restricted(env, TENANT_A) as mine:
         n = (await mine.execute(text("SELECT count(*) FROM spa.screening_case"))).scalar_one()
         assert n == 1
-    member = context.TenantContext(TENANT_A, context.AuthMode.MEMBER, perm_screening=True)
-    async with connect(env.cluster, "spa_app", database=DATABASE) as app:
-        async with app.begin():
-            await context.apply(app, member)
-            listed = await app.execute(text("SELECT count(*) FROM spa.sanction_entry"))
-            assert listed.scalar_one() == 3  # the shared list is readable
+    # The app reads them for review, but only with the screening permission.
+    reviewer = context.TenantContext(TENANT_A, context.AuthMode.MEMBER, perm_screening=True)
+    member = context.TenantContext(TENANT_A, context.AuthMode.MEMBER, perm_screening=False)
+    async with connect(env.cluster, "spa_app", database=DATABASE) as app, app.begin():
+        await context.apply(app, reviewer)
+        listed = await app.execute(text("SELECT count(*) FROM spa.sanction_entry"))
+        assert listed.scalar_one() == 3  # the shared list is readable
+        seen = await app.execute(text("SELECT count(*) FROM spa.screening_case"))
+        assert seen.scalar_one() == 1
+        await context.apply(app, member)
         for table in tables:
-            with pytest.raises(DBAPIError) as caught:
-                async with app.begin():
-                    await context.apply(app, member)
-                    await app.execute(text(f"SELECT 1 FROM spa.{table}"))
-            assert getattr(caught.value.orig, "sqlstate", "") == "42501", table
+            n = (await app.execute(text(f"SELECT count(*) FROM spa.{table}"))).scalar_one()
+            assert n == 0, f"{table} visible to the app without the screening permission"
 
 
 @pytest.mark.parametrize(
@@ -347,6 +416,9 @@ async def test_screening_rows_need_the_permission_and_stay_in_their_tenant(env: 
         "UPDATE spa.screening_case SET version = version + 2",
         "UPDATE spa.screening_case SET version = version - 1",
         "UPDATE spa.screening_case SET restricted_class = 'STANDARD'",
+        # A status changes only with the decision recorded for that version.
+        "UPDATE spa.screening_case SET status = 'CONFIRMED'",
+        "UPDATE spa.screening_case SET status = 'FALSE_POSITIVE'",
     ],
 )
 async def test_the_schema_refuses_rewrites_of_screening_evidence(env: Env, statement: str) -> None:

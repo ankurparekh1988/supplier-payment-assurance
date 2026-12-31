@@ -29,7 +29,7 @@ from spa.app.sanctions import (
     ActiveList,
     CaseHead,
     ConcurrentWorkError,
-    LatestDirect,
+    LatestResult,
     LoadOutcome,
     LoadRequest,
     Paid,
@@ -40,7 +40,7 @@ from spa.app.sanctions import (
     key_of,
     plan_hits,
 )
-from spa.app.screening import Reason
+from spa.app.screening import CheckState, Reason
 from spa.db import context
 from spa.db.outbox import bounded
 from spa.db.source_scope import require_active
@@ -104,11 +104,13 @@ _INSERT_RUN = text(
 _INSERT_RESULTS = text(
     "INSERT INTO spa.screening_result (tenant_id, run_id, supplier_id, result, direct_state, "
     "direct_reason, identity_state, identity_reason, related_state, related_reason, hits, "
-    "restricted_class) SELECT :t, :run, r.supplier_id, r.result, r.direct_state, "
-    "r.direct_reason, r.identity_state, r.identity_reason, r.related_state, r.related_reason, "
-    "r.hits, 'SCREENING' FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (supplier_id uuid, "
+    "company_number, restricted_class) SELECT :t, :run, r.supplier_id, r.result, "
+    "r.direct_state, r.direct_reason, r.identity_state, r.identity_reason, r.related_state, "
+    "r.related_reason, r.hits, r.company_number, 'SCREENING' "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (supplier_id uuid, "
     "result text, direct_state text, direct_reason text, identity_state text, "
-    "identity_reason text, related_state text, related_reason text, hits integer)"
+    "identity_reason text, related_state text, related_reason text, hits integer, "
+    "company_number text)"
 )
 _HEADS = text(
     "SELECT c.case_key, c.id, c.version, h.evidence_digest, EXISTS (SELECT 1 FROM "
@@ -121,20 +123,22 @@ _HEADS = text(
 _INSERT_CASES = text(
     "INSERT INTO spa.screening_case (tenant_id, id, case_key, supplier_id, subject_kind, "
     "subject_key, unique_id, status, version, head_hit_id, restricted_class) "
-    "SELECT :t, r.id, r.case_key, r.supplier_id, 'SUPPLIER', r.subject_key, r.unique_id, "
+    "SELECT :t, r.id, r.case_key, r.supplier_id, r.subject_kind, r.subject_key, r.unique_id, "
     "'OPEN', 1, r.head, 'SCREENING' FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r "
-    "(id uuid, case_key text, supplier_id uuid, subject_key text, unique_id text, head uuid)"
+    "(id uuid, case_key text, supplier_id uuid, subject_kind text, subject_key text, "
+    "unique_id text, head uuid)"
 )
 _INSERT_HITS = text(
     "INSERT INTO spa.screening_hit (tenant_id, id, case_id, run_id, supplier_id, subject_kind, "
     "subject_key, subject_form, list_id, unique_id, matched_form, score, corroboration, agreed, "
-    "result, relationship, evidence_digest, restricted_class) SELECT :t, r.id, r.case_id, :run, "
-    "r.supplier_id, 'SUPPLIER', r.subject_key, r.subject_form, :list, r.unique_id, "
-    "r.matched_form, r.score, r.corroboration, r.agreed, r.result, NULL, r.digest, "
-    "'SCREENING' FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (id uuid, case_id uuid, "
-    "supplier_id uuid, subject_key text, subject_form text, unique_id text, "
+    "result, relationship, control_band, source_date, evidence_digest, restricted_class) "
+    "SELECT :t, r.id, r.case_id, :run, r.supplier_id, r.subject_kind, r.subject_key, "
+    "r.subject_form, :list, r.unique_id, r.matched_form, r.score, r.corroboration, r.agreed, "
+    "r.result, r.relationship, r.control_band, r.source_date, r.digest, 'SCREENING' "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (id uuid, case_id uuid, "
+    "supplier_id uuid, subject_kind text, subject_key text, subject_form text, unique_id text, "
     "matched_form text, score numeric, corroboration text[], agreed jsonb, result text, "
-    "digest text)"
+    "relationship text, control_band text[], source_date date, digest text)"
 )
 # A changed head reopens the case; its earlier decision rows (PR 3) are kept.
 _MOVE_HEADS = text(
@@ -142,8 +146,9 @@ _MOVE_HEADS = text(
     "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r (id uuid, head uuid, version integer) "
     "WHERE c.tenant_id = :t AND c.id = r.id"
 )
-_LATEST_DIRECT = text(
-    "SELECT DISTINCT ON (r.supplier_id) r.supplier_id, r.direct_reason, u.list_id "
+_LATEST_RESULTS = text(
+    "SELECT DISTINCT ON (r.supplier_id) r.supplier_id, r.direct_reason, u.list_id, "
+    "r.related_state, r.related_reason, r.company_number "
     "FROM spa.screening_result r JOIN spa.screening_run u "
     "ON u.tenant_id = r.tenant_id AND u.id = r.run_id WHERE r.tenant_id = :t "
     "ORDER BY r.supplier_id, u.finished_at DESC, u.id"
@@ -328,6 +333,16 @@ class PostgresSanctionStore:
         ]
 
 
+def _relationship(hit: Any) -> dict[str, Any]:
+    r = hit.relationship
+    if r is None:
+        return {"relationship": None, "control_band": [], "source_date": None}
+    return {
+        "relationship": r.role[:200], "control_band": list(r.band),
+        "source_date": r.source_date.isoformat() if r.source_date else None,
+    }  # fmt: skip
+
+
 def _result_row(r: Any) -> dict[str, Any]:
     return {
         "supplier_id": str(r.supplier_id), "result": r.result.value,
@@ -336,6 +351,7 @@ def _result_row(r: Any) -> dict[str, Any]:
         "identity_reason": r.identity[1] and r.identity[1].value,
         "related_state": r.related[0].value,
         "related_reason": r.related[1] and r.related[1].value, "hits": len(r.hits),
+        "company_number": r.company_number,
     }  # fmt: skip
 
 
@@ -423,7 +439,8 @@ class PostgresScreeningStore:
                 "id": str(p.case_id),
                 "case_key": key_of(p.supplier_id, p.hit),
                 "supplier_id": str(p.supplier_id),
-                "subject_key": str(p.supplier_id),
+                "subject_kind": p.hit.subject_kind,
+                "subject_key": p.hit.subject_key or str(p.supplier_id),
                 "unique_id": p.hit.entry.unique_id,
                 "head": str(p.hit_id),
             }
@@ -433,12 +450,15 @@ class PostgresScreeningStore:
         hits = [
             {
                 "id": str(p.hit_id), "case_id": str(p.case_id), "supplier_id": str(p.supplier_id),
-                "subject_key": str(p.supplier_id), "subject_form": p.hit.subject_form,
+                "subject_kind": p.hit.subject_kind,
+                "subject_key": p.hit.subject_key or str(p.supplier_id),
+                "subject_form": p.hit.subject_form,
                 "unique_id": p.hit.entry.unique_id, "matched_form": p.hit.matched_form,
                 "score": str(round(Decimal(p.hit.score), 2)),
                 "corroboration": [c.value for c in p.hit.corroboration],
                 "agreed": [[a.kind.value, a.value] for a in p.hit.agreed],
                 "result": p.hit.result.value, "digest": p.hit.digest(),
+                **_relationship(p.hit),
             }
             for p in planned
         ]  # fmt: skip
@@ -459,21 +479,24 @@ class PostgresScreeningStore:
             await connection.execute(_MOVE_HEADS, {"t": tenant_id, "rows": rows})
         return planned
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
-        """Return each screened supplier's direct check in its latest result.
+    async def latest_results(self, tenant_id: UUID) -> dict[UUID, LatestResult]:
+        """Return each screened supplier's checks in its latest result.
 
         Args:
             tenant_id (UUID): The tenant.
 
         Returns:
-            dict[UUID, LatestDirect]: Its reason (None when complete) and list version.
+            dict[UUID, LatestResult]: Direct reason and list, related state and company.
         """
         async with bounded(self._engine) as connection:
             await use_screening(connection, tenant_id)
-            rows = (await connection.execute(_LATEST_DIRECT, {"t": tenant_id})).all()
+            rows = (await connection.execute(_LATEST_RESULTS, {"t": tenant_id})).all()
         return {
-            r.supplier_id: LatestDirect(Reason(r.direct_reason) if r.direct_reason else None,
-                                        r.list_id)
+            r.supplier_id: LatestResult(
+                Reason(r.direct_reason) if r.direct_reason else None, r.list_id,
+                CheckState(r.related_state),
+                Reason(r.related_reason) if r.related_reason else None, r.company_number,
+            )
             for r in rows
         }  # fmt: skip
 

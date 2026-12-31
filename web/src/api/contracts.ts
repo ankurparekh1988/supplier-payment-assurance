@@ -258,3 +258,100 @@ export const isInvestigation = shape<Investigation>({
 
 export type Problem = { status: number; code: string }
 export const isProblem = shape<Problem>({ status: num, code: str })
+
+// Screening cases (compliance review). Scores and amounts stay exact strings.
+export type ScreeningStatus = 'OPEN' | 'CONFIRMED' | 'FALSE_POSITIVE'
+const isScreeningStatus = oneOf<ScreeningStatus>('OPEN', 'CONFIRMED', 'FALSE_POSITIVE')
+const isSubjectKind = oneOf('SUPPLIER', 'OFFICER', 'PSC')
+const isHitResult = oneOf('STRONG', 'POSSIBLE')
+const isScore = (x: unknown): x is string => typeof x === 'string' && /^\d{1,3}\.\d{2}$/.test(x)
+
+export type ScreeningCase = {
+  id: string
+  supplier_id: string
+  /** One of the supplier's published spellings; null when none is readable. */
+  supplier: string | null
+  subject_kind: string
+  subject_form: string
+  unique_id: string
+  entry_kind: string
+  regime: string
+  result: string
+  score: string
+  status: ScreeningStatus
+  version: number
+  opened_at: string
+}
+export const isScreeningCase = shape<ScreeningCase>({
+  id: str, supplier_id: str, supplier: nullable(str), subject_kind: isSubjectKind, subject_form: str,
+  unique_id: str, entry_kind: str, regime: str, result: isHitResult, score: isScore,
+  status: isScreeningStatus, version: num, opened_at: str,
+})
+
+export type ScreeningPage = { items: ScreeningCase[]; total: number }
+export const isScreeningPage = shape<ScreeningPage>({ items: list(isScreeningCase), total: num })
+
+export type Agreed = { kind: string; value: string }
+export type ScreeningHit = {
+  id: string
+  result: string
+  score: string
+  subject_kind: string
+  subject_form: string
+  matched_form: string
+  agreed: Agreed[]
+  relationship: string | null
+  control_band: string[]
+  source_date: string | null
+  entry_kind: string
+  regime: string
+  designated_on: string | null
+  list_generated_on: string
+  load_sequence: number
+  screened_at: string
+}
+export const isScreeningHit = shape<ScreeningHit>({
+  id: str, result: isHitResult, score: isScore, subject_kind: isSubjectKind, subject_form: str,
+  matched_form: str, agreed: list(shape<Agreed>({ kind: str, value: str })), relationship: nullable(str),
+  control_band: list(str), source_date: nullable(str), entry_kind: str, regime: str,
+  designated_on: nullable(str), list_generated_on: str, load_sequence: num, screened_at: str,
+})
+
+export type ScreeningDecision = {
+  id: string
+  decision: 'CONFIRMED' | 'FALSE_POSITIVE'
+  comment: string
+  case_version: number
+  hit_id: string
+  actor_role: string
+  decided_at: string
+}
+export const isScreeningDecision = shape<ScreeningDecision>({
+  id: str, decision: oneOf('CONFIRMED', 'FALSE_POSITIVE'), comment: str, case_version: num, hit_id: str,
+  actor_role: str, decided_at: str,
+})
+
+export type ScreeningCheck = { check: string; state: string; reason: string | null }
+
+export type ScreeningDetail = {
+  case: ScreeningCase
+  head: ScreeningHit
+  hits: ScreeningHit[]
+  hits_total: number
+  decisions: ScreeningDecision[]
+  decisions_total: number
+  /** Current payments on or after the designation; null when the entry is undated. */
+  supplier_result: string | null
+  checks: ScreeningCheck[]
+}
+export const isScreeningDetail = shape<ScreeningDetail>({
+  case: isScreeningCase, head: isScreeningHit, hits: list(isScreeningHit), hits_total: num,
+  decisions: list(isScreeningDecision), decisions_total: num,
+  supplier_result: nullable(str),
+  checks: list(shape<ScreeningCheck>({ check: oneOf('DIRECT', 'IDENTITY', 'RELATED'), state: str, reason: nullable(str) })),
+})
+
+export type ScreeningDecisionResponse = { decision: ScreeningDecision; case: ScreeningCase; replayed: boolean }
+export const isScreeningDecisionResponse = shape<ScreeningDecisionResponse>({
+  decision: isScreeningDecision, case: isScreeningCase, replayed: bool,
+})

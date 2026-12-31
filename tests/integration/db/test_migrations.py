@@ -242,6 +242,7 @@ async def _clear_runs(admin: AsyncConnection) -> None:
         "spa.duplicate_reversal",
         "spa.duplicate_run_slot",
         "spa.duplicate_run",
+        "spa.screening_decision",
         "spa.screening_hit",
         "spa.screening_case",
         "spa.screening_result",

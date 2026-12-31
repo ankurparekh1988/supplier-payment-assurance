@@ -17,6 +17,13 @@ test('an out-of-range limit falls back to the default', () => {
 
 test('a case by its UUID', () => expect(parseRoute(`#/cases/${ID}`)).toEqual({ kind: 'case', id: ID }))
 
+test('the screening cases, and one by its UUID', () => {
+  expect(parseRoute('#/cases/screening')).toEqual({ kind: 'screening' })
+  expect(parseRoute(`#/cases/screening/${ID}`)).toEqual({ kind: 'screening-case', id: ID })
+  expect(parseRoute('#/cases/screening/')).toEqual({ kind: 'not-found' })
+  expect(parseRoute('#/cases/screening/not-a-uuid')).toEqual({ kind: 'not-found' })
+})
+
 test('anything else is not found', () => {
   expect(parseRoute('#/cases/not-a-uuid')).toEqual({ kind: 'not-found' })
   expect(parseRoute('#/nope')).toEqual({ kind: 'not-found' })

@@ -18,11 +18,13 @@ from spa.api.auth import auth_router, install_problem_handler
 from spa.api.cases import cases_router
 from spa.api.investigations import investigations_router
 from spa.api.outbox import outbox_router
+from spa.api.screening import screening_router
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService
 from spa.app.investigations import InvestigationService
 from spa.app.ops import RecoveryService
 from spa.app.readiness import ReadinessProbe, ReadinessProbeProvider, is_ready
+from spa.app.screening_cases import ScreeningCaseService
 
 IdentityProvider = Callable[[], AbstractAsyncContextManager[IdentityService]]
 """Opens the identity service (its key fetcher and database engine) for the app's life."""
@@ -161,6 +163,10 @@ def create_app(
                 if case_provider is not None and app.state.identity is not None
                 else None
             )
+            # Screening review needs only the identity service.
+            app.state.screening = (
+                ScreeningCaseService(app.state.identity) if app.state.identity is not None else None
+            )
             app.state.investigations = (
                 await stack.enter_async_context(investigation_provider(app.state.identity))
                 if investigation_provider is not None and app.state.identity is not None
@@ -214,8 +220,9 @@ def create_app(
     install_problem_handler(app)
     app.include_router(auth_router())
     app.include_router(outbox_router())
-    # Before the case routes, whose "/{case_id}/{kind}" would otherwise take this path.
+    # Before the case routes, whose "/{case_id}/{kind}" would otherwise take these paths.
     app.include_router(investigations_router())
+    app.include_router(screening_router())
     app.include_router(cases_router())
 
     if web_dist_dir is not None and (web_dist_dir / "index.html").is_file():

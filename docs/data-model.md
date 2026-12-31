@@ -491,9 +491,10 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
 | `sanction_entry` | Each designation of a version: Unique ID, kind (individual, entity, ship), regime, date designated, every name and alias, registration numbers, postcodes, birth months, nationalities | Shared, insert-only, keyed by version and Unique ID |
 | `sanction_load` | Every load attempt, numbered 1, 2, … with no gap: `SUCCEEDED` with the version it activated, or `FAILED` with its reason (`NOT_XML`, `DOCTYPE`, `SCHEMA`, `FIELDS`) | Shared, insert-only. The latest attempt alone decides the active list |
 | `screening_run` | One run for a tenant: the attempt and version it used (none when no list is active), the rule, and counts by result | Tenant-scoped, insert-only, classification fixed to `SCREENING` |
-| `screening_result` | Each supplier's result in a run, with the direct, identity and related check states and reasons | As above. A hit count goes with `STRONG` or `POSSIBLE`; `NO_MATCH` needs every check complete |
-| `screening_case` | One case per supplier and listed entry: status (`OPEN`, `CONFIRMED`, `FALSE_POSITIVE`), version and current hit | As above; never deleted. Only status, version and head move, the version by exactly one |
-| `screening_hit` | Each hit's evidence: both names, the score, which identifiers agreed and their compared values, the result, and a digest of that evidence | As above, insert-only; at most one hit per case in a run |
+| `screening_result` | Each supplier's result in a run, with the direct, identity and related check states and reasons, and the linked company its related check read | As above. A hit count goes with `STRONG` or `POSSIBLE`; `NO_MATCH` needs every applicable check complete |
+| `screening_case` | One case per supplier, subject (the supplier, or one of its officers or PSCs) and listed entry: status (`OPEN`, `CONFIRMED`, `FALSE_POSITIVE`), version and current hit | As above; never deleted. A moved head raises the version by one and reopens the case; a status changes only to the decision recorded for its version |
+| `screening_hit` | Each hit's evidence: both names, the score, which identifiers agreed and their compared values, the result, a related subject's role, natures of control and appointed or notified date, and a digest of that evidence | As above, insert-only; at most one hit per case in a run |
+| `screening_decision` | A compliance reviewer's Confirmed or False positive, with a comment (up to 2,000 characters), on one case version and its head hit: the reviewer's pseudonym and role, when, and the request's idempotency key and digest | As above, insert-only, written by the app; one per case version. It is the decision's only record: no audit event |
 
 - **Activation never rolls back.** The active list is the latest attempt's version if
   it succeeded, otherwise none (`NO_ACTIVE_LIST`, `LIST_INVALID`). A file not newer than
@@ -503,16 +504,23 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   is refused. A run publishes only if no load was recorded after it read the list,
   checked under that lock held shared; otherwise it writes nothing.
 - **Results.** `STRONG` is a name scoring 85 or more under `screen-name/2` (a
-  single-word name is compared whole) on a listed entity with an agreeing company
-  number or postcode; `POSSIBLE` is the name alone, and every listed individual and
-  ship stays `POSSIBLE`. A non-company supplier's old link corroborates nothing. A check that couldn't run makes the result
-  `NOT_SCREENED`, and so does any hit-free result while officer and PSC checks are
-  missing.
+  single-word name is compared whole) with an agreeing identifier: for a company (the
+  supplier) a listed entity's company number or registered-office postcode, for a
+  corporate officer or PSC its registration number only,
+  for a person (an individual officer or PSC) a listed individual's birth month or
+  nationality. `POSSIBLE` is the name alone, and a listed ship is always `POSSIBLE`. A
+  non-company supplier's old link corroborates nothing, and its officers and PSCs are
+  never read. A check that couldn't run, or read only part of a register, makes a
+  hit-free result `NOT_SCREENED`; only personal details that agreed are stored.
 - **Cases keep their evidence.** Each run's hit on the same entry joins the case when
   its evidence digest differs from the head's (a new link, another agreeing number, a
   better alias, a changed entry), or when a newer list gives the same evidence; only a changed digest moves
-  the head and version and reopens the case. A replay adds nothing. Runs and loads are numbered, never rewritten. Migration `0018` is
-  refused on downgrade if any row exists.
+  the head and version and reopens the case. A replay adds nothing. Runs and loads are numbered, never rewritten. Migrations `0018`
+  and `0019` are refused on downgrade if any row exists.
+- **Review.** The app reads these tables only for a compliance reviewer, whose
+  transaction holds the screening permission; any other role, or another tenant, sees
+  no row and no count. Payments since a designation stay a worker read (the CLI's
+  single-supplier `screen`): the app reaches payments only through the base table.
 
 ## Duplicate candidates
 
@@ -819,5 +827,4 @@ Each check is also run against a deliberately broken schema to prove it fires.
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-related-party (officer and PSC) screening decisions; documents, with the scanner's
-constrained functions.
+documents, with the scanner's constrained functions.

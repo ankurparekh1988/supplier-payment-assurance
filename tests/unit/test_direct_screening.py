@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from spa.adapters.uksl import parse_file
-from spa.app.sanctions import ListLoader, RunSummary, Screener
+from spa.app.sanctions import ListLoader, RelatedRegistry, RunSummary, Screener
 from spa.app.screening import CheckState, Pending, Reason, SupplierNotFoundError
 from spa.domain.sanctions import (
     EXPECTED_FINGERPRINT,
@@ -162,14 +162,14 @@ def test_all_four_results_at_rule_level() -> None:
 class World:
     """A tenant's suppliers and company evidence, the list tables and the screening tables."""
 
-    def __init__(self) -> None:
+    def __init__(self, related: RelatedRegistry | None = None) -> None:
         self.companies = MemoryStore()
         self.registry = Registry()
         self.lists = MemorySanctionStore()
         self.screening = MemoryScreeningStore(lists=self.lists)
         self.resolver = resolver(self.companies, self.registry)
         self.screener = Screener(
-            self.lists, self.screening, self.companies, self.resolver, lambda: NOW
+            self.lists, self.screening, self.companies, self.resolver, lambda: NOW, related
         )
 
     async def load(self, listed: ListFile) -> None:
@@ -193,7 +193,7 @@ async def test_a_linked_company_with_an_agreeing_number_is_strong_and_opens_a_ca
     found = result_of(summary, supplier)
     assert found.result is Result.STRONG
     assert found.identity == (CheckState.COMPLETE, None)
-    assert found.related == (CheckState.NOT_SCREENED, Reason.RELATED_NOT_RUN)
+    assert found.related == (CheckState.NOT_SCREENED, Reason.NO_KEY)  # no register here
     [hit] = found.hits
     # The held profile's postcode (LS1 1AA) disagrees with the listed one: no effect.
     assert hit.corroboration == (Corroboration.COMPANY_NUMBER,)
@@ -212,7 +212,7 @@ async def test_direct_screening_runs_for_unlinked_and_non_company_suppliers() ->
     person_result = result_of(summary, person)
     assert person_result.result is Result.POSSIBLE  # a person can't corroborate a supplier
     assert person_result.identity == (CheckState.NOT_APPLICABLE, None)
-    assert person_result.related == (CheckState.NOT_SCREENED, Reason.RELATED_NOT_RUN)
+    assert person_result.related == (CheckState.NOT_APPLICABLE, None)
     pending = await world.screener.pending(TENANT_A)
     assert pending == [Pending(unlinked, Reason.COMPANY_UNVERIFIED)]  # never the person
 
@@ -241,12 +241,12 @@ async def test_a_retained_link_never_corroborates_a_non_company_supplier() -> No
         Result.POSSIBLE, [HitResult.POSSIBLE],
     )  # fmt: skip
     assert summary.new_cases == 1
-    assert found.related == (CheckState.NOT_SCREENED, Reason.RELATED_NOT_RUN)
+    assert found.related == (CheckState.NOT_APPLICABLE, None)
     assert await world.screener.pending(TENANT_A) == []
 
 
-async def test_no_hit_is_never_a_clearance_while_related_checks_have_not_run() -> None:
-    world = World()
+async def test_no_hit_is_never_a_clearance_while_the_related_check_has_not_completed() -> None:
+    world = World()  # no related register: the check can't run
     clean = world.companies.add(TENANT_A, "Northern Paving Ltd")
     world.registry.company("07654321", "NORTHERN PAVING LIMITED")
     await world.resolver.verify(TENANT_A, clean, "07654321", yes)
@@ -254,7 +254,7 @@ async def test_no_hit_is_never_a_clearance_while_related_checks_have_not_run() -
     found = result_of(await world.screen(), clean)
     assert (found.result, found.hits) == (Result.NOT_SCREENED, ())
     assert found.direct == (CheckState.COMPLETE, None) and found.identity[0] is CheckState.COMPLETE
-    assert await world.screener.pending(TENANT_A) == []  # RELATED_NOT_RUN is no re-run entry
+    assert await world.screener.pending(TENANT_A) == [Pending(clean, Reason.NO_KEY)]
 
 
 async def test_a_possible_hit_with_an_incomplete_check_keeps_case_block_and_pending() -> None:

@@ -1,0 +1,745 @@
+{
+  "kind": "officer-list",
+  "total_results": 46,
+  "items_per_page": 100,
+  "start_index": 0,
+  "active_count": 3,
+  "resigned_count": 43,
+  "inactive_count": 0,
+  "items": [
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2026-09-21",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-1",
+        "officer": {
+          "appointments": "/officers/syn-officer-2/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 1"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2026-03-20",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-3",
+        "officer": {
+          "appointments": "/officers/syn-officer-4/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 2",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2026-02-23",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-5",
+        "officer": {
+          "appointments": "/officers/syn-officer-6/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 3",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2025-10-30",
+      "resigned_on": "2026-02-20",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-7",
+        "officer": {
+          "appointments": "/officers/syn-officer-8/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 4"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "1999-02-22",
+      "resigned_on": "2000-06-09",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-9",
+        "officer": {
+          "appointments": "/officers/syn-officer-10/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 5",
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2022-10-21",
+      "resigned_on": "2025-10-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-11",
+        "officer": {
+          "appointments": "/officers/syn-officer-12/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 6"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2000-06-09",
+      "resigned_on": "2002-07-01",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-13",
+        "officer": {
+          "appointments": "/officers/syn-officer-14/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 7",
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "1992-07-14",
+      "resigned_on": "1999-02-22",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-15",
+        "officer": {
+          "appointments": "/officers/syn-officer-14/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 7",
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2002-07-01",
+      "resigned_on": "2013-12-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-16",
+        "officer": {
+          "appointments": "/officers/syn-officer-17/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 8",
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2026-02-20",
+      "resigned_on": "2026-08-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-18",
+        "officer": {
+          "appointments": "/officers/syn-officer-19/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 9"
+    },
+    {
+      "officer_role": "secretary",
+      "appointed_on": "2026-08-31",
+      "resigned_on": "2026-09-21",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-20",
+        "officer": {
+          "appointments": "/officers/syn-officer-21/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 3"
+    },
+    {
+      "officer_role": "secretary",
+      "resigned_on": "1992-07-14",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-22",
+        "officer": {
+          "appointments": "/officers/syn-officer-23/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 10",
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "corporate-secretary",
+      "appointed_on": "2014-04-01",
+      "resigned_on": "2021-09-30",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-24",
+        "officer": {
+          "appointments": "/officers/syn-officer-25/appointments"
+        }
+      },
+      "name": "SYNTHETIC COMPANY 19104 LIMITED",
+      "identification": {
+        "registration_number": "ZZ019235"
+      },
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2020-12-15",
+      "resigned_on": "2022-10-21",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-26",
+        "officer": {
+          "appointments": "/officers/syn-officer-27/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 11",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-04-08",
+      "resigned_on": "2017-08-11",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-28",
+        "officer": {
+          "appointments": "/officers/syn-officer-29/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 12",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2023-06-19",
+      "resigned_on": "2026-02-23",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-30",
+        "officer": {
+          "appointments": "/officers/syn-officer-31/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 13",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "resigned_on": "2002-07-01",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-32",
+        "officer": {
+          "appointments": "/officers/syn-officer-33/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 14",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "1999-02-22",
+      "resigned_on": "2000-06-09",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-34",
+        "officer": {
+          "appointments": "/officers/syn-officer-10/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 5",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-04-08",
+      "resigned_on": "2019-02-26",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-35",
+        "officer": {
+          "appointments": "/officers/syn-officer-4/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 2",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2002-07-01",
+      "resigned_on": "2019-05-01",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-36",
+        "officer": {
+          "appointments": "/officers/syn-officer-37/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 15",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2005-03-14",
+      "resigned_on": "2013-12-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-38",
+        "officer": {
+          "appointments": "/officers/syn-officer-39/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 16",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2007-08-06",
+      "resigned_on": "2012-11-16",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-40",
+        "officer": {
+          "appointments": "/officers/syn-officer-41/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 17",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2022-10-21",
+      "resigned_on": "2023-06-19",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-42",
+        "officer": {
+          "appointments": "/officers/syn-officer-43/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 6",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2017-04-27",
+      "resigned_on": "2026-03-20",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-44",
+        "officer": {
+          "appointments": "/officers/syn-officer-45/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 18",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2006-03-20",
+      "resigned_on": "2018-08-30",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-46",
+        "officer": {
+          "appointments": "/officers/syn-officer-47/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 19",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "1992-07-14",
+      "resigned_on": "2005-04-29",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-48",
+        "officer": {
+          "appointments": "/officers/syn-officer-14/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 7",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-04-02",
+      "resigned_on": "2019-02-08",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-49",
+        "officer": {
+          "appointments": "/officers/syn-officer-50/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 20",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2002-07-01",
+      "resigned_on": "2013-02-28",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-51",
+        "officer": {
+          "appointments": "/officers/syn-officer-52/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 21",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-05-01",
+      "resigned_on": "2013-12-02",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-53",
+        "officer": {
+          "appointments": "/officers/syn-officer-54/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 22",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2018-05-14",
+      "resigned_on": "2020-12-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-55",
+        "officer": {
+          "appointments": "/officers/syn-officer-56/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 23",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "1994-07-29",
+      "resigned_on": "1997-01-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-57",
+        "officer": {
+          "appointments": "/officers/syn-officer-58/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 24",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2009-09-15",
+      "resigned_on": "2017-08-11",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-59",
+        "officer": {
+          "appointments": "/officers/syn-officer-60/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 25",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2001-04-02",
+      "resigned_on": "2004-04-22",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-61",
+        "officer": {
+          "appointments": "/officers/syn-officer-62/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 26",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2002-07-01",
+      "resigned_on": "2005-03-14",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-63",
+        "officer": {
+          "appointments": "/officers/syn-officer-64/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 27",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2007-08-06",
+      "resigned_on": "2021-09-30",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-65",
+        "officer": {
+          "appointments": "/officers/syn-officer-66/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 28",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-04-30",
+      "resigned_on": "2014-02-10",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-67",
+        "officer": {
+          "appointments": "/officers/syn-officer-68/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 29",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "1997-07-01",
+      "resigned_on": "2005-09-14",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-69",
+        "officer": {
+          "appointments": "/officers/syn-officer-70/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 30",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-12-02",
+      "resigned_on": "2016-12-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-71",
+        "officer": {
+          "appointments": "/officers/syn-officer-72/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 31",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2009-09-15",
+      "resigned_on": "2016-10-06",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-73",
+        "officer": {
+          "appointments": "/officers/syn-officer-74/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 32",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2002-01-21",
+      "resigned_on": "2004-08-06",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-75",
+        "officer": {
+          "appointments": "/officers/syn-officer-76/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 33",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2001-11-28",
+      "resigned_on": "2005-06-10",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-77",
+        "officer": {
+          "appointments": "/officers/syn-officer-78/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 34",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2013-04-03",
+      "resigned_on": "2016-12-31",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-79",
+        "officer": {
+          "appointments": "/officers/syn-officer-80/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 35",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2017-07-11",
+      "resigned_on": "2021-09-30",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-81",
+        "officer": {
+          "appointments": "/officers/syn-officer-82/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 36",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "resigned_on": "1994-03-22",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-83",
+        "officer": {
+          "appointments": "/officers/syn-officer-84/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 37",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "resigned_on": "1992-04-13",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-85",
+        "officer": {
+          "appointments": "/officers/syn-officer-23/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 10",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "corporate-director",
+      "appointed_on": "2015-04-16",
+      "resigned_on": "2021-09-30",
+      "links": {
+        "self": "/company/ZZ004460/appointments/syn-appt-86",
+        "officer": {
+          "appointments": "/officers/syn-officer-87/appointments"
+        }
+      },
+      "name": "SYNTHETIC COMPANY 19105 LTD",
+      "identification": {
+        "registration_number": "ZZ019236"
+      },
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    }
+  ]
+}

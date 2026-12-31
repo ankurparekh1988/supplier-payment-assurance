@@ -1,6 +1,25 @@
 {
   "components": {
     "schemas": {
+      "AgreedView": {
+        "description": "An identifier that agreed, as compared.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "AgreedView",
+        "type": "object"
+      },
       "AuditEventView": {
         "description": "One audit event: bounded metadata only.",
         "properties": {
@@ -345,6 +364,47 @@
           "expires_in"
         ],
         "title": "ChallengeView",
+        "type": "object"
+      },
+      "CheckView": {
+        "description": "A check in the supplier's latest screening result.",
+        "properties": {
+          "check": {
+            "enum": [
+              "DIRECT",
+              "IDENTITY",
+              "RELATED"
+            ],
+            "title": "Check",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "COMPLETE",
+              "NOT_SCREENED",
+              "NOT_APPLICABLE"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "check",
+          "state",
+          "reason"
+        ],
+        "title": "CheckView",
         "type": "object"
       },
       "Decision": {
@@ -771,6 +831,136 @@
         "title": "HealthStatus",
         "type": "object"
       },
+      "HitView": {
+        "description": "One hit: what matched, what agreed, and the list snapshot it came from.",
+        "properties": {
+          "agreed": {
+            "items": {
+              "$ref": "#/components/schemas/AgreedView"
+            },
+            "title": "Agreed",
+            "type": "array"
+          },
+          "control_band": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Control Band",
+            "type": "array"
+          },
+          "designated_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Designated On"
+          },
+          "entry_kind": {
+            "title": "Entry Kind",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "list_generated_on": {
+            "format": "date",
+            "title": "List Generated On",
+            "type": "string"
+          },
+          "load_sequence": {
+            "title": "Load Sequence",
+            "type": "integer"
+          },
+          "matched_form": {
+            "title": "Matched Form",
+            "type": "string"
+          },
+          "regime": {
+            "title": "Regime",
+            "type": "string"
+          },
+          "relationship": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship"
+          },
+          "result": {
+            "enum": [
+              "STRONG",
+              "POSSIBLE"
+            ],
+            "title": "Result",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "string"
+          },
+          "screened_at": {
+            "format": "date-time",
+            "title": "Screened At",
+            "type": "string"
+          },
+          "source_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Date"
+          },
+          "subject_form": {
+            "title": "Subject Form",
+            "type": "string"
+          },
+          "subject_kind": {
+            "enum": [
+              "SUPPLIER",
+              "OFFICER",
+              "PSC"
+            ],
+            "title": "Subject Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "result",
+          "score",
+          "subject_kind",
+          "subject_form",
+          "matched_form",
+          "agreed",
+          "relationship",
+          "control_band",
+          "source_date",
+          "entry_kind",
+          "regime",
+          "designated_on",
+          "list_generated_on",
+          "load_sequence",
+          "screened_at"
+        ],
+        "title": "HitView",
+        "type": "object"
+      },
       "InvestigationReadResponse": {
         "description": "The state, plus a drafted run's draft or why it is withheld.\n\n``content`` is ``permission_required`` for a reader who may not request\ninvestigations, and ``out_of_date`` (with ``current`` false) once the case has changed\nsince the draft. ``requested_by_you`` says whether the reader asked; never who did.",
         "properties": {
@@ -1151,6 +1341,298 @@
           "next_cursor"
         ],
         "title": "RowsView",
+        "type": "object"
+      },
+      "ScreeningCaseDetailView": {
+        "description": "A case with its head hit, the latest 20 hits and decisions, and the open checks.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/ScreeningCaseView"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckView"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningDecisionView"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "decisions_total": {
+            "title": "Decisions Total",
+            "type": "integer"
+          },
+          "head": {
+            "$ref": "#/components/schemas/HitView"
+          },
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/HitView"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "hits_total": {
+            "title": "Hits Total",
+            "type": "integer"
+          },
+          "supplier_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplier Result"
+          }
+        },
+        "required": [
+          "case",
+          "head",
+          "hits",
+          "hits_total",
+          "decisions",
+          "decisions_total",
+          "supplier_result",
+          "checks"
+        ],
+        "title": "ScreeningCaseDetailView",
+        "type": "object"
+      },
+      "ScreeningCasePageView": {
+        "description": "A page of cases, Strong first, then by score; ``total`` counts the filter.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningCaseView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ScreeningCasePageView",
+        "type": "object"
+      },
+      "ScreeningCaseView": {
+        "description": "A screening case as its head hit shows it.",
+        "properties": {
+          "entry_kind": {
+            "enum": [
+              "INDIVIDUAL",
+              "ENTITY",
+              "SHIP"
+            ],
+            "title": "Entry Kind",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "title": "Opened At",
+            "type": "string"
+          },
+          "regime": {
+            "title": "Regime",
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "STRONG",
+              "POSSIBLE"
+            ],
+            "title": "Result",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "OPEN",
+              "CONFIRMED",
+              "FALSE_POSITIVE"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "subject_form": {
+            "title": "Subject Form",
+            "type": "string"
+          },
+          "subject_kind": {
+            "enum": [
+              "SUPPLIER",
+              "OFFICER",
+              "PSC"
+            ],
+            "title": "Subject Kind",
+            "type": "string"
+          },
+          "supplier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplier"
+          },
+          "supplier_id": {
+            "format": "uuid",
+            "title": "Supplier Id",
+            "type": "string"
+          },
+          "unique_id": {
+            "title": "Unique Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "supplier_id",
+          "supplier",
+          "subject_kind",
+          "subject_form",
+          "unique_id",
+          "entry_kind",
+          "regime",
+          "result",
+          "score",
+          "status",
+          "version",
+          "opened_at"
+        ],
+        "title": "ScreeningCaseView",
+        "type": "object"
+      },
+      "ScreeningDecision": {
+        "description": "A compliance reviewer's disposition of a screening case.",
+        "enum": [
+          "CONFIRMED",
+          "FALSE_POSITIVE"
+        ],
+        "title": "ScreeningDecision",
+        "type": "string"
+      },
+      "ScreeningDecisionRequest": {
+        "description": "The decision and comment, on the version the person saw.",
+        "properties": {
+          "comment": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Comment",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ScreeningDecision"
+          },
+          "expected_version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decision",
+          "comment",
+          "expected_version"
+        ],
+        "title": "ScreeningDecisionRequest",
+        "type": "object"
+      },
+      "ScreeningDecisionResponse": {
+        "description": "The decision and the case after it; ``replayed`` for a repeated request.",
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/ScreeningCaseView"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ScreeningDecisionView"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision",
+          "case",
+          "replayed"
+        ],
+        "title": "ScreeningDecisionResponse",
+        "type": "object"
+      },
+      "ScreeningDecisionView": {
+        "description": "A recorded decision (who decided stays in the restricted row).",
+        "properties": {
+          "actor_role": {
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "case_version": {
+            "title": "Case Version",
+            "type": "integer"
+          },
+          "comment": {
+            "title": "Comment",
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "title": "Decided At",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ScreeningDecision"
+          },
+          "hit_id": {
+            "format": "uuid",
+            "title": "Hit Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "comment",
+          "case_version",
+          "hit_id",
+          "actor_role",
+          "decided_at"
+        ],
+        "title": "ScreeningDecisionView",
         "type": "object"
       },
       "SourceView": {
@@ -1736,6 +2218,435 @@
         "summary": "List Cases",
         "tags": [
           "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/screening": {
+      "get": {
+        "description": "Return a page of screening cases, Strong first, then by score.\n\nArgs:\n    service (ScreeningCaseService): The screening review use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n    status (list[str] | None): Statuses; OPEN by default.\n    limit (int): 1 to 100.\n    offset (int): Cases to skip.\n\nReturns:\n    ScreeningCasePageView: The page.",
+        "operationId": "list_cases_api_v1_cases_screening_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "OPEN",
+                      "CONFIRMED",
+                      "FALSE_POSITIVE"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningCasePageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Cases",
+        "tags": [
+          "screening"
+        ]
+      }
+    },
+    "/api/v1/cases/screening/{case_id}": {
+      "get": {
+        "description": "Return one screening case with its evidence and history.\n\nArgs:\n    case_id (UUID): The case.\n    service (ScreeningCaseService): The screening review use cases.\n    token (str): The bearer access token.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    ScreeningCaseDetailView: The case.",
+        "operationId": "detail_api_v1_cases_screening__case_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningCaseDetailView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Detail",
+        "tags": [
+          "screening"
+        ]
+      }
+    },
+    "/api/v1/cases/screening/{case_id}/decisions": {
+      "post": {
+        "description": "Record a compliance decision on the version the person saw.\n\nArgs:\n    case_id (UUID): The case.\n    body (ScreeningDecisionRequest): Decision, comment and quoted version.\n    service (ScreeningCaseService): The screening review use cases.\n    token (str): The bearer access token.\n    idempotency_key (UUID): The ``Idempotency-Key`` header.\n    tenant (str | None): The ``X-Tenant`` header.\n\nReturns:\n    ScreeningDecisionResponse: The decision and the case after it.",
+        "operationId": "decide_api_v1_cases_screening__case_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to act in; needed with several memberships.",
+            "in": "header",
+            "name": "X-Tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to act in; needed with several memberships.",
+              "title": "X-Tenant"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScreeningDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningDecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_required"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "unauthenticated, reauth_required or step_up_required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "not_found: unknown or foreign tenant or object"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "conflict_version, not_decidable or idempotency_conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "invalid_request: malformed input (never echoed)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "service_unavailable: signing keys or sign-in configuration unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Decide",
+        "tags": [
+          "screening"
         ]
       }
     },

@@ -1,0 +1,52 @@
+{
+  "total_results": 2,
+  "items_per_page": 100,
+  "start_index": 0,
+  "active_count": 1,
+  "ceased_count": 1,
+  "items": [
+    {
+      "kind": "corporate-entity-person-with-significant-control",
+      "natures_of_control": [
+        "ownership-of-shares-75-to-100-percent",
+        "voting-rights-75-to-100-percent",
+        "right-to-appoint-and-remove-directors"
+      ],
+      "notified_on": "2019-03-01",
+      "ceased": false,
+      "links": {
+        "self": "/company/ZZ004460/persons-with-significant-control/corporate-entity/syn-psc-88"
+      },
+      "name": "SYNTHETIC COMPANY 19106 LIMITED",
+      "identification": {
+        "registration_number": "ZZ019237"
+      },
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    },
+    {
+      "kind": "corporate-entity-person-with-significant-control",
+      "natures_of_control": [
+        "ownership-of-shares-75-to-100-percent",
+        "voting-rights-75-to-100-percent",
+        "right-to-appoint-and-remove-directors"
+      ],
+      "notified_on": "2016-04-06",
+      "ceased_on": "2019-03-01",
+      "ceased": true,
+      "links": {
+        "self": "/company/ZZ004460/persons-with-significant-control/corporate-entity/syn-psc-89"
+      },
+      "name": "SYNTHETIC COMPANY 19107 LIMITED",
+      "identification": {
+        "registration_number": "ZZ019238"
+      },
+      "address": {
+        "postal_code": "ZZ1 1ZZ",
+        "locality": "Synthetic Town"
+      }
+    }
+  ]
+}

@@ -140,3 +140,51 @@ test('an investigation: a full draft, or none, and never half a draft', async ()
   expect(isInvestigation({ ...read, content: 'something_else' })).toBe(false)
   expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ id: 'k1' }] } })).toBe(false)
 })
+
+const screeningCase = {
+  id: '5c5c5c5c-0000-4000-8000-000000000000', supplier_id: '6d6d6d6d-0000-4000-8000-000000000000',
+  supplier: 'Synthetic Sanctioned Trading Ltd', subject_kind: 'SUPPLIER', subject_form: 'Synthetic Sanctioned Trading Ltd',
+  unique_id: 'SYN0001', entry_kind: 'ENTITY', regime: 'Synthetic Regime', result: 'POSSIBLE', score: '100.00',
+  status: 'OPEN', version: 1, opened_at: '2026-12-30T12:00:00Z',
+}
+const hit = {
+  id: '7e7e7e7e-0000-4000-8000-000000000000', result: 'POSSIBLE', score: '100.00', subject_kind: 'SUPPLIER',
+  subject_form: 'Synthetic Sanctioned Trading Ltd', matched_form: 'SYNTHETIC SANCTIONED TRADING LIMITED', agreed: [],
+  relationship: null, control_band: [], source_date: null, entry_kind: 'ENTITY', regime: 'Synthetic Regime',
+  designated_on: '2022-03-01', list_generated_on: '2026-12-28', load_sequence: 1, screened_at: '2026-12-30T12:00:00Z',
+}
+const screeningDecision = {
+  id: '8f8f8f8f-0000-4000-8000-000000000000', decision: 'FALSE_POSITIVE', comment: 'Different company',
+  case_version: 1, hit_id: hit.id, actor_role: 'compliance_reviewer', decided_at: '2026-12-30T12:05:00Z',
+}
+
+test('a screening page and its cases as the API returns them', async () => {
+  const { isScreeningPage } = await import('./contracts')
+  expect(isScreeningPage({ items: [screeningCase], total: 1 })).toBe(true)
+  expect(isScreeningPage({ items: [{ ...screeningCase, supplier: null }], total: 1 })).toBe(true)
+  expect(isScreeningPage({ items: [{ ...screeningCase, status: 'CLEARED' }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [{ ...screeningCase, score: 100 }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [{ ...screeningCase, subject_kind: 'DIRECTOR' }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [screeningCase] })).toBe(false)
+})
+
+test('a screening case detail', async () => {
+  const { isScreeningDetail } = await import('./contracts')
+  const detail = {
+    case: screeningCase, head: hit, hits: [hit], hits_total: 1, decisions: [screeningDecision], decisions_total: 1,
+    supplier_result: 'POSSIBLE',
+    checks: [{ check: 'DIRECT', state: 'COMPLETE', reason: null }, { check: 'RELATED', state: 'NOT_SCREENED', reason: 'COMPANY_UNVERIFIED' }],
+  }
+  expect(isScreeningDetail(detail)).toBe(true)
+  const officer = { ...hit, subject_kind: 'OFFICER', relationship: 'director', agreed: [{ kind: 'BIRTH_MONTH', value: '1970-05' }], source_date: '2020-01-06' }
+  expect(isScreeningDetail({ ...detail, head: officer, hits: [officer] })).toBe(true)
+  expect(isScreeningDetail({ ...detail, head: { ...hit, agreed: ['BIRTH_MONTH'] } })).toBe(false)
+  expect(isScreeningDetail({ ...detail, checks: [{ check: 'OTHER', state: 'COMPLETE', reason: null }] })).toBe(false)
+  expect(isScreeningDetail({ ...detail, decisions: [{ ...screeningDecision, decision: 'DISMISSED' }] })).toBe(false)
+})
+
+test('a screening decision response', async () => {
+  const { isScreeningDecisionResponse } = await import('./contracts')
+  expect(isScreeningDecisionResponse({ decision: screeningDecision, case: { ...screeningCase, status: 'FALSE_POSITIVE' }, replayed: false })).toBe(true)
+  expect(isScreeningDecisionResponse({ decision: screeningDecision, case: screeningCase })).toBe(false)
+})

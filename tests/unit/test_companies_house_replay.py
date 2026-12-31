@@ -2,8 +2,9 @@
 
 Each capture directory holds an ``index.json`` of requests, statuses and body files, as
 the adapter's capture writes them. ``synthetic`` is hand-made in the API's shape;
-``live`` holds the scrubbed captures of an operator's local development session. Failure
-mapping and the shared limits use inline transports.
+``live`` (searches and profiles) and ``live-related`` (profiles, officers and PSCs) hold
+the scrubbed captures of operator development sessions. Failure mapping and the shared
+limits use inline transports.
 """
 
 import hashlib
@@ -124,7 +125,7 @@ async def test_the_scrubbed_live_capture_replays_a_search_and_a_profile() -> Non
     profiles = [
         (path.rsplit("/", 1)[1], status)
         for (_, path, _), (status, _) in replay.exchanges.items()
-        if path.startswith("/company/") and status in (200, 404)
+        if path.count("/") == 2 and path.startswith("/company/") and status in (200, 404)
     ]
     assert first_pages, "the capture needs an answered search"
     assert any(status == 200 for _, status in profiles), "the capture needs a found profile"
@@ -144,6 +145,24 @@ async def test_the_scrubbed_live_capture_replays_a_search_and_a_profile() -> Non
         assert read.status and read.postcode == "ZZ1 1ZZ"
     # Every answered exchange was replayed, and nothing uncaptured was asked for.
     assert {_key(r.method, str(r.url)) for r in replay.seen} == answered
+
+
+async def test_the_scrubbed_live_capture_replays_officers_and_pscs() -> None:
+    live = FIXTURES / "live-related"
+    replay = Replay(live)
+    numbers = sorted(
+        {path.split("/")[2] for (_, path, _) in replay.exchanges if path.endswith("/officers")}
+    )
+    assert numbers, "the capture needs a linked company's officers"
+    ch = client(replay)
+    for number in numbers:
+        read = await ch.related(number, uuid4())
+        assert not read.incomplete, f"a captured register reads incomplete: {number}"
+        assert read.parties, f"a captured company has no active officer or PSC: {number}"
+        for party in read.parties:
+            assert party.forms[0].startswith(("SYNTHETIC", "Synthetic")), party.forms
+    asked = {_key(r.method, str(r.url)) for r in replay.seen}
+    assert asked == {k for k in replay.exchanges if k[1].count("/") == 3}
 
 
 # --- Failures map to reasons and are never retried ---

@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -42,13 +42,16 @@ from spa.adapters.entra import (
     https_fetch,
     issuer,
 )
+from spa.adapters.uksl import parse_file
 from spa.api.app import create_app
 from spa.app.cases import CaseService
 from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.investigations import InvestigationService
 from spa.app.rate_limit import StepUpLimiter
+from spa.app.sanctions import ListLoader, Screener
 from spa.app.screening import CompanyResolver
 from spa.db.auth_store import PostgresAuthStore
+from spa.db.sanctions import PostgresSanctionStore, PostgresScreeningStore
 from spa.db.screening import PostgresCompanyStore
 from tests.e2e.worker import work
 from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
@@ -82,8 +85,10 @@ from tests.integration.db.support import (
 )
 from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
 from tests.unit.test_company_resolution import Registry
+from tests.unit.uksl_xml import sample
 
-MOVER = UUID("22000000-0000-4000-8000-000000000009")
+# Not ...0009: that is the tenant B compliance reviewer in the shared people seed.
+MOVER = UUID("22000000-0000-4000-8000-00000000000a")
 """An analyst whose one live membership a test can move from tenant A to tenant B."""
 
 PEOPLE: dict[str, UUID] = {
@@ -99,7 +104,7 @@ PEOPLE: dict[str, UUID] = {
 }
 """The seeded people a test can sign in as, by name; each has one live membership."""
 
-World = Literal["two-cases", "stale", "partial", "none"]
+World = Literal["two-cases", "stale", "partial", "none", "screening"]
 
 
 class ResetRequest(BaseModel):
@@ -298,6 +303,29 @@ async def link_companies_in(env: Env) -> int:
     return linked
 
 
+SANCTIONED = "Synthetic Sanctioned Trading Ltd"
+"""Tenant A's one supplier whose name is on the synthetic list (entry SYN0001)."""
+SCREENED_AT = datetime(2026, 12, 30, 12, tzinfo=UTC)
+"""Two days after the synthetic list's DateGenerated, as in the integration tests."""
+
+
+async def screening_world(env: Env) -> None:
+    """Publish one month naming the synthetic sanctioned supplier, load the synthetic list
+    and screen tenant A with the real use cases: one Possible case on SYN0001."""
+    await publish(env, [line(1, SANCTIONED, "1250.00", "02/09/2026")])
+    loaded = await ListLoader(PostgresSanctionStore(env.worker), parse_file).load(
+        sample("28/12/2026").xml(), None
+    )
+    assert loaded.list_id is not None, loaded
+    companies = PostgresCompanyStore(env.worker)
+    screener = Screener(
+        PostgresSanctionStore(env.worker), PostgresScreeningStore(env.worker), companies,
+        CompanyResolver(companies, Registry()), lambda: SCREENED_AT, None,
+    )  # fmt: skip
+    summary = await screener.screen(TENANT_A, None)
+    assert summary.new_cases == 1, summary
+
+
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
     """Clear every case and ingestion row, then build the named world.
 
@@ -305,7 +333,8 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
         env (Env): The ingestion environment.
         world (World): ``two-cases`` (two decidable cases), ``stale`` (the same, then a
             later month so the evidence is no longer current), ``partial`` (one month only:
-            an incomplete case) or ``none`` (no evidence).
+            an incomplete case), ``none`` (no evidence) or ``screening`` (no review cases;
+            one open screening case in tenant A).
         other_tenant (bool): Also build one decidable case in tenant B.
 
     Returns:
@@ -317,7 +346,9 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
         await covered_world(env, TWO_CASES)
     elif world == "partial":
         await publish(env, THREE)
-    if world != "none":
+    elif world == "screening":
+        await screening_world(env)
+    if world not in ("none", "screening"):
         await builder(env).run(TENANT_A)
     if world == "stale":
         await publish(env, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))

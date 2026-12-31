@@ -1,10 +1,18 @@
-// Hash routes, so the server's static mount needs no catch-all: #/ is the queue and
-// #/cases/<uuid> a case. Anything else is "Page not found".
+// Hash routes, so the server's static mount needs no catch-all: #/ is the queue,
+// #/cases/<uuid> a case, #/cases/screening the screening cases and
+// #/cases/screening/<uuid> one of them. Anything else is "Page not found".
 import { useEffect, useRef, useState } from 'react'
 
-export type Route = { kind: 'queue'; limit: number | undefined } | { kind: 'case'; id: string } | { kind: 'not-found' }
+export type Route =
+  | { kind: 'queue'; limit: number | undefined }
+  | { kind: 'case'; id: string }
+  | { kind: 'screening' }
+  | { kind: 'screening-case'; id: string }
+  | { kind: 'not-found' }
 
-const CASE = /^#\/cases\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+const CASE = new RegExp(`^#/cases/${UUID}$`)
+const SCREENING_CASE = new RegExp(`^#/cases/screening/${UUID}$`)
 
 /** Parse a location hash into a route. */
 export function parseRoute(hash: string): Route {
@@ -13,6 +21,9 @@ export function parseRoute(hash: string): Route {
     const limit = Number(new URLSearchParams(query).get('limit'))
     return { kind: 'queue', limit: Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : undefined }
   }
+  if (path === '#/cases/screening') return { kind: 'screening' }
+  const screening = SCREENING_CASE.exec(path)
+  if (screening) return { kind: 'screening-case', id: screening[1] }
   const match = CASE.exec(path)
   return match ? { kind: 'case', id: match[1] } : { kind: 'not-found' }
 }
@@ -39,3 +50,5 @@ export function useRoute(onLeave: () => void): { route: Route; changes: number }
 }
 
 export const caseHref = (id: string): string => `#/cases/${id}`
+export const SCREENING_HREF = '#/cases/screening'
+export const screeningCaseHref = (id: string): string => `${SCREENING_HREF}/${id}`

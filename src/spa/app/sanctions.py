@@ -6,9 +6,14 @@ screening stops on ``LIST_INVALID``, never on an older success), and an older fi
 refused outright. ``Screener.screen`` scores every supplier spelling against the active
 list, records each supplier's result and check states, and opens or extends a
 restricted case for each hit. A run whose list was replaced while it scored is refused
-with nothing written. Related checks (officers, PSCs) don't run yet: every
-supplier records ``RELATED_NOT_RUN``, a release-level block that clears nobody and is
-not on the re-run list, since a re-run can't lift it.
+with nothing written.
+
+The related check applies, like identity, only to a supplier with a company legal form.
+For a verified link it reads the company's active officers and PSCs once, one hop, and
+screens each in memory: only hits are kept, never a non-matching person's details. An
+unverified company, no list, or a failed or incomplete read leaves it not screened, with
+its reason. A supplier is ``NO_MATCH`` only when every check that applies completed with
+no hit.
 """
 
 import hashlib
@@ -25,17 +30,18 @@ from spa.app.screening import (
     CompanyResolver,
     CompanyStore,
     Identity,
+    LookupFailedError,
     Pending,
     Reason,
     Supplier,
     SupplierNotFoundError,
 )
 from spa.domain.sanctions import (
-    SUPPLIER,
     Action,
     Entry,
     Hit,
     Index,
+    Relationship,
     Result,
     Subject,
     case_key,
@@ -251,7 +257,8 @@ class SupplierResult:
         direct (tuple[CheckState, Reason | None]): The direct check.
         identity (tuple[CheckState, Reason | None]): The identity check.
         related (tuple[CheckState, Reason | None]): Officers and PSCs.
-        hits (tuple[Hit, ...]): Its hits.
+        hits (tuple[Hit, ...]): Its hits, direct and related.
+        company_number (str | None): The linked company the related check read.
     """
 
     supplier_id: UUID
@@ -260,6 +267,7 @@ class SupplierResult:
     identity: tuple[CheckState, Reason | None]
     related: tuple[CheckState, Reason | None]
     hits: tuple[Hit, ...] = ()
+    company_number: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,16 +301,94 @@ class RunRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class LatestDirect:
-    """A supplier's direct check in its latest result.
+class LatestResult:
+    """A supplier's checks in its latest result.
 
     Attributes:
-        reason (Reason | None): Why it wasn't screened, or None when complete.
+        reason (Reason | None): Why the direct check wasn't screened; None when complete.
         list_id (UUID | None): The list version it ran against.
+        related (CheckState): The related check's state.
+        related_reason (Reason | None): Why it wasn't screened.
+        company_number (str | None): The linked company the related check read.
     """
 
     reason: Reason | None
     list_id: UUID | None
+    related: CheckState = CheckState.NOT_SCREENED
+    related_reason: Reason | None = None
+    company_number: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RelatedParty:
+    """One active officer or PSC of a company, as the register reports it.
+
+    Attributes:
+        kind (str): ``OFFICER`` or ``PSC``.
+        key (str): Stable within the supplier: the company number and register id.
+        forms (tuple[str, ...]): The reported names.
+        role (str): The officer role or PSC kind.
+        person (bool): A person; otherwise a company or other legal person.
+        band (tuple[str, ...]): Natures of control, for a PSC.
+        source_date (date | None): Appointed or notified on.
+        birth_month (str | None): A person's ``YYYY-MM``.
+        nationality (str | None): A person's nationality.
+        company_number (str | None): A corporate party's registration number.
+        postcode (str | None): A corporate party's postcode.
+    """
+
+    kind: str
+    key: str
+    forms: tuple[str, ...]
+    role: str
+    person: bool
+    band: tuple[str, ...] = ()
+    source_date: date | None = None
+    birth_month: str | None = None
+    nationality: str | None = None
+    company_number: str | None = None
+    postcode: str | None = None
+
+    def subject(self) -> Subject:
+        """Return the party as a screening subject.
+
+        Returns:
+            Subject: Its names, identifiers and relationship.
+        """
+        return Subject(
+            self.key, self.forms, self.company_number, self.postcode, self.kind, self.person,
+            self.birth_month, self.nationality,
+            Relationship(self.role, self.band, self.source_date),
+        )  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
+class RelatedParties:
+    """A company's active officers and PSCs.
+
+    Attributes:
+        parties (tuple[RelatedParty, ...]): Every one read.
+        incomplete (bool): Something wasn't read or can't be screened: a page limit, a
+            PSC known to exist but not identified or confirmed, a super-secure PSC, or no
+            PSC and no statement that there is none.
+        failure (Reason | None): Why a read failed, with what came before it kept.
+    """
+
+    parties: tuple[RelatedParty, ...]
+    incomplete: bool
+    failure: Reason | None = None
+
+
+class RelatedRegistry(Protocol):
+    """Officers and PSCs of a company, through the shared request limits."""
+
+    async def related(self, number: str, supplier: UUID) -> RelatedParties:
+        """Read a company's active officers, PSCs and PSC statements.
+
+        Raises:
+            LookupFailedError: No key, rate-limited, unavailable or past the cap.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,7 +454,8 @@ def key_of(supplier_id: UUID, hit: Hit) -> str:
     Returns:
         str: The case key.
     """
-    return case_key(str(supplier_id), SUPPLIER, subject_key(supplier_id), hit.entry.unique_id)
+    key = hit.subject_key or subject_key(supplier_id)
+    return case_key(str(supplier_id), hit.subject_kind, key, hit.entry.unique_id)
 
 
 def plan_hits(record: RunRecord, heads: dict[str, CaseHead]) -> list[PlannedHit]:
@@ -387,9 +474,13 @@ def plan_hits(record: RunRecord, heads: dict[str, CaseHead]) -> list[PlannedHit]
         list[PlannedHit]: The rows, in result order.
     """
     planned: list[PlannedHit] = []
+    keys: set[str] = set()
     for result in record.results:
         for hit in result.hits:
             key = key_of(result.supplier_id, hit)
+            if key in keys:
+                continue  # a party the register repeated: one case, never a second insert
+            keys.add(key)
             head = heads.get(key)
             if head is None:
                 planned.append(
@@ -447,13 +538,18 @@ class ScreeningStore(Protocol):
         """Write a run, its results, cases and hits in one transaction."""
         ...
 
-    async def latest_direct(self, tenant_id: UUID) -> dict[UUID, LatestDirect]:
-        """Return each screened supplier's direct check in its latest result."""
+    async def latest_results(self, tenant_id: UUID) -> dict[UUID, LatestResult]:
+        """Return each screened supplier's checks in its latest result."""
         ...
 
     async def paid_since(self, tenant_id: UUID, supplier_id: UUID, since: date) -> Paid:
         """Return the supplier's payments on or after a date."""
         ...
+
+
+_CALL_FAILURES = frozenset(
+    {Reason.NO_KEY, Reason.CH_UNAVAILABLE, Reason.CH_RATE_LIMITED, Reason.CH_INCOMPLETE}
+)
 
 
 def _state(identity: Identity) -> tuple[CheckState, Reason | None]:
@@ -470,6 +566,7 @@ class Screener:
         companies: CompanyStore,
         resolver: CompanyResolver,
         now: Callable[[], datetime],
+        related: RelatedRegistry | None = None,
     ) -> None:
         """Keep the stores.
 
@@ -479,12 +576,49 @@ class Screener:
             companies (CompanyStore): Company evidence, for corroborating identifiers.
             resolver (CompanyResolver): Identity states.
             now (Callable[[], datetime]): The clock (aware).
+            related (RelatedRegistry | None): Officers and PSCs; None when Companies
+                House isn't configured, so the related check is ``NO_KEY``.
         """
         self._lists = lists
         self._screening = screening
         self._companies = companies
         self._resolver = resolver
         self._now = now
+        self._related = related
+
+    async def _related_check(
+        self,
+        supplier: Supplier,
+        identity: Identity,
+        index: Index | None,
+        active: ActiveList,
+        read_this_run: dict[str, RelatedParties],
+    ) -> tuple[tuple[CheckState, Reason | None], tuple[Hit, ...], str | None]:
+        if identity.state is CheckState.NOT_APPLICABLE:
+            return (CheckState.NOT_APPLICABLE, None), (), None
+        if index is None:
+            return (CheckState.NOT_SCREENED, active.reason), (), None
+        link = identity.link
+        if identity.state is not CheckState.COMPLETE or link is None or link.number is None:
+            return (CheckState.NOT_SCREENED, identity.reason or Reason.COMPANY_UNVERIFIED), (), None
+        if self._related is None:
+            return (CheckState.NOT_SCREENED, Reason.NO_KEY), (), link.number
+        # One read per company per run, a failure included; each supplier keeps its hits.
+        read = read_this_run.get(link.number)
+        if read is None:
+            try:
+                read = await self._related.related(link.number, supplier.id)
+            except LookupFailedError as exc:
+                read = RelatedParties((), True, exc.reason)
+            read_this_run[link.number] = read
+        hits = tuple(h for party in read.parties for h in index.screen(party.subject()))
+        if read.failure is not None:
+            state: tuple[CheckState, Reason | None] = (CheckState.NOT_SCREENED, read.failure)
+        elif read.incomplete:
+            state = (CheckState.NOT_SCREENED, Reason.CH_INCOMPLETE)
+        else:
+            state = (CheckState.COMPLETE, None)
+        return state, hits, link.number
 
     async def _subject(self, tenant_id: UUID, supplier: Supplier, identity: Identity) -> Subject:
         # A non-company keeps an old link as evidence, but its identifiers corroborate nothing.
@@ -523,18 +657,22 @@ class Screener:
             direct: tuple[CheckState, Reason | None] = (CheckState.NOT_SCREENED, active.reason)
         else:
             direct = (CheckState.COMPLETE, None)
-        related = (CheckState.NOT_SCREENED, Reason.RELATED_NOT_RUN)
         results = []
+        read_this_run: dict[str, RelatedParties] = {}
         for supplier, identity in states:
             hits: tuple[Hit, ...] = ()
             if index is not None:
                 hits = tuple(index.screen(await self._subject(tenant_id, supplier, identity)))
+            related, related_hits, number = await self._related_check(
+                supplier, identity, index, active, read_this_run
+            )
+            hits += related_hits
             incomplete = any(
                 state is CheckState.NOT_SCREENED for state, _ in (direct, _state(identity), related)
             )
             results.append(
                 SupplierResult(supplier.id, overall(hits, incomplete), direct, _state(identity),
-                               related, hits)
+                               related, hits, number)
             )  # fmt: skip
         record = RunRecord(
             uuid4(), active, "SUPPLIER" if supplier_id else "ALL", started, tuple(results)
@@ -569,7 +707,9 @@ class Screener:
         with the current list's reason while no list is active, and otherwise with
         ``DIRECT_NOT_RUN`` until the supplier's latest result is complete against the
         active list. An earlier failure's reason is kept in its run, not repeated here.
-        ``RELATED_NOT_RUN`` is never listed.
+        The related check, once identity is complete, is pending until the latest result
+        completed it against the active list and the current link: with that result's
+        Companies House reason when it failed there, otherwise ``RELATED_NOT_RUN``.
 
         Args:
             tenant_id (UUID): The tenant.
@@ -578,17 +718,24 @@ class Screener:
             list[Pending]: By supplier id, then reason.
         """
         found = {(p.supplier_id, p.reason) for p in await self._resolver.pending(tenant_id)}
-        latest = await self._screening.latest_direct(tenant_id)
+        latest = await self._screening.latest_results(tenant_id)
         active = await self._lists.active()
         rerun = active.reason or Reason.DIRECT_NOT_RUN
-        for supplier, _ in await self._resolver.states(tenant_id):
+        for supplier, identity in await self._resolver.states(tenant_id):
             last = latest.get(supplier.id)
-            complete = (
-                active.list_id is not None and last is not None and last.reason is None
-                and last.list_id == active.list_id
-            )  # fmt: skip
-            if not complete:
+            current = (
+                active.list_id is not None and last is not None and last.list_id == active.list_id
+            )
+            if not (current and last is not None and last.reason is None):
                 found.add((supplier.id, rerun))
+            link = identity.link
+            if identity.state is not CheckState.COMPLETE or link is None or active.list_id is None:
+                continue  # identity's own reason, or the list's, already covers it
+            same = current and last is not None and last.company_number == link.number
+            if same and last is not None and last.related is CheckState.COMPLETE:
+                continue
+            failed = last.related_reason if same and last is not None else None
+            found.add((supplier.id, failed if failed in _CALL_FAILURES else Reason.RELATED_NOT_RUN))
         return [Pending(s, r) for s, r in sorted(found, key=lambda p: (str(p[0]), p[1].value))]
 
 

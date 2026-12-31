@@ -304,7 +304,7 @@ export function QueuePage({ client, focus, limit }: Props) {
 
 /** Numbered pages, centred: First, Previous, the numbers, Next, Last; the range on the
  * left and cases per page on the right. Shown only when the cases fill more than a page. */
-function Pager(props: {
+export function Pager(props: {
   page: number
   size: number
   total: number
@@ -369,7 +369,7 @@ function Pager(props: {
 }
 
 /** A labelled native select: real options on every device, sized to the form. */
-function Choice({
+export function Choice({
   id, label: text, value, onChange, children,
 }: {
   id: string

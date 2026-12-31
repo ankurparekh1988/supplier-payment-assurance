@@ -293,7 +293,7 @@ CLEARED = (
     "case_revision_seal",
     "case_revision", "review_case", "case_build_batch_plan", "case_build_target",
     "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
-    "duplicate_run_slot", "duplicate_run", "screening_hit", "screening_case",
+    "duplicate_run_slot", "duplicate_run", "screening_decision", "screening_hit", "screening_case",
     "screening_result", "screening_run", "sanction_load", "sanction_entry", "sanction_list",
     "supplier_company", "company_check",
     "supplier_resolution", "supplier_alias",
