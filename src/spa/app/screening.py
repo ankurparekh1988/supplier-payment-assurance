@@ -8,7 +8,8 @@ against the returned profile (``OPERATOR_CONFIRMED``). ``unlink`` reverses eithe
 with a new version. Nothing is retried: a missing key, a 429, a 5xx or a timeout is
 recorded as that check's outcome and leaves identity ``NOT_SCREENED``, and so does a
 failed re-check of the linked company. A search that didn't read every result is
-incomplete (``CH_INCOMPLETE``) and never auto-links.
+recorded as incomplete; it still auto-links one exact active name, and without a link
+the supplier is pending as ``CH_INCOMPLETE``.
 
 Identity applies only to suppliers with a company legal form; for any other supplier
 it is ``NOT_APPLICABLE``, nothing is requested or recorded, and there is no pending
@@ -537,7 +538,7 @@ class CompanyResolver:
             return await self._searched(
                 tenant_id, supplier, outcome, throttled=outcome is Outcome.CH_RATE_LIMITED
             )
-        assessment = assess(supplier.aliases, listed, incomplete)
+        assessment = assess(supplier.aliases, listed)
         outcome = (
             Outcome.AMBIGUOUS
             if assessment.ambiguous

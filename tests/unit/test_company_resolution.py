@@ -359,15 +359,20 @@ async def test_two_qualifying_profiles_without_a_confirmed_choice_stay_ambiguous
     assert (await r.identity(TENANT_A, supplier)).state is CheckState.COMPLETE
 
 
-async def test_a_search_stopped_at_its_page_limit_never_auto_links(
+async def test_a_search_stopped_at_its_page_limit_still_auto_links_one_exact_active_name(
     store: MemoryStore, registry: Registry
 ) -> None:
     supplier = store.add(TENANT_A, "Acme Widgets Ltd")
     registry.company("01234567", "ACME WIDGETS LIMITED")
     registry.incomplete = True
     result = await resolver(store, registry).search(TENANT_A, supplier)
-    assert (result.incomplete, result.linked) == (True, None)
-    assert store.recorded(supplier)[0].incomplete
+    assert result.incomplete and result.linked is not None
+    assert (result.linked.method, result.linked.number) == (
+        Method.AUTO_EXACT_CURRENT,
+        "01234567",
+    )
+    assert result.identity.state is CheckState.COMPLETE
+    assert store.recorded(supplier)[0].incomplete  # the evidence keeps the stop
 
 
 async def test_a_profile_that_no_longer_matches_is_not_auto_linked(
@@ -545,7 +550,7 @@ async def test_counts_split_links_by_method_and_failures_by_reason(
 # --- Evidence an automatic link needs (R264-03) ---
 
 
-async def test_an_incomplete_search_never_auto_links_and_is_pending_as_incomplete(
+async def test_an_incomplete_search_links_an_exact_name_only_after_its_profile_read(
     store: MemoryStore, registry: Registry
 ) -> None:
     supplier = store.add(TENANT_A, "Acme Widgets Ltd")
@@ -553,11 +558,41 @@ async def test_an_incomplete_search_never_auto_links_and_is_pending_as_incomplet
     registry.incomplete = True
     r = resolver(store, registry)
     result = await r.search(TENANT_A, supplier)
+    assert registry.calls == ["search:Acme Widgets Ltd", "profile:01234567"]
+    assert result.linked is not None and await r.pending(TENANT_A) == []
+
+
+async def test_an_incomplete_search_without_an_exact_name_stays_pending_as_incomplete(
+    store: MemoryStore, registry: Registry
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGET LIMITED")  # near, not exact
+    registry.incomplete = True
+    r = resolver(store, registry)
+    result = await r.search(TENANT_A, supplier)
     assert (result.linked, result.identity.reason) == (None, Reason.CH_INCOMPLETE)
-    assert registry.calls == ["search:Acme Widgets Ltd"]  # no profile read either
+    assert registry.calls == ["search:Acme Widgets Ltd"]  # no profile read
     assert await r.pending(TENANT_A) == [Pending(supplier, Reason.CH_INCOMPLETE)]
     # The evidence still supports an operator's verification.
     assert (await r.verify(TENANT_A, supplier, "01234567", yes)).linked is not None
+
+
+@pytest.mark.parametrize(
+    ("second", "status"),
+    [("SC123456", "active"), ("07654321", "unknown")],
+    ids=["two-exact-active", "exact-with-unknown-status"],
+)
+async def test_an_incomplete_search_still_needs_a_person_for_a_second_exact_name(
+    store: MemoryStore, registry: Registry, second: str, status: str
+) -> None:
+    supplier = store.add(TENANT_A, "Acme Widgets Ltd")
+    registry.company("01234567", "ACME WIDGETS LIMITED")
+    registry.company(second, "ACME WIDGETS LTD", status)
+    registry.incomplete = True
+    result = await resolver(store, registry).search(TENANT_A, supplier)
+    assert result.linked is None
+    assert registry.calls == ["search:Acme Widgets Ltd"]
+    assert result.identity.reason is Reason.COMPANY_AMBIGUOUS
 
 
 async def test_a_profile_for_another_number_never_links_on_either_path(

@@ -180,7 +180,7 @@ class Assessment:
     Attributes:
         candidates (tuple[Candidate, ...]): Qualifying companies, best first.
         auto_link (Candidate | None): The one active company whose current name equals
-            the supplier's exactly, when the search was complete.
+            the supplier's exactly, among the results returned.
     """
 
     candidates: tuple[Candidate, ...]
@@ -217,19 +217,19 @@ def canonical_number(value: str) -> str | None:
     return text if _NUMBER.match(text) else None
 
 
-def assess(aliases: Sequence[str], listed: Sequence[Listed], incomplete: bool) -> Assessment:
+def assess(aliases: Sequence[str], listed: Sequence[Listed]) -> Assessment:
     """Score a search result against a supplier's spellings.
 
     Auto-links only when exactly one active company's normalised current name equals a
-    normalised spelling, no other exact name has an unknown status, and the search was
-    complete. Previous names aren't in ``listed``; dissolved companies, fuzzy scores
-    (even 100) and two exact active companies never auto-link.
+    normalised spelling and no other exact name has an unknown status. A search that
+    stopped before reading every result still qualifies (owner direction): the stop is
+    kept as evidence, and the profile read must confirm the name. Previous names aren't
+    in ``listed``; dissolved companies, fuzzy scores (even 100) and two exact active
+    companies never auto-link.
 
     Args:
         aliases (Sequence[str]): The supplier's published spellings.
         listed (Sequence[Listed]): Every company the search returned.
-        incomplete (bool): The search didn't prove it read every result (page limit,
-            a short or unusable page, or no total).
 
     Returns:
         Assessment: Qualifying candidates and any automatic link.
@@ -247,7 +247,7 @@ def assess(aliases: Sequence[str], listed: Sequence[Listed], incomplete: bool) -
     exact = [c for c in candidates if c.exact and c.status == ACTIVE]
     # An exact name whose status is unknown may be a second active company.
     unknown = any(c.exact and c.status == UNKNOWN for c in candidates)
-    auto = exact[0] if len(exact) == 1 and not unknown and not incomplete else None
+    auto = exact[0] if len(exact) == 1 and not unknown else None
     return Assessment(candidates, auto)
 
 

@@ -461,10 +461,11 @@ evidence a person can read and reverse, never a change to the grouping.
   in a company legal form (Ltd, PLC, LLP and their long forms); anyone else is
   `NOT_APPLICABLE`, never searched or verified, never pending, even if linked.
 - **Automatic links are narrow.** Exactly one active company whose current name equals
-  the supplier's after normalization, no other exact name with an unknown status, on a
-  complete search (every page gave the same total, that many distinct usable companies
-  arrived, within five pages), confirmed by a profile read of that same number.
-  Everything else waits for a person to confirm a number at a prompt.
+  the supplier's after normalization among the results returned, no other exact name
+  with an unknown status, confirmed by a profile read of that same number. A search
+  that stopped at five pages still qualifies, and its stop stays in the evidence; an
+  exact company on an unread page can't be seen. Everything else waits for a person to
+  confirm a number at a prompt.
 - **Re-checks.** A failed or empty read of the linked number leaves the link in place
   but the identity not screened, with its reason, until a later read succeeds. A
   confirmed profile with changed facts becomes a new link version, so the dated view
