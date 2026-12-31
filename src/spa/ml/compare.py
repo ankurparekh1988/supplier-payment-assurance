@@ -513,13 +513,16 @@ def _track(path: Path, report: dict[str, Any]) -> None:
         mlflow.log_dict(report, "report.json")
 
 
-def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dict[str, Any]:
+def evaluate(
+    data: data_dir.Data, record: frozen.Frozen, frozen_sha: str, *, fit: bool = True
+) -> dict[str, Any]:
     """Run the frozen comparison: eligibility, fit, grid choice, one test score, decision.
 
     Args:
         data (data_dir.Data): The data the record was frozen from.
         record (frozen.Frozen): The checked frozen record.
         frozen_sha (str): Its hash.
+        fit (bool): False stops after the eligibility counts and thresholds, before any fit.
 
     Returns:
         dict: The report.
@@ -575,6 +578,9 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
     for name, run in (("validation", val), ("test", test)):
         if len(run.pool) < K:
             return unavailable(f"{name} has {len(run.pool)} eligible rows (< {K})")
+    if not fit:
+        report["decision"] = "NOT_FITTED"
+        return report
 
     grid: list[dict[str, Any]] = []
     best: tuple[Fraction, model.Model] | None = None
@@ -652,17 +658,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     e.add_argument("--expect", required=True, help="the SHA-256 recorded before the fit")
     e.add_argument("--report", type=Path, required=True)
     e.add_argument("--tracking", type=Path, default=Path("captures/mlruns"))
+    e.add_argument("--eligibility-only", action="store_true", help="counts and thresholds; no fit")
     args = parser.parse_args(argv)
     if args.command == "freeze":
         print(frozen.freeze(args.spec, data_dir.read_data(args.data).rows, args.out))
         return 0
     record = frozen.read_frozen(args.frozen, args.expect)
-    report = evaluate(data_dir.read_data(args.data), record, args.expect)
-    try:
-        _track(args.tracking, report)
-        report["tracking"] = "written"
-    except Exception as exc:  # tracking is logging only; the report stands
-        report["tracking"] = f"not written: {type(exc).__name__}"
+    report = evaluate(
+        data_dir.read_data(args.data), record, args.expect, fit=not args.eligibility_only
+    )
+    if args.eligibility_only:
+        report["tracking"] = "not written: eligibility only"
+    else:
+        try:
+            _track(args.tracking, report)
+            report["tracking"] = "written"
+        except Exception as exc:  # tracking is logging only; the report stands
+            report["tracking"] = f"not written: {type(exc).__name__}"
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return 0

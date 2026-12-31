@@ -354,3 +354,26 @@ def test_changed_data_is_refused_as_unavailable(
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["decision"] == "UNAVAILABLE"
     assert written["reason"] == "the data differs from the frozen record"
+
+
+def test_eligibility_only_records_the_counts_and_fits_nothing(
+    data_dir: Path, frozen_out: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record, expected = frozen_out
+
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("fitted in an eligibility-only run")
+
+    monkeypatch.setattr(model, "fit", never)
+    monkeypatch.setattr(compare, "_track", never)
+    out = tmp_path / "eligibility.json"
+    compare.main(
+        [
+            *("evaluate", "--data", str(data_dir), "--frozen", str(record), "--expect", expected),
+            *("--report", str(out), "--eligibility-only"),
+        ]
+    )
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["decision"] == "NOT_FITTED"
+    assert written["splits"]["development"]["counts"]["eligible_population"] >= 1000
+    assert written["tracking"] == "not written: eligibility only"
