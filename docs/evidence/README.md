@@ -24,6 +24,7 @@ measurements and evaluation outputs. No secrets, personal data or restricted sou
 - [Two real Leeds months resolved into suppliers](resolve-leeds-2026-08-09.md)
 - [Duplicate detection at full historical size](detect-full-size-local.md)
 - [One real Leeds month through detection, company identity and screening](screen-leeds-2026-09.md)
+- [Rules alone against rules plus a model, six Leeds months](anomaly-comparison.md)
 
 ## Hosted
 
