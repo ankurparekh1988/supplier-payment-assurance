@@ -632,14 +632,21 @@ async def test_the_currency_role_holds_exactly_its_reads(env: Env) -> None:
     got: dict[str, set[str]] = {}
     for r in rows:
         got.setdefault(r.table_name, set()).add(r.column_name)
-    from tests.integration.db.registry import CURRENCY_READS, PROVENANCE_READS
+    from tests.integration.db.registry import (
+        ANOMALY_CURRENCY_READS,
+        CURRENCY_READS,
+        PROVENANCE_READS,
+    )
 
     expected: dict[str, set[str]] = {}
-    # Evidence currency's reads, plus the provenance functions' (migration 0012).
-    for t, cols in [*CURRENCY_READS.items(), *PROVENANCE_READS.items()]:
+    # Evidence currency's reads, the provenance functions' (migration 0012) and anomaly
+    # currency's (migration 0020).
+    reads = [*CURRENCY_READS.items(), *PROVENANCE_READS.items(), *ANOMALY_CURRENCY_READS.items()]
+    for t, cols in reads:
         expected.setdefault(t.removeprefix("spa."), set()).update(
             c.strip() for c in cols.split(",")
         )
+    expected["duplicate_run_seal"].add("sealed_at")  # which dup run is the latest sealed
     views = {"month_current_version", "month_supplier_coverage"}
     assert {k: v for k, v in got.items() if k not in views} == expected
     members = await env.sql(

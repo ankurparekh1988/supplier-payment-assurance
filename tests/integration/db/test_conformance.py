@@ -397,4 +397,5 @@ def test_function_registry_covers_definer_functions() -> None:
         "spa.case_provenance(uuid,integer)",
         "spa.evidence_provenance()",
         "spa.window_transition(bigint,text,uuid)",
+        "spa.anomaly_evidence_state()",
     ]

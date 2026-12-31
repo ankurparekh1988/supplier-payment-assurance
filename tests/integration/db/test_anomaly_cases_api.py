@@ -241,9 +241,11 @@ async def test_stale_versions_reused_keys_decided_and_not_current_are_conflicts(
     assert_problem(await decide(analyst, acme, version=2), 409, "not_decidable")
     await search(api.data, await supplier_of(api.data, "Beta Gadgets Ltd"))
     assert_problem(await decide(analyst, beta), 409, "evidence_not_current")
-    refused = await api.sql(
+    refused = await api.sql(  # the audit log is append-only: earlier tests' rows remain
         "SELECT count(*) AS n FROM spa.audit_event WHERE action = 'case.decision_refused' "
-        "AND object_type = 'anomaly_case'"
+        "AND object_type = 'anomaly_case' AND object_id IN (:a, :b)",
+        a=UUID(acme["id"]),
+        b=UUID(beta["id"]),
     )
     assert refused[0].n == 4
 
@@ -390,7 +392,9 @@ async def test_a_decision_writes_the_recovery_audit_event(api: ApiEnv) -> None:
     assert (await decide(analyst, acme)).status_code == 200
     [event] = await api.sql(
         "SELECT actor_kind, actor_pseudonym, action, object_type, object_id, outcome, reason, "
-        "before_state, after_state FROM spa.audit_event WHERE object_type = 'anomaly_case'"
+        "before_state, after_state FROM spa.audit_event WHERE object_type = 'anomaly_case' "
+        "AND object_id = :c",
+        c=UUID(acme["id"]),
     )
     assert (event.actor_kind, event.action, event.object_id, event.outcome, event.reason) == (
         "HUMAN", "case.decided", UUID(acme["id"]), "SUCCEEDED", "no_issue",

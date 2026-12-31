@@ -119,6 +119,7 @@ _POST_DISSOLUTION = text(
     "(SELECT coalesce(sum(amount), 0) FROM f) AS gross, (SELECT count(*) FROM f) AS payments, "
     "(SELECT count(*) FROM f WHERE credit_unresolved) AS unresolved"
 )
+_CENTS: Final = Decimal("0.01")
 _RETRY_STATES: Final = frozenset({"55P03", "57014", "40P01", "40001"})
 _NOT_CURRENT: Final = "decision must cite the case as it stands on current evidence"
 
@@ -136,7 +137,8 @@ async def post_dissolution(connection: AsyncConnection) -> PostDissolution:
     r = (await connection.execute(_POST_DISSOLUTION)).one()
     if int(r.targets) == 0 or int(r.not_current) > 0:
         return PostDissolution(None, None, None, current=False)
-    return PostDissolution(f"{Decimal(r.gross):f}", int(r.payments), int(r.unresolved), True)
+    gross = Decimal(r.gross).quantize(_CENTS)  # no flags sums to a bare 0
+    return PostDissolution(f"{gross:f}", int(r.payments), int(r.unresolved), True)
 
 
 def _summary(r: Any) -> AnomalySummary:

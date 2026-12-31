@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_CONTRACTS = 9
+EXPECTED_CONTRACTS = 10
 LINT_IMPORTS = shutil.which("lint-imports")
 
 
