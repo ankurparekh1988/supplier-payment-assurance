@@ -52,6 +52,12 @@ _LIST = text(
     "AND c.id > CAST(:after AS uuid))))) "
     f"ORDER BY {_RANK}, p.amount DESC, c.id LIMIT :limit"
 )
+_GAPS = text(
+    "SELECT split_part(e.k, '.', 1) || '.' || split_part(e.k, '.', 3) AS key, "
+    "sum(e.v::int)::int AS n FROM (SELECT DISTINCT ON (source, period) counts "
+    "FROM spa.anomaly_run ORDER BY source, period, sealed_at DESC, id DESC) r, "
+    "jsonb_each_text(r.counts) AS e(k, v) WHERE e.k LIKE '%.GAP.%' GROUP BY 1 ORDER BY 1"
+)
 _DETAIL = text(
     f"SELECT {_COLUMNS}, f.outcomes, f.reversal, f.credit_id, "
     "(SELECT coalesce(json_agg(d ORDER BY d.decided_at DESC, d.id), '[]') FROM ("
@@ -196,6 +202,15 @@ class PostgresAnomalyCases:
              "amount": amount, "after": last, "limit": limit},
         )  # fmt: skip
         return [_summary(r) for r in rows]
+
+    async def gap_counts(self) -> dict[str, int]:
+        """Return rows not evaluated by ``KIND.REASON``, over each target's latest run.
+
+        Returns:
+            dict[str, int]: The counts; empty before any run.
+        """
+        rows = await self._connection.execute(_GAPS)
+        return {r.key: r.n for r in rows}
 
     async def detail(self, case_id: UUID) -> AnomalyDetail | None:
         """Return one case with its rule outcomes and latest decisions.

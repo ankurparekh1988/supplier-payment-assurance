@@ -58,6 +58,10 @@ class AnomalyPageView(BaseModel):
 
     items: list[AnomalyCaseView]
     next_cursor: str | None
+    gaps: dict[str, int] = Field(
+        description="Rows not evaluated, by KIND.REASON, over each target's latest run; "
+        "whatever the filters. A gap is never a clear result."
+    )
 
 
 class RuleOutcomeView(BaseModel):
@@ -204,7 +208,9 @@ def anomalies_router() -> APIRouter:
             AnomalyPageView: The page.
         """
         page = await service.list_cases(token, tenant, status, kind, severity, cursor, limit)
-        return AnomalyPageView(items=[_case(s) for s in page.items], next_cursor=page.next_cursor)
+        return AnomalyPageView(
+            items=[_case(s) for s in page.items], next_cursor=page.next_cursor, gaps=page.gaps
+        )
 
     @router.get("/{case_id}")
     async def detail(

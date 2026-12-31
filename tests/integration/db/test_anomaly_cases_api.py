@@ -156,6 +156,14 @@ async def test_an_analyst_reads_the_queue_and_the_evidence(api: ApiEnv) -> None:
     ]
     assert all(c["evidence_current"] and c["exposure"] is None for c in found)
     assert await queue(analyst, kind="UNMATCHED_CREDIT") == found[1:]
+    [run] = await api.sql("SELECT counts FROM spa.anomaly_run")
+    gaps = {
+        f"{k.split('.')[0]}.{k.split('.')[2]}": v for k, v in run.counts.items() if ".GAP." in k
+    }
+    page = await api.client.get(
+        BASE, headers=analyst.headers(TENANT_A), params={"kind": "OFF_CYCLE"}
+    )
+    assert page.json()["gaps"] == gaps  # whatever the filters
 
     detail = (await analyst.get(f"{BASE}/{found[0]['id']}", TENANT_A)).json()
     rules = {r["kind"]: r for r in detail["rules"]}

@@ -8,6 +8,9 @@ import { checkEvery, idleStep } from './auth/idle'
 import { Session, type SessionProof, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
 import { Announcer } from './announce'
+import { AnomalyCasePage } from './cases/AnomalyCasePage'
+import { AnomalyDecisionPanel } from './cases/AnomalyDecisionPanel'
+import { AnomalyQueuePage } from './cases/AnomalyQueuePage'
 import { CasePage } from './cases/CasePage'
 import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
@@ -35,6 +38,8 @@ const AREA: Partial<Record<Route['kind'], { area: Area; page: 'list' | 'item' }>
   case: { area: 'recovery', page: 'item' },
   screening: { area: 'screening', page: 'list' },
   'screening-case': { area: 'screening', page: 'item' },
+  anomalies: { area: 'recovery', page: 'list' },
+  'anomaly-case': { area: 'recovery', page: 'item' },
 }
 
 const CHANGED_TEXT = 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.'
@@ -274,6 +279,34 @@ export function App({ source, config }: Props) {
                   source !== null && (
                     <DecisionPanel
                       key={`${detail.case.version}-${detail.case.revision_no}`}
+                      client={client}
+                      source={source}
+                      account={signIn.account}
+                      me={signIn.me}
+                      detail={detail}
+                      onNotice={notify}
+                      onOutcome={(o) =>
+                        o.kind === 'recorded'
+                          ? settle(o.text, 'success')
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
+                      }
+                    />
+                  )
+                }
+              />
+            )}
+            {route.kind === 'anomalies' && <AnomalyQueuePage client={client} focus={changes > 0} />}
+            {route.kind === 'anomaly-case' && (
+              <AnomalyCasePage
+                key={route.id}
+                client={client}
+                id={route.id}
+                me={signIn.me}
+                focus={changes > 0}
+                decision={({ detail, settle, notify }) =>
+                  source !== null && (
+                    <AnomalyDecisionPanel
+                      key={detail.case.version}
                       client={client}
                       source={source}
                       account={signIn.account}

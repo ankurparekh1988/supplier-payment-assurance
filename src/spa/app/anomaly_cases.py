@@ -152,10 +152,13 @@ class AnomalyPage:
     Attributes:
         items (tuple[AnomalySummary, ...]): The cases.
         next_cursor (str | None): The next page's cursor.
+        gaps (dict[str, int]): Rows not evaluated, by ``KIND.REASON``, summed over each
+            target's latest run; whatever the filters.
     """
 
     items: tuple[AnomalySummary, ...]
     next_cursor: str | None
+    gaps: dict[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +211,9 @@ class AnomalyTransaction(Protocol):
         after: Position | None,
     ) -> list[AnomalySummary]:  # fmt: skip
         """A page of cases (one statement)."""
+
+    async def gap_counts(self) -> dict[str, int]:
+        """Rows not evaluated by ``KIND.REASON``, over each target's latest run."""
 
     async def detail(self, case_id: UUID) -> AnomalyDetail | None:
         """One case with its outcomes and decisions (one statement)."""
@@ -353,8 +359,10 @@ class AnomalyCaseService:
             rows = await tx.list_cases(
                 tuple(status or DEFAULT_STATUSES), kind, severity, limit + 1, after
             )
+            gaps = await tx.gap_counts()
         page = rows[:limit]
-        return AnomalyPage(tuple(page), encode_cursor(page[-1]) if len(rows) > limit else None)
+        cursor_out = encode_cursor(page[-1]) if len(rows) > limit else None
+        return AnomalyPage(tuple(page), cursor_out, gaps)
 
     async def detail(self, token: str, tenant: str | None, case_id: UUID) -> AnomalyDetail:
         """Return one case with its rule outcomes and decisions.

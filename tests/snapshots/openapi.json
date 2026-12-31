@@ -307,6 +307,14 @@
       "AnomalyPageView": {
         "description": "A page of anomaly cases, highest severity and amount first.",
         "properties": {
+          "gaps": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Rows not evaluated, by KIND.REASON, over each target's latest run; whatever the filters. A gap is never a clear result.",
+            "title": "Gaps",
+            "type": "object"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/AnomalyCaseView"
@@ -328,7 +336,8 @@
         },
         "required": [
           "items",
-          "next_cursor"
+          "next_cursor",
+          "gaps"
         ],
         "title": "AnomalyPageView",
         "type": "object"

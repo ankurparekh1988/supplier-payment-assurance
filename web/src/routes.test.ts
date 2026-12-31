@@ -28,3 +28,9 @@ test('anything else is not found', () => {
   expect(parseRoute('#/cases/not-a-uuid')).toEqual({ kind: 'not-found' })
   expect(parseRoute('#/nope')).toEqual({ kind: 'not-found' })
 })
+
+test('the anomaly cases, and one by its UUID', () => {
+  expect(parseRoute('#/cases/anomalies')).toEqual({ kind: 'anomalies' })
+  expect(parseRoute(`#/cases/anomalies/${ID}`)).toEqual({ kind: 'anomaly-case', id: ID })
+  expect(parseRoute('#/cases/anomalies/not-a-uuid')).toEqual({ kind: 'not-found' })
+})

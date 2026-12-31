@@ -10,6 +10,7 @@ import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
 import { Loader } from '../Loader'
 import { exposureSplit } from './exposure'
 import { PageContainer, RECOVERY } from '../PageContainer'
+import { RecoverySwitch, SeparateFigures } from './RecoveryHeader'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -149,6 +150,7 @@ export function QueuePage({ client, focus, limit }: Props) {
   return (
     <>
       <PageContainer title="Duplicate recovery review" subtitle="Review potential duplicate supplier payments within your organisation." trail={RECOVERY} focus={focus} />
+      <RecoverySwitch current="duplicates" />
       <EvidenceBanner summary={summary} />
       {/* The server searches every case the organisation holds, so the note says so. */}
       <FilterToolbar label="Find cases" note="Searches all of your organisation's cases, not only this page.">
@@ -484,6 +486,7 @@ function SummaryCards({ s }: { s: TenantSummary }) {
       <p className="caption" style={{ margin: '12px 0 0' }}>
         {s.potential_exposure !== null ? `Total ${formatMoney(s.potential_exposure)}: ${s.label}` : s.label}
       </p>
+      <SeparateFigures summary={s} only="second" />
       {s.provenance !== null && (
         <p className="provenance" style={{ margin: '4px 0 0' }}>
           Evidence: {provenanceText(s.provenance, s.sources)}

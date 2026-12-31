@@ -93,6 +93,9 @@ class FakeTx:
     async def list_cases(self, *args: Any) -> list[AnomalySummary]:
         return [summary(), summary()]
 
+    async def gap_counts(self) -> dict[str, int]:
+        return {"UNUSUAL_AMOUNT.HISTORY_GAP": 3}
+
 
 @dataclass
 class FakeAuthorized:
@@ -194,6 +197,11 @@ async def test_a_page_has_a_cursor_that_round_trips() -> None:
     assert len(page.items) == 1 and page.next_cursor is not None
     assert decode_cursor(page.next_cursor) == (0, "6000.00", str(CASE))
     assert decode_cursor(encode_cursor(summary())) == (0, "6000.00", str(CASE))
+
+
+async def test_a_page_carries_the_gap_counts_of_the_latest_runs() -> None:
+    page = await service(FakeTx()).list_cases("t", None, None, None, None, None, 1)
+    assert page.gaps == {"UNUSUAL_AMOUNT.HISTORY_GAP": 3}
 
 
 @pytest.mark.parametrize("cursor", ["", "e30", "WyIwIiwiMSJd", "WyI5IiwiMSIsIngiXQ"])

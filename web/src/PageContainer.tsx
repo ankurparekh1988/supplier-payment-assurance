@@ -11,6 +11,7 @@ export type Crumb = { label: string; href?: string }
 /** Where the recovery review sits in the lifecycle navigation. */
 export const RECOVERY: Crumb[] = [{ label: 'Payment assurance' }]
 export const CASES: Crumb[] = [...RECOVERY, { label: 'Recovery review', href: '#/' }]
+export const ANOMALIES: Crumb[] = [...RECOVERY, { label: 'Payment anomalies', href: '#/cases/anomalies' }]
 /** Where supplier screening sits: Compliance, then its case list. */
 export const COMPLIANCE: Crumb[] = [{ label: 'Compliance' }]
 export const SCREENING: Crumb[] = [...COMPLIANCE, { label: 'Supplier screening', href: '#/cases/screening' }]

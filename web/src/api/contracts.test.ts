@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { isCaseDetail, isCasePage, isMe, isMemberRow, isRowsPage, isTenantSummary } from './contracts'
+import { isCaseDetail, isCasePage, isMe, isMemberRow, isRowsPage, isTenantSummary, isAnomalyDetail, isAnomalyPage } from './contracts'
 
 const summary = {
   id: '1a2b3c4d-0000-4000-8000-000000000000',
@@ -77,14 +77,31 @@ test('me and summary', () => {
   expect(isMe(unpermitted)).toBe(false)
   const { tenant_name: _, ...unnamed } = me
   expect(isMe(unnamed)).toBe(false)
-  expect(
-    isTenantSummary({
-      state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
-      counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
-      sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
-      exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
-    }),
-  ).toBe(true)
+  const tenant = {
+    state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
+    counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
+    sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
+    exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
+    post_dissolution: { gross_value: null, payments: null, credit_unresolved: null, current: false, label: 'y' },
+  }
+  expect(isTenantSummary(tenant)).toBe(true)
+  const { post_dissolution: _d, ...oneFigure } = tenant
+  expect(isTenantSummary(oneFigure)).toBe(false)
+})
+
+test('anomaly cases: a page with gap counts, and a detail with each rule', () => {
+  const c = {
+    id: summary.id, payment_id: summary.id, source: 'leeds-spending', source_name: 'Leeds City Council',
+    period: '2026-09', payment_date: '2026-09-15', supplier: null, status: 'REVIEW_REQUIRED', severity: 'MEDIUM',
+    kinds: ['UNUSUAL_AMOUNT'], amount: '6000.00', exposure: null, credit_unresolved: false, evidence_current: true, version: 1,
+  }
+  expect(isAnomalyPage({ items: [c], next_cursor: null, gaps: { 'OFF_CYCLE.HISTORY_GAP': 2 } })).toBe(true)
+  expect(isAnomalyPage({ items: [c], next_cursor: null })).toBe(false)
+  expect(isAnomalyPage({ items: [{ ...c, kinds: ['SOMETHING_ELSE'] }], next_cursor: null, gaps: {} })).toBe(false)
+  const rule = { kind: 'UNUSUAL_AMOUNT', verdict: 'GAP', gap: 'HISTORY_GAP', evidence: {} }
+  const detail = { case: c, head_run_id: summary.id, reversal: null, credit_id: null, rules: [rule], decisions: [] }
+  expect(isAnomalyDetail(detail)).toBe(true)
+  expect(isAnomalyDetail({ ...detail, rules: [{ ...rule, verdict: 'MAYBE' }] })).toBe(false)
 })
 
 test('member rows: the real columns, with a null credit', () => {
