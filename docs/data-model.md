@@ -712,7 +712,7 @@ security, like the case tables. The rules and planted results are on the
 
 | Table | Holds | Mutability |
 | --- | --- | --- |
-| `anomaly_run` | One run of one month: rule fingerprint, pinned duplicate run, the month slots it read, snapshot and company digests, company watermark, counts by rule, verdict and gap reason | worker, insert-only |
+| `anomaly_run` | One run of one month: rule fingerprint, pinned duplicate run, the month slots it read, snapshot and company digests, company watermark and row count, counts by rule, verdict and gap reason | worker, insert-only |
 | `anomaly_flag` | One flag: payment, rule, severity, every rule's outcome for the payment, credit status | worker, insert-only |
 | `anomaly_case` | A case per payment: status, version, head run, digest, rules, severity, exposure, credit unresolved | updated only through its guard |
 | `anomaly_decision` | A person's decision on one version, citing the head run and digest | app, insert-only |
@@ -731,6 +731,9 @@ security, like the case tables. The rules and planted results are on the
   the same no-login reader as `spa.case_evidence_state()`. It returns each
   month's latest run as `CURRENT` or `STALE`, and each current month without a run as
   `MISSING`.
+- **Company evidence is counted as well as timed.** Link and check rows are stamped
+  when inserted, not when committed, so a run records the tenant's row count beside the
+  latest time; a check that commits after the run moves the count and makes it stale.
 - **Migration:** a downgrade is refused while any anomaly row exists.
 
 ## Window state and checkpoints

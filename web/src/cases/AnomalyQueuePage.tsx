@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { AnomalyCase, AnomalyStatus, TenantSummary } from '../api/contracts'
+import { ANOMALY_STATUSES } from '../api/contracts'
 import { useAnnounce } from '../announce'
 import { formatDate, formatMoney, label, shortId } from '../format'
 import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
@@ -20,27 +21,19 @@ import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
 import Typography from '@mui/material/Typography'
-import { exposureText, gapRows, KINDS, kindLabel, statusLabel } from './anomaly'
+import { anomalyError, exposureText, gapRows, KINDS, kindLabel, statusLabel } from './anomaly'
 import { Choice } from './QueuePage'
 import { RecoverySwitch, SeparateFigures } from './RecoveryHeader'
 
 type Props = { client: ApiClient; focus: boolean }
 
 const PAGE_SIZE = 50
-const STATUSES: AnomalyStatus[] = ['REVIEW_REQUIRED', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED']
 
 type Filters = { status: AnomalyStatus; kind: string; severity: string }
 type Load =
   | { kind: 'loading' }
   | { kind: 'ready'; items: AnomalyCase[]; next: string | null; gaps: Record<string, number>; busy: boolean }
   | { kind: 'error'; code: string }
-
-/** Plain words for a refusal or failure the anomaly list can't recover from by itself. */
-export function anomalyError(code: string): string {
-  if (code === 'forbidden') return "Your role can't view anomaly cases."
-  if (code === 'not_found') return 'Anomaly cases aren’t available for your organisation.'
-  return "The anomaly cases couldn't be loaded."
-}
 
 export function AnomalyQueuePage({ client, focus }: Props) {
   const [filters, setFilters] = useState<Filters>({ status: 'REVIEW_REQUIRED', kind: '', severity: '' })
@@ -114,7 +107,7 @@ export function AnomalyQueuePage({ client, focus }: Props) {
       <FilterToolbar label="Find anomaly cases">
         <Box component="form" aria-label="Filter anomaly cases" onSubmit={(e: React.FormEvent) => e.preventDefault()} sx={GROUP}>
           <Choice id="anomaly-status" label="Status" value={filters.status} onChange={change('status')}>
-            {STATUSES.map((s) => (
+            {ANOMALY_STATUSES.map((s) => (
               <option key={s} value={s}>
                 {statusLabel(s)}
               </option>

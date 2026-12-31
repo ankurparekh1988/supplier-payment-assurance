@@ -4,10 +4,10 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
 import type { AnomalyDetail, Me } from '../api/contracts'
-import { formatDate, formatMoment, formatMoney, label, shortId } from '../format'
+import { formatDate, formatMoment, formatMoney, formatMonth, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { ANOMALIES, PageContainer } from '../PageContainer'
-import { anomalyError } from './AnomalyQueuePage'
+import { anomalyError } from './anomaly'
 import { anomalyNotDecidable, decisionLabel, exposureText, kindLabel, ruleRows, statusLabel } from './anomaly'
 import type { CaseView } from './CasePage'
 import { Tabs } from './Tabs'
@@ -196,7 +196,7 @@ export function AnomalyCasePage({ client, id, me, focus, decision }: Props) {
           <div className="wide">
             <dt>Data source</dt>
             <dd>
-              {c.source_name} · {c.period}
+              {c.source_name} · {formatMonth(c.period)}
             </dd>
           </div>
           <div className="wide">

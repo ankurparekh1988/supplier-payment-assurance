@@ -71,6 +71,9 @@ TABLES = [
         snapshot_digest {HEX.format("snapshot_digest")},
         company_digest {HEX.format("company_digest")},
         company_watermark timestamptz,
+        -- Rows are stamped when inserted, not when committed; both tables are insert-only,
+        -- so a late commit still moves the count.
+        company_rows bigint NOT NULL CHECK (company_rows >= 0),
         counts jsonb NOT NULL CHECK (jsonb_typeof(counts) = 'object'),
         outcome text NOT NULL CHECK (outcome = 'EVALUATED'),
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -122,8 +125,9 @@ TABLES = [
         version integer NOT NULL CHECK (version >= 1),
         head_run_id uuid NOT NULL,
         digest {HEX.format("digest")},
-        kinds text[] NOT NULL CHECK (cardinality(kinds) BETWEEN 1 AND 4
-            AND kinds <@ ARRAY[{_QUOTED}]::text[]),
+        -- BETWEEN last: as the left side of an AND it restores as a different tree.
+        kinds text[] NOT NULL CHECK (kinds <@ ARRAY[{_QUOTED}]::text[]
+            AND cardinality(kinds) BETWEEN 1 AND 4),
         severity text NOT NULL CHECK (severity IN {SEVERITIES}),
         exposure {EXPOSURE.format("exposure")},
         credit_unresolved boolean NOT NULL,
@@ -194,7 +198,7 @@ _DUP_CURRENT = """r.dup_run_id = (
               JOIN spa.duplicate_run_seal s ON s.tenant_id = d.tenant_id AND s.run_id = d.id
              WHERE d.tenant_id = r.tenant_id AND d.source = r.source AND d.period = r.period
              ORDER BY s.sealed_at DESC, d.id DESC LIMIT 1)"""
-_COMPANY_CURRENT = "(w.at IS NULL OR w.at <= r.company_watermark)"
+_COMPANY_CURRENT = "(w.n = r.company_rows AND (w.at IS NULL OR w.at <= r.company_watermark))"
 
 FUNCTION = f"""CREATE FUNCTION spa.anomaly_evidence_state()
         RETURNS TABLE (source text, period date, run_id uuid, state text)
@@ -208,10 +212,13 @@ FUNCTION = f"""CREATE FUNCTION spa.anomaly_evidence_state()
                 (SELECT max(sc.created_at) FROM spa.supplier_company sc, t
                   WHERE sc.tenant_id = t.id),
                 (SELECT max(cc.checked_at) FROM spa.company_check cc, t
-                  WHERE cc.tenant_id = t.id)) AS at),
+                  WHERE cc.tenant_id = t.id)) AS at,
+                (SELECT count(*) FROM spa.supplier_company sc, t WHERE sc.tenant_id = t.id)
+              + (SELECT count(*) FROM spa.company_check cc, t WHERE cc.tenant_id = t.id) AS n),
         r AS (
             SELECT DISTINCT ON (ar.source, ar.period) ar.tenant_id, ar.id, ar.manifest_id,
-                   ar.source, ar.period, ar.dup_run_id, ar.slots, ar.company_watermark
+                   ar.source, ar.period, ar.dup_run_id, ar.slots, ar.company_watermark,
+                   ar.company_rows
               FROM spa.anomaly_run ar, t
              WHERE ar.tenant_id = t.id
              ORDER BY ar.source, ar.period, ar.sealed_at DESC, ar.id DESC)
@@ -232,7 +239,7 @@ FUNCTION = f"""CREATE FUNCTION spa.anomaly_evidence_state()
 # carries the role's policy (0008); it gains one column.
 CURRENCY_READS = {
     "anomaly_run": "tenant_id, id, manifest_id, source, period, dup_run_id, slots, "
-    "company_watermark, sealed_at",
+    "company_watermark, company_rows, sealed_at",
     "supplier_company": "tenant_id, created_at",
     "company_check": "tenant_id, checked_at",
 }
@@ -359,7 +366,8 @@ TABLE_NAMES = ("anomaly_decision", "anomaly_case", "anomaly_flag", "anomaly_run"
 WORKER_INSERTS = {
     "anomaly_run": (
         "tenant_id, id, manifest_id, source, period, rule_version, rule_fingerprint, "
-        "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, counts, outcome"
+        "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, company_rows, "
+        "counts, outcome"
     ),
     "anomaly_flag": (
         "tenant_id, id, run_id, payment_id, kind, severity, outcomes, reversal, credit_id, "

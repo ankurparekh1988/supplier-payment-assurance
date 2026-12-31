@@ -30,25 +30,32 @@ export function RecoverySwitch({ current }: { current: 'duplicates' | 'anomalies
   )
 }
 
+/** One summary metric: title, value (a dash when the server has none) and a caption. */
+export function Metric({ title, value, caption }: { title: string; value: string; caption: string }) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
+      <Typography component="h3" variant="h3">
+        {title}
+      </Typography>
+      <p className="metric-value" style={{ margin: '8px 0' }}>
+        {value}
+      </p>
+      <p className="caption" style={{ margin: 0 }}>
+        {caption}
+      </p>
+    </Paper>
+  )
+}
+
 /** Both figures, each with its own label, and the note that they are not added. */
 export function SeparateFigures({ summary, only }: { summary: TenantSummary; only?: 'second' }) {
   const { figures, note } = summaryFigures(summary)
   const shown = only === 'second' ? figures.slice(1) : figures
   return (
     <Box component="section" aria-label="Separate figures" sx={{ mt: 2 }}>
-      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(2, 1fr)' }}>
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: `repeat(${shown.length}, 1fr)` }}>
         {shown.map((f) => (
-          <Paper key={f.title} variant="outlined" sx={{ p: 2, minWidth: 0 }}>
-            <Typography component="h3" variant="h3">
-              {f.title}
-            </Typography>
-            <p className="metric-value" style={{ margin: '8px 0' }}>
-              {f.value}
-            </p>
-            <p className="caption" style={{ margin: 0 }}>
-              {f.caption}
-            </p>
-          </Paper>
+          <Metric key={f.title} {...f} />
         ))}
       </Box>
       <p className="caption" style={{ margin: '8px 0 0' }}>

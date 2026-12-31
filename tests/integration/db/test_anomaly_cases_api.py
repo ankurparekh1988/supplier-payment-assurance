@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from spa.api.app import create_app
+from spa.app.anomaly_cases import AnomalyCaseService
 from spa.app.cases import CaseService
 from spa.app.identity import IdentityService, Pseudonyms
 from spa.app.investigations import InvestigationService
@@ -97,6 +98,7 @@ async def api(env: Env) -> AsyncIterator[ApiEnv]:
         identity_provider=identity,
         case_provider=lambda service: CaseService(service, GATE),
         investigation_provider=investigations,
+        anomaly_provider=lambda service: AnomalyCaseService(service, GATE),
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

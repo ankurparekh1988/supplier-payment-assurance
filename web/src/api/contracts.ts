@@ -373,12 +373,15 @@ export const isScreeningDecisionResponse = shape<ScreeningDecisionResponse>({
 })
 
 // Anomaly cases (rule flags on single payments). Amounts stay exact strings.
-export type AnomalyStatus = 'REVIEW_REQUIRED' | 'CONFIRMED_BY_HUMAN' | 'DISMISSED_BY_HUMAN' | 'SUPERSEDED'
-export type AnomalyKind = 'UNMATCHED_CREDIT' | 'POST_DISSOLUTION' | 'UNUSUAL_AMOUNT' | 'OFF_CYCLE'
-export type AnomalyDecisionCode = 'NO_ISSUE' | 'CREDIT_CLEARED' | 'RECOVERY_REQUESTED' | 'BUDGET_HOLDER_QUERY'
-const isAnomalyStatus = oneOf<AnomalyStatus>('REVIEW_REQUIRED', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED')
-const isAnomalyKind = oneOf<AnomalyKind>('UNMATCHED_CREDIT', 'POST_DISSOLUTION', 'UNUSUAL_AMOUNT', 'OFF_CYCLE')
-const isDecisionCode = oneOf<AnomalyDecisionCode>('NO_ISSUE', 'CREDIT_CLEARED', 'RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY')
+export const ANOMALY_STATUSES = ['REVIEW_REQUIRED', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED'] as const
+export const ANOMALY_KINDS = ['UNMATCHED_CREDIT', 'POST_DISSOLUTION', 'UNUSUAL_AMOUNT', 'OFF_CYCLE'] as const
+export const ANOMALY_DECISIONS = ['NO_ISSUE', 'CREDIT_CLEARED', 'RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY'] as const
+export type AnomalyStatus = (typeof ANOMALY_STATUSES)[number]
+export type AnomalyKind = (typeof ANOMALY_KINDS)[number]
+export type AnomalyDecisionCode = (typeof ANOMALY_DECISIONS)[number]
+const isAnomalyStatus = oneOf(...ANOMALY_STATUSES)
+const isAnomalyKind = oneOf(...ANOMALY_KINDS)
+const isDecisionCode = oneOf(...ANOMALY_DECISIONS)
 
 export type AnomalyCase = {
   id: string

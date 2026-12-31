@@ -83,20 +83,23 @@ async def insert_run(env: Env, manifest: UUID) -> UUID:
             await worker.execute(
                 text(
                     "SELECT greatest((SELECT max(created_at) FROM spa.supplier_company), "
-                    "(SELECT max(checked_at) FROM spa.company_check))"
+                    "(SELECT max(checked_at) FROM spa.company_check)) AS at, "
+                    "(SELECT count(*) FROM spa.supplier_company) "
+                    "+ (SELECT count(*) FROM spa.company_check) AS n"
                 )
             )
-        ).scalar()
+        ).one()
         await worker.execute(
             text(
                 "INSERT INTO spa.anomaly_run (tenant_id, id, manifest_id, source, period, "
                 "rule_version, rule_fingerprint, dup_run_id, slots, snapshot_digest, "
-                "company_digest, company_watermark, counts, outcome) VALUES (:t, :id, :m, :s, "
-                ":p, 'anom/1', :fp, :d, CAST(:slots AS jsonb), :sd, :cd, :w, '{}', 'EVALUATED')"
+                "company_digest, company_watermark, company_rows, counts, outcome) VALUES (:t, "
+                ":id, :m, :s, :p, 'anom/1', :fp, :d, CAST(:slots AS jsonb), :sd, :cd, :w, :n, "
+                "'{}', 'EVALUATED')"
             ),
             {"t": TENANT_A, "id": run_id, "m": manifest, "s": source, "p": SEPTEMBER,
              "fp": anom.EXPECTED_FINGERPRINT, "d": dup_run, "slots": slots, "sd": _hex(),
-             "cd": _hex(), "w": mark},
+             "cd": _hex(), "w": mark.at, "n": mark.n},
         )  # fmt: skip
     return run_id
 

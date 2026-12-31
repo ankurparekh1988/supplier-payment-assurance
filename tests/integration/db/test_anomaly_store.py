@@ -7,6 +7,7 @@ quiet payment.
 """
 
 from datetime import date
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -14,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 
 from spa.app.anomalies import Outcome
 from tests.integration.db.anomaly_env import (
+    SEARCH,
     anomaly_cases,
     decide,
     evaluated,
@@ -92,6 +94,21 @@ async def test_a_search_only_check_stales_the_run_and_one_rerun_replaces_it(env:
     again = await runner(env).run(TENANT_A, september)
     assert (again.outcome, again.run_id) == (Outcome.ALREADY_CURRENT, second)
     assert await runs(env) == 2
+
+
+async def test_a_check_stamped_before_the_run_but_committed_after_it_stales_the_run(
+    env: Env,
+) -> None:
+    # Company rows are stamped when inserted, not when committed: a later stamp committed
+    # first must not hide an earlier one that commits after the run.
+    september = (await world(env))[SEPTEMBER]
+    acme = await supplier_of(env, "Acme Widgets Ltd")
+    async with env.worker_transaction() as late:
+        await late.execute(text(SEARCH), {"t": TENANT_A, "id": uuid4(), "s": acme})
+        await search(env, acme)
+        first = await evaluated(env, september)
+        assert [(s.run_id, s.state) for s in await states(env)] == [(first, "CURRENT")]
+    assert [(s.run_id, s.state) for s in await states(env)] == [(first, "STALE")]
 
 
 async def test_unchanged_evidence_moves_the_head_run_and_keeps_the_version(env: Env) -> None:

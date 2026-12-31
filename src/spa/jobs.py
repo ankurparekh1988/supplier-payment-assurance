@@ -94,12 +94,20 @@ from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.adapters.storage_queue import queue_opener
 from spa.agent.prompts import PROMPTS
 from spa.agent_check import agent_check
+from spa.app.anomalies import SUCCEEDED as ANOMALIES_SUCCEEDED
 from spa.app.anomalies import AnomalyResult, AnomalyRunner
 from spa.app.anomalies import Outcome as Anomaly
 from spa.app.case_file import CaseFileSteps
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher, FastPath
-from spa.app.duplicates import DETERMINISTIC, Detector, DetectResult, affected, backlog
+from spa.app.duplicates import (
+    BACKLOG_DEFAULT,
+    DETERMINISTIC,
+    Detector,
+    DetectResult,
+    affected,
+    backlog,
+)
 from spa.app.duplicates import Outcome as Detection
 from spa.app.ingest import Ingestor, Outcome, RunResult, Source, TenantInactiveError
 from spa.app.investigations import AgentRunner, OpenRuns
@@ -308,7 +316,7 @@ def built(result: BuildResult, tenant_id: UUID) -> int:
 
 
 REFUSED_EXIT = 2
-_ANOMALIES_OK = frozenset({Anomaly.EVALUATED, Anomaly.ALREADY_CURRENT, Anomaly.WINDOW_CLOSED})
+_ANOMALIES_OK = ANOMALIES_SUCCEEDED | {Anomaly.WINDOW_CLOSED}
 
 
 def anomalies_status(results: Sequence[AnomalyResult], tenant_id: UUID) -> int:
@@ -356,7 +364,7 @@ async def _anomalies(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) 
         results = [await runner.run(args.tenant, args.manifest)]
     else:
         # Chained after a build: the tenant's backlog, whatever the earlier step's limit.
-        results = await runner.backlog(args.tenant, args.limit if own else 24)
+        results = await runner.backlog(args.tenant, args.limit if own else BACKLOG_DEFAULT)
     return anomalies_status(results, args.tenant)
 
 

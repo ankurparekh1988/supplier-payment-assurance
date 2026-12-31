@@ -1369,7 +1369,8 @@ for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_o
 # Payment anomalies (SPA-16, migration 0020): worker runs and cases, people's decisions.
 _W_ANOMALY_RUN = (
     "tenant_id, id, manifest_id, source, period, rule_version, rule_fingerprint, "
-    "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, counts, outcome"
+    "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, company_rows, "
+    "counts, outcome"
 )
 _W_ANOMALY_FLAG = (
     "tenant_id, id, run_id, payment_id, kind, severity, outcomes, reversal, credit_id, "
@@ -1390,12 +1391,14 @@ _A_ANOMALY_DECISION = (
 ANOMALY_CURRENCY_READS = {
     "spa.anomaly_run": (
         "tenant_id, id, manifest_id, source, period, dup_run_id, slots, company_watermark, "
-        "sealed_at"
+        "company_rows, sealed_at"
     ),
     "spa.supplier_company": "tenant_id, created_at",
     "spa.company_check": "tenant_id, checked_at",
 }
-"""The currency role's reads for ``spa.anomaly_evidence_state()``, plus the seal time."""
+"""The currency role's reads for ``spa.anomaly_evidence_state()``."""
+ANOMALY_SEAL_READS = {"spa.duplicate_run_seal": "sealed_at"}
+"""Plus the seal time, on a table that already admits the currency role."""
 _ANOMALY_RUN_FK: ForeignKey = (("tenant_id", "run_id"), "spa.anomaly_run", ("tenant_id", "id"), "a")
 TABLES.update(
     {
@@ -1465,7 +1468,7 @@ for _name in ("spa.supplier_company", "spa.company_check"):
 TABLES["spa.duplicate_run_seal"] = replace(
     TABLES["spa.duplicate_run_seal"],
     column_grants=TABLES["spa.duplicate_run_seal"].column_grants
-    | _columns("sealed_at", ("spa_case_currency",), "SELECT"),
+    | _columns(ANOMALY_SEAL_READS["spa.duplicate_run_seal"], ("spa_case_currency",), "SELECT"),
 )
 FUNCTIONS.update(
     {

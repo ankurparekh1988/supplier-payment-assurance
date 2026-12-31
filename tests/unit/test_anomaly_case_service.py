@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -221,20 +220,3 @@ def test_the_api_decision_codes_are_the_domain_codes() -> None:
     from spa.api.anomalies import DecisionCode
 
     assert set(get_args(DecisionCode)) == {d.value for d in Decision}
-
-
-@pytest.mark.parametrize(("gross", "shown"), [(0, "0.00"), (Decimal("2000.00"), "2000.00")])
-async def test_the_post_dissolution_figure_is_always_money(gross: object, shown: str) -> None:
-    # No flags sums to a bare 0, which the API's money pattern refuses.
-    from types import SimpleNamespace
-
-    from spa.db.anomaly_cases import post_dissolution
-
-    row = SimpleNamespace(targets=1, not_current=0, gross=gross, payments=0, unresolved=0)
-
-    class Connection:
-        async def execute(self, *_: object) -> SimpleNamespace:
-            return SimpleNamespace(one=lambda: row)
-
-    figure = await post_dissolution(Connection())  # type: ignore[arg-type]
-    assert (figure.gross_value, figure.current) == (shown, True)

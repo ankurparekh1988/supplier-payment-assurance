@@ -16,7 +16,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -693,7 +693,7 @@ class CaseTransaction(Protocol):
     """Case reads and decision writes in the caller's authorized transaction."""
 
     async def summary(self) -> TenantSummary:
-        """The tenant summary: duplicates in one statement, then the anomaly figure."""
+        """The tenant summary (one statement)."""
 
     async def list_cases(
         self, status: Sequence[str], family: str | None, severity: str | None, limit: int,
@@ -856,15 +856,6 @@ class CaseService:
         self._identity = identity
         self._gate = gate
 
-    @property
-    def gate(self) -> Gate:
-        """The gate decisions wait on; anomaly case decisions share it.
-
-        Returns:
-            Gate: The gate.
-        """
-        return self._gate
-
     @asynccontextmanager
     async def _reading(self, token: str, tenant: str | None) -> AsyncIterator[CaseTransaction]:
         async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
@@ -881,8 +872,12 @@ class CaseService:
         Returns:
             TenantSummary: State, coverage, aggregate and live counts.
         """
-        async with self._reading(token, tenant) as cases_tx:
-            return await cases_tx.summary()
+        async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
+            _refuse_auditors(request.principal)
+            summary = await request.transaction.cases().summary()
+            # The anomaly figure sits beside the duplicate one; it is never added to it.
+            second = await request.transaction.anomalies().post_dissolution()
+            return replace(summary, post_dissolution=second)
 
     async def list_cases(
         self,

@@ -1,16 +1,17 @@
 // Words for anomaly cases: rule outcomes, gap reasons, exposure and the two summary figures.
 // A gap is a rule that could not be evaluated; it never reads as clear.
-import type { AnomalyCase, AnomalyDecisionCode, AnomalyDetail, Me, RuleOutcome, TenantSummary } from '../api/contracts'
+import { ANOMALY_DECISIONS, ANOMALY_KINDS } from '../api/contracts'
+import type { AnomalyCase, AnomalyDecisionCode, AnomalyDetail, AnomalyKind, AnomalyStatus, Me, RuleOutcome, TenantSummary } from '../api/contracts'
 import { formatMoney } from '../format'
 
-export const KINDS = ['UNMATCHED_CREDIT', 'POST_DISSOLUTION', 'UNUSUAL_AMOUNT', 'OFF_CYCLE'] as const
-const KIND: Record<string, string> = {
+export const KINDS = ANOMALY_KINDS
+const KIND: Record<AnomalyKind, string> = {
   UNMATCHED_CREDIT: 'Unmatched credit',
   POST_DISSOLUTION: 'Paid after dissolution',
   UNUSUAL_AMOUNT: 'Unusual amount',
   OFF_CYCLE: 'Off-cycle payment',
 }
-export const kindLabel = (kind: string): string => KIND[kind] ?? kind
+export const kindLabel = (kind: string): string => KIND[kind as AnomalyKind] ?? kind
 
 export const GAPS = [
   'UNALIGNED',
@@ -113,22 +114,29 @@ export function summaryFigures(s: Pick<TenantSummary, 'potential_exposure' | 'la
   }
 }
 
-export const DECISIONS: readonly AnomalyDecisionCode[] = ['NO_ISSUE', 'CREDIT_CLEARED', 'RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY']
-const DECISION: Record<string, string> = {
+export const DECISIONS: readonly AnomalyDecisionCode[] = ANOMALY_DECISIONS
+const DECISION: Record<AnomalyDecisionCode, string> = {
   NO_ISSUE: 'No issue',
   CREDIT_CLEARED: 'Credit cleared',
   RECOVERY_REQUESTED: 'Recovery requested',
   BUDGET_HOLDER_QUERY: 'Budget holder query',
 }
-export const decisionLabel = (code: string): string => DECISION[code] ?? code
+export const decisionLabel = (code: string): string => DECISION[code as AnomalyDecisionCode] ?? code
 
-const STATUS: Record<string, string> = {
+const STATUS: Record<AnomalyStatus, string> = {
   REVIEW_REQUIRED: 'To review',
   CONFIRMED_BY_HUMAN: 'Recovery requested',
   DISMISSED_BY_HUMAN: 'Dismissed',
   SUPERSEDED: 'Superseded',
 }
-export const statusLabel = (status: string): string => STATUS[status] ?? status
+export const statusLabel = (status: string): string => STATUS[status as AnomalyStatus] ?? status
+
+/** Plain words for a refusal or failure the anomaly list can't recover from by itself. */
+export function anomalyError(code: string): string {
+  if (code === 'forbidden') return "Your role can't view anomaly cases."
+  if (code === 'not_found') return 'Anomaly cases aren’t available for your organisation.'
+  return "The anomaly cases couldn't be loaded."
+}
 
 /** Why this person can't decide this anomaly case now, or null when the form may show. */
 export function anomalyNotDecidable(me: Me, detail: AnomalyDetail): string | null {

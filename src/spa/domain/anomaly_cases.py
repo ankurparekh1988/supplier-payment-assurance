@@ -141,7 +141,7 @@ def _opt(value: object | None) -> str | None:
 
 
 def _company_fields(evidence: anom.CompanyEvidence | None) -> list[str | None]:
-    if evidence is None or not isinstance(evidence, anom.CompanyFact):
+    if not isinstance(evidence, anom.CompanyFact):
         return [_opt(evidence)]
     e = evidence
     return [

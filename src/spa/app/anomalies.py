@@ -70,6 +70,8 @@ class Pins:
         snapshot_digest (str): The slots' digest.
         company_digest (str): Links, profile checks, re-checks and the watermark.
         company_watermark (datetime | None): The latest link or check time in the tenant.
+        company_rows (int): How many link and check rows the tenant has; rows are stamped
+            when inserted, so a late commit moves this and not the watermark.
         rule_fingerprint (str): The frozen ``anom/1``.
     """
 
@@ -81,6 +83,7 @@ class Pins:
     snapshot_digest: str
     company_digest: str
     company_watermark: datetime | None
+    company_rows: int
     rule_fingerprint: str
 
 
@@ -392,7 +395,6 @@ def _refused(exc: Exception) -> Outcome:
         StalePinsError: Outcome.STALE_PINS,
         TenantInactiveError: Outcome.TENANT_INACTIVE,
         WindowClosedError: Outcome.WINDOW_CLOSED,
-        dup.RuleNotFrozenError: Outcome.RULE_NOT_FROZEN,
     }
     if isinstance(exc, MaintenanceRequiredError):
         logger.warning("anomalies.maintenance_required relations=%s", ",".join(exc.relations))

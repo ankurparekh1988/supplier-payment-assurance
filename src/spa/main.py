@@ -23,12 +23,14 @@ from spa.adapters.ledger_snapshots import BlobSnapshotStore
 from spa.adapters.ledger_table import TableLedgerStore
 from spa.adapters.storage_queue import queue_opener
 from spa.api.app import (
+    AnomalyProvider,
     CaseProvider,
     IdentityProvider,
     InvestigationProvider,
     RecoveryProvider,
     create_app,
 )
+from spa.app.anomaly_cases import AnomalyCaseService
 from spa.app.cases import CaseService
 from spa.app.dispatch import FastPath
 from spa.app.identity import IdentityService, Pseudonyms, SignInNonces
@@ -166,6 +168,20 @@ def investigation_provider(
     return provide
 
 
+def anomaly_provider(settings: Settings, slot: EngineSlot | None = None) -> AnomalyProvider:
+    """Build the anomaly case use cases (reads and decisions).
+
+    Args:
+        settings (Settings): Validated settings.
+        slot (EngineSlot | None): Where the gate finds the engine (database window state).
+
+    Returns:
+        AnomalyProvider: Builds the anomaly case service on the identity service.
+    """
+    gate = _gate(settings, slot or EngineSlot())
+    return lambda identity: AnomalyCaseService(identity, gate)
+
+
 def case_provider(settings: Settings, slot: EngineSlot | None = None) -> CaseProvider:
     """Build the case use cases (reads and decisions).
 
@@ -253,4 +269,5 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         recovery_provider=recovery_provider(resolved, slot),
         case_provider=case_provider(resolved, slot),
         investigation_provider=investigation_provider(resolved, slot),
+        anomaly_provider=anomaly_provider(resolved, slot),
     )

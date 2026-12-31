@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 
 from spa.api.auth import _REFUSALS, TenantHeader, Token
-from spa.api.cases import _CONFLICT, MONEY
+from spa.api.cases import _CONFLICT, _VERSION, MONEY
 from spa.app.anomaly_cases import (
     PAGE_MAX,
     AnomalyCaseService,
@@ -104,7 +104,7 @@ class AnomalyDecisionRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     decision: DecisionCode
-    expected_version: int = Field(strict=True, ge=1, le=2**31 - 1)
+    expected_version: int = _VERSION
 
 
 class AnomalyDecisionResponse(BaseModel):

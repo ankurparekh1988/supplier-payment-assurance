@@ -37,6 +37,8 @@ InvestigationProvider = Callable[
 """Opens outbox recovery (and its queue client) on top of the identity service."""
 CaseProvider = Callable[[IdentityService], CaseService]
 """Builds the case use cases on top of the identity service."""
+AnomalyProvider = Callable[[IdentityService], AnomalyCaseService]
+"""Builds the anomaly case use cases on top of the identity service."""
 
 
 STATIC_HEADERS: Mapping[str, str] = {
@@ -122,6 +124,7 @@ def create_app(
     recovery_provider: RecoveryProvider | None = None,
     case_provider: CaseProvider | None = None,
     investigation_provider: InvestigationProvider | None = None,
+    anomaly_provider: AnomalyProvider | None = None,
 ) -> FastAPI:
     """Build the API application.
 
@@ -139,6 +142,8 @@ def create_app(
             identity service. When None, case routes return 503.
         investigation_provider (InvestigationProvider | None): Opens the investigation
             use cases; needs the identity service. When None, their routes return 503.
+        anomaly_provider (AnomalyProvider | None): Builds the anomaly case use cases;
+            needs the identity service. When None, their routes return 503.
 
     Returns:
         FastAPI: The configured application.
@@ -165,10 +170,9 @@ def create_app(
                 if case_provider is not None and app.state.identity is not None
                 else None
             )
-            # Anomaly decisions wait on the same gate as duplicate case decisions.
             app.state.anomalies = (
-                AnomalyCaseService(app.state.identity, app.state.cases.gate)
-                if app.state.cases is not None
+                anomaly_provider(app.state.identity)
+                if anomaly_provider is not None and app.state.identity is not None
                 else None
             )
             # Screening review needs only the identity service.

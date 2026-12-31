@@ -120,14 +120,17 @@ async def link(env: Env, supplier: UUID, check: UUID) -> None:
     )  # fmt: skip
 
 
+SEARCH = (
+    "INSERT INTO spa.company_check (tenant_id, id, supplier_id, kind, outcome, rule_version, "
+    "query, candidates, incomplete, restricted_class) VALUES (:t, :id, :s, 'SEARCH', "
+    "'NOT_FOUND', 'screen-name/1', 'Acme', '[]', false, 'STANDARD')"
+)
+"""A SEARCH-only check that found nothing: no link, no profile."""
+
+
 async def search(env: Env, supplier: UUID) -> None:
     """Record a SEARCH-only check that found nothing: no link, no profile."""
-    await env.as_worker(
-        "INSERT INTO spa.company_check (tenant_id, id, supplier_id, kind, outcome, rule_version, "
-        "query, candidates, incomplete, restricted_class) VALUES (:t, :id, :s, 'SEARCH', "
-        "'NOT_FOUND', 'screen-name/1', 'Acme', '[]', false, 'STANDARD')",
-        t=TENANT_A, id=uuid4(), s=supplier,
-    )  # fmt: skip
+    await env.as_worker(SEARCH, t=TENANT_A, id=uuid4(), s=supplier)
 
 
 async def anomaly_cases(env: Env) -> list[Any]:

@@ -44,6 +44,7 @@ from spa.adapters.entra import (
 )
 from spa.adapters.uksl import parse_file
 from spa.api.app import create_app
+from spa.app.anomaly_cases import AnomalyCaseService
 from spa.app.cases import CaseService
 from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.investigations import InvestigationService
@@ -452,6 +453,7 @@ def build_app(
         identity_provider=identity,
         case_provider=lambda service: CaseService(service, GATE),
         investigation_provider=investigations,
+        anomaly_provider=lambda service: AnomalyCaseService(service, GATE),
     )
     state: dict[str, Env] = {}
 

@@ -10,7 +10,7 @@ import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
 import { Loader } from '../Loader'
 import { exposureSplit } from './exposure'
 import { PageContainer, RECOVERY } from '../PageContainer'
-import { RecoverySwitch, SeparateFigures } from './RecoveryHeader'
+import { Metric, RecoverySwitch, SeparateFigures } from './RecoveryHeader'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -432,23 +432,6 @@ function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string 
       {summary !== null && 'error' in summary && summary.error !== 'forbidden' && <p>{queueError(summary.error)}</p>}
       {summary !== null && !('error' in summary) && <SummaryCards s={summary} />}
     </Box>
-  )
-}
-
-/** One summary metric: title, value (a dash when the server has none) and a caption. */
-function Metric({ title, value, caption }: { title: string; value: string; caption: string }) {
-  return (
-    <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
-      <Typography component="h3" variant="h3">
-        {title}
-      </Typography>
-      <p className="metric-value" style={{ margin: '8px 0' }}>
-        {value}
-      </p>
-      <p className="caption" style={{ margin: 0 }}>
-        {caption}
-      </p>
-    </Paper>
   )
 }
 

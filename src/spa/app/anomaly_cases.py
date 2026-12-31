@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from uuid import UUID, uuid4
 
 from spa.app.authz import HumanIdentity, Permission, Principal, Role, require_fresh
-from spa.app.cases import DuplicateKeyError, StoredDecision
+from spa.app.cases import DuplicateKeyError, PostDissolution, StoredDecision
 from spa.app.errors import (
     AuthError,
     ConflictError,
@@ -38,6 +38,7 @@ from spa.app.errors import (
 from spa.app.lifecycle import Gate, Job, WindowClosedError
 from spa.domain import anomalies as anom
 from spa.domain import anomaly_cases as ac
+from spa.domain import duplicates as dup
 
 if TYPE_CHECKING:
     from spa.app.identity import IdentityService
@@ -206,6 +207,9 @@ Position = tuple[int, str, str]
 class AnomalyTransaction(Protocol):
     """Anomaly case reads and decision writes in the caller's authorized transaction."""
 
+    async def post_dissolution(self) -> PostDissolution:
+        """The separate post-dissolution figure (one statement)."""
+
     async def list_cases(
         self, status: Sequence[str], kind: str | None, severity: str | None, limit: int,
         after: Position | None,
@@ -261,8 +265,6 @@ def request_digest(case_id: UUID, decision: str, expected_version: int) -> str:
     Returns:
         str: SHA-256, hex, over the length-prefixed fields.
     """
-    from spa.domain import duplicates as dup
-
     fields = ("anomaly-decide", str(case_id), decision, str(expected_version))
     return hashlib.sha256(b"".join(dup.field_bytes(f) for f in fields)).hexdigest()
 

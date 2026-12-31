@@ -32,6 +32,7 @@ def pins(**changes: object) -> run.Pins:
         snapshot_digest="a" * 64,
         company_digest="b" * 64,
         company_watermark=datetime(2026, 12, 31, tzinfo=UTC),
+        company_rows=2,
         rule_fingerprint=anom.fingerprint(),
     )
     return replace(base, **changes)  # type: ignore[arg-type]

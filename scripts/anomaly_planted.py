@@ -8,8 +8,8 @@ Usage:
     uv run python -m scripts.anomaly_planted
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid5
@@ -87,7 +87,6 @@ class Case:
     others: Callable[[], Sequence[dup.Row]] = list
     company: anom.CompanyEvidence | None = None
     missing: tuple[date, ...] = ()
-    states: Mapping[date, dup.SlotState] = field(default_factory=dict)
 
 
 CASES: tuple[Case, ...] = (
@@ -152,7 +151,7 @@ def result(case: Case) -> str:
     target = case.target()
     rows = [*case.others(), target]
     slots = [
-        dup.Slot(m, case.states.get(m, dup.SlotState.ABSENT if m in case.missing else _CURRENT))
+        dup.Slot(m, dup.SlotState.ABSENT if m in case.missing else _CURRENT)
         for m in _months(date(2026, 3, 1), date(2026, 12, 1))
     ]
     companies = {} if case.company is None else {SUPPLIER: case.company}

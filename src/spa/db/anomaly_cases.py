@@ -11,7 +11,6 @@ through ``spa.anomaly_evidence_state()``.
 import json
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID
 
@@ -27,7 +26,7 @@ from spa.app.anomaly_cases import (
     Position,
     RuleView,
 )
-from spa.app.cases import PostDissolution, StoredDecision
+from spa.app.cases import DuplicateKeyError, PostDissolution, StoredDecision
 from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.db.rls import CURRENT_TENANT
 
@@ -116,15 +115,16 @@ _POST_DISSOLUTION = text(
     " ON e.run_id = f.run_id WHERE f.kind = 'POST_DISSOLUTION') "
     "SELECT (SELECT count(*) FROM e) AS targets, "
     "(SELECT count(*) FROM e WHERE e.state <> 'CURRENT') AS not_current, "
-    "(SELECT coalesce(sum(amount), 0) FROM f) AS gross, (SELECT count(*) FROM f) AS payments, "
+    # Cast, so no flags still reads as money (0.00), not a bare 0.
+    "(SELECT CAST(coalesce(sum(amount), 0) AS numeric(19,2)) FROM f) AS gross, "
+    "(SELECT count(*) FROM f) AS payments, "
     "(SELECT count(*) FROM f WHERE credit_unresolved) AS unresolved"
 )
-_CENTS: Final = Decimal("0.01")
 _RETRY_STATES: Final = frozenset({"55P03", "57014", "40P01", "40001"})
 _NOT_CURRENT: Final = "decision must cite the case as it stands on current evidence"
 
 
-async def post_dissolution(connection: AsyncConnection) -> PostDissolution:
+async def _post_dissolution(connection: AsyncConnection) -> PostDissolution:
     """Return the value of payments after dissolution, shown only when current.
 
     Args:
@@ -137,8 +137,7 @@ async def post_dissolution(connection: AsyncConnection) -> PostDissolution:
     r = (await connection.execute(_POST_DISSOLUTION)).one()
     if int(r.targets) == 0 or int(r.not_current) > 0:
         return PostDissolution(None, None, None, current=False)
-    gross = Decimal(r.gross).quantize(_CENTS)  # no flags sums to a bare 0
-    return PostDissolution(f"{gross:f}", int(r.payments), int(r.unresolved), True)
+    return PostDissolution(f"{r.gross:f}", int(r.payments), int(r.unresolved), True)
 
 
 def _summary(r: Any) -> AnomalySummary:
@@ -204,6 +203,14 @@ class PostgresAnomalyCases:
              "amount": amount, "after": last, "limit": limit},
         )  # fmt: skip
         return [_summary(r) for r in rows]
+
+    async def post_dissolution(self) -> PostDissolution:
+        """Return the value of payments after dissolution, shown only when current.
+
+        Returns:
+            PostDissolution: Gross value and counts, or nulls with ``current`` false.
+        """
+        return await _post_dissolution(self._connection)
 
     async def gap_counts(self) -> dict[str, int]:
         """Return rows not evaluated by ``KIND.REASON``, over each target's latest run.
@@ -298,8 +305,6 @@ class PostgresAnomalyCases:
         Raises:
             DuplicateKeyError: Another request committed the same key first.
         """
-        from spa.app.cases import DuplicateKeyError
-
         if (await self._run(_INSERT_DECISION, row)).first() is None:
             raise DuplicateKeyError
 

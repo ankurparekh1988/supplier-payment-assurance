@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from spa.app import anomalies as run
 from spa.app import duplicates as detection
-from spa.db.duplicates import BATCH, PostgresDuplicateStore, _atomic, _snapshot
+from spa.db.duplicates import _TARGET, BATCH, PostgresDuplicateStore, _atomic, _snapshot
 from spa.db.outbox import bounded
 from spa.db.screening import PostgresCompanyStore
 from spa.db.source_scope import lock_period, require_active, use_tenant
@@ -27,7 +27,6 @@ from spa.domain import anomaly_cases as ac
 from spa.domain import duplicates as dup
 from spa.domain.cases import unstored_reversal
 
-_TARGET = text("SELECT source, period FROM spa.source_manifest WHERE tenant_id = :t AND id = :id")
 # The target's latest sealed duplicate run, as evidence currency checks it, and only
 # while its whole snapshot is current.
 _DUP_RUN = text(
@@ -42,7 +41,9 @@ _DUP_RUN = text(
 )
 _WATERMARK = text(
     "SELECT greatest((SELECT max(created_at) FROM spa.supplier_company WHERE tenant_id = :t), "
-    "(SELECT max(checked_at) FROM spa.company_check WHERE tenant_id = :t)) AS at"
+    "(SELECT max(checked_at) FROM spa.company_check WHERE tenant_id = :t)) AS at, "
+    "(SELECT count(*) FROM spa.supplier_company WHERE tenant_id = :t) "
+    "+ (SELECT count(*) FROM spa.company_check WHERE tenant_id = :t) AS n"
 )
 # Each supplier's current link and the latest profile read of its number since.
 _COMPANY_KEYS = text(
@@ -79,8 +80,9 @@ _CASES = (
 _INSERT_RUN = text(
     "INSERT INTO spa.anomaly_run (tenant_id, id, manifest_id, source, period, rule_version, "
     "rule_fingerprint, dup_run_id, slots, snapshot_digest, company_digest, company_watermark, "
-    "counts, outcome) VALUES (:t, :id, :m, :s, :p, :rule, :fp, :d, CAST(:slots AS jsonb), "
-    ":sd, :cd, :w, CAST(:counts AS jsonb), 'EVALUATED') ON CONFLICT DO NOTHING RETURNING id"
+    "company_rows, counts, outcome) VALUES (:t, :id, :m, :s, :p, :rule, :fp, :d, "
+    "CAST(:slots AS jsonb), :sd, :cd, :w, :n, CAST(:counts AS jsonb), 'EVALUATED') "
+    "ON CONFLICT DO NOTHING RETURNING id"
 )
 _INSERT_FLAG = text(
     "INSERT INTO spa.anomaly_flag (tenant_id, id, run_id, payment_id, kind, severity, "
@@ -117,12 +119,13 @@ _BACKLOG = text(
 )
 
 
-def company_digest(keys: Sequence[Any], watermark: datetime | None) -> str:
+def company_digest(keys: Sequence[Any], watermark: datetime | None, rows: int) -> str:
     """Return the company-evidence digest: links, profile checks, re-checks, watermark.
 
     Args:
         keys (Sequence[Any]): Rows of (supplier_id, version, profile_check_id, recheck).
         watermark (datetime | None): The latest link or check time in the tenant.
+        rows (int): How many link and check rows the tenant has.
 
     Returns:
         str: SHA-256, hex.
@@ -130,6 +133,7 @@ def company_digest(keys: Sequence[Any], watermark: datetime | None) -> str:
     fields: list[str | None] = [
         "anomaly-company/1",
         None if watermark is None else watermark.isoformat(),
+        str(rows),
     ]
     for k in sorted(keys, key=lambda k: str(k.supplier_id)):
         fields += [str(k.supplier_id), str(k.version), _opt(k.profile_check_id), _opt(k.recheck)]
@@ -177,10 +181,11 @@ def _outcomes(outcomes: Sequence[anom.RuleOutcome]) -> str:
 
 async def _company_pins(
     connection: AsyncConnection, tenant_id: UUID
-) -> tuple[str, datetime | None]:
-    watermark = (await connection.execute(_WATERMARK, {"t": tenant_id})).scalar()
+) -> tuple[str, datetime | None, int]:
+    mark = (await connection.execute(_WATERMARK, {"t": tenant_id})).one()
     keys = (await connection.execute(_COMPANY_KEYS, {"t": tenant_id})).all()
-    return company_digest(keys, watermark), watermark
+    rows = int(mark.n)
+    return company_digest(keys, mark.at, rows), mark.at, rows
 
 
 class PostgresAnomalyStore:
@@ -231,10 +236,11 @@ class PostgresAnomalyStore:
             dup_run = (await connection.execute(_DUP_RUN, params)).scalar()
             if dup_run is None:
                 return None
-            digest, watermark = await _company_pins(connection, tenant_id)
+            digest, watermark, rows = await _company_pins(connection, tenant_id)
         return run.Pins(
             manifest_id, target.source, target.period, dup_run, slots,
-            dup.snapshot_digest(target.source, slots), digest, watermark, anom.fingerprint(),
+            dup.snapshot_digest(target.source, slots), digest, watermark, rows,
+            anom.fingerprint(),
         )  # fmt: skip
 
     async def current(self, tenant_id: UUID, pins: run.Pins) -> UUID | None:
@@ -376,7 +382,8 @@ class PostgresAnomalyStore:
             params = {
                 **_identity(tenant_id, pins), "id": run_id, "s": pins.source, "p": pins.period,
                 "rule": anom.RULE_VERSION, "slots": slots_json(pins.slots),
-                "w": pins.company_watermark, "counts": json.dumps(dict(counts), sort_keys=True),
+                "w": pins.company_watermark, "n": pins.company_rows,
+                "counts": json.dumps(dict(counts), sort_keys=True),
             }  # fmt: skip
             if (await connection.execute(_INSERT_RUN, params)).first() is None:
                 found: UUID = (
@@ -434,7 +441,8 @@ async def _recheck(
               "fp": dup.EXPECTED_FINGERPRINT}  # fmt: skip
     if (await connection.execute(_DUP_RUN, params)).scalar() != pins.dup_run_id:
         raise detection.StalePinsError
-    if await _company_pins(connection, tenant_id) != (pins.company_digest, pins.company_watermark):
+    company = (pins.company_digest, pins.company_watermark, pins.company_rows)
+    if await _company_pins(connection, tenant_id) != company:
         raise detection.StalePinsError
     locked = await connection.execute(
         text(_CASES + " FOR UPDATE"), {"t": tenant_id, "s": pins.source, "p": pins.period}
