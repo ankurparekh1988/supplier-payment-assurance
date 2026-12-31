@@ -205,6 +205,18 @@ async def test_a_page_that_repeats_a_record_is_incomplete(start: int) -> None:
     assert seen[:2] == [f"{OFFICERS}@0", f"{OFFICERS}@1"]
 
 
+async def test_a_record_repeated_within_one_page_is_incomplete() -> None:
+    # Resigned, so no key comparison would catch it: only the page read can.
+    resigned = officer(1, resigned_on="2023-01-01")
+    transport, _ = register(answers(page([resigned, dict(resigned)]), 404, page([NO_PSC])))
+    read = await client(transport).related("01234567", SUPPLIER)
+    assert read.incomplete and read.parties == ()
+    # An active duplicate keeps its one usable copy, still screened.
+    transport, _ = register(answers(page([officer(1), officer(1)]), 404, page([NO_PSC])))
+    read = await client(transport).related("01234567", SUPPLIER)
+    assert read.incomplete and [p.key for p in read.parties] == ["01234567:officer:syn-appt-1"]
+
+
 @pytest.mark.parametrize("name", ["---", " . ", "()"])
 async def test_a_party_with_no_scorable_name_is_incomplete(name: str) -> None:
     transport, _ = register(answers(page([officer(1, name=name), officer(2)]),

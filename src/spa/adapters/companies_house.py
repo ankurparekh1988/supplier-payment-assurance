@@ -472,11 +472,15 @@ class CompaniesHouse:
             rows = parsed.get("items", [])
             if not isinstance(rows, list):
                 raise LookupFailedError(Reason.CH_UNAVAILABLE)
-            fresh = [r for r in rows if json.dumps(r, sort_keys=True) not in seen]
-            seen.update(json.dumps(r, sort_keys=True) for r in rows)
-            items += fresh
+            repeated = False
+            for row in rows:  # each row as it comes, so a repeat on the same page counts
+                record = json.dumps(row, sort_keys=True)
+                repeated = repeated or record in seen
+                if record not in seen:
+                    seen.add(record)
+                    items.append(row)
             start = parsed.get("start_index")
-            if len(fresh) < len(rows) or (start is not None and start != offset):
+            if repeated or (start is not None and start != offset):
                 return False  # the register repeated itself, so something may be missing
             total = _total(parsed.get("total_results"))
             if page == 0:
