@@ -10,7 +10,7 @@ through ``spa.anomaly_evidence_state()``.
 
 import json
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Final
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from spa.app.anomaly_cases import (
     AnomalyDecisionView,
     AnomalyDetail,
     AnomalySummary,
+    HistoryPayment,
     LockedAnomaly,
     Position,
     RuleView,
@@ -31,10 +32,13 @@ from spa.app.errors import EvidenceNotCurrentError, RetryLaterError
 from spa.db.rls import CURRENT_TENANT
 
 _RANK = "(CASE c.severity WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END)"
+# A superseded case's exposure and credit mark were its old flag's; no rule flags it now.
 _COLUMNS = (
     "c.id, c.payment_id, c.source, c.period, p.payment_date, p.supplier_name, c.status, "
-    "c.severity, c.kinds, p.amount, c.exposure, c.credit_unresolved, c.version, "
-    "c.head_run_id, coalesce(e.state = 'CURRENT', false) AS evidence_current"
+    "c.severity, c.kinds, p.amount, "
+    "CASE WHEN c.status = 'SUPERSEDED' THEN NULL ELSE c.exposure END AS exposure, "
+    "c.credit_unresolved AND c.status <> 'SUPERSEDED' AS credit_unresolved, c.version, "
+    "c.head_run_id, coalesce(e.state = 'CURRENT', false) AS evidence_current, p.card_payment"
 )
 _FROM = (
     "FROM spa.anomaly_case c JOIN spa.payment p ON p.tenant_id = c.tenant_id "
@@ -68,6 +72,14 @@ _DETAIL = text(
     " WHERE x.tenant_id = c.tenant_id AND x.run_id = c.head_run_id "
     " AND x.payment_id = c.payment_id ORDER BY x.kind LIMIT 1) f ON true "
     f"WHERE c.id = :c AND c.tenant_id = {CURRENT_TENANT}"
+)
+# The payments the run's history rules named, this tenant's only, published by the as-of
+# month, in canonical order.
+_HISTORY = text(
+    "SELECT id, payment_date, amount, card_payment FROM spa.payment "
+    f"WHERE tenant_id = {CURRENT_TENANT} AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND period <= :as_of "
+    'ORDER BY payment_date, period, record_number, CAST(id AS text) COLLATE "C"'
 )
 _LOCK = text(
     "SELECT id, status, version, head_run_id, digest FROM spa.anomaly_case "
@@ -145,7 +157,7 @@ def _summary(r: Any) -> AnomalySummary:
         r.id, r.payment_id, r.source, r.period, r.payment_date, r.supplier_name, r.status,
         r.severity, tuple(r.kinds), f"{r.amount:f}",
         None if r.exposure is None else f"{r.exposure:f}", bool(r.credit_unresolved),
-        bool(r.evidence_current), int(r.version),
+        bool(r.evidence_current), int(r.version), r.card_payment,
     )  # fmt: skip
 
 
@@ -233,12 +245,13 @@ class PostgresAnomalyCases:
         r = (await self._connection.execute(_DETAIL, {"c": case_id})).first()
         if r is None:
             return None
+        outcomes = _json(r.outcomes) or []
+        # The history's payment ids are shown as dated rows, not as rule evidence.
         rules = tuple(
-            RuleView(
-                o["kind"], o["verdict"], o["gap"], {k: str(v) for k, v in o["evidence"].items()}
-            )
-            for o in _json(r.outcomes) or []
-        )
+            RuleView(o["kind"], o["verdict"], o["gap"],
+                     {k: str(v) for k, v in o["evidence"].items() if k != "payments"})
+            for o in outcomes
+        )  # fmt: skip
         decisions = tuple(
             AnomalyDecisionView(
                 UUID(d["id"]), d["decision"], d["final"], d["case_version"], d["actor_role"],
@@ -246,7 +259,23 @@ class PostgresAnomalyCases:
             )
             for d in _json(r.decisions)
         )  # fmt: skip
-        return AnomalyDetail(_summary(r), r.head_run_id, r.reversal, r.credit_id, rules, decisions)
+        history = await self._history(outcomes)
+        return AnomalyDetail(
+            _summary(r), r.head_run_id, r.reversal, r.credit_id, rules, decisions, history
+        )
+
+    async def _history(self, outcomes: list[dict[str, Any]]) -> tuple[HistoryPayment, ...]:
+        found: dict[str, Any] = next(
+            (o["evidence"] for o in outcomes if o["kind"] == "UNUSUAL_AMOUNT"), {}
+        )
+        ids = [UUID(i) for i in str(found.get("payments", "")).split(",") if i]
+        if not ids:
+            return ()
+        as_of = date.fromisoformat(f"{found['as_of']}-01")
+        rows = await self._connection.execute(_HISTORY, {"ids": ids, "as_of": as_of})
+        return tuple(
+            HistoryPayment(h.id, h.payment_date, f"{h.amount:f}", h.card_payment) for h in rows
+        )
 
     async def lock_case(self, case_id: UUID) -> LockedAnomaly | None:
         """Lock the case row ``FOR UPDATE``.

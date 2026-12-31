@@ -2,8 +2,8 @@ import type { Page } from '@playwright/test'
 import { expect, signInAs, test } from './fixtures.ts'
 
 // Synthetic months June 2026 to January 2027: Acme's 6,000.00 on 15/09 is an unusual amount paid after
-// its company's dissolution on 01/09; Beta's -300.00 credit has no matching payment. Unlinked
-// suppliers' payments are counted as not evaluated.
+// its company's dissolution on 01/09, against six fortnightly 100.00 payments (one by procurement card);
+// Beta's -300.00 credit has no matching payment. Unlinked suppliers' payments are counted as not evaluated.
 
 type Anomaly = { id: string; version: number; amount: string }
 
@@ -67,6 +67,21 @@ test('a compliance reviewer reads the case but has no decision form', async ({ p
   await expect(page.getByRole('region', { name: 'Case facts' })).toContainText('Acme Widgets Ltd')
   await expect(page.getByText('Your role can read this case but not record a decision.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Record decision' })).toHaveCount(0)
+  const used = page.getByRole('table', { name: /Earlier payments the history rules used/ }).locator('tbody tr')
+  await expect(used).toHaveCount(6)
+  await expect(used.first()).toContainText('17/06/2026')
+  await expect(used.first()).toContainText('£100.00')
+  await expect(used.filter({ hasText: 'Procurement card' })).toHaveCount(1)
+  await expect(used.filter({ hasText: 'Procurement card' })).toContainText('13/07/2026')
+  await expect(page.getByText(/as published by Sep 2026/)).toBeVisible()
+})
+
+test('with no anomaly runs the queue claims nothing was evaluated', async ({ page }) => {
+  expect((await page.request.post('/__e2e/reset', { data: { world: 'none' } })).ok()).toBe(true)
+  await signInAs(page, 'analyst', 'fresh', '/#/cases/anomalies')
+  const gaps = page.getByRole('region', { name: 'Not evaluated' })
+  await expect(gaps).toContainText('No gaps recorded in available runs.')
+  await expect(gaps).not.toContainText('evaluated every payment')
 })
 
 test('a decision on an older version is refused as changed, and the case reloads', async ({ page }) => {

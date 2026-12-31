@@ -12,11 +12,11 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Final, Protocol
 from uuid import UUID, uuid4
 
@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 PAGE_MAX: Final = 100
 DEFAULT_STATUSES: Final = (ac.CaseStatus.REVIEW_REQUIRED.value,)
 SEVERITY_RANK: Final = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+# A payment amount as stored: numeric(14,2), signed (credits are negative).
+_PAYMENT_AMOUNT: Final = re.compile(r"-?[0-9]{1,12}\.[0-9]{2}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,10 +66,11 @@ class AnomalySummary:
         kinds (tuple[str, ...]): The flagged rules.
         amount (str): The payment amount, exact.
         exposure (str | None): Only for a payment after dissolution: its amount, or 0.00
-            once a matched credit reverses it.
+            once a matched credit reverses it; None once superseded (no rule flags it now).
         credit_unresolved (bool): A contested, ambiguous or incomplete credit.
         evidence_current (bool): Its head run's evidence still holds.
         version (int): The version a decision quotes.
+        card_payment (bool | None): Paid by procurement card, where the publisher says.
     """
 
     id: UUID
@@ -84,6 +87,24 @@ class AnomalySummary:
     credit_unresolved: bool
     evidence_current: bool
     version: int
+    card_payment: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPayment:
+    """An earlier payment the history rules used for the case's payment.
+
+    Attributes:
+        payment_id (UUID): The payment.
+        payment_date (date): When it was paid.
+        amount (str): Exact.
+        card_payment (bool | None): Paid by procurement card, where the publisher says.
+    """
+
+    payment_id: UUID
+    payment_date: date
+    amount: str
+    card_payment: bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +157,8 @@ class AnomalyDetail:
         credit_id (UUID | None): The matched credit.
         rules (tuple[RuleView, ...]): All four rules, flagged or not; empty once superseded.
         decisions (tuple[AnomalyDecisionView, ...]): Newest first.
+        history (tuple[HistoryPayment, ...]): The earlier payments both history rules
+            used, as published by the as-of month, in canonical order; empty without one.
     """
 
     case: AnomalySummary
@@ -144,6 +167,7 @@ class AnomalyDetail:
     credit_id: UUID | None
     rules: tuple[RuleView, ...]
     decisions: tuple[AnomalyDecisionView, ...]
+    history: tuple[HistoryPayment, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,10 +325,12 @@ def decode_cursor(cursor: str) -> Position:
         if not isinstance(values, list) or len(values) != 3:
             raise ValueError
         rank, amount, case_id = (str(v) for v in values)
-        position = (int(rank), f"{Decimal(amount):f}", str(UUID(case_id)))
-    except (ValueError, binascii.Error, InvalidOperation):
+        if not _PAYMENT_AMOUNT.fullmatch(amount):  # as text: no exponent is ever expanded
+            raise ValueError
+        position = (int(rank), amount, str(UUID(case_id)))
+    except (ValueError, binascii.Error):
         raise InvalidRequestError("invalid cursor") from None
-    if position[0] not in SEVERITY_RANK.values() or not Decimal(position[1]).is_finite():
+    if position[0] not in SEVERITY_RANK.values():
         raise InvalidRequestError("invalid cursor")
     return position
 

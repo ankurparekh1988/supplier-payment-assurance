@@ -32,6 +32,8 @@ from spa.domain.cases import Decision
 
 MONEY = r"^[0-9]{1,12}\.[0-9]{2}$"
 EXPOSURE = r"^-?[0-9]{1,17}\.[0-9]{2}$"
+# A sum of payments, as the store returns it (numeric(19,2)): never negative.
+AGGREGATE = r"^[0-9]{1,17}\.[0-9]{2}$"
 LABEL = (
     "Potential exposure in current detection evidence, including decided cases. Not confirmed loss."
 )
@@ -122,7 +124,7 @@ class PostDissolutionView(BaseModel):
     every month with a current version has an anomaly run on current evidence.
     """
 
-    gross_value: str | None = Field(pattern=MONEY)
+    gross_value: str | None = Field(pattern=AGGREGATE)
     payments: int | None
     credit_unresolved: int | None
     current: bool

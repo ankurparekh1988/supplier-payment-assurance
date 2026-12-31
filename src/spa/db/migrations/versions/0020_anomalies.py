@@ -193,11 +193,32 @@ _SLOTS_CURRENT = """NOT EXISTS (
         AND EXISTS (
             SELECT 1 FROM jsonb_to_recordset(r.slots) AS d (period date, manifest_id uuid)
              WHERE d.period = r.period AND d.manifest_id = r.manifest_id)"""
+# The pinned duplicate run is the latest sealed one and its own snapshot still holds,
+# including months past the anomaly scope (a later credit can reverse a payment).
 _DUP_CURRENT = """r.dup_run_id = (
             SELECT d.id FROM spa.duplicate_run d
               JOIN spa.duplicate_run_seal s ON s.tenant_id = d.tenant_id AND s.run_id = d.id
              WHERE d.tenant_id = r.tenant_id AND d.source = r.source AND d.period = r.period
-             ORDER BY s.sealed_at DESC, d.id DESC LIMIT 1)"""
+             ORDER BY s.sealed_at DESC, d.id DESC LIMIT 1)
+        AND NOT EXISTS (
+            SELECT 1 FROM spa.duplicate_run_slot ds
+              LEFT JOIN LATERAL (
+                SELECT c.manifest_id,
+                       CASE WHEN c.version_state = 'CURRENT' AND c.resolved
+                            THEN 'CURRENT_RESOLVED' WHEN c.version_state = 'CURRENT'
+                            THEN 'CURRENT_UNRESOLVED' ELSE c.version_state END AS state
+                  FROM spa.month_supplier_coverage c
+                 WHERE c.tenant_id = ds.tenant_id AND c.source = ds.source
+                   AND c.period = ds.period LIMIT 1) cur ON true
+              LEFT JOIN LATERAL (
+                SELECT x.rule_fingerprint FROM spa.supplier_resolution x
+                 WHERE x.tenant_id = ds.tenant_id AND x.manifest_id = cur.manifest_id
+                   AND x.rule_version = 'name-norm/1' LIMIT 1) curx ON true
+             WHERE ds.tenant_id = r.tenant_id AND ds.run_id = r.dup_run_id
+               AND (coalesce(cur.state, 'ABSENT') IS DISTINCT FROM ds.state
+                    OR cur.manifest_id IS DISTINCT FROM ds.manifest_id
+                    OR (CASE WHEN cur.state = 'CURRENT_RESOLVED' THEN curx.rule_fingerprint END)
+                       IS DISTINCT FROM ds.rule_fingerprint))"""
 _COMPANY_CURRENT = "(w.n = r.company_rows AND (w.at IS NULL OR w.at <= r.company_watermark))"
 
 FUNCTION = f"""CREATE FUNCTION spa.anomaly_evidence_state()

@@ -395,17 +395,19 @@ export type AnomalyCase = {
   severity: string
   kinds: AnomalyKind[]
   amount: string
-  /** Null when no rule that flagged it has an exposure measure. */
+  /** Null when no rule that flagged it has an exposure measure, or once superseded. */
   exposure: string | null
   credit_unresolved: boolean
   evidence_current: boolean
   version: number
+  /** Paid by procurement card, where the publisher says. */
+  card_payment: boolean | null
 }
 export const isAnomalyCase = shape<AnomalyCase>({
   id: str, payment_id: str, source: str, source_name: str, period: str, payment_date: str,
   supplier: nullable(str), status: isAnomalyStatus, severity: oneOf('HIGH', 'MEDIUM', 'LOW'),
   kinds: list(isAnomalyKind), amount: str, exposure: nullable(str), credit_unresolved: bool,
-  evidence_current: bool, version: num,
+  evidence_current: bool, version: num, card_payment: nullable(bool),
 })
 
 export type AnomalyPage = {
@@ -446,10 +448,14 @@ export type AnomalyDetail = {
   credit_id: string | null
   rules: RuleOutcome[]
   decisions: AnomalyDecisionRecord[]
+  /** The earlier payments both history rules used, as published by the as-of month. */
+  history: HistoryPayment[]
 }
+export type HistoryPayment = { payment_id: string; payment_date: string; amount: string; card_payment: boolean | null }
+const isHistoryPayment = shape<HistoryPayment>({ payment_id: str, payment_date: str, amount: str, card_payment: nullable(bool) })
 export const isAnomalyDetail = shape<AnomalyDetail>({
   case: isAnomalyCase, head_run_id: str, reversal: nullable(str), credit_id: nullable(str),
-  rules: list(isRuleOutcome), decisions: list(isAnomalyDecisionRecord),
+  rules: list(isRuleOutcome), decisions: list(isAnomalyDecisionRecord), history: list(isHistoryPayment),
 })
 
 export type AnomalyDecisionResponse = {

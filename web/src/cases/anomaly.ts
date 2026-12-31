@@ -1,8 +1,18 @@
 // Words for anomaly cases: rule outcomes, gap reasons, exposure and the two summary figures.
 // A gap is a rule that could not be evaluated; it never reads as clear.
 import { ANOMALY_DECISIONS, ANOMALY_KINDS } from '../api/contracts'
-import type { AnomalyCase, AnomalyDecisionCode, AnomalyDetail, AnomalyKind, AnomalyStatus, Me, RuleOutcome, TenantSummary } from '../api/contracts'
-import { formatMoney } from '../format'
+import type {
+  AnomalyCase,
+  AnomalyDecisionCode,
+  AnomalyDetail,
+  AnomalyKind,
+  AnomalyStatus,
+  HistoryPayment,
+  Me,
+  RuleOutcome,
+  TenantSummary,
+} from '../api/contracts'
+import { formatDate, formatMoney } from '../format'
 
 export const KINDS = ANOMALY_KINDS
 const KIND: Record<AnomalyKind, string> = {
@@ -67,17 +77,44 @@ export function ruleRows(rules: readonly RuleOutcome[]): RuleRow[] {
         r.verdict === 'GAP'
           ? `Not evaluated: ${gapLabel(r.gap ?? 'unknown')}`
           : { FLAGGED: 'Flagged', CLEAR: 'Clear', NOT_APPLICABLE: 'Not applicable' }[r.verdict],
-      evidence: Object.entries(r.evidence).map(([k, v]) => [EVIDENCE[k] ?? k, v]),
+      // The history's payment ids are shown as dated rows, not as evidence.
+      evidence: Object.entries(r.evidence)
+        .filter(([k]) => k !== 'payments')
+        .map(([k, v]) => [EVIDENCE[k] ?? k, v]),
     }))
 }
 
+/** The rules that flagged the case; once superseded, said to be no longer flagged. */
+export function kindsText(c: Pick<AnomalyCase, 'status' | 'kinds'>): string {
+  const kinds = c.kinds.map(kindLabel).join(', ')
+  return c.status === 'SUPERSEDED' ? `No longer flagged (was: ${kinds})` : kinds
+}
+
+/** Procurement card, as the publisher says; unknown where it doesn't say. */
+export const cardLabel = (card: boolean | null): string => (card === null ? 'Not published' : card ? 'Procurement card' : 'No')
+
+export type HistoryRow = { id: string; date: string; amount: string; card: string }
+
+/** The earlier payments both history rules used, once, in the order the rules read them. */
+export function historyRows(history: readonly HistoryPayment[]): HistoryRow[] {
+  return history.map((h) => ({ id: h.payment_id, date: formatDate(h.payment_date), amount: formatMoney(h.amount), card: cardLabel(h.card_payment) }))
+}
+
 /** A case's exposure: an amount, with any unresolved credit said, or no measure. */
-export function exposureText(c: Pick<AnomalyCase, 'exposure' | 'credit_unresolved'>): string {
+export function exposureText(c: Pick<AnomalyCase, 'status' | 'exposure' | 'credit_unresolved'>): string {
+  if (c.status === 'SUPERSEDED') return 'None: no longer flagged'
   if (c.exposure === null) return 'No exposure measure'
   return c.credit_unresolved ? `${formatMoney(c.exposure)} · Credit unresolved` : formatMoney(c.exposure)
 }
 
 export type GapRow = { rule: string; reason: string; count: number }
+
+/** The line above the gap counts; with none, it claims nothing about what was evaluated. */
+export function notEvaluatedNote(rows: readonly GapRow[]): string {
+  return rows.length === 0
+    ? 'No gaps recorded in available runs.'
+    : 'Payments a rule could not check, from each month’s latest run. They are not clear results.'
+}
 
 /** The queue's not-evaluated counts, by rule and reason, largest first. */
 export function gapRows(gaps: Record<string, number>): GapRow[] {
@@ -141,6 +178,7 @@ export function anomalyError(code: string): string {
 /** Why this person can't decide this anomaly case now, or null when the form may show. */
 export function anomalyNotDecidable(me: Me, detail: AnomalyDetail): string | null {
   if (!me.permissions.includes('case.decide')) return 'Your role can read this case but not record a decision.'
+  if (detail.case.status === 'SUPERSEDED') return 'No rule flags this payment on current evidence, so there is nothing to decide. A new flag reopens it.'
   if (detail.case.status !== 'REVIEW_REQUIRED') return 'This case is decided. Changed evidence reopens it.'
   if (!detail.case.evidence_current) return 'The evidence changed since this case was built. It can be decided after the anomaly rules run again.'
   return null

@@ -8,7 +8,7 @@ import { formatDate, formatMoment, formatMoney, formatMonth, label, shortId } fr
 import { Loader } from '../Loader'
 import { ANOMALIES, PageContainer } from '../PageContainer'
 import { anomalyError } from './anomaly'
-import { anomalyNotDecidable, decisionLabel, exposureText, kindLabel, ruleRows, statusLabel } from './anomaly'
+import { anomalyNotDecidable, cardLabel, decisionLabel, exposureText, historyRows, kindsText, ruleRows, statusLabel } from './anomaly'
 import type { CaseView } from './CasePage'
 import { Tabs } from './Tabs'
 import Alert from '@mui/material/Alert'
@@ -44,6 +44,56 @@ const REVERSAL: Record<string, string> = {
 }
 
 function Rules({ detail }: { detail: AnomalyDetail }) {
+  if (detail.rules.length === 0) {
+    return detail.case.status === 'SUPERSEDED' ? (
+      <p>No rule flags this payment on current evidence. The rules that flagged it before no longer apply.</p>
+    ) : (
+      <p>No rule outcomes in the current run.</p>
+    )
+  }
+  return (
+    <>
+      <RuleTable detail={detail} />
+      <History detail={detail} />
+    </>
+  )
+}
+
+function History({ detail }: { detail: AnomalyDetail }) {
+  const asOf = detail.rules.find((r) => r.kind === 'UNUSUAL_AMOUNT')?.evidence.as_of
+  if (detail.history.length === 0) return null
+  return (
+    <Box component="section" aria-labelledby="history-used" sx={{ mt: 2 }}>
+      <Typography id="history-used" component="h2" variant="h3">
+        Earlier payments used
+      </Typography>
+      <p className="caption" style={{ margin: '4px 0 8px' }}>
+        The same-supplier payments both history rules read{asOf ? `, as published by ${formatMonth(`${asOf}-01`)}` : ''}.
+      </p>
+      <Table size="small" className="data">
+        <caption className="visually-hidden">Earlier payments the history rules used, oldest first</caption>
+        <TableHead>
+          <TableRow>
+            <TableCell scope="col">Paid</TableCell>
+            <TableCell scope="col" align="right">Amount</TableCell>
+            <TableCell scope="col">Procurement card</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {historyRows(detail.history).map((h) => (
+            <TableRow key={h.id}>
+              <TableCell component="th" scope="row">{h.date}</TableCell>
+              <TableCell align="right" className="num">{h.amount}</TableCell>
+              <TableCell>{h.card}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  )
+}
+
+function RuleTable({ detail }: { detail: AnomalyDetail }) {
   return (
     <Table size="small" className="data">
       <caption className="visually-hidden">Each rule&apos;s outcome for this payment in the current run</caption>
@@ -171,7 +221,7 @@ export function AnomalyCasePage({ client, id, me, focus, decision }: Props) {
           </div>
           <div className="wide">
             <dt>Flagged by</dt>
-            <dd>{c.kinds.map(kindLabel).join(', ')}</dd>
+            <dd>{kindsText(c)}</dd>
           </div>
           <div>
             <dt>Amount</dt>
@@ -192,6 +242,10 @@ export function AnomalyCasePage({ client, id, me, focus, decision }: Props) {
           <div>
             <dt>Paid</dt>
             <dd>{formatDate(c.payment_date)}</dd>
+          </div>
+          <div>
+            <dt>Procurement card</dt>
+            <dd>{cardLabel(c.card_payment)}</dd>
           </div>
           <div className="wide">
             <dt>Data source</dt>

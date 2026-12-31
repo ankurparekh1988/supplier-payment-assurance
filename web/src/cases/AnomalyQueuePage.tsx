@@ -21,7 +21,7 @@ import TableContainer from '@mui/material/TableContainer'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
 import Typography from '@mui/material/Typography'
-import { anomalyError, exposureText, gapRows, KINDS, kindLabel, statusLabel } from './anomaly'
+import { anomalyError, exposureText, gapRows, KINDS, kindLabel, kindsText, notEvaluatedNote, statusLabel } from './anomaly'
 import { Choice } from './QueuePage'
 import { RecoverySwitch, SeparateFigures } from './RecoveryHeader'
 
@@ -170,10 +170,11 @@ export function AnomalyQueuePage({ client, focus }: Props) {
                       </a>
                     </TableCell>
                     <TableCell>{c.supplier ?? 'Not named in the data'}</TableCell>
-                    <TableCell>{c.kinds.map(kindLabel).join(', ')}</TableCell>
+                    <TableCell>{kindsText(c)}</TableCell>
                     <TableCell>{label('severity', c.severity)}</TableCell>
                     <TableCell align="right" className="num">
                       {formatMoney(c.amount)}
+                      {c.card_payment === true && <span className="caption"> · Procurement card</span>}
                     </TableCell>
                     <TableCell>{exposureText(c)}</TableCell>
                     <TableCell>
@@ -208,11 +209,11 @@ function NotEvaluated({ gaps }: { gaps: Record<string, number> }) {
         Not evaluated
       </Typography>
       {rows.length === 0 ? (
-        <p className="caption">Every rule evaluated every payment it applies to in the latest runs.</p>
+        <p className="caption">{notEvaluatedNote(rows)}</p>
       ) : (
         <>
           <p className="caption" style={{ margin: '4px 0 8px' }}>
-            Payments a rule could not check, from each month&apos;s latest run. They are not clear results.
+            {notEvaluatedNote(rows)}
           </p>
           <Table size="small" className="data">
             <caption className="visually-hidden">Payments not evaluated, by rule and reason</caption>

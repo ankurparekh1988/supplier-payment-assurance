@@ -93,13 +93,14 @@ test('anomaly cases: a page with gap counts, and a detail with each rule', () =>
   const c = {
     id: summary.id, payment_id: summary.id, source: 'leeds-spending', source_name: 'Leeds City Council',
     period: '2026-09', payment_date: '2026-09-15', supplier: null, status: 'REVIEW_REQUIRED', severity: 'MEDIUM',
-    kinds: ['UNUSUAL_AMOUNT'], amount: '6000.00', exposure: null, credit_unresolved: false, evidence_current: true, version: 1,
+    kinds: ['UNUSUAL_AMOUNT'], amount: '6000.00', exposure: null, credit_unresolved: false, evidence_current: true, version: 1, card_payment: true,
   }
   expect(isAnomalyPage({ items: [c], next_cursor: null, gaps: { 'OFF_CYCLE.HISTORY_GAP': 2 } })).toBe(true)
   expect(isAnomalyPage({ items: [c], next_cursor: null })).toBe(false)
   expect(isAnomalyPage({ items: [{ ...c, kinds: ['SOMETHING_ELSE'] }], next_cursor: null, gaps: {} })).toBe(false)
   const rule = { kind: 'UNUSUAL_AMOUNT', verdict: 'GAP', gap: 'HISTORY_GAP', evidence: {} }
-  const detail = { case: c, head_run_id: summary.id, reversal: null, credit_id: null, rules: [rule], decisions: [] }
+  const detail = { case: c, head_run_id: summary.id, reversal: null, credit_id: null, rules: [rule], decisions: [],
+    history: [{ payment_id: summary.id, payment_date: '2026-06-17', amount: '100.00', card_payment: null }] }
   expect(isAnomalyDetail(detail)).toBe(true)
   expect(isAnomalyDetail({ ...detail, rules: [{ ...rule, verdict: 'MAYBE' }] })).toBe(false)
 })

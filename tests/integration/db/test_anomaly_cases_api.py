@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -25,15 +26,19 @@ from spa.app.rate_limit import StepUpLimiter
 from spa.db.auth_store import PostgresAuthStore
 from spa.domain.anomaly_cases import Decision
 from tests.integration.db.anomaly_env import (
+    CARD_DAY,
     evaluated,
     link,
     profile,
     runner,
     search,
+    states,
     supplier_of,
+    unlink,
     world,
 )
-from tests.integration.db.case_env import GATE, builder, line
+from tests.integration.db.anomaly_env import decide as decide_directly
+from tests.integration.db.case_env import GATE, builder, line, loaded, redetect
 from tests.integration.db.ingest_env import (
     DATABASE,
     SEPTEMBER,
@@ -387,6 +392,102 @@ async def test_the_figure_is_gross_while_case_exposure_is_zero_after_a_matched_c
     assert detail["reversal"] == "MATCHED" and detail["credit_id"] is not None
     figure = (await summary(api))["post_dissolution"]
     assert (figure["gross_value"], figure["payments"], figure["current"]) == ("2000.00", 1, True)
+
+
+JANUARY = date(2027, 1, 1)
+
+
+async def test_a_credit_published_after_the_anomaly_scope_stales_the_case_until_a_rerun(
+    api: ApiEnv,
+) -> None:
+    # September's anomaly scope ends in December, its duplicate run's in January: a January
+    # publication can reverse a 30 September payment.
+    await world(api.data, [line(901, "Acme Widgets Ltd", "2000.00", "30/09/2026", "GOLF")])
+    await _dissolved_acme(api)
+    await every_month(api)
+    analyst = await signed_in(api, ANALYST)
+    [case] = [c for c in await queue(analyst) if "POST_DISSOLUTION" in c["kinds"]]
+    assert (case["exposure"], case["evidence_current"]) == ("2000.00", True)
+
+    await loaded(api.data, [
+        line(100, "Quiet Supplier Ltd", "75.00", "05/01/2027", "Q100"),
+        line(150, "Acme Widgets Ltd", "-2000.00", "15/10/2026", "HOTEL"),
+    ], JANUARY)  # fmt: skip
+    september_run = {s.period: s.state for s in await states(api.data)}[SEPTEMBER]
+    assert september_run == "STALE"
+    [stale] = [c for c in await queue(analyst) if c["id"] == case["id"]]
+    assert stale["evidence_current"] is False
+    assert_problem(await decide(analyst, stale), 409, "evidence_not_current")
+    with pytest.raises(DBAPIError) as caught:
+        await decide_directly(api.data, UUID(case["id"]), "NO_ISSUE")
+    assert "current evidence" in str(caught.value)
+    figure = (await summary(api))["post_dissolution"]
+    assert (figure["current"], figure["gross_value"]) == (False, None)
+
+    await redetect(api.data)
+    await every_month(api)
+    [now] = [c for c in await queue(analyst) if c["id"] == case["id"]]
+    assert (now["exposure"], now["evidence_current"]) == ("0.00", True)
+    detail = (await analyst.get(f"{BASE}/{case['id']}", TENANT_A)).json()
+    assert detail["reversal"] == "MATCHED" and detail["credit_id"] is not None
+
+
+async def test_a_superseded_case_shows_no_current_exposure_and_a_new_flag_reopens_it(
+    api: ApiEnv,
+) -> None:
+    # On cycle and usual in amount: only the dissolution flags it.
+    await world(api.data, [line(901, "Acme Widgets Ltd", "100.00", "07/09/2026", "GOLF")])
+    acme = await supplier_of(api.data, "Acme Widgets Ltd")
+    dissolved = await profile(api.data, acme, "dissolved", date(2026, 9, 1))
+    await link(api.data, acme, dissolved)
+    await every_month(api)
+    analyst = await signed_in(api, ANALYST)
+    [case] = await queue(analyst)
+    assert (case["kinds"], case["exposure"]) == (["POST_DISSOLUTION"], "100.00")
+
+    await unlink(api.data, acme, 2)
+    await every_month(api)
+    assert await queue(analyst) == []
+    [gone] = await queue(analyst, status="SUPERSEDED")
+    assert (gone["id"], gone["kinds"]) == (case["id"], ["POST_DISSOLUTION"])  # what flagged it
+    assert (gone["exposure"], gone["credit_unresolved"]) == (None, False)
+    detail = (await analyst.get(f"{BASE}/{case['id']}", TENANT_A)).json()
+    assert detail["case"] == gone and detail["rules"] == [] and detail["history"] == []
+    assert detail["decisions"] == []  # superseded, not decided
+    assert_problem(await decide(analyst, gone), 409, "not_decidable")
+
+    await link(api.data, acme, dissolved, version=3)
+    await every_month(api)
+    [back] = await queue(analyst)
+    assert (back["id"], back["status"], back["exposure"]) == (
+        case["id"], "REVIEW_REQUIRED", "100.00",
+    )  # fmt: skip
+
+
+async def test_the_detail_shows_the_dated_history_once_as_published_by_the_target(
+    api: ApiEnv,
+) -> None:
+    analyst, [acme, beta] = await september(api)
+    # A backdated Acme payment published in October was not known in September.
+    await loaded(api.data, [
+        line(1000, "Quiet Supplier Ltd", "75.00", "05/10/2026", "Q1000"),
+        line(1001, "Acme Widgets Ltd", "120.00", "31/08/2026", "LATE"),
+    ], date(2026, 10, 1))  # fmt: skip
+    await redetect(api.data)
+    await every_month(api)  # September re-runs with October in its scope
+    detail = (await analyst.get(f"{BASE}/{acme['id']}", TENANT_A)).json()
+    assert detail["case"]["evidence_current"] is True
+    history = [(h["payment_date"], h["amount"], h["card_payment"]) for h in detail["history"]]
+    card = f"2026-{CARD_DAY[3:]}-{CARD_DAY[:2]}"
+    assert history == [
+        (day, "100.00", day == card)
+        for day in ("2026-06-17", "2026-06-29", card, "2026-07-27", "2026-08-10", "2026-08-24")
+    ]
+    rules = {r["kind"]: r["evidence"] for r in detail["rules"]}
+    assert rules["UNUSUAL_AMOUNT"]["history"] == "6" and "payments" not in rules["UNUSUAL_AMOUNT"]
+    assert acme["card_payment"] is False
+    credit = (await analyst.get(f"{BASE}/{beta['id']}", TENANT_A)).json()
+    assert credit["history"] == []  # Beta has no earlier payments
 
 
 async def test_a_decision_writes_the_recovery_audit_event(api: ApiEnv) -> None:

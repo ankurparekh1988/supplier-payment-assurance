@@ -364,6 +364,8 @@ class _Run:
             as_of=self.target.isoformat()[:7],
             history=len(found),
             median=median,
+            # Once for both history rules: the detail shows these payments' dates and amounts.
+            payments=",".join(str(r.id) for r in found),
         )
 
     def cycle(self, row: dup.Row, found: list[dup.Row]) -> RuleOutcome:

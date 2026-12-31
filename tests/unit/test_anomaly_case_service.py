@@ -214,9 +214,52 @@ async def test_a_malformed_cursor_kind_or_limit_is_a_client_error(cursor: str) -
         await service(FakeTx()).list_cases("t", None, None, None, None, None, 101)
 
 
+def _cursor(*values: str) -> str:
+    import base64
+    import json
+
+    raw = json.dumps(list(values), separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+_NOT_AMOUNTS = ["1E+9", "1e3", "100", "100.0", "100.000", "+100.00", "0x10",
+                "1" * 13 + ".00", " 100.00", "Infinity", "NaN"]  # fmt: skip
+
+
+@pytest.mark.parametrize("amount", _NOT_AMOUNTS)
+def test_a_cursor_amount_must_be_a_payment_amount(amount: str) -> None:
+    # Checked as text before any Decimal is built, so no exponent ever expands.
+    with pytest.raises(InvalidRequestError):
+        decode_cursor(_cursor("0", amount, str(CASE)))
+
+
+@pytest.mark.parametrize("amount", ["-300.00", "0.01", "999999999999.99", "-999999999999.99"])
+def test_a_signed_payment_amount_round_trips_in_a_cursor(amount: str) -> None:
+    assert decode_cursor(_cursor("1", amount, str(CASE))) == (1, amount, str(CASE))
+
+
 def test_the_api_decision_codes_are_the_domain_codes() -> None:
     from typing import get_args
 
     from spa.api.anomalies import DecisionCode
 
     assert set(get_args(DecisionCode)) == {d.value for d in Decision}
+
+
+@pytest.mark.parametrize("gross", ["1000000000000.00", "99999999999999999.99", "0.00"])
+def test_the_post_dissolution_total_accepts_the_stored_aggregate_range(gross: str) -> None:
+    # Two 500000000000.00 payments sum past a single payment's 12 integer digits.
+    from spa.api.cases import PostDissolutionView
+
+    view = PostDissolutionView(gross_value=gross, payments=2, credit_unresolved=0, current=True)
+    assert view.gross_value == gross
+
+
+@pytest.mark.parametrize("gross", ["100000000000000000.00", "-1.00", "1.0", "1e3"])
+def test_the_post_dissolution_total_refuses_values_outside_it(gross: str) -> None:
+    from pydantic import ValidationError
+
+    from spa.api.cases import PostDissolutionView
+
+    with pytest.raises(ValidationError):
+        PostDissolutionView(gross_value=gross, payments=2, credit_unresolved=0, current=True)

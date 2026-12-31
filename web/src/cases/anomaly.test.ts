@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest'
-import type { PostDissolution, RuleOutcome, TenantSummary } from '../api/contracts'
-import { exposureText, GAPS, gapLabel, gapRows, ruleRows, summaryFigures } from './anomaly'
+import type { AnomalyCase, AnomalyDetail, Me, PostDissolution, RuleOutcome, TenantSummary } from '../api/contracts'
+import {
+  anomalyNotDecidable,
+  cardLabel,
+  exposureText,
+  GAPS,
+  gapLabel,
+  gapRows,
+  historyRows,
+  kindsText,
+  notEvaluatedNote,
+  ruleRows,
+  summaryFigures,
+} from './anomaly'
 
 const rule = (over: Partial<RuleOutcome>): RuleOutcome => ({ kind: 'UNUSUAL_AMOUNT', verdict: 'CLEAR', gap: null, evidence: {}, ...over })
 
@@ -29,10 +41,49 @@ test('a gap reads as not evaluated with its reason, never as clear', () => {
   expect(rows[0].evidence).toEqual([['Credit candidates', '0']])
 })
 
+const open = 'REVIEW_REQUIRED' as const
 test('the exposure says when there is no measure and when a credit is unresolved', () => {
-  expect(exposureText({ exposure: null, credit_unresolved: false })).toBe('No exposure measure')
-  expect(exposureText({ exposure: '0.00', credit_unresolved: false })).toBe('£0.00')
-  expect(exposureText({ exposure: '2000.00', credit_unresolved: true })).toBe('£2,000.00 · Credit unresolved')
+  expect(exposureText({ status: open, exposure: null, credit_unresolved: false })).toBe('No exposure measure')
+  expect(exposureText({ status: open, exposure: '0.00', credit_unresolved: false })).toBe('£0.00')
+  expect(exposureText({ status: open, exposure: '2000.00', credit_unresolved: true })).toBe('£2,000.00 · Credit unresolved')
+})
+
+test('a superseded case shows no current exposure, says its flag no longer applies, and is not called decided', () => {
+  const c = { status: 'SUPERSEDED' as const, exposure: null, credit_unresolved: false, kinds: ['POST_DISSOLUTION' as const] }
+  expect(exposureText(c)).toBe('None: no longer flagged')
+  expect(kindsText(c)).toBe('No longer flagged (was: Paid after dissolution)')
+  expect(kindsText({ ...c, status: open })).toBe('Paid after dissolution')
+  const me = { permissions: ['case.decide'] } as unknown as Me
+  const detail = (status: AnomalyCase['status']) => ({ case: { status, evidence_current: true } }) as unknown as AnomalyDetail
+  expect(anomalyNotDecidable(me, detail('SUPERSEDED'))).toBe('No rule flags this payment on current evidence, so there is nothing to decide. A new flag reopens it.')
+  expect(anomalyNotDecidable(me, detail('SUPERSEDED'))).not.toMatch(/decided/)
+  expect(anomalyNotDecidable(me, detail('DISMISSED_BY_HUMAN'))).toBe('This case is decided. Changed evidence reopens it.')
+})
+
+test('with no gaps the queue claims nothing about evaluation', () => {
+  expect(notEvaluatedNote([])).toBe('No gaps recorded in available runs.')
+  expect(notEvaluatedNote(gapRows({ 'OFF_CYCLE.HISTORY_GAP': 2 }))).toBe(
+    'Payments a rule could not check, from each month’s latest run. They are not clear results.',
+  )
+})
+
+test('the history shows each earlier payment once, dated, exact, with the card label', () => {
+  const rows = historyRows([
+    { payment_id: 'a', payment_date: '2026-06-17', amount: '100.00', card_payment: false },
+    { payment_id: 'b', payment_date: '2026-06-29', amount: '100.00', card_payment: true },
+    { payment_id: 'c', payment_date: '2026-07-13', amount: '100.00', card_payment: null },
+  ])
+  expect(rows).toEqual([
+    { id: 'a', date: '17/06/2026', amount: '£100.00', card: 'No' },
+    { id: 'b', date: '29/06/2026', amount: '£100.00', card: 'Procurement card' },
+    { id: 'c', date: '13/07/2026', amount: '£100.00', card: 'Not published' },
+  ])
+  expect(cardLabel(true)).toBe('Procurement card')
+})
+
+test('the history payment ids never show as rule evidence', () => {
+  const [row] = ruleRows([rule({ evidence: { history: '6', payments: 'a,b' } })])
+  expect(row.evidence).toEqual([['Earlier payments', '6']])
 })
 
 test('the queue gap counts are labelled by rule and reason, largest first', () => {

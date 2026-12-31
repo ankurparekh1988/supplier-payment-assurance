@@ -110,13 +110,23 @@ async def profile(
     return check
 
 
-async def link(env: Env, supplier: UUID, check: UUID) -> None:
+async def link(env: Env, supplier: UUID, check: UUID, version: int = 1) -> None:
     """Link the supplier to the profile's company, as an operator would."""
     await env.as_worker(
         "INSERT INTO spa.supplier_company (tenant_id, supplier_id, version, action, method, "
-        "company_number, profile_check_id, rule_version, restricted_class) VALUES (:t, :s, 1, "
+        "company_number, profile_check_id, rule_version, restricted_class) VALUES (:t, :s, :v, "
         "'LINK', 'OPERATOR_CONFIRMED', '01234567', :c, 'screen-name/1', 'STANDARD')",
-        t=TENANT_A, s=supplier, c=check,
+        t=TENANT_A, s=supplier, c=check, v=version,
+    )  # fmt: skip
+
+
+async def unlink(env: Env, supplier: UUID, version: int) -> None:
+    """Remove the supplier's company link (the version after its LINK)."""
+    await env.as_worker(
+        "INSERT INTO spa.supplier_company (tenant_id, supplier_id, version, action, "
+        "rule_version, restricted_class) VALUES (:t, :s, :v, 'UNLINK', 'screen-name/1', "
+        "'STANDARD')",
+        t=TENANT_A, s=supplier, v=version,
     )  # fmt: skip
 
 
@@ -148,6 +158,9 @@ SEPTEMBER_LINES = [
 ]
 _ACME = ("17/06", "29/06", "13/07", "27/07", "10/08", "24/08")
 _REFS = ("ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT")
+CARD_DAY = "13/07"
+"""Acme's one procurement-card payment."""
+_CARD = 14  # the card column in the pinned layout
 
 
 def _month(period: date, september: list[list[str]] | None) -> list[list[str]]:
@@ -157,6 +170,7 @@ def _month(period: date, september: list[list[str]] | None) -> list[list[str]]:
     for i, (day, ref) in enumerate(zip(_ACME, _REFS, strict=True)):
         if int(day[3:]) == period.month:
             found.append(line(n + 1 + i, "Acme Widgets Ltd", "100.00", f"{day}/2026", ref))
+            found[-1][_CARD] = "Yes" if day == CARD_DAY else "No"
     if period == SEPTEMBER:
         found = SEPTEMBER_LINES if september is None else september
     return found
@@ -166,7 +180,8 @@ async def world(env: Env, september: list[list[str]] | None = None) -> dict[date
     """Publish June 2026 to January 2027 (September as given), then re-detect every month.
 
     January is there because a September payment's credit status needs every month from
-    one before to four after. Acme is paid 100.00 every fortnight from June to August;
+    one before to four after. Acme is paid 100.00 every fortnight from June to August
+    (once, on 13 July, by procurement card);
     every month also holds one quiet payment. By default September holds Acme's 6000.00
     (an unusual amount) and Beta's credit with no equal payment in any publication (an
     unmatched credit).

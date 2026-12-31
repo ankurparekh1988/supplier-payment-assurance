@@ -724,13 +724,16 @@ security, like the case tables. The rules and planted results are on the
 - **Cases follow the evidence.** A new digest on an undecided case is a new version; a
   new digest on a decided case, or any flag on a superseded case, reopens it; an
   undecided case no longer flagged is superseded; unchanged evidence only moves the head
-  run.
+  run. A superseded case keeps the rules that flagged it, but shows no exposure or credit
+  mark, since no rule flags the payment now.
 - **Decisions bind to current evidence.** A decision must cite the case's head run and
   digest at its locked version, and the head run must be current.
 - **Currency** comes from one fixed function, `spa.anomaly_evidence_state()`, owned by
   the same no-login reader as `spa.case_evidence_state()`. It returns each
   month's latest run as `CURRENT` or `STALE`, and each current month without a run as
-  `MISSING`.
+  `MISSING`. A run is current only while its pinned duplicate run's own month slots still
+  hold too: that run reads later months than the anomaly run does, where a credit can
+  reverse a payment.
 - **Company evidence is counted as well as timed.** Link and check rows are stamped
   when inserted, not when committed, so a run records the tenant's row count beside the
   latest time; a check that commits after the run moves the count and makes it stale.

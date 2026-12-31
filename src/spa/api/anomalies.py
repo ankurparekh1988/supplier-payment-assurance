@@ -47,10 +47,15 @@ class AnomalyCaseView(BaseModel):
     severity: Severity
     kinds: list[Kind]
     amount: str = Field(pattern=SIGNED_MONEY)
-    exposure: str | None = Field(pattern=MONEY)
+    exposure: str | None = Field(
+        pattern=MONEY,
+        description="Payments after dissolution only; null once superseded, when no rule "
+        "flags the payment on current evidence.",
+    )
     credit_unresolved: bool
     evidence_current: bool
     version: int
+    card_payment: bool | None = Field(description="Paid by procurement card, where published.")
 
 
 class AnomalyPageView(BaseModel):
@@ -87,6 +92,15 @@ class AnomalyDecisionView(BaseModel):
     decided_at: str
 
 
+class HistoryPaymentView(BaseModel):
+    """An earlier payment the history rules used."""
+
+    payment_id: UUID
+    payment_date: str
+    amount: str = Field(pattern=MONEY)
+    card_payment: bool | None
+
+
 class AnomalyDetailView(BaseModel):
     """A case with every rule's outcome in its head run and its latest 20 decisions."""
 
@@ -96,6 +110,10 @@ class AnomalyDetailView(BaseModel):
     credit_id: UUID | None
     rules: list[RuleOutcomeView]
     decisions: list[AnomalyDecisionView]
+    history: list[HistoryPaymentView] = Field(
+        description="The earlier payments both history rules used, as published by the "
+        "as-of month, in canonical order; empty when the rules had no history."
+    )
 
 
 class AnomalyDecisionRequest(BaseModel):
@@ -145,7 +163,7 @@ def _case(s: AnomalySummary) -> AnomalyCaseView:
         supplier=s.supplier, status=s.status, severity=s.severity,
         kinds=list(s.kinds), amount=s.amount, exposure=s.exposure,
         credit_unresolved=s.credit_unresolved, evidence_current=s.evidence_current,
-        version=s.version,
+        version=s.version, card_payment=s.card_payment,
     )  # fmt: skip
 
 
@@ -160,6 +178,11 @@ def _detail(d: AnomalyDetail) -> AnomalyDetailView:
                                 case_version=x.case_version, actor_role=x.actor_role,
                                 decided_at=x.decided_at)
             for x in d.decisions
+        ],
+        history=[
+            HistoryPaymentView(payment_id=h.payment_id, payment_date=h.payment_date.isoformat(),
+                               amount=h.amount, card_payment=h.card_payment)
+            for h in d.history
         ],
     )  # fmt: skip
 

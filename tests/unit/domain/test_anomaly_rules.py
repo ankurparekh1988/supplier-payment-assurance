@@ -1,7 +1,7 @@
 """``anom/1`` flags: each rule at its threshold and one step either side (SPA-16)."""
 
 import random
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -183,6 +183,19 @@ def test_history_is_strictly_earlier_in_canonical_order() -> None:
     result = evaluate(rows)
     assert outcome(result, first, K.UNUSUAL_AMOUNT).gap is anom.Gap.INSUFFICIENT_HISTORY
     assert ("history", "4") in outcome(result, second, K.UNUSUAL_AMOUNT).evidence
+
+
+def test_the_amount_rule_names_the_payments_it_used_in_canonical_order() -> None:
+    # A later publication never joins: the evidence lists only what September knew.
+    rows = [*history("100.00", *HISTORY_DAYS), row(date(2026, 9, 20), "1100.00")]
+    late = row(date(2026, 9, 1), "100.00", period=date(2026, 10, 1))
+    result = evaluate([*rows, late])
+    target = rows[-1]
+    used = [r for r in rows[:-1] if r.date >= target.date - timedelta(days=anom.HISTORY_DAYS)]
+    evidence = dict(outcome(result, target, K.UNUSUAL_AMOUNT).evidence)
+    assert evidence["payments"] == ",".join(str(r.id) for r in sorted(used, key=lambda r: r.order))
+    assert str(late.id) not in evidence["payments"]
+    assert "payments" not in dict(outcome(result, target, K.OFF_CYCLE).evidence)
 
 
 # --- Output shape ----------------------------------------------------------------------

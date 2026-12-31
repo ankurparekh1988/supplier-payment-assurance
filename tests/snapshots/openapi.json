@@ -28,6 +28,18 @@
             "title": "Amount",
             "type": "string"
           },
+          "card_payment": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Paid by procurement card, where published.",
+            "title": "Card Payment"
+          },
           "credit_unresolved": {
             "title": "Credit Unresolved",
             "type": "boolean"
@@ -46,6 +58,7 @@
                 "type": "null"
               }
             ],
+            "description": "Payments after dissolution only; null once superseded, when no rule flags the payment on current evidence.",
             "title": "Exposure"
           },
           "id": {
@@ -137,7 +150,8 @@
           "exposure",
           "credit_unresolved",
           "evidence_current",
-          "version"
+          "version",
+          "card_payment"
         ],
         "title": "AnomalyCaseView",
         "type": "object"
@@ -274,6 +288,14 @@
             "title": "Head Run Id",
             "type": "string"
           },
+          "history": {
+            "description": "The earlier payments both history rules used, as published by the as-of month, in canonical order; empty when the rules had no history.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryPaymentView"
+            },
+            "title": "History",
+            "type": "array"
+          },
           "reversal": {
             "anyOf": [
               {
@@ -299,7 +321,8 @@
           "reversal",
           "credit_id",
           "rules",
-          "decisions"
+          "decisions",
+          "history"
         ],
         "title": "AnomalyDetailView",
         "type": "object"
@@ -1153,6 +1176,44 @@
         "title": "HealthStatus",
         "type": "object"
       },
+      "HistoryPaymentView": {
+        "description": "An earlier payment the history rules used.",
+        "properties": {
+          "amount": {
+            "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "card_payment": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Payment"
+          },
+          "payment_date": {
+            "title": "Payment Date",
+            "type": "string"
+          },
+          "payment_id": {
+            "format": "uuid",
+            "title": "Payment Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payment_id",
+          "payment_date",
+          "amount",
+          "card_payment"
+        ],
+        "title": "HistoryPaymentView",
+        "type": "object"
+      },
       "HitView": {
         "description": "One hit: what matched, what agreed, and the list snapshot it came from.",
         "properties": {
@@ -1586,7 +1647,7 @@
           "gross_value": {
             "anyOf": [
               {
-                "pattern": "^[0-9]{1,12}\\.[0-9]{2}$",
+                "pattern": "^[0-9]{1,17}\\.[0-9]{2}$",
                 "type": "string"
               },
               {
