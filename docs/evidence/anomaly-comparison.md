@@ -74,6 +74,29 @@ approaches.
 - **Reproducibility.** A second fit with the same parameters gave the same model hash and
   identical test scores.
 
+## Correction after the run
+
+In the run above, each split's real payments were featured, checked by the rules and
+counted together with that split's planted rows. A plant could therefore add to a later
+real payment's history, and the model was fitted on a development window that included
+98 planted rows. The code now does the real payments first, with no plants: their
+eligibility, history, rule flags and the training window never depend on a planted row.
+Plants are then scored over the real rows and their own split's plants, so a burst keeps
+its companions, and the labelled ones join the same population for both queues. When
+precision is unavailable, the report also keeps both queues' results.
+
+Recomputed on the same frozen record, without fitting or scoring anything:
+
+| Split | Eligible real rows (run above) | Eligible real rows (corrected) | Floor | Real payments whose features a plant changed | Scoreable only because of a plant |
+| --- | --- | --- | --- | --- | --- |
+| Development | 2,620 | 2,615 | 1,000 | 128 | 4 |
+| Validation | 3,894 | 3,892 | 100 | 156 | 3 |
+| Test | 3,553 | 3,552 | 100 | 35 | 2 |
+
+Every floor still holds. The result above stands as recorded for that run. It was not
+re-scored, because its September test payments have already been seen: a new
+measurement needs a new frozen record whose test month hasn't been looked at.
+
 ## Versions
 
 | Item | Value |
