@@ -63,6 +63,34 @@ The summary keeps two figures apart:
 They may overlap and are never added. The second figure shows only when every month with
 a current version has an anomaly run on current evidence; otherwise it shows a dash.
 
+## One real month: Leeds, September 2026
+
+The rules ran once over the one real month held locally (Leeds City Council spending,
+September 2026, the same file as the [ingestion evidence](ingest-leeds-2026-09.md)), in a
+disposable local database, on 2026-12-31. The run took 4 seconds and wrote no flags and
+no cases. **Aggregates only.**
+
+Only September is loaded, so every rule that needs other months reports a gap:
+
+| Rule | Flagged | Clear | Not evaluated | Not applicable |
+| --- | ---: | ---: | --- | ---: |
+| Unmatched credit | 0 | 0 | 248 months missing | 17,164 |
+| Paid after dissolution | 0 | 5,471 | 974 not linked to a company; 3 company dates unknown | 10,964 |
+| Unusual amount | 0 | 0 | 17,164 months missing | 248 |
+| Off-cycle payment | 0 | 0 | 5,019 months missing | 12,393 |
+
+- 19,043 source rows; 17,412 resolved inputs (17,164 payments, 248 credits). The 1,631
+  rows with a redacted supplier are not inputs.
+- The 248 credits can't be called unmatched: a matching payment could be published in a
+  later month.
+- Of the 740 company links, 738 give usable dates and all their 5,471 payments are clear.
+  Two companies' published profiles carry no incorporation date, so their 3 payments are
+  "company dates unknown", not clear.
+- Off-cycle doesn't apply to credits or payments under £500.00 (12,393 rows); the
+  company rule doesn't apply to credits or suppliers that aren't companies (10,964).
+- The post-dissolution figure is current at £0.00: every loaded month has a run on
+  current evidence, and nothing was flagged.
+
 ## Planted results
 
 One flag and one clear for each rule, and one case for each gap reason. Each is a small

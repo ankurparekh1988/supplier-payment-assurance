@@ -329,7 +329,7 @@ async def screening_world(env: Env) -> None:
 
 
 async def anomalies_world(env: Env) -> None:
-    """June to December published and detected, Acme's company dissolved on 1 September,
+    """June 2026 to January 2027 published and detected, Acme's company dissolved on 1 September,
     then the anomaly rules run for every month: Acme's 6,000.00 is unusual and paid after
     dissolution, Beta's credit is unmatched, and unlinked suppliers are counted as gaps."""
     await anomaly_months(env)
@@ -371,7 +371,7 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
     elif world == "screening":
         await screening_world(env)
     elif world == "anomalies":
-        await anomalies_world(env)  # builds its own evidence; another build would stale it
+        await anomalies_world(env)  # anomaly cases only: no case build
     if world not in ("none", "screening", "anomalies"):
         await builder(env).run(TENANT_A)
     if world == "stale":

@@ -1,6 +1,6 @@
 """The anomaly runner over PostgreSQL: runs, flags, cases and evidence currency (SPA-16).
 
-One world: June to December 2026 published and detected. Acme is paid 100.00 every
+One world: June 2026 to January 2027 published and detected. Acme is paid 100.00 every
 fortnight, then 6000.00 in September (an unusual amount); Beta's September credit has no
 equal payment in any publication (an unmatched credit). Every other month holds one
 quiet payment.

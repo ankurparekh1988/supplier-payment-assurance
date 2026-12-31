@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, signInAs, test } from './fixtures.ts'
 
-// Synthetic months June to December: Acme's 6,000.00 on 15/09 is an unusual amount paid after
+// Synthetic months June 2026 to January 2027: Acme's 6,000.00 on 15/09 is an unusual amount paid after
 // its company's dissolution on 01/09; Beta's -300.00 credit has no matching payment. Unlinked
 // suppliers' payments are counted as not evaluated.
 

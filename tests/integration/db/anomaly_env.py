@@ -149,7 +149,8 @@ _REFS = ("ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT")
 
 def _month(period: date, september: list[list[str]] | None) -> list[list[str]]:
     n = 100 * period.month
-    found = [line(n, "Quiet Supplier Ltd", "75.00", f"05/{period.month:02d}/2026", f"Q{n}")]
+    day = f"05/{period.month:02d}/{period.year}"
+    found = [line(n, "Quiet Supplier Ltd", "75.00", day, f"Q{n}")]
     for i, (day, ref) in enumerate(zip(_ACME, _REFS, strict=True)):
         if int(day[3:]) == period.month:
             found.append(line(n + 1 + i, "Acme Widgets Ltd", "100.00", f"{day}/2026", ref))
@@ -159,15 +160,16 @@ def _month(period: date, september: list[list[str]] | None) -> list[list[str]]:
 
 
 async def world(env: Env, september: list[list[str]] | None = None) -> dict[date, UUID]:
-    """Publish June to December (September as given), then re-detect every month.
+    """Publish June 2026 to January 2027 (September as given), then re-detect every month.
 
-    Acme is paid 100.00 every fortnight from June to August; every month also holds one
-    quiet payment. By default September holds Acme's 6000.00 (an unusual amount) and
-    Beta's credit with no equal payment in any publication (an unmatched credit).
+    January is there because a September payment's credit status needs every month from
+    one before to four after. Acme is paid 100.00 every fortnight from June to August;
+    every month also holds one quiet payment. By default September holds Acme's 6000.00
+    (an unusual amount) and Beta's credit with no equal payment in any publication (an
+    unmatched credit).
     """
     manifests = {}
-    for month in range(6, 13):
-        period = date(2026, month, 1)
+    for period in [*(date(2026, m, 1) for m in range(6, 13)), date(2027, 1, 1)]:
         manifests[period] = await published(env, _month(period, september), period)
     await redetect(env)
     return manifests
