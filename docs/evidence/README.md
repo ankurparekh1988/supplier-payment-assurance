@@ -15,6 +15,7 @@ measurements and evaluation outputs. No secrets, personal data or restricted sou
 - [Duplicate candidates](ci-spa-09.md)
 - [Review cases and decisions](ci-spa-10.md)
 - [The stale-statistics refusal and the maintenance command](ci-stale-statistics.md)
+- [Anomaly rules and planted results](anomaly-rules.md)
 
 ## Local measurements
 

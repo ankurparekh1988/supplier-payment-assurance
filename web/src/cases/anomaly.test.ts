@@ -64,3 +64,8 @@ test('a figure that is not current shows a dash and says why', () => {
   expect(figure.value).toBe('—')
   expect(figure.caption).toBe('Shown when every month has an anomaly run on current evidence. Gross, after dissolution.')
 })
+
+test('the evidence keys the rules record have labels', () => {
+  const [row] = ruleRows([rule({ kind: 'OFF_CYCLE', evidence: { cycle_days: '28', days_since: '7', missing: '2026-11' } })])
+  expect(row.evidence.map(([k]) => k)).toEqual(['Median interval (days)', 'Days since the last payment', 'Months not loaded'])
+})

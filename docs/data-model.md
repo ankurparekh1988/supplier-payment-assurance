@@ -703,6 +703,36 @@ unclassified.
   organisation. The tenant is always the one chosen from the person's live membership;
   the name is never read from a data source and never decides access.
 
+## Anomaly cases
+
+Migration `0020`. Single-payment rule flags (`anom/1`), run by the worker over a pinned
+detection and decided by people. Every table is tenant-bearing with forced row-level
+security, like the case tables. The rules and planted results are on the
+[evidence page](evidence/anomaly-rules.md).
+
+| Table | Holds | Mutability |
+| --- | --- | --- |
+| `anomaly_run` | One run of one month: rule fingerprint, pinned duplicate run, the month slots it read, snapshot and company digests, company watermark, counts by rule, verdict and gap reason | worker, insert-only |
+| `anomaly_flag` | One flag: payment, rule, severity, every rule's outcome for the payment, credit status | worker, insert-only |
+| `anomaly_case` | A case per payment: status, version, head run, digest, rules, severity, exposure, credit unresolved | updated only through its guard |
+| `anomaly_decision` | A person's decision on one version, citing the head run and digest | app, insert-only |
+
+- **Runs are pinned and rechecked.** In the write transaction the worker locks each month
+  it read and checks that the snapshot, the latest sealed duplicate run, the company
+  evidence and the cases are still the ones it computed from; any difference refuses the
+  write.
+- **Cases follow the evidence.** A new digest on an undecided case is a new version; a
+  new digest on a decided case, or any flag on a superseded case, reopens it; an
+  undecided case no longer flagged is superseded; unchanged evidence only moves the head
+  run.
+- **Decisions bind to current evidence.** A decision must cite the case's head run and
+  digest at its locked version, and the head run must be current.
+- **Currency** comes from one fixed function, `spa.anomaly_evidence_state()`, owned by
+  the same no-login reader as `spa.case_evidence_state()`. It returns each
+  month's latest run as `CURRENT` or `STALE`, and each current month without a run as
+  `MISSING`.
+- **Migration:** a downgrade is refused while any anomaly row exists.
+
 ## Window state and checkpoints
 
 A hosted window has one state row, `spa.window_state`: `RESTORING`, `OPEN`, `CLOSING` or
