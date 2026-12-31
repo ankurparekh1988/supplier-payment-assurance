@@ -495,3 +495,133 @@ def test_the_campaign_runs_as_the_worker_and_takes_no_options() -> None:
 def test_consume_drains_on_request() -> None:
     assert jobs.parse_args(["consume", "--drain"]).drain is True
     assert jobs.parse_args(["consume"]).drain is False
+
+
+# --- Anomalies ------------------------------------------------------------------------
+
+
+def test_anomalies_needs_a_tenant() -> None:
+    with pytest.raises(SystemExit) as caught:
+        jobs.parse_args(["anomalies"])
+    assert caught.value.code == 2
+    args = jobs.parse_args(["anomalies", "--tenant", TENANT])
+    assert (args.command, args.tenant, args.manifest, args.limit) == (
+        "anomalies", UUID(TENANT), None, 24,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["anomalies", "--tenant", TENANT, "--manifest", TENANT, "--limit", "3"],
+        ["anomalies", "--tenant", TENANT, "--limit", "0"],
+        ["anomalies", "--tenant", TENANT, "--limit", "101"],
+        ["anomalies", "--tenant", TENANT, "--from-period", "2026-09"],
+        ["anomalies", "leeds", "--tenant", TENANT],
+    ],
+)
+def test_anomalies_takes_a_manifest_or_a_limit_not_both(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        jobs.parse_args(argv)
+    assert caught.value.code == 2
+    one = jobs.parse_args(["anomalies", "--tenant", TENANT, "--manifest", TENANT])
+    assert one.manifest == UUID(TENANT)
+    assert jobs.parse_args(["anomalies", "--tenant", TENANT, "--limit", "100"]).limit == 100
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["prune", "--no-anomalies"], ["consume", "--no-anomalies"],
+     ["anomalies", "--tenant", TENANT, "--no-anomalies"]],
+)  # fmt: skip
+def test_no_anomalies_is_refused_for_other_commands(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        jobs.parse_args(argv)
+    assert caught.value.code == 2
+    for accepted in (_ingest(), ["detect", "--tenant", TENANT], ["cases", "--tenant", TENANT],
+                     ["resolve", "--tenant", TENANT],
+                     ["normalize", "--tenant", TENANT, "--manifest", TENANT]):  # fmt: skip
+        assert jobs.parse_args([*accepted, "--no-anomalies"]).no_anomalies is True
+
+
+@pytest.mark.parametrize(
+    ("argv", "ran"),
+    [
+        (["detect", "--tenant", TENANT], ["cases", "anomalies"]),
+        (["cases", "--tenant", TENANT], ["cases", "anomalies"]),
+        (["detect", "--tenant", TENANT, "--no-anomalies"], ["cases"]),
+        (["cases", "--tenant", TENANT, "--no-anomalies"], ["cases"]),
+        (["detect", "--tenant", TENANT, "--no-cases"], []),
+        (["anomalies", "--tenant", TENANT], ["anomalies"]),
+    ],
+)
+async def test_the_chain_runs_anomalies_after_cases_and_skips_them_with_no_anomalies(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], ran: list[str]
+) -> None:
+    from spa.app.anomalies import AnomalyResult
+    from spa.app.anomalies import Outcome as Anomaly
+    from spa.app.cases import BuildOutcome, BuildResult
+
+    seen: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def engine(*args: object, **kwargs: object) -> AsyncIterator[object]:
+        yield object()
+
+    class Builder:
+        def __init__(self, *args: object) -> None:
+            return None
+
+        async def run(self, tenant_id: UUID) -> BuildResult:
+            seen.append("cases")
+            return BuildResult(BuildOutcome.SEALED)
+
+    class Runner:
+        def __init__(self, *args: object) -> None:
+            return None
+
+        async def backlog(self, tenant_id: UUID, limit: int) -> list[AnomalyResult]:
+            seen.append("anomalies")
+            return [AnomalyResult(UUID(int=1), Anomaly.EVALUATED)]
+
+    async def detected(*args: object) -> int:
+        return 0
+
+    async def identity(*args: object) -> None:
+        return None
+
+    monkeypatch.setenv("SPA_DATABASE_URL", "postgresql+asyncpg://spa_worker@localhost/spa")
+    monkeypatch.setenv("SPA_WINDOW_STATE", "local-open")
+    monkeypatch.setattr(jobs, "identity_engine", engine)
+    monkeypatch.setattr(jobs, "require_identity", identity)
+    monkeypatch.setattr(jobs, "_detecting_job", detected)
+    monkeypatch.setattr(jobs, "CaseBuilder", Builder)
+    monkeypatch.setattr(jobs, "AnomalyRunner", Runner)
+    monkeypatch.setattr(jobs, "PostgresAnomalyStore", lambda engine: object())
+    assert await jobs._database_job(jobs.parse_args(argv)) == 0
+    assert seen == ran
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        ("EVALUATED", 0),
+        ("ALREADY_CURRENT", 0),
+        ("WINDOW_CLOSED", 0),
+        ("NOT_READY", 2),
+        ("NOT_FOUND", 2),
+        ("STALE_PINS", 2),
+        ("RULE_NOT_FROZEN", 2),
+        ("TENANT_INACTIVE", 2),
+        ("MAINTENANCE_REQUIRED", 3),
+        ("FAILED", 1),
+    ],
+)
+def test_a_refused_anomaly_run_exits_2(outcome: str, status: int) -> None:
+    from spa.app.anomalies import AnomalyResult
+    from spa.app.anomalies import Outcome as Anomaly
+
+    counts = {"flags": 1, "UNUSUAL_AMOUNT.FLAGGED": 1}
+    result = AnomalyResult(UUID(TENANT), Anomaly(outcome), None, counts)
+    assert jobs.anomalies_status([result], UUID(TENANT)) == status
+    assert jobs.anomalies_status([], UUID(TENANT)) == 0

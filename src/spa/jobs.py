@@ -19,6 +19,9 @@ Run one of::
                                             # or the oldest without a current run (<= 100)
     python -m spa.jobs cases --tenant <uuid>
                                             # build the tenant's duplicate review cases
+    python -m spa.jobs anomalies --tenant <uuid> [--manifest <uuid> | --limit N]
+                                            # payment anomalies for one current version,
+                                            # or the oldest without a current run (<= 100)
     python -m spa.jobs campaign             # the hosted run: synthetic months for two test
                                             # tenants, re-detection, cases (spa_worker)
 
@@ -31,7 +34,9 @@ fan-out), unless ``--no-detect`` is given; detection never changes a resolution.
 other failure and logs the ``--from-period`` that resumes after the last one attempted.
 Once detection has run, the tenant's review cases are rebuilt once (``cases``), unless
 ``--no-cases`` is given; the build never changes detection. Another build in progress is
-not a failure; any other build that doesn't seal is.
+not a failure; any other build that doesn't seal is. After a successful build the
+tenant's payment anomalies are evaluated (``anomalies``), unless ``--no-anomalies`` is
+given; ``anomalies`` exits 2 when a run was refused (the log line gives the retry).
 
 Each process holds only its own database identity and checks it at startup, so the
 dispatcher can never run with worker credentials (or the other way round). ``prune``
@@ -89,6 +94,8 @@ from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.adapters.storage_queue import queue_opener
 from spa.agent.prompts import PROMPTS
 from spa.agent_check import agent_check
+from spa.app.anomalies import AnomalyResult, AnomalyRunner
+from spa.app.anomalies import Outcome as Anomaly
 from spa.app.case_file import CaseFileSteps
 from spa.app.cases import BuildOutcome, BuildResult, CaseBuilder
 from spa.app.dispatch import Dispatcher, FastPath
@@ -110,6 +117,7 @@ from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Timings
 from spa.db.agent_qualify import qualify
 from spa.db.agent_session import PostgresAgentReads, agent_engine
+from spa.db.anomalies import PostgresAnomalyStore
 from spa.db.auth import database_target
 from spa.db.campaign import PostgresCampaignStore
 from spa.db.case_file import PostgresCaseFiles
@@ -147,6 +155,7 @@ _IDENTITY = {
     "resolve": "spa_worker",
     "detect": "spa_worker",
     "cases": "spa_worker",
+    "anomalies": "spa_worker",
     "campaign": "spa_worker",
     "agent-check": "spa_worker",
     "dispatch": "spa_dispatcher",
@@ -298,6 +307,59 @@ def built(result: BuildResult, tenant_id: UUID) -> int:
     return 1
 
 
+REFUSED_EXIT = 2
+_ANOMALIES_OK = frozenset({Anomaly.EVALUATED, Anomaly.ALREADY_CURRENT, Anomaly.WINDOW_CLOSED})
+
+
+def anomalies_status(results: Sequence[AnomalyResult], tenant_id: UUID) -> int:
+    """Log each anomaly run's counts and return the batch's exit status.
+
+    Args:
+        results (Sequence[AnomalyResult]): One per target attempted.
+        tenant_id (UUID): The tenant.
+
+    Returns:
+        int: 0 when every run evaluated, was already current or the window refused it;
+            3 when one needs maintenance; 1 when one failed; otherwise 2 (refused).
+    """
+    statuses = {0}
+    for result in results:
+        counts = result.counts or {}
+        logger.info(
+            "anomalies.counts manifest=%s outcome=%s %s",
+            result.manifest_id,
+            result.outcome.value,
+            " ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "-",
+        )
+        if result.outcome in _ANOMALIES_OK:
+            continue
+        if result.outcome is Anomaly.MAINTENANCE_REQUIRED:
+            statuses.add(_maintenance("anomalies", tenant_id))
+            continue
+        logger.warning(
+            "anomalies.not_evaluated manifest=%s outcome=%s retry: python -m spa.jobs "
+            "anomalies --tenant %s --manifest %s",
+            result.manifest_id,
+            result.outcome.value,
+            tenant_id,
+            result.manifest_id,
+        )
+        statuses.add(1 if result.outcome is Anomaly.FAILED else REFUSED_EXIT)
+    # A failure outranks maintenance, which outranks a refusal.
+    return next(s for s in (1, MAINTENANCE_EXIT, REFUSED_EXIT, 0) if s in statuses)
+
+
+async def _anomalies(args: argparse.Namespace, engine: AsyncEngine, gate: Gate) -> int:
+    runner = AnomalyRunner(PostgresAnomalyStore(engine), gate)
+    own = args.command == "anomalies"
+    if own and args.manifest:
+        results = [await runner.run(args.tenant, args.manifest)]
+    else:
+        # Chained after a build: the tenant's backlog, whatever the earlier step's limit.
+        results = await runner.backlog(args.tenant, args.limit if own else 24)
+    return anomalies_status(results, args.tenant)
+
+
 async def detect_affected(
     detector: Detector | None, store: PostgresDuplicateStore, tenant_id: UUID, manifest_id: UUID
 ) -> int:
@@ -439,12 +501,18 @@ async def _database_job(args: argparse.Namespace) -> int:
             return await prune([("outbox", outbox), ("staging", staging)])
         if args.command == "campaign":
             return await campaign(engine, gate)
+        if args.command == "anomalies":
+            return await _anomalies(args, engine, gate)
         builder = CaseBuilder(PostgresCaseStore(engine), gate)
         if args.command == "cases":
-            return built(await builder.run(args.tenant), args.tenant)
-        status = await _detecting_job(args, engine, gate)
-        if status == 0 and not args.no_cases and not args.no_resolve and not args.no_detect:
             status = built(await builder.run(args.tenant), args.tenant)
+        else:
+            status = await _detecting_job(args, engine, gate)
+            if status != 0 or args.no_cases or args.no_resolve or args.no_detect:
+                return status
+            status = built(await builder.run(args.tenant), args.tenant)
+        if status == 0 and not args.no_anomalies:
+            status = await _anomalies(args, engine, gate)
         return status
 
 
@@ -1029,7 +1097,9 @@ async def _agent_check() -> int:
 async def _run(args: argparse.Namespace) -> int:
     if args.command == "agent-check":
         return await _agent_check()
-    if args.command in ("prune", "ingest", "normalize", "resolve", "detect", "cases", "campaign"):
+    if args.command in (
+        "prune", "ingest", "normalize", "resolve", "detect", "cases", "anomalies", "campaign",
+    ):  # fmt: skip
         return await _database_job(args)
     return await _queue_job(args)
 
@@ -1083,6 +1153,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--no-cases", action="store_true", help="ingest, normalize, resolve, detect: no case build"
     )
+    parser.add_argument(
+        "--no-anomalies",
+        action="store_true",
+        help="ingest, normalize, resolve, detect, cases: don't evaluate anomalies",
+    )
     parser.add_argument("--from-period", type=_month, help="detect: resume from this month")
     parser.add_argument("--period", type=_month, help="ingest: the month, YYYY-MM")
     parser.add_argument("--force-fetch", action="store_true", help="ingest: fetch unconditionally")
@@ -1102,7 +1177,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     normalize = args.command == "normalize"
     resolving = args.command == "resolve"
     detecting = args.command == "detect"
-    batch = resolving or detecting
+    anomalies = args.command == "anomalies"
+    batch = resolving or detecting or anomalies
     if normalize and (args.tenant is None or args.manifest is None or args.source):
         parser.error("normalize needs --tenant and --manifest, and no source")
     if batch and (args.tenant is None or args.source):
@@ -1110,23 +1186,27 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if batch and args.manifest and (args.limit is not None or args.from_period):
         parser.error(f"{args.command} takes --manifest or a batch, not both")
     if args.limit is not None and not (batch and 1 <= args.limit <= 100):
-        parser.error("--limit is for resolve and detect only, between 1 and 100")
+        parser.error("--limit is for resolve, detect and anomalies only, between 1 and 100")
     if batch and args.limit is None:
         args.limit = 24
     if args.from_period and not detecting:
         parser.error("--from-period is for detect only")
     if not (normalize or batch) and args.manifest:
-        parser.error("--manifest is for normalize, resolve and detect only")
+        parser.error("--manifest is for normalize, resolve, detect and anomalies only")
     if not ingest and (args.source or args.period or args.force_fetch):
         parser.error("a source, --period and --force-fetch are for ingest only")
     if not (ingest or normalize or batch or args.command == "cases") and args.tenant:
-        parser.error("--tenant is for ingest, normalize, resolve, detect and cases only")
+        parser.error("--tenant is for ingest, normalize, resolve, detect, cases and anomalies only")
     if args.no_resolve and not (ingest or normalize):
         parser.error("--no-resolve is for ingest and normalize only")
     if args.no_detect and not (ingest or normalize or resolving):
         parser.error("--no-detect is for ingest, normalize and resolve only")
-    if args.no_cases and not (ingest or normalize or batch):
+    if args.no_cases and not (ingest or normalize or resolving or detecting):
         parser.error("--no-cases is for ingest, normalize, resolve and detect only")
+    if args.no_anomalies and not (
+        ingest or normalize or resolving or detecting or args.command == "cases"
+    ):
+        parser.error("--no-anomalies is for ingest, normalize, resolve, detect and cases only")
     if args.command == "cases" and (
         args.tenant is None or args.manifest or args.limit is not None or args.source
     ):
