@@ -9,18 +9,17 @@
       "kind": "corporate-entity-person-with-significant-control",
       "natures_of_control": [
         "ownership-of-shares-75-to-100-percent",
-        "voting-rights-75-to-100-percent"
+        "voting-rights-75-to-100-percent",
+        "right-to-appoint-and-remove-directors"
       ],
-      "notified_on": "2023-04-30",
+      "notified_on": "2019-03-01",
       "ceased": false,
       "links": {
-        "self": "/company/ZZ017002/persons-with-significant-control/corporate-entity/syn-psc-28"
+        "self": "/company/ZZ004460/persons-with-significant-control/corporate-entity/syn-psc-88"
       },
-      "name": "SYNTHETIC COMPANY 19083 LTD",
+      "name": "SYNTHETIC COMPANY 19106 LIMITED",
       "identification": {
-        "legal_form": "Limited Company",
-        "legal_authority": "England",
-        "registration_number": "ZZ019219"
+        "registration_number": "ZZ019237"
       },
       "address": {
         "postal_code": "ZZ1 1ZZ",
@@ -35,16 +34,14 @@
         "right-to-appoint-and-remove-directors"
       ],
       "notified_on": "2016-04-06",
-      "ceased_on": "2023-04-30",
+      "ceased_on": "2019-03-01",
       "ceased": true,
       "links": {
-        "self": "/company/ZZ017002/persons-with-significant-control/corporate-entity/syn-psc-29"
+        "self": "/company/ZZ004460/persons-with-significant-control/corporate-entity/syn-psc-89"
       },
-      "name": "SYNTHETIC COMPANY 19084 LTD",
+      "name": "SYNTHETIC COMPANY 19107 LIMITED",
       "identification": {
-        "legal_form": "Private Limited Company",
-        "legal_authority": "England And Wales",
-        "registration_number": "ZZ019220"
+        "registration_number": "ZZ019238"
       },
       "address": {
         "postal_code": "ZZ1 1ZZ",

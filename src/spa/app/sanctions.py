@@ -371,10 +371,12 @@ class RelatedParties:
         incomplete (bool): Something wasn't read or can't be screened: a page limit, a
             PSC known to exist but not identified or confirmed, a super-secure PSC, or no
             PSC and no statement that there is none.
+        failure (Reason | None): Why a read failed, with what came before it kept.
     """
 
     parties: tuple[RelatedParty, ...]
     incomplete: bool
+    failure: Reason | None = None
 
 
 class RelatedRegistry(Protocol):
@@ -472,9 +474,13 @@ def plan_hits(record: RunRecord, heads: dict[str, CaseHead]) -> list[PlannedHit]
         list[PlannedHit]: The rows, in result order.
     """
     planned: list[PlannedHit] = []
+    keys: set[str] = set()
     for result in record.results:
         for hit in result.hits:
             key = key_of(result.supplier_id, hit)
+            if key in keys:
+                continue  # a party the register repeated: one case, never a second insert
+            keys.add(key)
             head = heads.get(key)
             if head is None:
                 planned.append(
@@ -581,7 +587,12 @@ class Screener:
         self._related = related
 
     async def _related_check(
-        self, supplier: Supplier, identity: Identity, index: Index | None, active: ActiveList
+        self,
+        supplier: Supplier,
+        identity: Identity,
+        index: Index | None,
+        active: ActiveList,
+        read_this_run: dict[str, RelatedParties],
     ) -> tuple[tuple[CheckState, Reason | None], tuple[Hit, ...], str | None]:
         if identity.state is CheckState.NOT_APPLICABLE:
             return (CheckState.NOT_APPLICABLE, None), (), None
@@ -592,13 +603,21 @@ class Screener:
             return (CheckState.NOT_SCREENED, identity.reason or Reason.COMPANY_UNVERIFIED), (), None
         if self._related is None:
             return (CheckState.NOT_SCREENED, Reason.NO_KEY), (), link.number
-        try:
-            read = await self._related.related(link.number, supplier.id)
-        except LookupFailedError as exc:
-            return (CheckState.NOT_SCREENED, exc.reason), (), link.number
+        # One read per company per run, a failure included; each supplier keeps its hits.
+        read = read_this_run.get(link.number)
+        if read is None:
+            try:
+                read = await self._related.related(link.number, supplier.id)
+            except LookupFailedError as exc:
+                read = RelatedParties((), True, exc.reason)
+            read_this_run[link.number] = read
         hits = tuple(h for party in read.parties for h in index.screen(party.subject()))
-        state = (CheckState.NOT_SCREENED, Reason.CH_INCOMPLETE) if read.incomplete else (
-            CheckState.COMPLETE, None)  # fmt: skip
+        if read.failure is not None:
+            state: tuple[CheckState, Reason | None] = (CheckState.NOT_SCREENED, read.failure)
+        elif read.incomplete:
+            state = (CheckState.NOT_SCREENED, Reason.CH_INCOMPLETE)
+        else:
+            state = (CheckState.COMPLETE, None)
         return state, hits, link.number
 
     async def _subject(self, tenant_id: UUID, supplier: Supplier, identity: Identity) -> Subject:
@@ -639,12 +658,13 @@ class Screener:
         else:
             direct = (CheckState.COMPLETE, None)
         results = []
+        read_this_run: dict[str, RelatedParties] = {}
         for supplier, identity in states:
             hits: tuple[Hit, ...] = ()
             if index is not None:
                 hits = tuple(index.screen(await self._subject(tenant_id, supplier, identity)))
             related, related_hits, number = await self._related_check(
-                supplier, identity, index, active
+                supplier, identity, index, active, read_this_run
             )
             hits += related_hits
             incomplete = any(

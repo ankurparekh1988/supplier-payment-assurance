@@ -13,11 +13,14 @@ that many rows arrived within the page limit, and every row was usable. Anything
 is marked incomplete, which never auto-links.
 
 The related-party read takes a company's officers, PSCs and PSC statements, each up to
-the same page limit, and keeps only active ones (no resignation or cessation). It is
-incomplete when any list wasn't read in full, a party has no name, a PSC is super-secure
-or of an unknown kind, an active statement says a PSC exists but isn't identified or
-confirmed (or anything other than that there is none), or there is neither a PSC nor a
-statement that there is none. A 404 is an empty list.
+the same page limit, and keeps only active ones (no resignation or cessation). Each list
+counts only when the register accounted for it: a total, pages at the offsets asked for
+and no record twice. A 404 is an empty PSC or statement list, but never an empty officer
+list. It is incomplete when any list wasn't read in full, a party has no name that can be
+scored, an appointment can't be told apart from another, a PSC is super-secure or of a
+kind not listed here, an active statement is anything but that there is no registrable
+PSC or a restrictions notice, or there is neither a PSC nor a statement that there is
+none. A failed read stops the company's reads and keeps what was read before it.
 
 Each response body's SHA-256 is kept as evidence. An optional capture directory, for an
 operator's local development session only, keeps each exchange for scrubbing before
@@ -47,13 +50,28 @@ from spa.app.screening import (
     Reason,
     Search,
 )
-from spa.domain.screening import UNKNOWN, Listed, canonical_number
+from spa.domain.screening import UNKNOWN, Listed, canonical_number, normalise
 
 BASE_URL: Final = "https://api.company-information.service.gov.uk"
 # The register's own spelling ("signficant") and the corrected one, in case it changes.
 NO_PSC_STATEMENTS: Final = frozenset({
     "no-individual-or-entity-with-signficant-control",
     "no-individual-or-entity-with-significant-control",
+    "no-individual-or-entity-with-signficant-control-partnership",
+    "no-individual-or-entity-with-significant-control-partnership",
+})  # fmt: skip
+# Notices to an identified PSC: they say nothing about whether every PSC is known.
+NOTICE_STATEMENTS: Final = frozenset(
+    {"restrictions-notice-issued-to-psc", "restrictions-notice-issued-to-psc-partnership"}
+)
+PERSON_KINDS: Final = frozenset(
+    {"individual-person-with-significant-control", "individual-beneficial-owner"}
+)
+CORPORATE_KINDS: Final = frozenset({
+    "corporate-entity-person-with-significant-control",
+    "legal-person-person-with-significant-control",
+    "corporate-entity-beneficial-owner",
+    "legal-person-beneficial-owner",
 })  # fmt: skip
 
 
@@ -245,28 +263,38 @@ def _register_id(link: object) -> str | None:
     return parts[-1] if parts else None
 
 
-def _corporate(item: dict[str, Any]) -> tuple[str | None, str | None]:
+def _registration(item: dict[str, Any]) -> str | None:
+    # Only the number: the lists give service and correspondence addresses, never the
+    # registered office, so no postcode from them can corroborate.
     ident = item.get("identification")
-    number = _text(ident.get("registration_number")) if isinstance(ident, dict) else None
-    address = item.get("address")
-    postcode = _text(address.get("postal_code")) if isinstance(address, dict) else None
-    return number, postcode
+    return _text(ident.get("registration_number")) if isinstance(ident, dict) else None
+
+
+def _scorable(name: str | None) -> bool:
+    return name is not None and bool(normalise(name))
+
+
+def _named(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
 def _officer(number: str, item: dict[str, Any]) -> RelatedParty | None:
     name = _text(item.get("name"))
-    if name is None:
+    if name is None or not _scorable(name):
         return None
     role = _text(item.get("officer_role")) or "officer"
-    links = item.get("links")
-    found = links.get("officer") if isinstance(links, dict) else None
-    ref = _register_id(found.get("appointments")) if isinstance(found, dict) else None
-    key = f"{number}:officer:{ref or hashlib.sha256(name.encode()).hexdigest()[:16]}"
+    raw = item.get("links")
+    links: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    # The appointment's own link; without it, the officer's and the role, then the name's.
+    appointment = _register_id(links.get("self"))
+    found = links.get("officer")
+    person = _register_id(found.get("appointments")) if isinstance(found, dict) else None
+    ref = appointment or f"{person or _named(name)}:{role}"
+    key = f"{number}:officer:{ref}"
     when = _date(item.get("appointed_on"))
     if role.startswith("corporate"):
-        reg, postcode = _corporate(item)
-        return RelatedParty("OFFICER", key, (name,), role, False, (), when, None, None, reg,
-                            postcode)  # fmt: skip
+        return RelatedParty("OFFICER", key, (name,), role, False, (), when, None, None,
+                            _registration(item))  # fmt: skip
     return RelatedParty(
         "OFFICER", key, (name,), role, True, (), when, _birth_month(item.get("date_of_birth")),
         _text(item.get("nationality")),
@@ -277,18 +305,18 @@ def _psc(number: str, item: dict[str, Any]) -> RelatedParty | None:
     """One active PSC; None when it can't be screened (no name, super-secure, unknown)."""
     kind = _text(item.get("kind")) or ""
     name = _text(item.get("name"))
-    person = kind.startswith("individual")
-    if name is None or not (person or kind.startswith(("corporate", "legal-person"))):
+    person = kind in PERSON_KINDS
+    if name is None or not _scorable(name) or not (person or kind in CORPORATE_KINDS):
         return None
     links = item.get("links")
     ref = _register_id(links.get("self")) if isinstance(links, dict) else None
-    key = f"{number}:psc:{ref or hashlib.sha256(name.encode()).hexdigest()[:16]}"
+    key = f"{number}:psc:{ref or f'{_named(name)}:{kind}'}"
     natures = item.get("natures_of_control")
     band = tuple(n for n in natures if isinstance(n, str)) if isinstance(natures, list) else ()
     when = _date(item.get("notified_on"))
     if not person:
-        reg, postcode = _corporate(item)
-        return RelatedParty("PSC", key, (name,), kind, False, band, when, None, None, reg, postcode)
+        return RelatedParty("PSC", key, (name,), kind, False, band, when, None, None,
+                            _registration(item))  # fmt: skip
     elements = item.get("name_elements")
     parts = (
         [_text(elements.get(k)) for k in ("forename", "middle_name", "surname")]
@@ -423,29 +451,41 @@ class CompaniesHouse:
         combined = hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
         return Search(tuple(listed), not complete, combined)
 
-    async def _pages(self, path: str, supplier: UUID) -> tuple[list[object], bool]:
-        """Read one list up to the page limit: its items, and whether every one was read."""
-        items: list[object] = []
+    async def _pages(self, path: str, supplier: UUID, items: list[object], optional: bool) -> bool:
+        """Read one list up to the page limit into ``items``; whether every one was read.
+
+        A 404 on the first page is an empty list only where the list is ``optional``. A
+        page at another offset than asked, a record seen twice, a total that moves or
+        is missing leaves it unread. A failed request raises with the earlier pages
+        kept in ``items``.
+        """
         advertised: int | None = None
         size = self._limits.page_size
+        seen: set[str] = set()
         for page in range(self._limits.pages):
-            params = {"items_per_page": str(size), "start_index": str(page * size)}
+            offset = page * size
+            params = {"items_per_page": str(size), "start_index": str(offset)}
             status, body = await self._get(path, params, supplier)
             if status == 404:
-                return items, page == 0
+                return optional and page == 0
             parsed = self._json(body)
             rows = parsed.get("items", [])
             if not isinstance(rows, list):
                 raise LookupFailedError(Reason.CH_UNAVAILABLE)
-            items += rows
+            fresh = [r for r in rows if json.dumps(r, sort_keys=True) not in seen]
+            seen.update(json.dumps(r, sort_keys=True) for r in rows)
+            items += fresh
+            start = parsed.get("start_index")
+            if len(fresh) < len(rows) or (start is not None and start != offset):
+                return False  # the register repeated itself, so something may be missing
             total = _total(parsed.get("total_results"))
             if page == 0:
                 advertised = total
             elif total != advertised:
-                return items, False  # the list moved between pages
+                return False  # the list moved between pages
             if total is None or len(rows) < size or len(items) >= total:
                 break
-        return items, advertised is not None and len(items) == advertised
+        return advertised is not None and len(items) == advertised
 
     async def related(self, number: str, supplier: UUID) -> RelatedParties:
         """Read a company's active officers and PSCs, and its PSC statements, once.
@@ -455,46 +495,54 @@ class CompaniesHouse:
             supplier (UUID): The supplier, for its request cap.
 
         Returns:
-            RelatedParties: Every active officer and screenable PSC, and whether anything
-            was left unread or can't be screened.
+            RelatedParties: Every active officer and screenable PSC read, whether anything
+            was left unread or can't be screened, and the reason a read failed. A failed
+            read stops the company's reads; what came before it is kept.
 
         Raises:
-            LookupFailedError: No key, rate-limited, unavailable or past the cap.
+            LookupFailedError: The number isn't a company number.
         """
         requested = canonical_number(number)
         if requested is None:
             raise LookupFailedError(Reason.CH_UNAVAILABLE)
         base = f"/company/{requested}"
-        officers, officers_read = await self._pages(f"{base}/officers", supplier)
-        pscs, pscs_read = await self._pages(f"{base}/persons-with-significant-control", supplier)
-        statements, statements_read = await self._pages(
-            f"{base}/persons-with-significant-control-statements", supplier
-        )
-        incomplete = not (officers_read and pscs_read and statements_read)
-        parties: list[RelatedParty] = []
-        for item in officers:
-            if not isinstance(item, dict):
-                incomplete = True
-            elif _active(item):
-                found = _officer(requested, item)
-                incomplete = incomplete or found is None
-                parties += [found] if found else []
+        lists: tuple[list[object], list[object], list[object]] = ([], [], [])
+        officers, pscs, statements = lists
+        read: list[bool] = []
+        failure: Reason | None = None
+        paths = ("officers", "persons-with-significant-control",
+                 "persons-with-significant-control-statements")  # fmt: skip
+        try:
+            for path, items in zip(paths, lists, strict=True):
+                read.append(
+                    await self._pages(f"{base}/{path}", supplier, items, path != "officers")
+                )
+        except LookupFailedError as exc:
+            failure = exc.reason
+        incomplete = failure is not None or not all(read)
+        parties: dict[str, RelatedParty] = {}
+        found: RelatedParty | None
         active_pscs = 0
-        for item in pscs:
-            if not isinstance(item, dict):
-                incomplete = True
-            elif _active(item):
-                active_pscs += 1
-                found = _psc(requested, item)
-                incomplete = incomplete or found is None
-                parties += [found] if found else []
+        for kind, items in (("OFFICER", officers), ("PSC", pscs)):
+            for item in items:
+                if not isinstance(item, dict):
+                    incomplete = True
+                    continue
+                if not _active(item):
+                    continue
+                active_pscs += kind == "PSC"
+                found = _officer(requested, item) if kind == "OFFICER" else _psc(requested, item)
+                if found is None or found.key in parties:
+                    incomplete = True  # unscreenable, or two the register doesn't tell apart
+                    continue
+                parties[found.key] = found
         incomplete = incomplete or any(not isinstance(s, dict) for s in statements)
         said = {_text(s.get("statement")) for s in statements if isinstance(s, dict) and _active(s)}
-        if any(s not in NO_PSC_STATEMENTS for s in said):
+        if said - NO_PSC_STATEMENTS - NOTICE_STATEMENTS:
             incomplete = True  # a PSC exists but isn't identified or confirmed, or unknown
-        if active_pscs == 0 and not said & NO_PSC_STATEMENTS:
+        if failure is None and active_pscs == 0 and not said & NO_PSC_STATEMENTS:
             incomplete = True  # no PSC, and no statement that there is none
-        return RelatedParties(tuple(parties), incomplete)
+        return RelatedParties(tuple(parties.values()), incomplete, failure)
 
     async def profile(self, number: str, supplier: UUID) -> Profile:
         """Read one company's profile.

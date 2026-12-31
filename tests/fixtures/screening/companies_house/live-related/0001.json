@@ -1,11 +1,23 @@
 {
   "company_status": "active",
   "type": "ltd",
-  "date_of_creation": "2018-02-12",
-  "company_number": "ZZ011076",
-  "company_name": "SYNTHETIC COMPANY 10993 LIMITED",
+  "date_of_creation": "1990-04-05",
+  "company_number": "ZZ004460",
+  "company_name": "SYNTHETIC COMPANY 4407 LIMITED",
   "registered_office_address": {
     "postal_code": "ZZ1 1ZZ",
     "locality": "Synthetic Town"
-  }
+  },
+  "previous_company_names": [
+    {
+      "name": "SYNTHETIC COMPANY 19101 PLC",
+      "effective_from": "1990-12-07",
+      "ceased_on": "2002-06-25"
+    },
+    {
+      "name": "SYNTHETIC COMPANY 19102 PLC",
+      "effective_from": "1990-04-05",
+      "ceased_on": "1990-12-07"
+    }
+  ]
 }

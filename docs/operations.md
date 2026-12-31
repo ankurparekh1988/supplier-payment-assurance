@@ -156,15 +156,18 @@ with the `screen-name/2` rule (`screen-name/1`, except that a single-word name i
 compared whole, so a word contained in a longer name doesn't score 100) and prints counts by result, never names; for one
 supplier it also prints each hit, with the payments made on or after the entry's date
 of designation, and an officer's or PSC's role. For each supplier with a verified
-company it reads that company's officers, PSCs and PSC statements once (up to five
-pages each, within the same request limits) and screens every active one: a person
-against listed individuals, corroborated by birth month or nationality, a company
-against listed entities by number or postcode. A register read in part, a PSC that
-exists but isn't identified or confirmed, or a failed read leaves the related check
-`NOT_SCREENED` with its reason; only a supplier whose every applicable check completed
-with no hit is `NO_MATCH`. After a 429 nothing more is sent: the run finishes with the
+company it reads that company's officers, PSCs and PSC statements once per run, shared
+by every supplier linked to it (up to five pages each, within the same request limits),
+and screens every active one: a person against listed individuals, corroborated by
+birth month or nationality, a company against listed entities by registration number
+only (the lists give no registered office). A register read in part or repeating
+itself, no officer list, a party with no usable name, a PSC that exists but isn't
+identified or confirmed, or a failed read leaves the related check `NOT_SCREENED` with
+its reason; matches read before a failure keep their cases. Only a supplier whose every
+applicable check completed with no hit is `NO_MATCH`. After a 429 nothing more is sent: the run finishes with the
 remaining related checks not screened, says how many, and exits 3. `--capture` works
-here too, and the scrub also covers officers, PSCs and statements. A run refuses to write, and exits 1, if a list
+here too, and the scrub also covers officers, PSCs and statements. A run refuses to
+write, and exits 1, if a list
 was loaded while it scored: run it again. `pending` adds each supplier not yet screened
 against the active list: with `NO_ACTIVE_LIST` or `LIST_INVALID` while no list is
 active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list, and

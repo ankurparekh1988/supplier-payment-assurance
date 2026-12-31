@@ -1,33 +1,10 @@
 {
-  "total_results": 3,
+  "total_results": 2,
   "items_per_page": 100,
   "start_index": 0,
-  "active_count": 1,
-  "ceased_count": 2,
+  "active_count": 2,
+  "ceased_count": 0,
   "items": [
-    {
-      "kind": "corporate-entity-person-with-significant-control",
-      "natures_of_control": [
-        "ownership-of-shares-75-to-100-percent",
-        "voting-rights-75-to-100-percent",
-        "right-to-appoint-and-remove-directors"
-      ],
-      "notified_on": "2019-09-25",
-      "ceased": false,
-      "links": {
-        "self": "/company/ZZ017501/persons-with-significant-control/corporate-entity/syn-psc-35"
-      },
-      "name": "SYNTHETIC COMPANY 19085 LIMITED",
-      "identification": {
-        "legal_form": "Privaye Company Limited By Shares",
-        "legal_authority": "England And Wales",
-        "registration_number": "ZZ019221"
-      },
-      "address": {
-        "postal_code": "ZZ1 1ZZ",
-        "locality": "Synthetic Town"
-      }
-    },
     {
       "kind": "individual-person-with-significant-control",
       "natures_of_control": [
@@ -35,16 +12,15 @@
         "voting-rights-25-to-50-percent",
         "right-to-appoint-and-remove-directors"
       ],
-      "notified_on": "2016-04-06",
-      "ceased_on": "2019-09-25",
-      "ceased": true,
+      "notified_on": "2023-02-14",
+      "ceased": false,
       "links": {
-        "self": "/company/ZZ017501/persons-with-significant-control/individual/syn-psc-36"
+        "self": "/company/ZZ001616/persons-with-significant-control/individual/syn-psc-94"
       },
-      "name": "Synthetic Person 28",
+      "name": "Synthetic Person 40",
       "name_elements": {
         "forename": "Synthetic",
-        "surname": "Person 28"
+        "surname": "Person 40"
       },
       "date_of_birth": {
         "month": 1,
@@ -55,20 +31,19 @@
     {
       "kind": "individual-person-with-significant-control",
       "natures_of_control": [
-        "ownership-of-shares-50-to-75-percent",
-        "voting-rights-50-to-75-percent",
+        "ownership-of-shares-25-to-50-percent",
+        "voting-rights-25-to-50-percent",
         "right-to-appoint-and-remove-directors"
       ],
-      "notified_on": "2016-04-06",
-      "ceased_on": "2019-09-25",
-      "ceased": true,
+      "notified_on": "2023-02-14",
+      "ceased": false,
       "links": {
-        "self": "/company/ZZ017501/persons-with-significant-control/individual/syn-psc-37"
+        "self": "/company/ZZ001616/persons-with-significant-control/individual/syn-psc-95"
       },
-      "name": "Synthetic Person 29",
+      "name": "Synthetic Person 41",
       "name_elements": {
         "forename": "Synthetic",
-        "surname": "Person 29"
+        "surname": "Person 41"
       },
       "date_of_birth": {
         "month": 1,

@@ -257,6 +257,35 @@ async def test_related_hits_keep_their_subject_and_standing_and_the_result_its_c
     assert await screener(env, registry=registry, related=related).pending(TENANT_A) == []
 
 
+async def test_two_appointments_of_one_officer_are_two_cases_and_a_repeat_adds_none(
+    env: Env,
+) -> None:
+    from dataclasses import replace
+
+    from tests.unit.test_related_screening import DIRECTOR, Related
+
+    secretary = replace(DIRECTOR, key="01234567:officer:syn-appt-9", role="secretary")
+    ids = await suppliers(env, [TRADING])
+    await loader(env).load(A_28, None)
+    registry = Registry()
+    registry.company("01234567", "SYNTHETIC SANCTIONED TRADING LIMITED")
+    companies = PostgresCompanyStore(env.worker)
+    await CompanyResolver(companies, registry).verify(TENANT_A, ids[TRADING], "01234567", yes)
+    # The same appointment twice, from a register that repeated it: one case, not a clash.
+    related = Related({"01234567": RelatedParties((DIRECTOR, secretary, DIRECTOR), False)})
+    first = await screener(env, registry=registry, related=related).screen(TENANT_A, None)
+    assert first.new_cases == 3  # the supplier's own, the director's and the secretary's
+    async with restricted(env) as connection:
+        rows = await connection.execute(
+            text("SELECT h.relationship FROM spa.screening_hit h "
+                 "WHERE h.subject_kind = 'OFFICER' ORDER BY h.relationship")
+        )  # fmt: skip
+        assert [r[0] for r in rows] == ["director", "secretary"]
+    again = await screener(env, registry=registry, related=related).screen(TENANT_A, None)
+    assert (again.new_cases, again.new_hits) == (0, 0)
+    assert await count(env, "screening_case") == 3
+
+
 async def test_a_different_agreeing_number_is_kept_and_moves_the_case_once(env: Env) -> None:
     ids = await suppliers(env, [TRADING])
     listed = Designation(

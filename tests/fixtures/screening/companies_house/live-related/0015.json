@@ -9,13 +9,14 @@
   "items": [
     {
       "officer_role": "director",
-      "appointed_on": "2018-10-03",
+      "appointed_on": "2012-05-04",
       "links": {
+        "self": "/company/ZZ011588/appointments/syn-appt-102",
         "officer": {
-          "appointments": "/officers/syn-officer-38/appointments"
+          "appointments": "/officers/syn-officer-103/appointments"
         }
       },
-      "name": "SYNTHETIC, Officer 30",
+      "name": "SYNTHETIC, Officer 46",
       "date_of_birth": {
         "month": 1,
         "year": 1970

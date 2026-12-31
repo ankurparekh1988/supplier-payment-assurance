@@ -105,3 +105,48 @@ async def test_officers_pscs_and_statements_scrub_and_replay(tmp_path: Path) -> 
     assert director.forms == ("SYNTHETIC, Officer 1",)
     assert person.band == ("ownership-of-shares-75-to-100-percent",)
     assert person.forms[0] == "Synthetic Person 2" and person.key.endswith(":psc:syn-psc-3")
+
+
+async def test_missing_details_stay_missing_and_each_appointment_keeps_its_own_link(
+    tmp_path: Path,
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    base = "/company/01234567"
+    person = "/officers/RealOfficerId1/appointments"
+    officers = {"total_results": 4, "items_per_page": 100, "start_index": 0, "items": [
+        {"name": "REALSURNAME, Realforename", "officer_role": "director",
+         "date_of_birth": {"month": 7, "year": 1961}, "nationality": "Realland",
+         "links": {"self": f"{base}/appointments/RealAppt1", "officer": {"appointments": person}}},
+        {"name": "REALSURNAME, Realforename", "officer_role": "secretary",
+         "links": {"self": f"{base}/appointments/RealAppt2", "officer": {"appointments": person}}},
+        {"name": "REALOTHER, Realname", "officer_role": "director",
+         "links": {"self": f"{base}/appointments/RealAppt3"}},
+        {"name": "REALCORP NOMINEES LIMITED", "officer_role": "corporate-director",
+         "identification": {"registration_number": "04444444", "legal_form": "Realform",
+                            "legal_authority": "REALCORP NOMINEES Act", "place_registered":
+                            "Real Registry", "country_registered": "Realcountry"},
+         "links": {"self": f"{base}/appointments/RealAppt4"}},
+    ]}  # fmt: skip
+    (raw / "0001.json").write_text(json.dumps(officers), "utf-8")
+    index = [{"request": f"GET {base}/officers?items_per_page=100&start_index=0",
+              "status": 200, "body": "0001.json"}]  # fmt: skip
+    (raw / "index.json").write_text(json.dumps(index), "utf-8")
+    out = tmp_path / "out"
+    scrub(raw, out)
+    text = _all_text(out)
+    for leaked in ("Real", "REAL", "04444444", "1961", "legal_authority", "legal_form",
+                   "place_registered", "country_registered"):  # fmt: skip
+        assert leaked not in text, leaked
+    items = json.loads((out / "0001.json").read_text("utf-8"))["items"]
+    first, second, other, corporate = items
+    assert "date_of_birth" not in second and "nationality" not in second
+    assert "date_of_birth" not in other and "nationality" not in other
+    assert first["date_of_birth"] and first["nationality"]
+    assert "address" not in corporate and set(corporate["identification"]) == {
+        "registration_number"
+    }
+    selfs = [i["links"]["self"] for i in items]
+    assert len(set(selfs)) == 4
+    assert first["links"]["officer"] == second["links"]["officer"]
+    assert "officer" not in other["links"]

@@ -505,7 +505,8 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   checked under that lock held shared; otherwise it writes nothing.
 - **Results.** `STRONG` is a name scoring 85 or more under `screen-name/2` (a
   single-word name is compared whole) with an agreeing identifier: for a company (the
-  supplier, a corporate officer or PSC) a listed entity's company number or postcode,
+  supplier) a listed entity's company number or registered-office postcode, for a
+  corporate officer or PSC its registration number only,
   for a person (an individual officer or PSC) a listed individual's birth month or
   nationality. `POSSIBLE` is the name alone, and a listed ship is always `POSSIBLE`. A
   non-company supplier's old link corroborates nothing, and its officers and PSCs are

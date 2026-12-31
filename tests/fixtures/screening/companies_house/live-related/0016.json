@@ -12,15 +12,15 @@
         "voting-rights-75-to-100-percent",
         "right-to-appoint-and-remove-directors"
       ],
-      "notified_on": "2018-10-03",
+      "notified_on": "2016-05-05",
       "ceased": false,
       "links": {
-        "self": "/company/ZZ001000/persons-with-significant-control/individual/syn-psc-39"
+        "self": "/company/ZZ011588/persons-with-significant-control/individual/syn-psc-104"
       },
-      "name": "Synthetic Person 31",
+      "name": "Synthetic Person 47",
       "name_elements": {
         "forename": "Synthetic",
-        "surname": "Person 31"
+        "surname": "Person 47"
       },
       "date_of_birth": {
         "month": 1,

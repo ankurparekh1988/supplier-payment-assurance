@@ -295,3 +295,99 @@ async def test_another_tenants_related_hits_stay_in_that_tenant() -> None:
     )
     await world.screen()
     assert world.screening.cases[TENANT_A] and not world.screening.cases.get(TENANT_B)
+
+
+# A failed read keeps what came before it -------------------------------------------
+
+
+@pytest.mark.parametrize("reason", [Reason.CH_RATE_LIMITED, Reason.CH_UNAVAILABLE])
+async def test_a_match_read_before_a_failure_keeps_its_case_and_the_reason(
+    reason: Reason,
+) -> None:
+    world, supplier, _ = await linked_world(
+        "Leeds Synthetic Supplies Ltd", RelatedParties((DIRECTOR,), True, reason)
+    )
+    summary = await world.screen()
+    found = result_of(summary, supplier)
+    assert found.related == (CheckState.NOT_SCREENED, reason)
+    assert found.result is Result.STRONG and summary.new_cases == 1
+    assert await world.screener.pending(TENANT_A) == [Pending(supplier, reason)]
+
+
+async def test_a_failure_with_nothing_read_opens_no_case() -> None:
+    world, supplier, _ = await linked_world(
+        "Leeds Synthetic Supplies Ltd", RelatedParties((), True, Reason.CH_UNAVAILABLE)
+    )
+    summary = await world.screen()
+    assert result_of(summary, supplier).result is Result.NOT_SCREENED
+    assert summary.new_cases == 0
+
+
+# One read per company per run -------------------------------------------------------
+
+
+def _shared_register(psc_status: int | None = None) -> tuple[object, list[str]]:
+    from tests.unit.test_companies_house_related import (
+        OFFICERS,
+        PSCS,
+        STATEMENTS,
+        individual,
+        officer,
+        page,
+        register,
+    )  # fmt: skip
+
+    listed = officer(1, name="SYNTHETIC, Listed Person")
+    unrelated = page([individual(name="Unrelated Person", name_elements={})])
+    return register({
+        (OFFICERS, 0): page([listed]),
+        (PSCS, 0): psc_status if psc_status is not None else unrelated,
+        (STATEMENTS, 0): page([]),
+    })  # fmt: skip
+
+
+async def _two_suppliers_on_one_company(
+    psc_status: int | None,
+) -> tuple[World, list[UUID], list[str]]:
+    from tests.unit.test_companies_house_replay import client
+
+    transport, seen = _shared_register(psc_status)
+    world = World(related=client(transport))  # type: ignore[arg-type]
+    names = ("Leeds Synthetic Supplies Ltd", "Leeds Synthetic Supplies Limited")
+    suppliers = [world.companies.add(TENANT_A, n) for n in names]
+    world.registry.company("01234567", "LEEDS SYNTHETIC SUPPLIES LIMITED")
+    for supplier in suppliers:
+        await world.resolver.verify(TENANT_A, supplier, "01234567", yes)
+    await world.load(LISTED)
+    return world, suppliers, seen
+
+
+async def test_two_suppliers_on_one_company_share_one_read_and_keep_their_own_cases() -> None:
+    world, suppliers, seen = await _two_suppliers_on_one_company(None)
+    summary = await world.screen()
+    assert len(seen) == 3  # officers, PSCs and statements, once
+    for supplier in suppliers:
+        found = result_of(summary, supplier)
+        assert found.related == (CheckState.COMPLETE, None)
+        assert [h.subject_kind for h in found.hits] == ["OFFICER"]
+    assert summary.new_cases == 2  # each supplier's own case
+    await world.screen()
+    assert len(seen) == 6  # a new run reads again
+
+
+async def test_a_failed_company_read_is_shared_too() -> None:
+    world, suppliers, seen = await _two_suppliers_on_one_company(502)
+    summary = await world.screen()
+    assert len(seen) == 2  # officers, then the failed PSC read, once
+    for supplier in suppliers:
+        found = result_of(summary, supplier)
+        assert found.related == (CheckState.NOT_SCREENED, Reason.CH_UNAVAILABLE)
+        assert [h.subject_kind for h in found.hits] == ["OFFICER"]
+
+
+async def test_a_repeated_party_plans_one_case_not_two() -> None:
+    world, _, _ = await linked_world(
+        "Leeds Synthetic Supplies Ltd", RelatedParties((DIRECTOR, DIRECTOR), False)
+    )
+    summary = await world.screen()
+    assert (summary.new_cases, summary.new_hits) == (1, 1)

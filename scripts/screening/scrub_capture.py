@@ -8,10 +8,12 @@ development session (``index.json`` plus one body per exchange). The scrub keeps
 an allowlist of fields: kinds, counts, statuses, company types, roles, natures of
 control, statements and dates. Every company number becomes a synthetic one, every
 company and supplier name a numbered synthetic name keeping its legal form, every
-officer or PSC a numbered synthetic person with one synthetic birth month and
-nationality, every register id a numbered synthetic one, and every address one
-synthetic postcode. Anything not on
-the allowlist is dropped, so a field Companies House adds later never leaks through.
+officer or PSC a numbered synthetic person, with one synthetic birth month and
+nationality only where the register gave them, every register id and appointment link a
+numbered synthetic one (distinct where the real ones were), and every address that was
+there one synthetic postcode. A corporate party keeps only its (synthetic) registration
+number: legal form, authority and place are free text and dropped. Anything not on the
+allowlist is dropped, so a field Companies House adds later never leaks through.
 The requests in the index are rewritten to match, so the result replays offline.
 """
 
@@ -34,6 +36,13 @@ OFFICER_KEYS = ("officer_role", "appointed_on", "resigned_on")
 PSC_KEYS = ("kind", "natures_of_control", "notified_on", "ceased_on", "ceased", "description")
 STATEMENT_KEYS = ("kind", "statement", "notified_on", "ceased_on")
 PERSON = {"date_of_birth": {"month": 1, "year": 1970}, "nationality": "Syntheticland"}
+
+
+def _person(item: dict[str, Any], kept: dict[str, Any]) -> None:
+    # Synthetic details only where the register gave real ones: absence is evidence too.
+    kept.update({k: v for k, v in PERSON.items() if item.get(k)})
+
+
 NOT_FOUND = {"errors": [{"error": "company-profile-not-found", "type": "ch:service"}]}
 
 
@@ -120,11 +129,12 @@ class Scrubber:
         kept["name"] = self.name(str(item.get("name", "")))
         ident = item.get("identification")
         if isinstance(ident, dict):
-            out = {k: ident[k] for k in ("legal_form", "legal_authority") if k in ident}
+            out = {}
             if isinstance(ident.get("registration_number"), str):
                 out["registration_number"] = self.number(ident["registration_number"])
             kept["identification"] = out
-        kept["address"] = dict(ADDRESS)
+        if isinstance(item.get("address"), dict):
+            kept["address"] = dict(ADDRESS)
 
     def officers(self, number: str, body: dict[str, Any]) -> dict[str, Any]:
         """Scrub one page of a company's officers.
@@ -142,16 +152,22 @@ class Scrubber:
             if not isinstance(item, dict):
                 continue
             kept = {k: item[k] for k in OFFICER_KEYS if k in item}
-            links = item.get("links")
-            found = links.get("officer") if isinstance(links, dict) else None
-            real = found.get("appointments") if isinstance(found, dict) else item.get("name")
-            ref = self.ref(real, "officer")
-            kept["links"] = {"officer": {"appointments": f"/officers/{ref}/appointments"}}
+            raw = item.get("links")
+            links: dict[str, Any] = raw if isinstance(raw, dict) else {}
+            out_links: dict[str, Any] = {}
+            if isinstance(links.get("self"), str):
+                appointment = self.ref(links["self"], "appt")
+                out_links["self"] = f"/company/{number}/appointments/{appointment}"
+            found = links.get("officer")
+            if isinstance(found, dict) and isinstance(found.get("appointments"), str):
+                ref = self.ref(found["appointments"], "officer")
+                out_links["officer"] = {"appointments": f"/officers/{ref}/appointments"}
+            kept["links"] = out_links
             if str(item.get("officer_role", "")).startswith("corporate"):
                 self._corporate(item, kept)
             elif isinstance(item.get("name"), str):
                 kept["name"] = f"SYNTHETIC, Officer {self.person(item['name'])}"
-                kept.update(PERSON)
+                _person(item, kept)
             items.append(kept)
         out["items"] = items
         return out
@@ -174,17 +190,18 @@ class Scrubber:
             kept = {k: item[k] for k in PSC_KEYS if k in item}
             kind = str(item.get("kind", ""))
             links = item.get("links")
-            real = links.get("self") if isinstance(links, dict) else item.get("name")
-            ref = self.ref(real, "psc")
-            path = "individual" if kind.startswith("individual") else "corporate-entity"
-            kept["links"] = {
-                "self": f"/company/{number}/persons-with-significant-control/{path}/{ref}"
-            }
+            if isinstance(links, dict) and isinstance(links.get("self"), str):
+                ref = self.ref(links["self"], "psc")
+                path = "individual" if kind.startswith("individual") else "corporate-entity"
+                kept["links"] = {
+                    "self": f"/company/{number}/persons-with-significant-control/{path}/{ref}"
+                }
             if kind.startswith("individual") and isinstance(item.get("name"), str):
                 n = self.person(item["name"])
                 kept["name"] = f"Synthetic Person {n}"
-                kept["name_elements"] = {"forename": "Synthetic", "surname": f"Person {n}"}
-                kept.update(PERSON)
+                if isinstance(item.get("name_elements"), dict):
+                    kept["name_elements"] = {"forename": "Synthetic", "surname": f"Person {n}"}
+                _person(item, kept)
             elif kind.startswith(("corporate", "legal-person")):
                 self._corporate(item, kept)
             items.append(kept)
