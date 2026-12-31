@@ -285,21 +285,78 @@ def _outcome(
     return RuleOutcome(kind, verdict, gap, pairs)
 
 
-class _Supplier:
+class SupplierRows:
     """One supplier's rows in canonical order, searchable by date."""
 
     def __init__(self, rows: list[dup.Row]) -> None:
+        """Index rows already in canonical order.
+
+        Args:
+            rows (list[dup.Row]): One supplier's rows, sorted by ``order``.
+        """
         self.rows = rows
         self.keys = [r.order for r in rows]
 
     def between(self, low: date, high: date) -> list[dup.Row]:
+        """Return the rows dated from ``low`` to ``high``, inclusive.
+
+        Args:
+            low (date): First day.
+            high (date): Last day.
+
+        Returns:
+            list[dup.Row]: In canonical order.
+        """
         lo = bisect.bisect_left(self.keys, (low,))
         hi = bisect.bisect_left(self.keys, (high + timedelta(days=1),))
         return self.rows[lo:hi]
 
     def before(self, row: dup.Row, low: date) -> list[dup.Row]:
+        """Return the rows dated from ``low`` that come before ``row``.
+
+        Args:
+            row (dup.Row): The row.
+            low (date): First day.
+
+        Returns:
+            list[dup.Row]: In canonical order.
+        """
         lo = bisect.bisect_left(self.keys, (low,))
         return self.rows[lo : bisect.bisect_left(self.keys, row.order)]
+
+
+def history(
+    policy: dup.SourcePolicy,
+    states: Mapping[date, dup.SlotState],
+    supplier: SupplierRows,
+    row: dup.Row,
+    target: date,
+) -> list[dup.Row] | tuple[Gap, dict[str, object]]:
+    """Return a row's history as published by ``target``, or why it has none.
+
+    The one definition both history rules and the ``feat/1`` features read.
+
+    Args:
+        policy (dup.SourcePolicy): The source policy.
+        states (Mapping[date, dup.SlotState]): Slot states by month.
+        supplier (SupplierRows): The row's supplier's rows.
+        row (dup.Row): The row.
+        target (date): The month the history is as published by.
+
+    Returns:
+        list | tuple: Earlier positives in the 92 days before it, or a gap and its evidence.
+    """
+    if not dup.aligned(policy, row):
+        return Gap.UNALIGNED, {}
+    months = history_slots(policy, row, target)
+    missing = [m for m in months if states.get(m) is not dup.SlotState.CURRENT_RESOLVED]
+    if missing:
+        return Gap.HISTORY_GAP, {"missing": _months_text(missing)}
+    earlier = supplier.before(row, row.date - timedelta(days=HISTORY_DAYS))
+    found = [r for r in earlier if r.amount > 0 and r.period <= target]
+    if len(found) < MIN_HISTORY:
+        return Gap.INSUFFICIENT_HISTORY, {"history": len(found)}
+    return found
 
 
 class _Run:
@@ -316,7 +373,7 @@ class _Run:
         grouped: dict[UUID, list[dup.Row]] = defaultdict(list)
         for r in sorted(rows, key=lambda r: r.order):
             grouped[r.supplier].append(r)
-        self.suppliers = {k: _Supplier(v) for k, v in grouped.items()}
+        self.suppliers = {k: SupplierRows(v) for k, v in grouped.items()}
 
     def _missing(self, months: list[date]) -> list[date]:
         return [m for m in months if self.states.get(m) is not dup.SlotState.CURRENT_RESOLVED]
@@ -338,19 +395,10 @@ class _Run:
 
     def history(self, row: dup.Row) -> list[dup.Row] | RuleOutcome:
         """Return the row's history, or the gap that stops both history rules."""
-        if not dup.aligned(self.policy, row):
-            return _outcome(Kind.UNUSUAL_AMOUNT, Verdict.GAP, Gap.UNALIGNED)
-        missing = self._missing(history_slots(self.policy, row, self.target))
-        if missing:
-            return _outcome(
-                Kind.UNUSUAL_AMOUNT, Verdict.GAP, Gap.HISTORY_GAP, missing=_months_text(missing)
-            )
-        earlier = self.suppliers[row.supplier].before(row, row.date - timedelta(days=HISTORY_DAYS))
-        found = [r for r in earlier if r.amount > 0 and r.period <= self.target]
-        if len(found) < MIN_HISTORY:
-            return _outcome(
-                Kind.UNUSUAL_AMOUNT, Verdict.GAP, Gap.INSUFFICIENT_HISTORY, history=len(found)
-            )
+        found = history(self.policy, self.states, self.suppliers[row.supplier], row, self.target)
+        if isinstance(found, tuple):
+            gap, evidence = found
+            return _outcome(Kind.UNUSUAL_AMOUNT, Verdict.GAP, gap, **evidence)
         return found
 
     def amount(self, row: dup.Row, found: list[dup.Row]) -> RuleOutcome:

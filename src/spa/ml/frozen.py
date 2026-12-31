@@ -1,8 +1,9 @@
 """The frozen evaluation record: spec, allocation, plants and labels, hashed (SPA-35).
 
 ``freeze`` writes the record from the data and the spec before any fit; its SHA-256 goes
-into the evidence. ``check_frozen`` refuses a record whose hash differs, so the labels a
-model is measured against are the ones declared before tuning.
+into the evidence. ``read_frozen`` refuses a record whose hash differs, and data other than
+the data it was frozen from, so the labels a model is measured against are the ones
+declared before tuning.
 """
 
 from __future__ import annotations
@@ -14,54 +15,55 @@ import io
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 from uuid import UUID
 
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
-from spa.ml.planted import SPLITS, Family, Label, Plant, Split, allocate, plant
+from spa.ml.data import (
+    ROW_COLUMNS,
+    Data,
+    csv_text,
+    gzip_bytes,
+    month,
+    parse_row,
+    row_fields,
+)
+from spa.ml.planted import (
+    FAMILIES,
+    SPLITS,
+    Family,
+    Label,
+    Plant,
+    PlantingError,
+    Split,
+    allocate,
+    plant,
+)
 
 SPEC: Final = "spec.json"
 ALLOCATION: Final = "allocation.json"
 PLANTS: Final = "plants.csv.gz"
 FILES: Final = (SPEC, ALLOCATION, PLANTS)
-PLANT_COLUMNS: Final = (
-    "split",
-    "label",
-    "family",
-    "tenant",
-    "id",
-    "manifest_id",
-    "period",
-    "record",
-    "date",
-    "amount",
-    "supplier",
-)
+PLANT_COLUMNS: Final = ("split", "label", "family", *ROW_COLUMNS)
 
 
 def data_hash(rows: Sequence[Payment]) -> str:
-    """Return the SHA-256 of the data a record was frozen from.
+    """Return the SHA-256 of the data a record is frozen from.
 
     Args:
         rows (Sequence[Payment]): The real rows.
 
     Returns:
-        str: Hex digest over every row's tenant, id, month, record, date, amount and supplier.
+        str: Hex digest over every row's encoded fields, in sorted order.
     """
-    lines = sorted(
-        f"{p.tenant},{r.id},{r.period},{r.record},{r.date},{r.amount:.2f},{r.supplier}\n"
-        for p in rows
-        for r in (p.row,)
-    )
+    lines = sorted(",".join(map(str, row_fields(p))) + "\n" for p in rows)
     return hashlib.sha256("".join(lines).encode("ascii")).hexdigest()
 
 
 class FrozenSetChangedError(ValueError):
-    """The frozen record differs from the one recorded before the fit."""
+    """The frozen record, or the data it was frozen from, differs from the one recorded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,22 +71,20 @@ class Spec:
     """The frozen spec.
 
     Attributes:
+        version (str): The spec's version.
         source (str): The source policy key.
-        history (tuple[date, ...]): History-only months.
         splits (tuple[Split, ...]): Development, validation and test, in order.
         salt (str): The supplier-allocation salt.
         model_seed (int): The model's ``random_state``.
         grid (tuple[tuple[int, int], ...]): (n_estimators, max_samples) choices.
-        raw (dict): The file as read, recorded in the report.
     """
 
+    version: str
     source: str
-    history: tuple[date, ...]
     splits: tuple[Split, ...]
     salt: str
     model_seed: int
     grid: tuple[tuple[int, int], ...]
-    raw: dict[str, Any]
 
     def split(self, name: str) -> Split:
         """Return a split by name.
@@ -99,8 +99,11 @@ class Spec:
         return found
 
 
-def _month(text: str) -> date:
-    return date.fromisoformat(f"{text}-01")
+def _family(f: dict[str, object]) -> Family:
+    name = str(f["family"])
+    if name not in FAMILIES:
+        raise PlantingError(f"unknown family {name}")
+    return Family(name, Label(str(f["label"])), int(str(f["count"])))
 
 
 def read_spec(path: Path) -> Spec:
@@ -111,32 +114,28 @@ def read_spec(path: Path) -> Spec:
 
     Returns:
         Spec: The parsed spec.
+
+    Raises:
+        PlantingError: A family this code cannot plant.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
     splits = tuple(
         Split(
             name=name,
-            month=_month(raw["splits"][name]["month"]),
+            month=month(raw["splits"][name]["month"]),
             seed=int(raw["splits"][name]["seed"]),
-            families=tuple(
-                Family(f["family"], Label(f["label"]), int(f["count"]))
-                for f in raw["splits"][name]["families"]
-            ),
+            families=tuple(_family(f) for f in raw["splits"][name]["families"]),
         )
         for name in SPLITS
     )
+    grid = raw["grid"]
     return Spec(
+        version=raw["version"],
         source=raw["source"],
-        history=tuple(_month(m) for m in raw["history"]),
         splits=splits,
         salt=raw["allocation_salt"],
         model_seed=int(raw["model_seed"]),
-        grid=tuple(
-            (int(n), int(s))
-            for n in raw["grid"]["n_estimators"]
-            for s in raw["grid"]["max_samples"]
-        ),
-        raw=raw,
+        grid=tuple((int(n), int(s)) for n in grid["n_estimators"] for s in grid["max_samples"]),
     )
 
 
@@ -181,7 +180,7 @@ def check_frozen(path: Path, expected: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Frozen:
-    """A read frozen record.
+    """A checked frozen record.
 
     Attributes:
         spec (Spec): The spec.
@@ -198,87 +197,59 @@ class Frozen:
     data: str
 
 
-def _plant_lines(spec: Spec, rows: Sequence[Payment]) -> tuple[dict[str, frozenset[UUID]], str]:
-    allocation = allocate({p.row.supplier for p in rows}, spec.salt)
-    out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(PLANT_COLUMNS)
-    for split in spec.splits:
-        planted, labels = plant(rows, split, allocation)
-        for p in planted:
-            r, lab = p.row, labels[p.row.id]
-            writer.writerow(
-                [
-                    split.name,
-                    lab.label.value,
-                    lab.family,
-                    p.tenant,
-                    r.id,
-                    r.manifest_id,
-                    r.period.isoformat(),
-                    r.record,
-                    r.date.isoformat(),
-                    f"{r.amount:.2f}",
-                    r.supplier,
-                ]
-            )
-    return allocation, out.getvalue()
-
-
-def freeze(spec_path: Path, rows: Sequence[Payment], out: Path) -> str:
+def freeze(spec_path: Path, data: Data, out: Path) -> str:
     """Write the frozen record for the data, before any fit.
 
     Args:
         spec_path (Path): The spec file.
-        rows (Sequence[Payment]): One tenant's real rows.
+        data (Data): One tenant's real rows and month states.
         out (Path): The frozen directory to write.
 
     Returns:
         str: The record's SHA-256.
     """
     spec = read_spec(spec_path)
-    allocation, lines = _plant_lines(spec, rows)
+    policy = dup.POLICIES[spec.source]
+    allocation = allocate({p.row.supplier for p in data.rows}, spec.salt)
+    lines: list[list[object]] = []
+    for split in spec.splits:
+        planted, labels = plant(data.rows, data.slots, split, allocation, policy)
+        for p in planted:
+            lab = labels[p.row.id]
+            lines.append([split.name, lab.label.value, lab.family, *row_fields(p)])
     out.mkdir(parents=True, exist_ok=True)
     (out / SPEC).write_bytes(spec_path.read_bytes())
-    thirds: dict[str, object] = {"data": data_hash(rows)}
+    thirds: dict[str, object] = {"data": data_hash(data.rows)}
     thirds |= {name: sorted(str(s) for s in allocation[name]) for name in SPLITS}
     (out / ALLOCATION).write_text(json.dumps(thirds, indent=1) + "\n", encoding="utf-8")
-    buffer = io.BytesIO()
-    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz:
-        gz.write(lines.encode("utf-8"))
-    (out / PLANTS).write_bytes(buffer.getvalue())
+    (out / PLANTS).write_bytes(gzip_bytes(csv_text(PLANT_COLUMNS, lines)))
     return frozen_hash(out)
 
 
-def read_frozen(path: Path, expected: str) -> Frozen:
-    """Check the record's hash, then read it.
+def read_frozen(path: Path, expected: str, data: Data) -> Frozen:
+    """Check the record's hash and that ``data`` is what it was frozen from, then read it.
 
     Args:
         path (Path): The frozen directory.
         expected (str): The recorded SHA-256.
+        data (Data): The data to evaluate.
 
     Returns:
         Frozen: The record.
+
+    Raises:
+        FrozenSetChangedError: The record or the data differs.
     """
     check_frozen(path, expected)
-    spec = read_spec(path / SPEC)
     thirds = json.loads((path / ALLOCATION).read_text(encoding="utf-8"))
+    if data_hash(data.rows) != thirds["data"]:
+        raise FrozenSetChangedError("the data differs from the frozen record")
     allocation = {name: frozenset(UUID(s) for s in thirds[name]) for name in SPLITS}
     plants: dict[str, list[Payment]] = {name: [] for name in SPLITS}
     labels: dict[UUID, Plant] = {}
     text = gzip.decompress((path / PLANTS).read_bytes()).decode("utf-8")
     for line in csv.DictReader(io.StringIO(text)):
-        r = dup.Row(
-            id=UUID(line["id"]),
-            manifest_id=UUID(line["manifest_id"]),
-            period=date.fromisoformat(line["period"]),
-            record=int(line["record"]),
-            date=date.fromisoformat(line["date"]),
-            amount=Decimal(line["amount"]),
-            reference=None,
-            expense=None,
-            supplier=UUID(line["supplier"]),
-        )
-        plants[line["split"]].append(Payment(UUID(line["tenant"]), r))
-        labels[r.id] = Plant(Label(line["label"]), line["family"])
-    return Frozen(spec, allocation, plants, labels, thirds["data"])
+        p = parse_row(line)
+        plants[line["split"]].append(p)
+        labels[p.row.id] = Plant(Label(line["label"]), line["family"])
+    return Frozen(read_spec(path / SPEC), allocation, plants, labels, thirds["data"])

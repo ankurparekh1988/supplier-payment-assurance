@@ -12,32 +12,22 @@ or descriptions leave the database. Runs as the worker against a local database:
 
 import argparse
 import asyncio
-import csv
-import gzip
-import io
 from datetime import date
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import text
-
+from spa.db.anomalies import _SOURCE_ROWS
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.db.engine import identity_engine, require_identity
 from spa.db.outbox import bounded
 from spa.db.source_scope import use_tenant
+from spa.domain import anomalies as anom
 from spa.domain import duplicates as dup
+from spa.domain.anomaly_features import Payment
+from spa.ml.data import month, write_data
 from spa.settings import DatabaseJobSettings
 
 SOURCE = "leeds-spending"
-_SOURCE_ROWS = text("SELECT count(*) FROM spa.payment WHERE tenant_id = :t AND manifest_id = :m")
-
-
-def _months(first: date, last: date) -> list[date]:
-    out, m = [], first
-    while m <= last:
-        out.append(m)
-        m = date(m.year + (m.month == 12), m.month % 12 + 1, 1)
-    return out
 
 
 async def read(
@@ -48,57 +38,34 @@ async def read(
     async with identity_engine(settings.database_url.get_secret_value(), settings.auth()) as engine:
         await require_identity(engine, "spa_worker")
         store = PostgresDuplicateStore(engine)
-        slots = await store.snapshot(tenant, SOURCE, _months(first, last))
+        slots = await store.snapshot(tenant, SOURCE, anom._months(first, last))
         rows: list[dup.Row] = []
-        source: dict[date, int] = {}
-        for s in slots:
-            source[s.period] = 0
-            if s.state is dup.SlotState.CURRENT_RESOLVED and s.manifest_id is not None:
-                rows.extend((await store.read_version(tenant, s.manifest_id, None)).rows)
-                async with bounded(engine) as connection:
-                    await use_tenant(connection, tenant)
-                    key = {"t": tenant, "m": s.manifest_id}
-                    source[s.period] = int(
-                        (await connection.execute(_SOURCE_ROWS, key)).scalar() or 0
-                    )
+        source = {s.period: 0 for s in slots}
+        current = [
+            (s.period, s.manifest_id)
+            for s in slots
+            if s.state is dup.SlotState.CURRENT_RESOLVED and s.manifest_id is not None
+        ]
+        for _, manifest in current:
+            rows.extend((await store.read_version(tenant, manifest, None)).rows)
+        async with bounded(engine) as connection:
+            await use_tenant(connection, tenant)
+            for period, manifest in current:
+                key = {"t": tenant, "m": manifest}
+                source[period] = int((await connection.execute(_SOURCE_ROWS, key)).scalar() or 0)
     return rows, slots, source
-
-
-def write(
-    tenant: UUID, rows: list[dup.Row], slots: list[dup.Slot], source: dict[date, int], out: Path
-) -> int:
-    """Write ``payments.csv.gz`` and ``slots.csv``; return the months current."""
-    out.mkdir(parents=True, exist_ok=True)
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(
-        ["tenant", "id", "manifest_id", "period", "record", "date", "amount", "supplier"]
-    )
-    for r in sorted(rows, key=lambda r: r.order):
-        writer.writerow(
-            [tenant, r.id, r.manifest_id, r.period, r.record, r.date, f"{r.amount:.2f}", r.supplier]
-        )
-    (out / "payments.csv.gz").write_bytes(gzip.compress(buffer.getvalue().encode(), mtime=0))
-    with (out / "slots.csv").open("w", encoding="utf-8", newline="\n") as f:
-        f.write("period,state,source_rows\n")
-        for s in slots:
-            f.write(f"{s.period.isoformat()[:7]},{s.state.value},{source[s.period]}\n")
-    return sum(1 for s in slots if s.state is dup.SlotState.CURRENT_RESOLVED)
-
-
-def _month(value: str) -> date:
-    return date.fromisoformat(f"{value}-01")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m scripts.anomaly_export")
     parser.add_argument("--tenant", type=UUID, required=True)
-    parser.add_argument("--first", type=_month, required=True)
-    parser.add_argument("--last", type=_month, required=True)
+    parser.add_argument("--first", type=month, required=True)
+    parser.add_argument("--last", type=month, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     rows, slots, source = asyncio.run(read(args.tenant, args.first, args.last))
-    current = write(args.tenant, rows, slots, source, args.out)
+    write_data(args.out, [Payment(args.tenant, r) for r in rows], slots, source)
+    current = sum(1 for s in slots if s.state is dup.SlotState.CURRENT_RESOLVED)
     print(f"exported rows {len(rows)}, current months {current}")
 
 

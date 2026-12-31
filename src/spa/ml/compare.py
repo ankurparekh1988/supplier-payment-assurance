@@ -14,6 +14,7 @@ import argparse
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
@@ -26,7 +27,7 @@ from spa.domain import anomalies as anom
 from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
 from spa.ml import data as data_dir
-from spa.ml import frozen, model
+from spa.ml import frozen, model, planted
 from spa.ml.planted import Label, Plant, Split
 
 K: Final = 100
@@ -125,35 +126,27 @@ class Unavailable:
 
 
 def eligible(
-    rows: Mapping[UUID, dup.Row],
+    targets: Sequence[UUID],
     features: Mapping[UUID, feat.Features | feat.Unscored],
     flags: set[UUID],
-    suppliers: frozenset[UUID],
-    labels: Mapping[UUID, Plant] | None = None,
+    exclude: set[UUID],
 ) -> list[UUID]:
     """Return the split's eligible population.
 
     Args:
-        rows (Mapping[UUID, dup.Row]): Rows by id.
+        targets (Sequence[UUID]): The split's targets (its month and third), canonical order.
         features (Mapping[UUID, feat.Features | feat.Unscored]): The month's features.
         flags (set[UUID]): Payments ``anom/1`` flags.
-        suppliers (frozenset[UUID]): The split's third.
-        labels (Mapping[UUID, Plant] | None): Planted labels; companions are excluded.
+        exclude (set[UUID]): Planted rows that are not labelled items.
 
     Returns:
-        list[UUID]: Own suppliers' scoreable positives with no flag, canonical order.
+        list[UUID]: The targets that are scoreable, unflagged and not excluded, in order.
     """
-    companions = {k for k, p in (labels or {}).items() if p.label is Label.COMPANION}
-    chosen = [
+    return [
         k
-        for k, f in features.items()
-        if isinstance(f, feat.Features)
-        and k not in flags
-        and k not in companions
-        and rows[k].amount > 0
-        and rows[k].supplier in suppliers
+        for k in targets
+        if isinstance(features.get(k), feat.Features) and k not in flags and k not in exclude
     ]
-    return sorted(chosen, key=lambda k: rows[k].order)
 
 
 def common_coverage(labels: Mapping[UUID, Plant], flags: set[UUID]) -> Fraction | None:
@@ -399,18 +392,28 @@ def adopt(c: Comparison) -> bool:
     )
 
 
-def decision(result: Comparison | Unavailable) -> str:
+class Decision(StrEnum):
+    """The outcome of an evaluation."""
+
+    ADOPT = "ADOPT"
+    RETAIN = "RETAIN"
+    """An available comparison in which a criterion failed: a measured negative result."""
+    UNAVAILABLE = "UNAVAILABLE"
+    """No comparison: neither adoption nor a negative result."""
+
+
+def decision(result: Comparison | Unavailable) -> Decision:
     """Name the outcome.
 
     Args:
         result (Comparison | Unavailable): The comparison.
 
     Returns:
-        str: ADOPT, RETAIN (an available negative result) or UNAVAILABLE.
+        Decision: ADOPT, RETAIN or UNAVAILABLE.
     """
     if isinstance(result, Unavailable):
-        return "UNAVAILABLE"
-    return "ADOPT" if adopt(result) else "RETAIN"
+        return Decision.UNAVAILABLE
+    return Decision.ADOPT if adopt(result) else Decision.RETAIN
 
 
 # --- The evaluation ----------------------------------------------------------------------
@@ -429,26 +432,26 @@ class _SplitRun:
 def _prepare(
     policy: dup.SourcePolicy, data: data_dir.Data, record: frozen.Frozen, split: Split
 ) -> _SplitRun:
-    plants = record.plants[split.name]
-    everything = data.rows + plants
+    own = record.allocation[split.name]
+    real = [p for p in data.rows if p.row.supplier in own]
+    # History is per supplier, so the split's own third is all its features and flags read.
+    everything = real + record.plants[split.name]
     rows = {p.row.id: p.row for p in everything}
     found = feat.features(policy, everything, data.slots, split.month)
     evaluation = anom.evaluate(policy, split.month, [p.row for p in everything], data.slots, {})
     flags = {f.payment.id for f in evaluation.flags}
-    labels = {p.row.id: record.labels[p.row.id] for p in plants}
-    own = record.allocation[split.name]
-    pool = eligible(rows, found, flags, own, labels)
-    real = {p.row.id for p in data.rows}
-    mine = [k for k in found if rows[k].supplier in own and k in real]
+    labels = {p.row.id: record.labels[p.row.id] for p in record.plants[split.name]}
+    unlabelled = {k for k, p in labels.items() if p.label is Label.COMPANION}
+    chosen = planted.targets(everything, split, record.allocation)
+    pool = eligible(chosen, found, flags, unlabelled)
+    mine = [k for k in chosen if k not in labels]
     known = _labelled(labels, pool)
     counts = {
         "source_rows": data.source_rows.get(split.month, 0),
-        "resolved_rows": sum(
-            1 for p in data.rows if p.row.period == split.month and p.row.supplier in own
-        ),
+        "resolved_rows": sum(1 for p in real if p.row.period == split.month),
         "date_covered_rows": sum(1 for k in mine if found[k] is not feat.Unscored.HISTORY_GAP),
         "scoreable_rows": sum(1 for k in mine if isinstance(found[k], feat.Features)),
-        "eligible_rows": sum(1 for k in pool if k in real),
+        "eligible_rows": sum(1 for k in pool if k not in labels),
         "rule_flagged_rows": sum(1 for k in mine if k in flags),
         "planted_positives": sum(1 for p in labels.values() if p.label is Label.POSITIVE),
         "planted_negatives": sum(1 for p in labels.values() if p.label is Label.NEGATIVE),
@@ -492,8 +495,8 @@ def _families(f: dict[str, Fraction | None]) -> dict[str, float | None]:
 
 
 def _track(path: Path, report: dict[str, Any]) -> None:
-    """Log the run to a local MLflow file store: a record, never a gate."""
-    import mlflow  # imported only when a run is logged: it is slow to load and optional
+    """Log the run to a local MLflow store: a record, never a gate."""
+    import mlflow  # imported only when a run is logged: it is slow to load
 
     path.mkdir(parents=True, exist_ok=True)
     # A local SQLite file in the git-ignored folder: MLflow's plain file store is retired.
@@ -513,32 +516,30 @@ def _track(path: Path, report: dict[str, Any]) -> None:
         mlflow.log_dict(report, "report.json")
 
 
-def evaluate(
-    data: data_dir.Data, record: frozen.Frozen, frozen_sha: str, *, fit: bool = True
-) -> dict[str, Any]:
-    """Run the frozen comparison: eligibility, fit, grid choice, one test score, decision.
+def eligibility(
+    data: data_dir.Data, record: frozen.Frozen, frozen_sha: str
+) -> tuple[dict[str, Any], dict[str, _SplitRun]]:
+    """Count each split's rows and check every stop threshold, before any fit.
 
     Args:
         data (data_dir.Data): The data the record was frozen from.
         record (frozen.Frozen): The checked frozen record.
         frozen_sha (str): Its hash.
-        fit (bool): False stops after the eligibility counts and thresholds, before any fit.
 
     Returns:
-        dict: The report.
+        tuple: The report (``eligible`` true, or false with its ``reason``) and the splits.
 
     Raises:
         feat.MixedTenantsError: The data holds more than one tenant.
     """
     spec = record.spec
-    policy = dup.POLICIES[spec.source]
     report: dict[str, Any] = {
         "versions": {
             "features": feat.FEATURE_VERSION,
             "rules": anom.fingerprint(),
             "frozen": frozen_sha,
             "data": record.data,
-            "spec": spec.raw.get("version"),
+            "spec": spec.version,
             "sklearn": sklearn.__version__,
         },
         "k": K,
@@ -550,42 +551,57 @@ def evaluate(
             "bootstrap_seed": BOOTSTRAP_SEED,
         },
         "post_dissolution": "not evaluated: the data carries no company evidence",
+        "eligible": False,
     }
-
-    def unavailable(reason: str) -> dict[str, Any]:
-        report["decision"], report["reason"] = "UNAVAILABLE", reason
-        return report
-
     if len({p.tenant for p in data.rows}) > 1:
         raise feat.MixedTenantsError
-    if frozen.data_hash(data.rows) != record.data:
-        return unavailable("the data differs from the frozen record")
     if _overlap(data, record):
-        return unavailable("overlap")
+        report["reason"] = "overlap"
+        return report, {}
+    policy = dup.POLICIES[spec.source]
     runs = {s.name: _prepare(policy, data, record, s) for s in spec.splits}
     report["splits"] = {
-        s.name: {"month": s.month.isoformat()[:7], "counts": runs[s.name].counts}
+        s.name: {
+            "month": s.month.isoformat()[:7],
+            "counts": runs[s.name].counts,
+            "common_rule_coverage": _num(common_coverage(runs[s.name].labels, runs[s.name].flags)),
+        }
         for s in spec.splits
     }
-    for name, run in runs.items():
-        report["splits"][name]["common_rule_coverage"] = _num(
-            common_coverage(run.labels, run.flags)
-        )
-    dev, val, test = runs["development"], runs["validation"], runs["test"]
-    # Every stop threshold is checked before any fit.
-    if len(dev.pool) < MIN_DEVELOPMENT:
-        return unavailable(f"development has {len(dev.pool)} eligible rows (< {MIN_DEVELOPMENT})")
-    for name, run in (("validation", val), ("test", test)):
-        if len(run.pool) < K:
-            return unavailable(f"{name} has {len(run.pool)} eligible rows (< {K})")
-    if not fit:
-        report["decision"] = "NOT_FITTED"
+    floors = {"development": MIN_DEVELOPMENT, "validation": K, "test": K}
+    for name, floor in floors.items():
+        if len(runs[name].pool) < floor:
+            report["reason"] = f"{name} has {len(runs[name].pool)} eligible rows (< {floor})"
+            return report, runs
+    report["eligible"] = True
+    return report, runs
+
+
+def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dict[str, Any]:
+    """Run the frozen comparison: eligibility, fit, grid choice, one test score, decision.
+
+    Args:
+        data (data_dir.Data): The data the record was frozen from.
+        record (frozen.Frozen): The checked frozen record.
+        frozen_sha (str): Its hash.
+
+    Returns:
+        dict: The report.
+    """
+    report, runs = eligibility(data, record, frozen_sha)
+
+    def unavailable(reason: str) -> dict[str, Any]:
+        report["decision"], report["reason"] = Decision.UNAVAILABLE.value, reason
         return report
 
+    if not report["eligible"]:
+        return unavailable(report["reason"])
+    spec = record.spec
+    dev, val, test = runs["development"], runs["validation"], runs["test"]
     grid: list[dict[str, Any]] = []
     best: tuple[Fraction, model.Model] | None = None
     for n_estimators, max_samples in spec.grid:
-        fitted = model.fit(dev.features, spec.model_seed, n_estimators, max_samples)
+        fitted = model.fit(dev.features, model.Params(spec.model_seed, n_estimators, max_samples))
         queue = score_queue(val.pool, fitted.score(val.features), val.rows)
         recall = measure(queue, val.pool, val.labels).recall
         grid.append(
@@ -602,43 +618,37 @@ def evaluate(
     report["development"] = {"recall_check": _num(measure(dev_queue, dev.pool, dev.labels).recall)}
 
     scores = chosen.score(test.features)
-    p = chosen.params
-    again = model.fit(dev.features, p.seed, p.n_estimators, p.max_samples)
+    again = model.fit(dev.features, chosen.params)
     report["repeat_run_match"] = again.hash == chosen.hash and again.score(test.features) == scores
     report["versions"]["model"] = chosen.hash
-    result = compare(test.pool, test.rows, scores, test.labels)
     by_amount = amount_queue(test.pool, test.rows)
     by_score = score_queue(test.pool, scores, test.rows)
     report["test"] = {
-        "common_rule_coverage": report["splits"]["test"]["common_rule_coverage"],
         "family_recall": {
             "rules": _families(family_recall(by_amount, test.pool, test.labels)),
             "rules_plus_model": _families(family_recall(by_score, test.pool, test.labels)),
         },
     }
+    result = compare(test.pool, test.rows, scores, test.labels)
     if isinstance(result, Unavailable):
         return unavailable(result.reason)
     report["test"] |= {
         "rules": _measures(result.rules),
         "rules_plus_model": _measures(result.model),
         "difference": {"recall": float(result.d_recall), "precision": float(result.d_precision)},
-        "bootstrap": {
-            "recall": asdict(result.bootstrap.recall),
-            "precision": None
-            if result.bootstrap.precision is None
-            else asdict(result.bootstrap.precision),
-            "precision_skipped": result.bootstrap.precision_skipped,
-        },
-        "eligible": result.eligible,
-        "eligible_planted_positives": result.positives,
-        "eligible_planted_negatives": result.negatives,
+        "bootstrap": asdict(result.bootstrap),
     }
-    report["decision"] = decision(result)
+    report["decision"] = decision(result).value
     return report
 
 
+def _write(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run ``freeze`` or ``evaluate``.
+    """Run ``freeze``, ``eligibility`` or ``evaluate``.
 
     Args:
         argv (Sequence[str] | None): Arguments.
@@ -652,29 +662,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--data", type=Path, required=True)
     f.add_argument("--spec", type=Path, required=True)
     f.add_argument("--out", type=Path, required=True)
-    e = sub.add_parser("evaluate", help="run the frozen comparison")
-    e.add_argument("--data", type=Path, required=True)
-    e.add_argument("--frozen", type=Path, required=True)
-    e.add_argument("--expect", required=True, help="the SHA-256 recorded before the fit")
-    e.add_argument("--report", type=Path, required=True)
-    e.add_argument("--tracking", type=Path, default=Path("captures/mlruns"))
-    e.add_argument("--eligibility-only", action="store_true", help="counts and thresholds; no fit")
+    for name, text in (
+        ("eligibility", "count each split and check the stop thresholds; no fit"),
+        ("evaluate", "run the frozen comparison"),
+    ):
+        e = sub.add_parser(name, help=text)
+        e.add_argument("--data", type=Path, required=True)
+        e.add_argument("--frozen", type=Path, required=True)
+        e.add_argument("--expect", required=True, help="the SHA-256 recorded before the fit")
+        e.add_argument("--report", type=Path, required=True)
+        if name == "evaluate":
+            e.add_argument("--tracking", type=Path, default=Path("captures/mlruns"))
     args = parser.parse_args(argv)
+    data = data_dir.read_data(args.data)
     if args.command == "freeze":
-        print(frozen.freeze(args.spec, data_dir.read_data(args.data).rows, args.out))
+        print(frozen.freeze(args.spec, data, args.out))
         return 0
-    record = frozen.read_frozen(args.frozen, args.expect)
-    report = evaluate(
-        data_dir.read_data(args.data), record, args.expect, fit=not args.eligibility_only
-    )
-    if args.eligibility_only:
-        report["tracking"] = "not written: eligibility only"
-    else:
-        try:
-            _track(args.tracking, report)
-            report["tracking"] = "written"
-        except Exception as exc:  # tracking is logging only; the report stands
-            report["tracking"] = f"not written: {type(exc).__name__}"
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    record = frozen.read_frozen(args.frozen, args.expect, data)
+    if args.command == "eligibility":
+        _write(args.report, eligibility(data, record, args.expect)[0])
+        return 0
+    report = evaluate(data, record, args.expect)
+    try:
+        _track(args.tracking, report)
+        report["tracking"] = "written"
+    except Exception as exc:  # tracking is logging only; the report stands
+        report["tracking"] = f"not written: {type(exc).__name__}"
+    _write(args.report, report)
     return 0

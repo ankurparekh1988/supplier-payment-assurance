@@ -8,7 +8,6 @@ is an unscored reason, never a low score. Pure and deterministic.
 
 from __future__ import annotations
 
-import bisect
 import math
 from collections import defaultdict
 from collections.abc import Sequence
@@ -120,28 +119,19 @@ def features(
     if len({p.tenant for p in rows}) > 1:
         raise MixedTenantsError
     states = {s.period: s.state for s in slots}
+    ordered = sorted((p.row for p in rows), key=lambda r: r.order)
     grouped: dict[UUID, list[dup.Row]] = defaultdict(list)
-    for r in sorted((p.row for p in rows), key=lambda r: r.order):
+    for r in ordered:
         grouped[r.supplier].append(r)
+    index = {k: anom.SupplierRows(v) for k, v in grouped.items()}
     out: dict[UUID, Features | Unscored] = {}
-    for supplier_rows in grouped.values():
-        keys = [r.order for r in supplier_rows]
-        for i, r in enumerate(supplier_rows):
-            if r.period != as_of or r.amount <= 0:
-                continue
-            covered = dup.aligned(policy, r) and all(
-                states.get(m) is dup.SlotState.CURRENT_RESOLVED
-                for m in anom.history_slots(policy, r, as_of)
-            )
-            if not covered:
-                out[r.id] = Unscored.HISTORY_GAP
-                continue
-            start = r.date - timedelta(days=anom.HISTORY_DAYS)
-            earlier = supplier_rows[bisect.bisect_left(keys, (start,)) : i]
-            found = [h for h in earlier if h.amount > 0 and h.period <= as_of]
-            if len(found) < anom.MIN_HISTORY:
-                out[r.id] = Unscored.INSUFFICIENT_HISTORY
-            else:
-                out[r.id] = _describe(r, found)
-    order = {r.id: r.order for p in rows if (r := p.row).id in out}
-    return dict(sorted(out.items(), key=lambda kv: order[kv[0]]))
+    for r in ordered:
+        if r.period != as_of or r.amount <= 0:
+            continue
+        found = anom.history(policy, states, index[r.supplier], r, as_of)
+        if isinstance(found, tuple):
+            short = found[0] is anom.Gap.INSUFFICIENT_HISTORY
+            out[r.id] = Unscored.INSUFFICIENT_HISTORY if short else Unscored.HISTORY_GAP
+        else:
+            out[r.id] = _describe(r, found)
+    return out

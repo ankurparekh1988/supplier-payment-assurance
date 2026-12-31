@@ -6,10 +6,8 @@ monthly near month end with smaller payments between. The same seed gives the sa
 
 from __future__ import annotations
 
-import csv
-import gzip
-import io
 import random
+from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +15,7 @@ from uuid import UUID, uuid5
 
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
+from spa.ml.data import Data, write_data
 
 TENANT = UUID("00000000-0000-0000-0000-00000000a001")
 FIRST = date(2026, 4, 1)
@@ -71,34 +70,14 @@ def slots() -> list[dup.Slot]:
     return [dup.Slot(m, dup.SlotState.CURRENT_RESOLVED) for m in MONTHS]
 
 
+def data(rows: list[Payment]) -> Data:
+    """The rows as a read data directory: all six months current."""
+    counts = Counter(p.row.period for p in rows)
+    return Data(rows, slots(), dict(counts))
+
+
 def write(directory: Path, rows: list[Payment]) -> Path:
-    """Write rows in the evaluation data format: ``payments.csv.gz`` and ``slots.csv``."""
-    directory.mkdir(parents=True, exist_ok=True)
-    text = io.StringIO()
-    writer = csv.writer(text, lineterminator="\n")
-    writer.writerow(
-        ["tenant", "id", "manifest_id", "period", "record", "date", "amount", "supplier"]
-    )
-    for p in rows:
-        r = p.row
-        writer.writerow(
-            [
-                p.tenant,
-                r.id,
-                r.manifest_id,
-                r.period,
-                r.record,
-                r.date,
-                f"{r.amount:.2f}",
-                r.supplier,
-            ]
-        )
-    (directory / "payments.csv.gz").write_bytes(gzip.compress(text.getvalue().encode(), mtime=0))
-    counts: dict[date, int] = {}
-    for p in rows:
-        counts[p.row.period] = counts.get(p.row.period, 0) + 1
-    with (directory / "slots.csv").open("w", encoding="utf-8", newline="\n") as f:
-        f.write("period,state,source_rows\n")
-        for m in MONTHS:
-            f.write(f"{m.isoformat()[:7]},CURRENT_RESOLVED,{counts.get(m, 0)}\n")
+    """Write rows in the evaluation data format."""
+    d = data(rows)
+    write_data(directory, d.rows, d.slots, d.source_rows)
     return directory

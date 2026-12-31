@@ -103,14 +103,12 @@ class Model:
         return {k: float(v) for k, v in zip(features, values, strict=True)}
 
 
-def fit(features: Mapping[UUID, Features], seed: int, n_estimators: int, max_samples: int) -> Model:
+def fit(features: Mapping[UUID, Features], params: Params) -> Model:
     """Fit the forest on a window.
 
     Args:
         features (Mapping[UUID, Features]): The training window, in canonical order.
-        seed (int): ``random_state``.
-        n_estimators (int): Trees.
-        max_samples (int): Rows per tree; capped at the window's size.
+        params (Params): Seed, trees and rows per tree (capped at the window's size).
 
     Returns:
         Model: The fitted model.
@@ -120,11 +118,10 @@ def fit(features: Mapping[UUID, Features], seed: int, n_estimators: int, max_sam
     """
     if not features:
         raise ValueError("an empty training window")
-    params = Params(seed, n_estimators, max_samples)
     forest = IsolationForest(
-        n_estimators=n_estimators,
-        max_samples=min(max_samples, len(features)),
-        random_state=seed,
+        n_estimators=params.n_estimators,
+        max_samples=min(params.max_samples, len(features)),
+        random_state=params.seed,
         n_jobs=1,
     )
     forest.fit(_matrix(features))

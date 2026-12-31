@@ -13,11 +13,12 @@ import pytest
 
 from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
-from spa.ml import compare, data, frozen, model
+from spa.ml import compare, frozen, model
+from spa.ml.data import Data
 from spa.ml.planted import Label, Plant
 from tests.unit.ml import background
-from tests.unit.ml.conftest import SPEC
 
+LEEDS = dup.POLICIES["leeds-spending"]
 POS, NEG = Plant(Label.POSITIVE, "BURST"), Plant(Label.NEGATIVE, "ON_CYCLE")
 F = feat.Features(0.0, 7, 4, 15, 8)
 
@@ -48,19 +49,22 @@ def test_common_rule_flags_are_outside_k_and_reported_separately() -> None:
     keys = ids(6)
     found: dict[UUID, feat.Features | feat.Unscored] = {k: F for k in keys}
     found[keys[5]] = feat.Unscored.HISTORY_GAP
-    rows = rows_for(keys)
     flags = {keys[0]}
-    own = frozenset(keys[:5]) - {keys[4]}
-    assert compare.eligible(rows, found, flags, own) == [keys[1], keys[2], keys[3]]
+    assert compare.eligible(keys, found, flags, set()) == [keys[1], keys[2], keys[3], keys[4]]
     labels = {keys[0]: POS, keys[1]: POS}
     assert compare.common_coverage(labels, flags) == Fraction(1, 2)
 
 
-def test_companions_are_never_eligible() -> None:
+def test_companions_are_never_eligible(data: Data, record: frozen.Frozen) -> None:
     keys = ids(3)
-    labels = {keys[0]: Plant(Label.COMPANION, "BURST")}
     found: dict[UUID, feat.Features | feat.Unscored] = {k: F for k in keys}
-    assert compare.eligible(rows_for(keys), found, set(), frozenset(keys), labels) == keys[1:]
+    assert compare.eligible(keys, found, set(), {keys[0]}) == keys[1:]
+    test = [p.row.id for p in record.plants["test"]]
+    companions = {k for k in test if record.labels[k].label is Label.COMPANION}
+    assert len(companions) == 50
+    prepared = compare._prepare(LEEDS, data, record, record.spec.split("test"))
+    assert companions.isdisjoint(prepared.pool)
+    assert prepared.counts["eligible_planted_positives"] == 50
 
 
 def test_both_queues_have_exactly_k_from_the_same_population() -> None:
@@ -86,7 +90,7 @@ def test_the_model_changes_the_selection_with_more_than_100_rule_flags() -> None
     rows = rows_for(keys)
     flags = set(keys[:150])
     found: dict[UUID, feat.Features | feat.Unscored] = {k: F for k in keys}
-    pool = compare.eligible(rows, found, flags, frozenset(keys))
+    pool = compare.eligible(keys, found, flags, set())
     assert len(pool) == 250 and not flags & set(pool)
     # The model ranks the smallest amounts highest: a different hundred.
     scores = {k: -float(rows[k].amount) for k in pool}
@@ -215,15 +219,29 @@ def test_adopt_and_retain_from_fixed_inputs() -> None:
 # --- The command -----------------------------------------------------------------------
 
 
+def run(command: str, data_dir: Path, record: Path, expected: str, out: Path) -> None:
+    compare.main(
+        [
+            *(command, "--data", str(data_dir), "--frozen", str(record)),
+            *("--expect", expected, "--report", str(out)),
+            *(("--tracking", str(out.parent / "mlruns")) if command == "evaluate" else ()),
+        ]
+    )
+
+
+def read(path: Path) -> dict[str, Any]:
+    written: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return written
+
+
 @pytest.fixture(scope="module")
 def data_dir(rows: list[feat.Payment], tmp_path_factory: pytest.TempPathFactory) -> Path:
     return background.write(tmp_path_factory.mktemp("data"), rows)
 
 
 @pytest.fixture(scope="module")
-def frozen_out(data_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
-    out = tmp_path_factory.mktemp("record")
-    return out, frozen.freeze(SPEC, data.read_data(data_dir).rows, out)
+def frozen_out(frozen_dir: Path) -> tuple[Path, str]:
+    return frozen_dir, frozen.frozen_hash(frozen_dir)
 
 
 @pytest.fixture(scope="module")
@@ -231,32 +249,22 @@ def report(
     data_dir: Path, frozen_out: tuple[Path, str], tmp_path_factory: pytest.TempPathFactory
 ) -> dict[str, Any]:
     out = tmp_path_factory.mktemp("report") / "report.json"
-    record, expected = frozen_out
-    compare.main(
-        [
-            "evaluate",
-            "--data",
-            str(data_dir),
-            "--frozen",
-            str(record),
-            "--expect",
-            expected,
-            "--report",
-            str(out),
-            "--tracking",
-            str(out.parent / "mlruns"),
-        ]
-    )
-    written: dict[str, Any] = json.loads(out.read_text(encoding="utf-8"))
-    return written
+    run("evaluate", data_dir, *frozen_out, out)
+    return read(out)
 
 
 def test_the_report_records_eligibility_versions_and_the_decision(report: dict[str, Any]) -> None:
     assert report["decision"] in {"ADOPT", "RETAIN", "UNAVAILABLE"}
+    assert report["eligible"] is True
     for name in ("development", "validation", "test"):
         counts = report["splits"][name]["counts"]
         assert counts["source_rows"] >= counts["resolved_rows"] >= counts["date_covered_rows"]
         assert counts["date_covered_rows"] >= counts["scoreable_rows"] >= counts["eligible_rows"]
+        assert counts["eligible_population"] == (
+            counts["eligible_rows"]
+            + counts["eligible_planted_positives"]
+            + counts["eligible_planted_negatives"]
+        )
     assert report["splits"]["development"]["counts"]["eligible_rows"] >= 1000
     versions = report["versions"]
     assert versions["features"] == "feat/1" and versions["rules"].startswith("3afe4828")
@@ -264,116 +272,63 @@ def test_the_report_records_eligibility_versions_and_the_decision(report: dict[s
     assert report["repeat_run_match"] is True
     assert report["tracking"] == "written"
     assert set(report["test"]["family_recall"]["rules_plus_model"]) == {"BURST", "UNUSUAL_DAY"}
-    assert "common_rule_coverage" in report["test"]
+    assert "common_rule_coverage" in report["splits"]["test"]
 
 
 def test_the_frozen_hash_is_checked_before_scoring(
     data_dir: Path, frozen_out: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record, _ = frozen_out
-
     def never(*_: object, **__: object) -> None:
         raise AssertionError("fitted before the frozen check")
 
     monkeypatch.setattr(model, "fit", never)
     out = tmp_path / "report.json"
     with pytest.raises(frozen.FrozenSetChangedError):
-        compare.main(
-            [
-                "evaluate",
-                "--data",
-                str(data_dir),
-                "--frozen",
-                str(record),
-                "--expect",
-                "0" * 64,
-                "--report",
-                str(out),
-                "--tracking",
-                str(tmp_path / "mlruns"),
-            ]
-        )
+        run("evaluate", data_dir, frozen_out[0], "0" * 64, out)
     assert not out.exists()
 
 
 def test_a_tracking_failure_leaves_the_report_complete(
     data_dir: Path, frozen_out: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record, expected = frozen_out
-
     def broken(*_: object, **__: object) -> None:
         raise OSError("store unavailable")
 
+    canned = {"versions": {}, "decision": "RETAIN"}
+    monkeypatch.setattr(compare, "evaluate", lambda *_: dict(canned))
     monkeypatch.setattr(compare, "_track", broken)
     out = tmp_path / "report.json"
-    compare.main(
-        [
-            "evaluate",
-            "--data",
-            str(data_dir),
-            "--frozen",
-            str(record),
-            "--expect",
-            expected,
-            "--report",
-            str(out),
-            "--tracking",
-            str(tmp_path / "mlruns"),
-        ]
-    )
-    written = json.loads(out.read_text(encoding="utf-8"))
-    assert written["tracking"] == "not written: OSError"
-    assert written["decision"] in {"ADOPT", "RETAIN", "UNAVAILABLE"}
+    run("evaluate", data_dir, *frozen_out, out)
+    assert read(out) == canned | {"tracking": "not written: OSError"}
 
 
-def test_changed_data_is_refused_as_unavailable(
+def test_changed_data_is_refused_before_any_fit(
     rows: list[feat.Payment],
     frozen_out: tuple[Path, str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    record, expected = frozen_out
-    monkeypatch.setattr(compare, "_track", lambda *_: None)
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("fitted on other data")
+
+    monkeypatch.setattr(model, "fit", never)
     changed = background.write(tmp_path / "data", rows[:-1])
     out = tmp_path / "report.json"
-    compare.main(
-        [
-            "evaluate",
-            "--data",
-            str(changed),
-            "--frozen",
-            str(record),
-            "--expect",
-            expected,
-            "--report",
-            str(out),
-            "--tracking",
-            str(tmp_path / "mlruns"),
-        ]
-    )
-    written = json.loads(out.read_text(encoding="utf-8"))
-    assert written["decision"] == "UNAVAILABLE"
-    assert written["reason"] == "the data differs from the frozen record"
+    with pytest.raises(frozen.FrozenSetChangedError, match="data differs"):
+        run("evaluate", changed, *frozen_out, out)
+    assert not out.exists()
 
 
-def test_eligibility_only_records_the_counts_and_fits_nothing(
+def test_eligibility_records_the_counts_and_fits_nothing(
     data_dir: Path, frozen_out: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record, expected = frozen_out
-
     def never(*_: object, **__: object) -> None:
-        raise AssertionError("fitted in an eligibility-only run")
+        raise AssertionError("fitted in an eligibility run")
 
     monkeypatch.setattr(model, "fit", never)
     monkeypatch.setattr(compare, "_track", never)
     out = tmp_path / "eligibility.json"
-    compare.main(
-        [
-            *("evaluate", "--data", str(data_dir), "--frozen", str(record), "--expect", expected),
-            *("--report", str(out), "--eligibility-only"),
-        ]
-    )
-    written = json.loads(out.read_text(encoding="utf-8"))
-    assert written["decision"] == "NOT_FITTED"
+    run("eligibility", data_dir, *frozen_out, out)
+    written = read(out)
+    assert written["eligible"] is True and "decision" not in written
     assert written["splits"]["development"]["counts"]["eligible_population"] >= 1000
-    assert written["tracking"] == "not written: eligibility only"

@@ -11,13 +11,12 @@ from __future__ import annotations
 import hashlib
 import itertools
 import random
-from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from enum import StrEnum
-from statistics import median
 from typing import Final
 from uuid import UUID, uuid5
 
@@ -29,15 +28,6 @@ SPLITS: Final = ("development", "validation", "test")
 _NS: Final = UUID("2f7a1c52-0b8e-4d0e-9a51-6c1f3e5d8b20")
 _RECORD_BASE: Final = 900_000_000
 _CENT: Final = Decimal("0.01")
-_PRIORITY: Final = (
-    "MONTH_END_USUAL_DAY",
-    "EARLY_REPEAT",
-    "ON_CYCLE",
-    "UNUSUAL_DAY",
-    "BURST",
-    "AMOUNT_SPIKE",
-)
-"""Planting order: the families that fewest suppliers can hold go first."""
 _UNUSUAL_DAYS: Final = 4
 """An unusual day is at least this many days of the month from every history payment's."""
 
@@ -52,7 +42,7 @@ class Label(StrEnum):
     POSITIVE = "POSITIVE"
     NEGATIVE = "NEGATIVE"
     COMPANION = "COMPANION"
-    """A burst's earlier planted payment: neither label, and never eligible."""
+    """A burst's earlier planted payment: planted but unlabelled, and never eligible."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,61 +135,87 @@ def targets(
 # --- Planting -----------------------------------------------------------------------------
 
 
-class _Host:
-    """One supplier's positive rows published by the split month, in canonical order."""
-
-    def __init__(self, supplier: UUID, rows: list[dup.Row]) -> None:
-        self.supplier = supplier
-        self.rows = rows
-
-    def history(self, day: date) -> list[dup.Row]:
-        """The rows ``feat/1`` and ``anom/1`` would read for a payment dated ``day``."""
-        start = day - timedelta(days=anom.HISTORY_DAYS)
-        return [r for r in self.rows if start <= r.date < day]
-
-    def next_after(self, day: date) -> date | None:
-        later = [r.date for r in self.rows if r.date >= day]
-        return min(later) if later else None
+def _amount(value: Decimal) -> Decimal:
+    return value.quantize(_CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _amount(value: Decimal | float) -> Decimal:
-    return Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_EVEN)
-
-
-def _median_amount(history: list[dup.Row]) -> Decimal:
-    return Decimal(median([r.amount for r in history]))
-
-
-def _cycle(history: list[dup.Row]) -> float:
-    return float(median([(b.date - a.date).days for a, b in itertools.pairwise(history)]))
+def _cycle(history: list[dup.Row]) -> Decimal:
+    return anom._median([Decimal((b.date - a.date).days) for a, b in itertools.pairwise(history)])
 
 
 def _usual_day(history: list[dup.Row]) -> int:
-    counts: dict[int, int] = defaultdict(int)
-    for r in history:
-        counts[r.date.day] += 1
+    counts = Counter(r.date.day for r in history)
     return min(counts, key=lambda d: (-counts[d], d))
+
+
+def _since(history: list[dup.Row], day: date) -> int:
+    return (day - history[-1].date).days
+
+
+@dataclass(frozen=True, slots=True)
+class _Pattern:
+    """How one family is planted.
+
+    Attributes:
+        first_day (int): The earliest day of the month it may fall on (to the 28th).
+        fits (Callable): Whether a supplier's history and the day fit it.
+        spread (tuple[float, float]): Its amount, as a multiple of the history's median.
+    """
+
+    first_day: int
+    fits: Callable[[list[dup.Row], date], bool]
+    spread: tuple[float, float]
+
+
+FAMILIES: Final[dict[str, _Pattern]] = {
+    # Planting order: the families fewest suppliers can hold go first.
+    "MONTH_END_USUAL_DAY": _Pattern(
+        2, lambda h, d: d.day >= 25 and _usual_day(h) == d.day, (0.95, 1.05)
+    ),
+    "EARLY_REPEAT": _Pattern(
+        2, lambda h, d: _cycle(h) / 4 < _since(h, d) <= _cycle(h) / 2, (0.95, 1.05)
+    ),
+    "ON_CYCLE": _Pattern(
+        2, lambda h, d: (g := _cycle(h)) >= 7 and round(g) == _since(h, d), (0.95, 1.05)
+    ),
+    "UNUSUAL_DAY": _Pattern(
+        2,
+        lambda h, d: min(abs(d.day - r.date.day) for r in h) >= _UNUSUAL_DAYS,
+        (1.0, 1.5),
+    ),
+    # Two companions in the six days before it make three payments in seven days.
+    "BURST": _Pattern(8, lambda h, d: _since(h, d) >= 7, (0.8, 1.2)),
+    # Below the rule's 5 times the median.
+    "AMOUNT_SPIKE": _Pattern(2, lambda h, d: True, (2.5, 4.9)),
+}
+"""Every pattern family and difficult negative a spec may declare."""
 
 
 class _Planter:
     def __init__(
-        self, rows: Sequence[Payment], split: Split, own: frozenset[UUID], tenant: UUID
+        self,
+        rows: Sequence[Payment],
+        slots: Sequence[dup.Slot],
+        split: Split,
+        policy: dup.SourcePolicy,
+        own: frozenset[UUID],
     ) -> None:
-        self.split, self.tenant = split, tenant
+        self.split, self.policy = split, policy
+        self.states = {s.period: s.state for s in slots}
         self.rng = random.Random(split.seed)  # noqa: S311 - a reproducible plant, not a secret
-        self.first = split.month
-        self.last = dup.month_end(split.month)
         grouped: dict[UUID, list[dup.Row]] = defaultdict(list)
-        for p in sorted(rows, key=lambda p: p.row.order):
-            r = p.row
-            if r.supplier in own and r.amount > 0 and r.period <= split.month:
-                grouped[r.supplier].append(r)
-        self.hosts = [_Host(s, grouped[s]) for s in sorted(grouped, key=str)]
+        mine = [
+            p.row
+            for p in rows
+            if p.row.supplier in own and p.row.amount > 0 and p.row.period <= split.month
+        ]
+        for r in sorted(mine, key=lambda r: r.order):
+            grouped[r.supplier].append(r)
+        self.hosts = [(s, anom.SupplierRows(grouped[s])) for s in sorted(grouped, key=str)]
         self.rng.shuffle(self.hosts)
-        self.used: set[UUID] = set()
         self.made: list[tuple[dup.Row, Plant]] = []
 
-    def _row(self, host: _Host, day: date, amount: Decimal) -> dup.Row:
+    def _row(self, supplier: UUID, day: date, amount: Decimal) -> dup.Row:
         n = len(self.made)
         return dup.Row(
             id=uuid5(_NS, f"{self.split.name}:{n}"),
@@ -210,85 +226,53 @@ class _Planter:
             amount=amount,
             reference=None,
             expense=None,
-            supplier=host.supplier,
+            supplier=supplier,
         )
 
-    def _add(self, host: _Host, day: date, amount: Decimal, plant: Plant) -> None:
-        self.made.append((self._row(host, day, amount), plant))
+    def _add(
+        self, supplier: UUID, day: date, median: Decimal, spread: tuple[float, float], plant: Plant
+    ) -> None:
+        amount = _amount(median * Decimal(self.rng.uniform(*spread)))
+        self.made.append((self._row(supplier, day, amount), plant))
 
-    def _days(self, low: int = 2, high: int = 28) -> list[date]:
-        days = [self.first + timedelta(days=d - 1) for d in range(low, high + 1)]
+    def _try(self, supplier: UUID, rows: anom.SupplierRows, family: Family) -> bool:
+        """Plant one row of ``family`` on a supplier, if its history allows it.
+
+        The plant must be scoreable and the supplier's next payment after its history, so
+        nothing real sits between them and the pattern is what the features see.
+        """
+        pattern = FAMILIES[family.name]
+        days = [self.split.month.replace(day=d) for d in range(pattern.first_day, 29)]
         self.rng.shuffle(days)
-        return days
-
-    def _try(self, host: _Host, family: Family) -> bool:
-        """Plant one row of ``family`` on ``host`` if its history allows it."""
-        plant = Plant(family.label, family.name)
-        for day in self._days(8 if family.name == "BURST" else 2):
-            history = host.history(day)
-            if len(history) < anom.MIN_HISTORY:
+        for day in days:
+            candidate = self._row(supplier, day, Decimal(1))
+            history = anom.history(self.policy, self.states, rows, candidate, self.split.month)
+            if isinstance(history, tuple) or history[-1].date >= day:
                 continue
-            m = _median_amount(history)
-            last = history[-1].date
-            # The plant must be the supplier's next payment after its history, so nothing
-            # real sits between them and the pattern is what the features see.
-            following = host.next_after(last + timedelta(days=1))
-            if following is not None and following <= day:
+            if not pattern.fits(history, day):
                 continue
-            if family.name == "AMOUNT_SPIKE":
-                self._add(host, day, _amount(m * Decimal(self.rng.uniform(2.5, 4.9))), plant)
-                return True
-            if family.name in ("EARLY_REPEAT", "ON_CYCLE"):
-                g = _cycle(history)
-                since = (day - last).days
-                fits = (
-                    g / 4 < since <= g / 2
-                    if family.name == "EARLY_REPEAT"
-                    else round(g) == since and g >= 7
-                )
-                if fits:
-                    self._add(host, day, _amount(m * Decimal(self.rng.uniform(0.95, 1.05))), plant)
-                    return True
-                continue
+            median = anom._median([r.amount for r in history])
             if family.name == "BURST":
-                if (day - last).days < 7:
-                    continue
                 first, second = sorted(self.rng.sample(range(1, 7), 2), reverse=True)
                 for back in (first, second):
-                    amount = _amount(m * Decimal(self.rng.uniform(0.8, 1.2)))
+                    companion = Plant(Label.COMPANION, family.name)
                     self._add(
-                        host,
-                        day - timedelta(days=back),
-                        amount,
-                        Plant(Label.COMPANION, family.name),
+                        supplier, day - timedelta(days=back), median, pattern.spread, companion
                     )
-                self._add(host, day, _amount(m * Decimal(self.rng.uniform(0.8, 1.2))), plant)
-                return True
-            if family.name == "UNUSUAL_DAY":
-                seen = {r.date.day for r in history}
-                if min(abs(day.day - d) for d in seen) >= _UNUSUAL_DAYS:
-                    self._add(host, day, _amount(m * Decimal(self.rng.uniform(1.0, 1.5))), plant)
-                    return True
-                continue
-            if family.name == "MONTH_END_USUAL_DAY":
-                usual = _usual_day(history)
-                if usual >= 25 and day.day == usual:
-                    self._add(host, day, _amount(m * Decimal(self.rng.uniform(0.95, 1.05))), plant)
-                    return True
-                continue
-            raise PlantingError(f"unknown family {family.name}")
+            self._add(supplier, day, median, pattern.spread, Plant(family.label, family.name))
+            return True
         return False
 
     def plant(self) -> None:
-        for family in sorted(self.split.families, key=lambda f: _PRIORITY.index(f.name)):
+        used: set[UUID] = set()
+        order = list(FAMILIES)
+        for family in sorted(self.split.families, key=lambda f: order.index(f.name)):
             placed = 0
-            for host in self.hosts:
+            for supplier, rows in self.hosts:
                 if placed == family.count:
                     break
-                if host.supplier in self.used:
-                    continue
-                if self._try(host, family):
-                    self.used.add(host.supplier)
+                if supplier not in used and self._try(supplier, rows, family):
+                    used.add(supplier)
                     placed += 1
             if placed < family.count:
                 raise PlantingError(
@@ -298,8 +282,10 @@ class _Planter:
 
 def plant(
     rows: Sequence[Payment],
+    slots: Sequence[dup.Slot],
     split: Split,
     allocation: Mapping[str, frozenset[UUID]],
+    policy: dup.SourcePolicy,
 ) -> tuple[list[Payment], dict[UUID, Plant]]:
     """Plant the split's declared families, in memory, on its own third's suppliers.
 
@@ -307,8 +293,10 @@ def plant(
 
     Args:
         rows (Sequence[Payment]): One tenant's real rows.
+        slots (Sequence[dup.Slot]): The data's month states.
         split (Split): The split.
         allocation (Mapping[str, frozenset[UUID]]): The thirds.
+        policy (dup.SourcePolicy): The source policy.
 
     Returns:
         tuple: The planted rows and their labels.
@@ -319,7 +307,8 @@ def plant(
     tenants = {p.tenant for p in rows}
     if len(tenants) != 1:
         raise PlantingError("planting needs exactly one tenant's rows")
-    planter = _Planter(rows, split, allocation[split.name], tenants.pop())
+    tenant = tenants.pop()
+    planter = _Planter(rows, slots, split, policy, allocation[split.name])
     planter.plant()
-    planted = [Payment(planter.tenant, r) for r, _ in planter.made]
+    planted = [Payment(tenant, r) for r, _ in planter.made]
     return planted, {r.id: p for r, p in planter.made}
