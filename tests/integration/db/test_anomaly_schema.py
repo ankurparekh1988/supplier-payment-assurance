@@ -5,28 +5,18 @@ database's own, and each test commits a valid control in the same fixture.
 """
 
 import json
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import date
-from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection
 
-from spa.db import context
 from spa.db.duplicates import PostgresDuplicateStore
 from spa.domain import anomalies as anom
 from spa.domain import duplicates as dup
-from tests.integration.db.case_env import (
-    DECIDER_OID,
-    DECIDER_TID,
-    line,
-    published,
-    redetect,
-)
+from tests.integration.db.anomaly_env import as_app, decide, states
+from tests.integration.db.case_env import line, published, redetect
 from tests.integration.db.ingest_env import (
     DATABASE,
     SEPTEMBER,
@@ -138,57 +128,6 @@ async def insert_case(env: Env, run_id: UUID) -> UUID:
              "per": SEPTEMBER, "r": run_id},
         )  # fmt: skip
     return case_id
-
-
-@asynccontextmanager
-async def as_app(env: Env, tenant: UUID = TENANT_A) -> AsyncIterator[AsyncConnection]:
-    """One committed ``spa_app`` transaction in member context."""
-    async with connect(env.cluster, "spa_app", database=DATABASE) as app, app.begin():
-        subject = context.IdentityContext(DECIDER_OID, DECIDER_TID)
-        await context.apply(
-            app, context.TenantContext(tenant, context.AuthMode.MEMBER, subject=subject)
-        )
-        yield app
-
-
-async def decide(env: Env, case_id: UUID, decision: str) -> None:
-    """Record a decision and its case transition, as the API role does."""
-    status = {
-        "NO_ISSUE": "DISMISSED_BY_HUMAN",
-        "CREDIT_CLEARED": "DISMISSED_BY_HUMAN",
-        "RECOVERY_REQUESTED": "CONFIRMED_BY_HUMAN",
-    }.get(decision, "REVIEW_REQUIRED")
-    async with as_app(env) as app:
-        [case] = await app.execute(
-            text("SELECT version, head_run_id, digest FROM spa.anomaly_case WHERE id = :c"),
-            {"c": case_id},
-        )
-        await app.execute(
-            text(
-                "INSERT INTO spa.anomaly_decision (tenant_id, id, case_id, case_version, "
-                "head_run_id, digest, decision, actor_directory, actor_oid, actor_pseudonym, "
-                "actor_role, label_source, label_kind, rule_fingerprint, idempotency_key, "
-                "request_digest) VALUES (:t, :id, :c, :v, :r, :d, :dec, :tid, :oid, :ps, "
-                "'assurance_analyst', 'HUMAN_REVIEW', 'WORKFLOW_DISPOSITION', :fp, "
-                "gen_random_uuid(), repeat('b', 64))"
-            ),
-            {"t": TENANT_A, "id": uuid4(), "c": case_id, "v": case.version,
-             "r": case.head_run_id, "d": case.digest, "dec": decision, "tid": DECIDER_TID,
-             "oid": DECIDER_OID, "ps": "s1:" + "A" * 43, "fp": anom.EXPECTED_FINGERPRINT},
-        )  # fmt: skip
-        await app.execute(
-            text(
-                "UPDATE spa.anomaly_case SET status = :s, version = version + 1, "
-                "updated_at = clock_timestamp() WHERE id = :c"
-            ),
-            {"s": status, "c": case_id},
-        )
-
-
-async def states(env: Env) -> list[Any]:
-    async with env.worker_transaction() as worker:
-        found = await worker.execute(text("SELECT * FROM spa.anomaly_evidence_state()"))
-        return list(found)
 
 
 def sqlstate(error: pytest.ExceptionInfo[DBAPIError]) -> str:
