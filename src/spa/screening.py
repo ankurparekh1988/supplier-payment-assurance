@@ -12,8 +12,8 @@ Run one of::
     python -m spa.screening screen --tenant <uuid> (--supplier <uuid> | --all)
                                    [--capture DIR]
 
-``search`` records candidates and links only a unique exact current active name from a
-complete search. ``--all`` searches every supplier whose spellings have a company legal
+``search`` records candidates and links only a unique exact current active name, even
+from a search that stopped at its page limit (recorded as incomplete). ``--all`` searches every supplier whose spellings have a company legal
 form and no link yet. ``verify`` prints the profile and links only when the operator
 answers ``y`` at the prompt; there is no way to skip it. A supplier without a company
 legal form is refused by both, before any request. ``pending`` lists every supplier
