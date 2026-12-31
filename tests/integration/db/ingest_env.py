@@ -286,6 +286,7 @@ class Env:
 
 
 CLEARED = (
+    "anomaly_decision", "anomaly_case", "anomaly_flag", "anomaly_run",
     "case_file_draft", "evidence_registration", "agent_run",
     "investigation_request", "investigation", "review_decision", "case_build_seal",
     "case_build_batch",
