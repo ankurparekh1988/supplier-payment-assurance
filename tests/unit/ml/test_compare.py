@@ -332,3 +332,17 @@ def test_eligibility_records_the_counts_and_fits_nothing(
     written = read(out)
     assert written["eligible"] is True and "decision" not in written
     assert written["splits"]["development"]["counts"]["eligible_population"] >= 1000
+
+
+def test_planted_rows_never_lift_a_split_over_its_floor(
+    data: Data, record: frozen.Frozen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "0" * 64
+    counted, _ = compare.eligibility(data, record, sha)
+    real = counted["splits"]["development"]["counts"]
+    assert real["eligible_population"] > real["eligible_rows"]
+    # A floor the real rows miss but the pool with its plants would meet.
+    monkeypatch.setattr(compare, "MIN_DEVELOPMENT", real["eligible_rows"] + 1)
+    report, _ = compare.eligibility(data, record, sha)
+    assert report["eligible"] is False
+    assert report["reason"].startswith("development has ")

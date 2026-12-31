@@ -13,7 +13,6 @@ import gzip
 import hashlib
 import io
 import json
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -49,17 +48,20 @@ FILES: Final = (SPEC, ALLOCATION, PLANTS)
 PLANT_COLUMNS: Final = ("split", "label", "family", *ROW_COLUMNS)
 
 
-def data_hash(rows: Sequence[Payment]) -> str:
+def data_hash(data: Data) -> str:
     """Return the SHA-256 of the data a record is frozen from.
 
     Args:
-        rows (Sequence[Payment]): The real rows.
+        data (Data): The real rows, month states and source counts.
 
     Returns:
-        str: Hex digest over every row's encoded fields, in sorted order.
+        str: Hex digest over every row's encoded fields, in sorted order, then every month.
     """
-    lines = sorted(",".join(map(str, row_fields(p))) + "\n" for p in rows)
-    return hashlib.sha256("".join(lines).encode("ascii")).hexdigest()
+    lines = sorted(",".join(map(str, row_fields(p))) + "\n" for p in data.rows)
+    months = sorted(
+        f"{s.period},{s.state.value},{data.source_rows.get(s.period, 0)}\n" for s in data.slots
+    )
+    return hashlib.sha256("".join(lines + months).encode("ascii")).hexdigest()
 
 
 class FrozenSetChangedError(ValueError):
@@ -219,7 +221,7 @@ def freeze(spec_path: Path, data: Data, out: Path) -> str:
             lines.append([split.name, lab.label.value, lab.family, *row_fields(p)])
     out.mkdir(parents=True, exist_ok=True)
     (out / SPEC).write_bytes(spec_path.read_bytes())
-    thirds: dict[str, object] = {"data": data_hash(data.rows)}
+    thirds: dict[str, object] = {"data": data_hash(data)}
     thirds |= {name: sorted(str(s) for s in allocation[name]) for name in SPLITS}
     (out / ALLOCATION).write_text(json.dumps(thirds, indent=1) + "\n", encoding="utf-8")
     (out / PLANTS).write_bytes(gzip_bytes(csv_text(PLANT_COLUMNS, lines)))
@@ -242,7 +244,7 @@ def read_frozen(path: Path, expected: str, data: Data) -> Frozen:
     """
     check_frozen(path, expected)
     thirds = json.loads((path / ALLOCATION).read_text(encoding="utf-8"))
-    if data_hash(data.rows) != thirds["data"]:
+    if data_hash(data) != thirds["data"]:
         raise FrozenSetChangedError("the data differs from the frozen record")
     allocation = {name: frozenset(UUID(s) for s in thirds[name]) for name in SPLITS}
     plants: dict[str, list[Payment]] = {name: [] for name in SPLITS}

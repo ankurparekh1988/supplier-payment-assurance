@@ -570,8 +570,10 @@ def eligibility(
     }
     floors = {"development": MIN_DEVELOPMENT, "validation": K, "test": K}
     for name, floor in floors.items():
-        if len(runs[name].pool) < floor:
-            report["reason"] = f"{name} has {len(runs[name].pool)} eligible rows (< {floor})"
+        # Real rows only: the planted rows never lift a split over its floor.
+        real = runs[name].counts["eligible_rows"]
+        if real < floor:
+            report["reason"] = f"{name} has {real} eligible rows (< {floor})"
             return report, runs
     report["eligible"] = True
     return report, runs

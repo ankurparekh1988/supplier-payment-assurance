@@ -183,3 +183,13 @@ def test_too_few_suppliers_for_a_family_is_refused(rows: list[Payment]) -> None:
     allocation = planted.allocate({p.row.supplier for p in few}, spec.salt)
     with pytest.raises(planted.PlantingError):
         planted.plant(few, background.slots(), spec.split("development"), allocation, LEEDS)
+
+
+def test_changed_month_states_or_source_counts_are_refused(data: Data, frozen_dir: Path) -> None:
+    expected = frozen.frozen_hash(frozen_dir)
+    july = dup.Slot(data.slots[3].period, dup.SlotState.CURRENT_UNRESOLVED)
+    states = replace(data, slots=[*data.slots[:3], july, *data.slots[4:]])
+    counts = replace(data, source_rows={**data.source_rows, july.period: 1})
+    for other in (states, counts):
+        with pytest.raises(frozen.FrozenSetChangedError, match="data differs"):
+            frozen.read_frozen(frozen_dir, expected, other)
