@@ -150,6 +150,8 @@ allow_indirect_imports = True
 source_modules =
     spa.domain.anomalies
     spa.domain.anomaly_cases
+    spa.domain.anomaly_features
+    spa.ml
     spa.app.anomalies
     spa.app.anomaly_cases
     spa.db.anomalies

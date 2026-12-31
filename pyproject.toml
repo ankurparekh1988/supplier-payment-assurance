@@ -43,6 +43,10 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
 ]
+ml = [
+    "mlflow-skinny>=3.1",
+    "scikit-learn>=1.7",
+]
 
 [tool.ruff]
 line-length = 100
@@ -68,7 +72,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["importlinter.*", "grimp.*", "yaml", "lxml.*"]
+module = ["importlinter.*", "grimp.*", "yaml", "lxml.*", "sklearn.*", "mlflow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
