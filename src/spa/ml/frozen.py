@@ -43,6 +43,23 @@ PLANT_COLUMNS: Final = (
 )
 
 
+def data_hash(rows: Sequence[Payment]) -> str:
+    """Return the SHA-256 of the data a record was frozen from.
+
+    Args:
+        rows (Sequence[Payment]): The real rows.
+
+    Returns:
+        str: Hex digest over every row's tenant, id, month, record, date, amount and supplier.
+    """
+    lines = sorted(
+        f"{p.tenant},{r.id},{r.period},{r.record},{r.date},{r.amount:.2f},{r.supplier}\n"
+        for p in rows
+        for r in (p.row,)
+    )
+    return hashlib.sha256("".join(lines).encode("ascii")).hexdigest()
+
+
 class FrozenSetChangedError(ValueError):
     """The frozen record differs from the one recorded before the fit."""
 
@@ -171,12 +188,14 @@ class Frozen:
         allocation (dict[str, frozenset[UUID]]): The supplier thirds.
         plants (dict[str, list[Payment]]): Planted rows, by split.
         labels (dict[UUID, Plant]): Every planted row's label.
+        data (str): The hash of the data it was frozen from.
     """
 
     spec: Spec
     allocation: dict[str, frozenset[UUID]]
     plants: dict[str, list[Payment]]
     labels: dict[UUID, Plant]
+    data: str
 
 
 def _plant_lines(spec: Spec, rows: Sequence[Payment]) -> tuple[dict[str, frozenset[UUID]], str]:
@@ -221,7 +240,8 @@ def freeze(spec_path: Path, rows: Sequence[Payment], out: Path) -> str:
     allocation, lines = _plant_lines(spec, rows)
     out.mkdir(parents=True, exist_ok=True)
     (out / SPEC).write_bytes(spec_path.read_bytes())
-    thirds = {name: sorted(str(s) for s in allocation[name]) for name in SPLITS}
+    thirds: dict[str, object] = {"data": data_hash(rows)}
+    thirds |= {name: sorted(str(s) for s in allocation[name]) for name in SPLITS}
     (out / ALLOCATION).write_text(json.dumps(thirds, indent=1) + "\n", encoding="utf-8")
     buffer = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz:
@@ -261,4 +281,4 @@ def read_frozen(path: Path, expected: str) -> Frozen:
         )
         plants[line["split"]].append(Payment(UUID(line["tenant"]), r))
         labels[r.id] = Plant(Label(line["label"]), line["family"])
-    return Frozen(spec, allocation, plants, labels)
+    return Frozen(spec, allocation, plants, labels, thirds["data"])
