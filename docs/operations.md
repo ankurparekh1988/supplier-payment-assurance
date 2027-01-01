@@ -209,7 +209,7 @@ against the month's `retrieval_index` direct purpose. For the current corpus (20
 the plan is 7 calls reserving 1,737, 2,156, 2,349, 1,940, 710, 308 and 136, a total of
 9,336 (about US$0.0093). Calls run in order, and each call's vectors are stored before
 the next is sent. Between calls it waits `--pause-s` seconds (default 60; 0 to 3600): the
-embeddings deployment allows 10,000 tokens a minute and the largest call is about 3,700,
+embeddings deployment allows 10,000 tokens a minute and the largest call is an estimated 3,700,
 so the seven calls take about six minutes. The first refusal stops the run with exit 1: earlier calls stay
 stored, and nothing is retried. Running it again embeds only what is still missing.
 
