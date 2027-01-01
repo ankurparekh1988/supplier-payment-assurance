@@ -8,6 +8,7 @@ The draft is validated against the producing request's manifest and rendered by 
 server before it becomes a candidate.
 """
 
+import contextlib
 import hashlib
 import json
 import time
@@ -17,13 +18,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Protocol
 
-from spa.agent.citations import Invalid, Valid, validate
+from spa.agent.citations import Check, Invalid, Valid, diagnose, validate
 from spa.agent.dispatch_check import WORKER, dispatch_check
-from spa.agent.draft import DRAFT_SCHEMA
 from spa.agent.gate import RunGate, RunLimits, refusal_code
 from spa.agent.guard import ToolGuard, ToolRefusal, closes
+from spa.agent.offer import Offer, complete, offer, offered_schema
 from spa.agent.pack import ModelInputManifest, Pack, manifest, pack
-from spa.agent.ports import AgentRefusal, RunBinding, utcnow
+from spa.agent.ports import SYNTHETIC, AgentRefusal, RunBinding, utcnow
 from spa.agent.prompts import A5
 from spa.agent.render import render
 from spa.app.ai import (
@@ -57,10 +58,16 @@ CITATION_INVALID: Final = "citation_invalid"
 MODEL_MISMATCH: Final = "model_mismatch"
 TOOL_FAILED: Final = AgentRefusal.TOOL_FAILED.value
 LOOKUP: Final = "member_detail"
-RESPONSE_FORMAT: Final = {
-    "type": "json_schema",
-    "json_schema": {"name": "draft_2", "strict": True, "schema": DRAFT_SCHEMA},
-}
+
+
+def response_format(o: Offer) -> dict[str, Any]:
+    """The strict response format of one drafting request: the offered ``draft/3`` schema."""
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "draft_3", "strict": True, "schema": offered_schema(o)},
+    }
+
+
 MEMBER_DETAIL: Final = {
     "type": "function",
     "function": {
@@ -87,6 +94,25 @@ class SendLease(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class RefusedDraft:
+    """A draft the validator refused on synthetic evidence, kept to show why.
+
+    The parsed draft holds closed codes and refs only, never free text.
+
+    Attributes:
+        draft (Mapping[str, Any]): The draft as the model returned it.
+        rule (str): The failing step's code (:data:`spa.agent.citations.FAILURES`).
+        at (str | None): The claim id, or the item or reason, that failed.
+        checks (tuple[Check, ...]): Every failing check (:func:`diagnose`), beyond the first.
+    """
+
+    draft: Mapping[str, Any]
+    rule: str
+    at: str | None
+    checks: tuple[Check, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class RunOutput:
     """What the run decided, before the candidate step or the ledger close.
 
@@ -101,6 +127,7 @@ class RunOutput:
         usage (RunUsage): Calls, tokens and latency, as the calls reported them.
         stop_confirmed (bool | None): After a model mismatch, whether the month's stop
             was read back; None when there was no mismatch.
+        refused (RefusedDraft | None): A refused draft, on synthetic evidence only.
     """
 
     state: InvestigationState
@@ -111,6 +138,7 @@ class RunOutput:
     lookup: Evidence | None
     usage: RunUsage
     stop_confirmed: bool | None
+    refused: RefusedDraft | None = None
 
 
 def limits_for(prompt: Instructions) -> RunLimits:
@@ -126,10 +154,17 @@ def limits_for(prompt: Instructions) -> RunLimits:
 
 
 class _StoppedError(Exception):
-    def __init__(self, code: str, *, failure_codes: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        failure_codes: tuple[str, ...] = (),
+        refused: RefusedDraft | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.failure_codes = failure_codes
+        self.refused = refused
 
 
 def _state(code: str) -> InvestigationState:
@@ -164,6 +199,8 @@ class _Run:
     released: dict[str, list[int]] = field(default_factory=dict)
     stop_confirmed: bool | None = None
     lookup: Evidence | None = None
+    offer: Offer = field(default_factory=lambda: Offer((), (), (), (), ()))
+    """The drafting request's offer; empty until that request is built."""
     shown: ModelInputManifest | None = None
 
     async def _one(self, name: str, args: str) -> Evidence:
@@ -234,11 +271,22 @@ class _Run:
         self.tokens.append((u.prompt_tokens, u.completion_tokens, u.reasoning_tokens))
         return result
 
-    def _draft_request(self, built: Pack, screened: ScreenedContext) -> ChatRequest:
+    def _draft_request(
+        self,
+        built: Pack,
+        screened: ScreenedContext,
+        manifests: Mapping[int, ModelInputManifest],
+        request_no: int,
+    ) -> ChatRequest:
+        self.offer = offer(
+            manifests[request_no], manifests=manifests, registered=self.guard.registered,
+            run_id=self.binding.run_id, request_no=request_no, status=self.binding.status,
+        )  # fmt: skip
         remaining = self.limits.output_tokens - self.gate.used_output
         return ChatRequest(
             self.prompt, screened, max(1, min(DRAFT_CAP, remaining)),
-            response_format=RESPONSE_FORMAT, facts=built.facts, reasoning_effort=EFFORT,
+            response_format=response_format(self.offer), facts=built.facts,
+            reasoning_effort=EFFORT,
         )  # fmt: skip
 
     def _lookup_ref(self, result: ChatResult) -> str:
@@ -274,7 +322,7 @@ class _Run:
         first = manifest(self.binding.run_id, 1, built, screened)
         if self.prompt.version != A5.version:
             self.shown = first  # kept even if the draft fails: the request it was sent
-            result = await self._chat(self._draft_request(built, screened))
+            result = await self._chat(self._draft_request(built, screened, {1: first}, 1))
             return self._validated(result, {1: first}, 1)
         call_1 = ChatRequest(
             self.prompt, screened, LOOKUP_CAP, tools=(MEMBER_DETAIL,), facts=built.facts,
@@ -293,8 +341,9 @@ class _Run:
         screened_2 = screened if built_2.texts == built.texts else await self._screen(built_2)
         second = manifest(self.binding.run_id, 2, built_2, screened_2)
         self.shown = second  # so a failed draft still shows which payment was looked up
-        result = await self._chat(self._draft_request(built_2, screened_2))
-        return self._validated(result, {1: first, 2: second}, 2)
+        manifests = {1: first, 2: second}
+        result = await self._chat(self._draft_request(built_2, screened_2, manifests, 2))
+        return self._validated(result, manifests, 2)
 
     def _validated(
         self, result: ChatResult, manifests: Mapping[int, ModelInputManifest], request_no: int
@@ -302,15 +351,32 @@ class _Run:
         self.shown = manifests[request_no]
         if not result.content or result.tool_calls:
             raise _StoppedError(MODEL_MALFORMED)
+        # The server's completion from the offer; the validator still decides on the result.
+        content = complete(result.content, self.offer, manifests[request_no])
         checked = validate(
-            result.content, run_id=self.binding.run_id, request_no=request_no,
+            content, run_id=self.binding.run_id, request_no=request_no,
             manifests=manifests, registered=self.guard.registered, status=self.binding.status,
         )  # fmt: skip
         if isinstance(checked, Invalid):
             # Off-schema text is the model's malformed answer; anything later is a citation.
             code = MODEL_MALFORMED if checked.codes == ("schema",) else CITATION_INVALID
-            raise _StoppedError(code, failure_codes=checked.codes)
-        return self._candidate(checked, json.loads(result.content))
+            refused = None
+            if code == CITATION_INVALID and self._synthetic():
+                # A parsed draft is closed codes and refs; synthetic data makes it safe to keep.
+                checks: tuple[Check, ...] = ()
+                with contextlib.suppress(Exception):  # a diagnosis never changes the outcome
+                    checks = diagnose(
+                        content, run_id=self.binding.run_id, request_no=request_no,
+                        manifests=manifests, registered=self.guard.registered,
+                        status=self.binding.status,
+                    )  # fmt: skip
+                refused = RefusedDraft(json.loads(content), checked.codes[0], checked.at, checks)
+            raise _StoppedError(code, failure_codes=checked.codes, refused=refused)
+        return self._candidate(checked, json.loads(content))
+
+    def _synthetic(self) -> bool:
+        released = self.guard.registered.values()
+        return bool(released) and all(e.provenance == SYNTHETIC for e in released)
 
     def _candidate(self, valid: Valid, draft: dict[str, Any]) -> Candidate:
         rendered = render(valid)
@@ -409,7 +475,7 @@ async def run_investigation(
     except _StoppedError as stopped:
         return RunOutput(
             _state(stopped.code), stopped.code, stopped.failure_codes, None, run.shown,
-            run.lookup, run.usage(), run.stop_confirmed,
+            run.lookup, run.usage(), run.stop_confirmed, stopped.refused,
         )  # fmt: skip
     return RunOutput(InvestigationState.DRAFTED, None, (), candidate, run.shown, run.lookup,
                      run.usage(), run.stop_confirmed)  # fmt: skip

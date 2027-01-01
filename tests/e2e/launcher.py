@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -42,13 +42,21 @@ from spa.adapters.entra import (
     https_fetch,
     issuer,
 )
+from spa.adapters.uksl import parse_file
 from spa.api.app import create_app
+from spa.app.anomaly_cases import AnomalyCaseService
 from spa.app.cases import CaseService
 from spa.app.identity import IDLE_LIMIT, IdentityService, Pseudonyms
 from spa.app.investigations import InvestigationService
 from spa.app.rate_limit import StepUpLimiter
+from spa.app.sanctions import ListLoader, Screener
+from spa.app.screening import CompanyResolver
 from spa.db.auth_store import PostgresAuthStore
+from spa.db.sanctions import PostgresSanctionStore, PostgresScreeningStore
+from spa.db.screening import PostgresCompanyStore
 from tests.e2e.worker import work
+from tests.integration.db.anomaly_env import link, profile, runner, supplier_of
+from tests.integration.db.anomaly_env import world as anomaly_months
 from tests.integration.db.case_env import GATE, THREE, TWO_CASES, builder, covered_world, line
 from tests.integration.db.case_env import published as publish
 from tests.integration.db.ingest_env import (
@@ -79,8 +87,11 @@ from tests.integration.db.support import (
     run,
 )
 from tests.tokens import DIRECTORY, Issuer, access_claims, id_claims, verifier
+from tests.unit.test_company_resolution import Registry
+from tests.unit.uksl_xml import sample
 
-MOVER = UUID("22000000-0000-4000-8000-000000000009")
+# Not ...0009: that is the tenant B compliance reviewer in the shared people seed.
+MOVER = UUID("22000000-0000-4000-8000-00000000000a")
 """An analyst whose one live membership a test can move from tenant A to tenant B."""
 
 PEOPLE: dict[str, UUID] = {
@@ -96,7 +107,7 @@ PEOPLE: dict[str, UUID] = {
 }
 """The seeded people a test can sign in as, by name; each has one live membership."""
 
-World = Literal["two-cases", "stale", "partial", "none"]
+World = Literal["two-cases", "stale", "partial", "none", "screening", "anomalies"]
 
 
 class ResetRequest(BaseModel):
@@ -257,6 +268,87 @@ async def place_mover(env: Env, tenant: UUID) -> None:
     )  # fmt: skip
 
 
+# Acme's company is incorporated on 4 September 2026, between its payments on the 2nd
+# and the 5th; Beta's long before. Numbers and names are synthetic.
+_COMPANIES = {
+    "Acme Widgets Ltd": ("01500001", "ACME WIDGETS LIMITED", date(2026, 9, 4)),
+    "Beta Gadgets Ltd": ("01500002", "BETA GADGETS LIMITED", date(2010, 1, 4)),
+}
+
+
+async def link_companies_in(env: Env) -> int:
+    """Link tenant A's company suppliers through the real resolver, offline.
+
+    Args:
+        env (Env): The ingestion environment.
+
+    Returns:
+        int: The links written.
+    """
+    registry = Registry()
+    for number, name, incorporated in _COMPANIES.values():
+        registry.company(number, name, incorporated=incorporated)
+    resolver = CompanyResolver(PostgresCompanyStore(env.worker), registry)
+
+    async def confirmed(_: object) -> bool:
+        return True
+
+    linked = 0
+    for spelling, (number, _, _) in _COMPANIES.items():
+        [supplier] = await env.sql(
+            "SELECT s.id FROM spa.supplier s JOIN spa.supplier_alias a "
+            "ON a.tenant_id = s.tenant_id AND a.name_key = s.origin_key "
+            "WHERE s.tenant_id = :t AND a.exact_name = :n",
+            t=TENANT_A, n=spelling,
+        )  # fmt: skip
+        result = await resolver.verify(TENANT_A, supplier.id, number, confirmed)
+        linked += result.linked is not None
+    return linked
+
+
+SANCTIONED = "Synthetic Sanctioned Trading Ltd"
+"""Tenant A's one supplier whose name is on the synthetic list (entry SYN0001)."""
+SCREENED_AT = datetime(2026, 12, 30, 12, tzinfo=UTC)
+"""Two days after the synthetic list's DateGenerated, as in the integration tests."""
+
+
+async def screening_world(env: Env) -> None:
+    """Publish one month naming the synthetic sanctioned supplier, load the synthetic list
+    and screen tenant A with the real use cases: one Possible case on SYN0001."""
+    await publish(env, [line(1, SANCTIONED, "1250.00", "02/09/2026")])
+    loaded = await ListLoader(PostgresSanctionStore(env.worker), parse_file).load(
+        sample("28/12/2026").xml(), None
+    )
+    assert loaded.list_id is not None, loaded
+    companies = PostgresCompanyStore(env.worker)
+    screener = Screener(
+        PostgresSanctionStore(env.worker), PostgresScreeningStore(env.worker), companies,
+        CompanyResolver(companies, Registry()), lambda: SCREENED_AT, None,
+    )  # fmt: skip
+    summary = await screener.screen(TENANT_A, None)
+    assert summary.new_cases == 1, summary
+
+
+async def anomalies_world(env: Env) -> None:
+    """June 2026 to January 2027 published and detected, Acme's company dissolved on 1 September,
+    then the anomaly rules run for every month: Acme's 6,000.00 is unusual and paid after
+    dissolution, Beta's credit is unmatched, and unlinked suppliers are counted as gaps."""
+    await anomaly_months(env)
+    acme = await supplier_of(env, "Acme Widgets Ltd")
+    await link(env, acme, await profile(env, acme, "dissolved", date(2026, 9, 1)))
+    results = await runner(env).backlog(TENANT_A, 24)
+    assert results and all(r.ok for r in results), results
+
+
+async def anomaly_cases(env: Env) -> list[dict[str, object]]:
+    """Tenant A's anomaly cases, largest amount first."""
+    found = await env.sql(
+        "SELECT c.id, c.version, p.amount FROM spa.anomaly_case c JOIN spa.payment p "
+        "ON p.tenant_id = c.tenant_id AND p.id = c.payment_id ORDER BY p.amount DESC"
+    )
+    return [{"id": str(r.id), "version": r.version, "amount": str(r.amount)} for r in found]
+
+
 async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, object]]:
     """Clear every case and ingestion row, then build the named world.
 
@@ -264,7 +356,8 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
         env (Env): The ingestion environment.
         world (World): ``two-cases`` (two decidable cases), ``stale`` (the same, then a
             later month so the evidence is no longer current), ``partial`` (one month only:
-            an incomplete case) or ``none`` (no evidence).
+            an incomplete case), ``none`` (no evidence), ``screening`` (no review cases;
+            one open screening case in tenant A) or ``anomalies`` (two anomaly cases).
         other_tenant (bool): Also build one decidable case in tenant B.
 
     Returns:
@@ -276,7 +369,11 @@ async def reset(env: Env, world: World, other_tenant: bool) -> list[dict[str, ob
         await covered_world(env, TWO_CASES)
     elif world == "partial":
         await publish(env, THREE)
-    if world != "none":
+    elif world == "screening":
+        await screening_world(env)
+    elif world == "anomalies":
+        await anomalies_world(env)  # anomaly cases only: no case build
+    if world not in ("none", "screening", "anomalies"):
         await builder(env).run(TENANT_A)
     if world == "stale":
         await publish(env, [line(1, "Late Ltd", "10.00", "03/02/2027")], date(2027, 2, 1))
@@ -356,6 +453,7 @@ def build_app(
         identity_provider=identity,
         case_provider=lambda service: CaseService(service, GATE),
         investigation_provider=investigations,
+        anomaly_provider=lambda service: AnomalyCaseService(service, GATE),
     )
     state: dict[str, Env] = {}
 
@@ -379,7 +477,8 @@ def build_app(
 
     @router.post("/reset")
     async def reset_world(body: ResetRequest) -> dict[str, object]:
-        return {"cases": await reset(state["env"], body.world, body.other_tenant)}
+        cases = await reset(state["env"], body.world, body.other_tenant)
+        return {"cases": cases, "anomalies": await anomaly_cases(state["env"])}
 
     @router.post("/rebuild")
     async def rebuild() -> dict[str, int | None]:
@@ -402,6 +501,11 @@ def build_app(
     async def step_up(body: StepUpRequest) -> dict[str, str]:
         access, id_token = signer.sign_in(body.person, body.nonce)
         return {"access_token": access, "id_token": id_token}
+
+    @router.post("/link-companies")
+    async def link_companies() -> dict[str, int]:
+        # Tenant A's two company suppliers, operator-confirmed to synthetic companies.
+        return {"linked": await link_companies_in(state["env"])}
 
     @router.post("/move")
     async def move() -> dict[str, str]:

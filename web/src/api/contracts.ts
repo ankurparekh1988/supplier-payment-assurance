@@ -60,11 +60,27 @@ export type TenantSummary = {
   provenance: Provenance | null
   /** potential_exposure split by each case's live status; empty when that figure is null. */
   exposure_by_status: Record<string, string>
+  /** The second, separate figure; never added to potential_exposure. */
+  post_dissolution: PostDissolution
 }
+
+/** Payments after the supplier company's dissolution, gross; null fields unless current. */
+export type PostDissolution = {
+  gross_value: string | null
+  payments: number | null
+  credit_unresolved: number | null
+  current: boolean
+  label: string
+}
+const isPostDissolution = shape<PostDissolution>({
+  gross_value: nullable(str), payments: nullable(num), credit_unresolved: nullable(num), current: bool, label: str,
+})
+
 export const isTenantSummary = shape<TenantSummary>({
   state: str, coverage: nullable(str), potential_exposure: nullable(str), label: str,
   counts: record(num), covered_targets: num, gap_targets: num, historical: nullable(record(str)),
   sources: list(isSourceRef), provenance: nullable(isProvenance), exposure_by_status: record(str),
+  post_dissolution: isPostDissolution,
 })
 
 export type CaseSummary = {
@@ -148,11 +164,29 @@ export type MemberRow = {
   /** This payment's own record: PUBLISHED, SYNTHETIC or UNKNOWN. */
   provenance: Provenance
   source_name: string
+  /** The supplier's linked Companies House company; all null when it has none. */
+  company_number: string | null
+  company_name: string | null
+  /** Its current status, as published: never applied to a past date. */
+  company_status: string | null
+  company_incorporated_on: string | null
+  company_dissolved_on: string | null
+  company_checked_at: string | null
+  company_link: 'AUTO_EXACT_CURRENT' | 'OPERATOR_CONFIRMED' | null
+  /** From the company's dates only: did it exist on this payment's date? */
+  company_on_payment_date: 'BEFORE_INCORPORATION' | 'EXISTED' | 'AFTER_DISSOLUTION' | 'UNKNOWN' | null
 }
+const isLink = (x: unknown): x is MemberRow['company_link'] =>
+  x === null || x === 'AUTO_EXACT_CURRENT' || x === 'OPERATOR_CONFIRMED'
+const isOnDate = (x: unknown): x is MemberRow['company_on_payment_date'] =>
+  x === null || x === 'BEFORE_INCORPORATION' || x === 'EXISTED' || x === 'AFTER_DISSOLUTION' || x === 'UNKNOWN'
 export const isMemberRow = shape<MemberRow>({
   payment_id: str, role: str, gross: str, reversal_status: str, reversal_source: str,
   credit_payment_id: nullable(str), payment_date: str, period: str, record_number: num,
   supplier_name: nullable(str), source: str, provenance: isProvenance, source_name: str,
+  company_number: nullable(str), company_name: nullable(str), company_status: nullable(str),
+  company_incorporated_on: nullable(str), company_dissolved_on: nullable(str),
+  company_checked_at: nullable(str), company_link: isLink, company_on_payment_date: isOnDate,
 })
 
 export type FlagRow = {
@@ -225,15 +259,212 @@ export type InvestigationState = { case_id: string; state: string; run_no: numbe
 const STATE = { case_id: str, state: str, run_no: num, reason_code: nullable(str), replayed: bool }
 export const isInvestigationState = shape<InvestigationState>(STATE)
 
-/** The state, and for its requester the draft; otherwise why the draft is withheld. */
+/** The state, when and whether by this reader it was asked for, and the draft or why it is withheld. */
 export type Investigation = InvestigationState & {
-  content: 'available' | 'requester_only' | 'out_of_date' | null
+  content: 'available' | 'permission_required' | 'out_of_date' | null
   current: boolean | null
   draft: Draft | null
+  requested_at: string | null
+  requested_by_you: boolean | null
 }
 export const isInvestigation = shape<Investigation>({
-  ...STATE, content: nullable(oneOf('available', 'requester_only', 'out_of_date')), current: nullable(bool), draft: nullable(isDraft),
+  ...STATE, content: nullable(oneOf('available', 'permission_required', 'out_of_date')), current: nullable(bool), draft: nullable(isDraft),
+  requested_at: nullable(str), requested_by_you: nullable(bool),
 })
 
 export type Problem = { status: number; code: string }
 export const isProblem = shape<Problem>({ status: num, code: str })
+
+// Screening cases (compliance review). Scores and amounts stay exact strings.
+export type ScreeningStatus = 'OPEN' | 'CONFIRMED' | 'FALSE_POSITIVE'
+const isScreeningStatus = oneOf<ScreeningStatus>('OPEN', 'CONFIRMED', 'FALSE_POSITIVE')
+const isSubjectKind = oneOf('SUPPLIER', 'OFFICER', 'PSC')
+const isHitResult = oneOf('STRONG', 'POSSIBLE')
+const isScore = (x: unknown): x is string => typeof x === 'string' && /^\d{1,3}\.\d{2}$/.test(x)
+
+export type ScreeningCase = {
+  id: string
+  supplier_id: string
+  /** One of the supplier's published spellings; null when none is readable. */
+  supplier: string | null
+  subject_kind: string
+  subject_form: string
+  unique_id: string
+  entry_kind: string
+  regime: string
+  result: string
+  score: string
+  status: ScreeningStatus
+  version: number
+  opened_at: string
+}
+export const isScreeningCase = shape<ScreeningCase>({
+  id: str, supplier_id: str, supplier: nullable(str), subject_kind: isSubjectKind, subject_form: str,
+  unique_id: str, entry_kind: str, regime: str, result: isHitResult, score: isScore,
+  status: isScreeningStatus, version: num, opened_at: str,
+})
+
+export type ScreeningPage = { items: ScreeningCase[]; total: number }
+export const isScreeningPage = shape<ScreeningPage>({ items: list(isScreeningCase), total: num })
+
+export type Agreed = { kind: string; value: string }
+export type ScreeningHit = {
+  id: string
+  result: string
+  score: string
+  subject_kind: string
+  subject_form: string
+  matched_form: string
+  agreed: Agreed[]
+  relationship: string | null
+  control_band: string[]
+  source_date: string | null
+  entry_kind: string
+  regime: string
+  designated_on: string | null
+  list_generated_on: string
+  load_sequence: number
+  screened_at: string
+}
+export const isScreeningHit = shape<ScreeningHit>({
+  id: str, result: isHitResult, score: isScore, subject_kind: isSubjectKind, subject_form: str,
+  matched_form: str, agreed: list(shape<Agreed>({ kind: str, value: str })), relationship: nullable(str),
+  control_band: list(str), source_date: nullable(str), entry_kind: str, regime: str,
+  designated_on: nullable(str), list_generated_on: str, load_sequence: num, screened_at: str,
+})
+
+export type ScreeningDecision = {
+  id: string
+  decision: 'CONFIRMED' | 'FALSE_POSITIVE'
+  comment: string
+  case_version: number
+  hit_id: string
+  actor_role: string
+  decided_at: string
+}
+export const isScreeningDecision = shape<ScreeningDecision>({
+  id: str, decision: oneOf('CONFIRMED', 'FALSE_POSITIVE'), comment: str, case_version: num, hit_id: str,
+  actor_role: str, decided_at: str,
+})
+
+export type ScreeningCheck = { check: string; state: string; reason: string | null }
+
+export type ScreeningDetail = {
+  case: ScreeningCase
+  head: ScreeningHit
+  hits: ScreeningHit[]
+  hits_total: number
+  decisions: ScreeningDecision[]
+  decisions_total: number
+  /** Current payments on or after the designation; null when the entry is undated. */
+  supplier_result: string | null
+  checks: ScreeningCheck[]
+}
+export const isScreeningDetail = shape<ScreeningDetail>({
+  case: isScreeningCase, head: isScreeningHit, hits: list(isScreeningHit), hits_total: num,
+  decisions: list(isScreeningDecision), decisions_total: num,
+  supplier_result: nullable(str),
+  checks: list(shape<ScreeningCheck>({ check: oneOf('DIRECT', 'IDENTITY', 'RELATED'), state: str, reason: nullable(str) })),
+})
+
+export type ScreeningDecisionResponse = { decision: ScreeningDecision; case: ScreeningCase; replayed: boolean }
+export const isScreeningDecisionResponse = shape<ScreeningDecisionResponse>({
+  decision: isScreeningDecision, case: isScreeningCase, replayed: bool,
+})
+
+// Anomaly cases (rule flags on single payments). Amounts stay exact strings.
+export const ANOMALY_STATUSES = ['REVIEW_REQUIRED', 'CONFIRMED_BY_HUMAN', 'DISMISSED_BY_HUMAN', 'SUPERSEDED'] as const
+export const ANOMALY_KINDS = ['UNMATCHED_CREDIT', 'POST_DISSOLUTION', 'UNUSUAL_AMOUNT', 'OFF_CYCLE'] as const
+export const ANOMALY_DECISIONS = ['NO_ISSUE', 'CREDIT_CLEARED', 'RECOVERY_REQUESTED', 'BUDGET_HOLDER_QUERY'] as const
+export type AnomalyStatus = (typeof ANOMALY_STATUSES)[number]
+export type AnomalyKind = (typeof ANOMALY_KINDS)[number]
+export type AnomalyDecisionCode = (typeof ANOMALY_DECISIONS)[number]
+const isAnomalyStatus = oneOf(...ANOMALY_STATUSES)
+const isAnomalyKind = oneOf(...ANOMALY_KINDS)
+const isDecisionCode = oneOf(...ANOMALY_DECISIONS)
+
+export type AnomalyCase = {
+  id: string
+  payment_id: string
+  source: string
+  source_name: string
+  period: string
+  payment_date: string
+  supplier: string | null
+  status: AnomalyStatus
+  severity: string
+  kinds: AnomalyKind[]
+  amount: string
+  /** Null when no rule that flagged it has an exposure measure, or once superseded. */
+  exposure: string | null
+  credit_unresolved: boolean
+  evidence_current: boolean
+  version: number
+  /** Paid by procurement card, where the publisher says. */
+  card_payment: boolean | null
+}
+export const isAnomalyCase = shape<AnomalyCase>({
+  id: str, payment_id: str, source: str, source_name: str, period: str, payment_date: str,
+  supplier: nullable(str), status: isAnomalyStatus, severity: oneOf('HIGH', 'MEDIUM', 'LOW'),
+  kinds: list(isAnomalyKind), amount: str, exposure: nullable(str), credit_unresolved: bool,
+  evidence_current: bool, version: num, card_payment: nullable(bool),
+})
+
+export type AnomalyPage = {
+  items: AnomalyCase[]
+  next_cursor: string | null
+  /** Rows not evaluated, by KIND.REASON, over each month's latest run; whatever the filters. */
+  gaps: Record<string, number>
+}
+export const isAnomalyPage = shape<AnomalyPage>({ items: list(isAnomalyCase), next_cursor: nullable(str), gaps: record(num) })
+
+export type RuleOutcome = {
+  kind: AnomalyKind
+  verdict: 'FLAGGED' | 'CLEAR' | 'GAP' | 'NOT_APPLICABLE'
+  gap: string | null
+  evidence: Record<string, string>
+}
+const isRuleOutcome = shape<RuleOutcome>({
+  kind: isAnomalyKind, verdict: oneOf('FLAGGED', 'CLEAR', 'GAP', 'NOT_APPLICABLE'), gap: nullable(str), evidence: record(str),
+})
+
+export type AnomalyDecisionRecord = {
+  id: string
+  decision: AnomalyDecisionCode
+  final: boolean
+  case_version: number
+  actor_role: string
+  decided_at: string
+}
+const isAnomalyDecisionRecord = shape<AnomalyDecisionRecord>({
+  id: str, decision: isDecisionCode, final: bool, case_version: num, actor_role: str, decided_at: str,
+})
+
+export type AnomalyDetail = {
+  case: AnomalyCase
+  head_run_id: string
+  /** The payment's reversal status in the head run, when a credit was looked for. */
+  reversal: string | null
+  credit_id: string | null
+  rules: RuleOutcome[]
+  decisions: AnomalyDecisionRecord[]
+  /** The earlier payments both history rules used, as published by the as-of month. */
+  history: HistoryPayment[]
+}
+export type HistoryPayment = { payment_id: string; payment_date: string; amount: string; card_payment: boolean | null }
+const isHistoryPayment = shape<HistoryPayment>({ payment_id: str, payment_date: str, amount: str, card_payment: nullable(bool) })
+export const isAnomalyDetail = shape<AnomalyDetail>({
+  case: isAnomalyCase, head_run_id: str, reversal: nullable(str), credit_id: nullable(str),
+  rules: list(isRuleOutcome), decisions: list(isAnomalyDecisionRecord), history: list(isHistoryPayment),
+})
+
+export type AnomalyDecisionResponse = {
+  decision_id: string
+  decision: AnomalyDecisionCode
+  final: boolean
+  replayed: boolean
+  case: AnomalyCase
+}
+export const isAnomalyDecisionResponse = shape<AnomalyDecisionResponse>({
+  decision_id: str, decision: isDecisionCode, final: bool, replayed: bool, case: isAnomalyCase,
+})

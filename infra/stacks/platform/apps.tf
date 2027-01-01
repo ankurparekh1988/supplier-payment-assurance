@@ -40,8 +40,8 @@ locals {
     SPA_LEDGER_AZURE_CLIENT_ID        = azurerm_user_assigned_identity.runtime["worker"].client_id
   }
 
-  # One approved live run's settings, for consume alone; empty (fake) without an approval.
-  ai_env = var.agent_approval == null || !var.ai_control_plane ? {} : {
+  # The live AI settings, for consume alone; empty (fake) unless ai_mode is azure.
+  ai_env = var.ai_mode != "azure" || !var.ai_control_plane ? {} : {
     SPA_AI_MODE                 = "azure"
     SPA_AI_OPENAI_ENDPOINT      = azurerm_cognitive_account.ai["openai"].endpoint
     SPA_AI_SAFETY_ENDPOINT      = azurerm_cognitive_account.ai["safety"].endpoint
@@ -49,8 +49,7 @@ locals {
     SPA_AI_CHAT_DEPLOYMENT      = azurerm_cognitive_deployment.chat[0].name
     SPA_AI_EMBEDDING_DEPLOYMENT = azurerm_cognitive_deployment.embeddings[0].name
     SPA_AI_AZURE_CLIENT_ID      = azurerm_user_assigned_identity.runtime["worker"].client_id
-    SPA_AGENT_APPROVAL          = join(",", var.agent_approval.digests)
-    SPA_AGENT_PROMPT            = var.agent_approval.prompt
+    SPA_AGENT_PROMPT            = var.agent_prompt
   }
 
   jobs = {
@@ -207,10 +206,10 @@ resource "azurerm_container_app_job" "this" {
   for_each = { for name, job in local.jobs : name => job if local.with_image }
 
   lifecycle {
-    # An approval is never quietly dropped: it needs the AI accounts and the ledger.
+    # Live AI is never quietly dropped or unmetered: it needs the AI accounts and the ledger.
     precondition {
-      condition     = var.agent_approval == null || (var.ai_control_plane && var.ledger != null)
-      error_message = "agent_approval needs ai_control_plane and the ledger."
+      condition     = var.ai_mode != "azure" || (var.ai_control_plane && var.ledger != null)
+      error_message = "ai_mode azure needs ai_control_plane and the ledger."
     }
   }
 
@@ -236,6 +235,16 @@ resource "azurerm_container_app_job" "this" {
     name                = "envelope-key"
     identity            = azurerm_user_assigned_identity.runtime[each.value.identity].id
     key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.envelope_secret_name}"
+  }
+
+  # Screening's Companies House key, the same way, for the worker job only, once named.
+  dynamic "secret" {
+    for_each = var.companies_house_secret_name != null && each.key == "worker" ? [1] : []
+    content {
+      name                = "companies-house-key"
+      identity            = azurerm_user_assigned_identity.runtime[each.value.identity].id
+      key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/${var.companies_house_secret_name}"
+    }
   }
 
   dynamic "manual_trigger_config" {
@@ -311,6 +320,14 @@ resource "azurerm_container_app_job" "this" {
       env {
         name        = "SPA_ENVELOPE_KEY"
         secret_name = "envelope-key"
+      }
+
+      dynamic "env" {
+        for_each = var.companies_house_secret_name != null && each.key == "worker" ? [1] : []
+        content {
+          name        = "COMPANIES_HOUSE_API_KEY"
+          secret_name = "companies-house-key"
+        }
       }
     }
   }

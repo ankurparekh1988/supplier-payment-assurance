@@ -5,12 +5,18 @@ import { flushSync } from 'react-dom'
 import { ApiError, createClient } from './api/client'
 import type { Me } from './api/contracts'
 import { checkEvery, idleStep } from './auth/idle'
-import { Session, SignInRequired, type TokenSource } from './auth/session'
+import { Session, type SessionProof, SignInRequired, type TokenSource } from './auth/session'
 import type { ConfigState } from './config'
 import { Announcer } from './announce'
+import { AnomalyCasePage } from './cases/AnomalyCasePage'
+import { AnomalyDecisionPanel } from './cases/AnomalyDecisionPanel'
+import { AnomalyQueuePage } from './cases/AnomalyQueuePage'
 import { CasePage } from './cases/CasePage'
 import { DecisionPanel } from './cases/DecisionPanel'
 import { QueuePage } from './cases/QueuePage'
+import { ScreeningCasePage } from './cases/ScreeningCasePage'
+import { ScreeningDecisionPanel } from './cases/ScreeningDecisionPanel'
+import { ScreeningQueuePage } from './cases/ScreeningQueuePage'
 import { label, organisationName } from './format'
 import { Loader } from './Loader'
 import { Themed } from './Themed'
@@ -20,11 +26,24 @@ import Button from '@mui/material/Button'
 import Divider from '@mui/material/Divider'
 import Popover from '@mui/material/Popover'
 import Typography from '@mui/material/Typography'
-import { AppShell } from './layout/AppShell'
+import { type Area, AppShell } from './layout/AppShell'
 import { MicrosoftLogo } from './layout/icons'
 import { SignInCard, SignInLayout } from './layout/SignInLayout'
 import { PageContainer } from './PageContainer'
-import { parseRoute, useRoute } from './routes'
+import { parseRoute, type Route, useRoute } from './routes'
+
+/** The nav area a route sits in, and whether it is that area's list or a page inside it. */
+const AREA: Partial<Record<Route['kind'], { area: Area; page: 'list' | 'item' }>> = {
+  queue: { area: 'recovery', page: 'list' },
+  case: { area: 'recovery', page: 'item' },
+  screening: { area: 'screening', page: 'list' },
+  'screening-case': { area: 'screening', page: 'item' },
+  anomalies: { area: 'recovery', page: 'list' },
+  'anomaly-case': { area: 'recovery', page: 'item' },
+}
+
+const CHANGED_TEXT = 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.'
+const MOVED_TEXT = "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
 
 type SignIn =
   | { kind: 'checking' }
@@ -72,23 +91,26 @@ export function App({ source, config }: Props) {
     [session, source],
   )
   const busy = useRef(false)
+  // The sign-in being finished: a second check that starts meanwhile waits for it, instead of
+  // reporting that there is no session yet (React runs effects twice in development).
+  const finishing = useRef<Promise<void> | null>(null)
   // Leaving a page abandons its reads: an answer for the old page never lands on the new one.
   // The bump runs in the hashchange handler, before the new page renders and starts its own reads.
   const { route, changes } = useRoute(() => session.bump('route'))
 
-  // Signs in to the API. With start set, first begins a server session: fetch the nonce and
-  // sign in carrying it. The product leaves the page for that and the proof comes back on
-  // the next load; the test source hands it back directly.
+  // Checks who is signed in to the API. Back from signing in, the proof first starts the
+  // session: from the redirect it returned by, or handed over directly by the test source.
   const load = useCallback(
-    async (start = false): Promise<void> => {
+    async (direct: SessionProof | null = null): Promise<void> => {
       if (source === null || client === null) return
-      if (start) {
-        setSignIn({ kind: 'checking' })
+      const proof = direct ?? source.takeSessionProof()
+      if (proof !== null) finishing.current = client.complete(proof.idToken, proof.accessToken)
+      if (finishing.current !== null) {
         try {
-          const { nonce } = await client.challenge()
-          const proof = await source.startSession(nonce)
-          if (proof !== null) await client.complete(proof.idToken, proof.accessToken)
-        } catch {
+          await finishing.current
+        } catch (error) {
+          const code = error instanceof ApiError ? error.code : 'unexpected'
+          if (code === 'tenant_required' || code === 'forbidden') return setSignIn({ kind: 'refused', text: REFUSALS[code] })
           return setSignIn({ kind: 'needs-session', note: "Sign-in couldn't finish. Try again." })
         }
       }
@@ -107,21 +129,7 @@ export function App({ source, config }: Props) {
         if (code === 'scope_changed') return
         // A page change during the check abandons it; the person is still signing in, so check again.
         if (code === 'stale') return session.reason === 'route' ? load() : undefined
-        if (code === 'reauth_required' || code === 'unauthenticated') {
-          // Back from the session redirect: finish it.
-          const proof = source.takeSessionProof()
-          if (proof !== null) {
-            try {
-              await client.complete(proof.idToken, proof.accessToken)
-            } catch {
-              return setSignIn({ kind: 'needs-session', note: "Sign-in couldn't finish. Try again." })
-            }
-            return load()
-          }
-          // Straight after a sign-in, start the session without asking again.
-          if (source.takeFreshSignIn()) return load(true)
-          return setSignIn({ kind: 'needs-session' })
-        }
+        if (code === 'reauth_required' || code === 'unauthenticated') return setSignIn({ kind: 'needs-session' })
         setSignIn({ kind: 'refused', text: REFUSALS[code] ?? "The service couldn't confirm your sign-in. Try again later." })
       }
     },
@@ -197,22 +205,24 @@ export function App({ source, config }: Props) {
     }
   }, [idleLimit, client, session])
 
-  const startSignIn = (): void => {
-    if (source === null || busy.current) return
-    busy.current = true
-    source
-      .signIn()
-      .then(() => load(), () => setSignIn({ kind: 'signed-out', note: 'Sign-in was cancelled.' }))
-      .finally(() => (busy.current = false))
-  }
-
-  const continueSignIn = (): void => {
-    if (busy.current) return
+  // One trip: the sign-in carries the server's nonce, so it starts the session as well.
+  const startSignIn = async (): Promise<void> => {
+    if (source === null || client === null || busy.current) return
     busy.current = true
     // A deliberate sign-in: the server resolves the account and tenant afresh.
     session.account = null
     session.tenant = null
-    void load(true).finally(() => (busy.current = false))
+    finishing.current = null
+    const failed = (note: string) => setSignIn((s) => ({ kind: s.kind === 'needs-session' ? s.kind : 'signed-out', note }))
+    try {
+      const { nonce } = await client.signInNonce()
+      const proof = await source.signIn(nonce)
+      await load(proof)
+    } catch (error) {
+      failed(error instanceof SignInRequired ? 'Sign-in was cancelled.' : "Sign-in couldn't start. Try again.")
+    } finally {
+      busy.current = false
+    }
   }
 
   const signOut = (): void => {
@@ -223,8 +233,8 @@ export function App({ source, config }: Props) {
     void source?.signOut()
   }
 
-  const microsoft = (text: string, onClick: () => void) => (
-    <Button variant="outlined" color="inherit" size="large" fullWidth startIcon={<MicrosoftLogo />} onClick={onClick} sx={{ py: 1.5, borderColor: 'divider' }}>
+  const microsoft = (text: string, onClick: () => Promise<void>) => (
+    <Button variant="outlined" color="inherit" size="large" fullWidth startIcon={<MicrosoftLogo />} onClick={() => void onClick()} sx={{ py: 1.5, borderColor: 'divider' }}>
       {text}
     </Button>
   )
@@ -245,7 +255,7 @@ export function App({ source, config }: Props) {
         </a>
         {signIn.kind === 'signed-in' && client !== null ? (
           <AppShell
-            current={route.kind === 'queue' ? 'queue' : route.kind === 'case' ? 'section' : 'none'}
+            current={AREA[route.kind] ?? null}
             permissions={signIn.me.permissions}
             organisation={organisationName(signIn.me.tenant_name)}
             account={
@@ -278,12 +288,63 @@ export function App({ source, config }: Props) {
                       onOutcome={(o) =>
                         o.kind === 'recorded'
                           ? settle(o.text, 'success')
-                          : settle(
-                              o.kind === 'moved'
-                                ? "We couldn't confirm your decision, and the case has changed since. Here is the current case and its decision history."
-                                : 'Someone changed this case while you were viewing it. Here is the current case; choose again if it still applies.',
-                              'warning',
-                            )
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
+                      }
+                    />
+                  )
+                }
+              />
+            )}
+            {route.kind === 'anomalies' && <AnomalyQueuePage client={client} focus={changes > 0} />}
+            {route.kind === 'anomaly-case' && (
+              <AnomalyCasePage
+                key={route.id}
+                client={client}
+                id={route.id}
+                me={signIn.me}
+                focus={changes > 0}
+                decision={({ detail, settle, notify }) =>
+                  source !== null && (
+                    <AnomalyDecisionPanel
+                      key={detail.case.version}
+                      client={client}
+                      source={source}
+                      account={signIn.account}
+                      me={signIn.me}
+                      detail={detail}
+                      onNotice={notify}
+                      onOutcome={(o) =>
+                        o.kind === 'recorded'
+                          ? settle(o.text, 'success')
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
+                      }
+                    />
+                  )
+                }
+              />
+            )}
+            {route.kind === 'screening' && <ScreeningQueuePage client={client} focus={changes > 0} />}
+            {route.kind === 'screening-case' && (
+              <ScreeningCasePage
+                key={route.id}
+                client={client}
+                id={route.id}
+                me={signIn.me}
+                focus={changes > 0}
+                decision={({ detail, settle, notify }) =>
+                  source !== null && (
+                    <ScreeningDecisionPanel
+                      key={detail.case.version}
+                      client={client}
+                      source={source}
+                      account={signIn.account}
+                      me={signIn.me}
+                      detail={detail}
+                      onNotice={notify}
+                      onOutcome={(o) =>
+                        o.kind === 'recorded'
+                          ? settle(o.text, 'success')
+                          : settle(o.kind === 'moved' ? MOVED_TEXT : CHANGED_TEXT, 'warning')
                       }
                     />
                   )
@@ -310,7 +371,7 @@ export function App({ source, config }: Props) {
               </SignInCard>
             )}
             {config === 'ready' && signIn.kind === 'needs-session' && (
-              <SignInCard title="Your session has ended" action={microsoft('Sign in again', continueSignIn)}>
+              <SignInCard title="Your session has ended" action={microsoft('Sign in again', startSignIn)}>
                 {signIn.note ?? 'Sign in again to return to your case list.'}
               </SignInCard>
             )}

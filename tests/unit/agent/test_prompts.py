@@ -1,46 +1,57 @@
-"""Both prompts state the validator's citation rules, generated from its own tables."""
+"""Both prompts say how to choose from the offer; the offered schema says what holds."""
 
 import re
 
 import pytest
 
-from spa.agent import prompts
-from spa.agent.draft import PAIR_PATHS, REASONS, SINGLE_PATHS
-from spa.agent.prompts import A5, DIRECT, PROMPTS
+from spa.agent.draft import BOUNDS
+from spa.agent.prompts import A5, DIRECT, PROMPTS, list_limits
 from spa.app.ai import Instructions
 
 BOTH = pytest.mark.parametrize("prompt", [DIRECT, A5], ids=["direct", "a5"])
 
 
-def _stated(text: str, key: str, values: tuple[str, ...]) -> bool:
-    return re.search(rf"(?<![a-z_]){key}: {' and '.join(values)}[;.]", text) is not None
+@BOTH
+def test_no_prompt_asks_for_the_fields_a_claim_cites(prompt: Instructions) -> None:
+    # The server derives them, so the model is never asked to name one.
+    assert "path" not in prompt.text and "credit," not in prompt.text
+    assert "the server adds the values each claim cites" in prompt.text
 
 
 @BOTH
-def test_each_prompt_states_every_claims_exact_paths(prompt: Instructions) -> None:
-    # A live draft was refused for citing a claim's paths other than the validator needs.
-    for predicate, paths in {**PAIR_PATHS, **SINGLE_PATHS}.items():
-        assert _stated(prompt.text, predicate, paths), predicate
-    assert "for both payments of a pair claim" in prompt.text
-
-
-@BOTH
-def test_each_prompt_states_every_reasoning_codes_exact_claims(prompt: Instructions) -> None:
-    for code, (predicates, _) in REASONS.items():
-        assert _stated(prompt.text, code, predicates), code
-    assert "all about one pair" in prompt.text
-
-
-def test_the_rules_are_generated_from_the_validators_tables(
-    monkeypatch: pytest.MonkeyPatch,
+def test_each_prompt_says_the_schema_offers_only_what_the_facts_support(
+    prompt: Instructions,
 ) -> None:
-    monkeypatch.setitem(PAIR_PATHS, "date_gap", ("date", "period"))
-    monkeypatch.setitem(REASONS, "credit_offsets", (("credit_matched", "no_credit"), "x"))
-    rules = prompts.citation_rules()
-    assert _stated(rules, "date_gap", ("date", "period"))
-    assert _stated(rules, "credit_offsets", ("credit_matched", "no_credit"))
+    # Runs 4 to 8 were refused for claims the model composed; now it only chooses.
+    assert "The schema offers only what the shown facts support" in prompt.text
+    assert "every claim on the other side of the pair" in prompt.text
+    assert "undetermined when the facts can't decide, with a missing item or a limitation" in (
+        prompt.text
+    )
 
 
-def test_the_stated_rules_are_new_prompt_versions() -> None:
-    assert set(PROMPTS) == {"dup-investigate/3", "dup-investigate-a5/3"}
+@BOTH
+def test_each_prompt_says_the_flag_alone_does_not_decide(prompt: Instructions) -> None:
+    # Live drafts called a different supplier and a matched credit possible duplicates.
+    assert "The flag only means the duplicate rule matched" in prompt.text
+    assert "a matched credit or a different supplier name points to likely_legitimate" in (
+        prompt.text
+    )
+    # The gap, not the period: the hosted A5 pair is days apart across a month end.
+    assert "payments days apart suggest a duplicate" in prompt.text
+    assert "about a month apart suggest a recurring payment" in prompt.text
+    assert "different periods" not in prompt.text
+
+
+@BOTH
+def test_each_prompt_states_the_list_limits_the_schema_cannot(prompt: Instructions) -> None:
+    # Azure's strict mode has no array bounds; the parser still enforces them.
+    found = re.search(r"List at most ([0-9a-z_, ]+); a list may be empty\.", prompt.text)
+    stated = ", ".join(f"{n} {name}" for name, n in BOUNDS.items() if name != "claims")
+    assert found and found[1] == stated and list_limits() in prompt.text
+
+
+def test_the_prompts_are_new_versions() -> None:
+    assert set(PROMPTS) == {"dup-investigate/6", "dup-investigate-a5/6"}
     assert DIRECT.text in A5.text
+    assert "call member_detail exactly once for the later payment" in A5.text

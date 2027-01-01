@@ -23,6 +23,7 @@ Local only: it uses the test harness and never makes a network call.
 
 import argparse
 import asyncio
+import itertools
 import json
 import sys
 from collections.abc import Callable
@@ -131,17 +132,21 @@ async def bound(
     Args:
         longest_bytes (int): The case's longest supplier name, in UTF-8 bytes.
         redact (bool): Simulate the worst screening; off only to measure its effect.
-        longest_codes (bool): Show the longest closed codes; off only to measure their effect.
+        longest_codes (bool): Also try the longest closed codes; off only to measure their
+            effect. The longest codes make the facts longest, but the offered schema is
+            largest when every claim holds, which the usual codes allow, so both are tried.
 
     Returns:
-        dict[str, int]: ``call1``, ``call2`` and ``a5`` (their sum), and ``direct``.
+        dict[str, int]: ``call1``, ``call2``, ``a5`` (the two worst calls' sum) and ``direct``.
     """
     worst = {"call1": 0, "call2": 0, "a5": 0, "direct": 0}
-    for name in _names(longest_bytes):
-        one, two = await _sized(A5, (calls(tool_call()), answer(GOOD)), name, redact, longest_codes)
-        [direct] = await _sized(DIRECT, (answer(GOOD),), name, redact, longest_codes)
-        for key, value in (("call1", one), ("call2", two), ("a5", one + two), ("direct", direct)):
+    for name, codes in itertools.product(_names(longest_bytes), {False, longest_codes}):
+        one, two = await _sized(A5, (calls(tool_call()), answer(GOOD)), name, redact, codes)
+        [direct] = await _sized(DIRECT, (answer(GOOD),), name, redact, codes)
+        for key, value in (("call1", one), ("call2", two), ("direct", direct)):
             worst[key] = max(worst[key], value)
+    # The worst calls can come from different cases: their sum bounds any one run.
+    worst["a5"] = worst["call1"] + worst["call2"]
     return worst
 
 

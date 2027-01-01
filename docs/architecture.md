@@ -43,7 +43,7 @@ systems, agent memory across runs, and any claim of production certification.
 | `spa.domain` | Pure rules: money, dates, IDs, state machines, boundary records | Implemented: [domain contracts](domain-contracts.md) |
 | `spa.adapters` | The only modules that import cloud SDKs and talk to outside services | Implemented: Entra token verifier, Storage Queue (tested on Azurite), Leeds spending catalogue and download |
 | `spa.worker`, `spa.jobs` | Queue worker loop; job composition root (worker, dispatcher, retention, council ingestion, normalization, supplier resolution, duplicate detection, case build) | Implemented, run locally; investigation requests are its business task |
-| `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker doesn't run it yet |
+| `spa.agent` | Investigation agent: tool guard, runner, citation validator, rendering | Implemented, tested offline with a scripted model; the worker runs it only with live AI set, and no live draft has been accepted yet |
 | `spa.eval` | Evaluation: the frozen development cases, the offline scorer and its report | Implemented, tested offline; no hosted run scored yet |
 | `spa.mcp`, `spa.ml` | MCP server, anomaly model | Planned |
 | `web/` | React + TypeScript UI, served by the API container | Implemented: status page, sign-in, the recovery queue, case evidence and decisions |
@@ -78,7 +78,7 @@ Package boundaries are enforced in CI by import-linter contracts and an AST chec
   status and months checked; search by case ID or supplier across all of its cases;
   status, family and severity filters; numbered pages), and each case: a summary, its
   member payments, flags, decision history and linked cases, the decision form, and an
-  AI investigation tab (request, state, and the requester's draft with links to its
+  AI investigation tab (request, state, who asked and when, and the draft with links to its
   evidence). Every value comes from the API; the data source and whether its records are
   published or synthetic come from each payment's import record.
 - **What they decide.** Nothing on their own. The navigation and the decision form follow
@@ -181,7 +181,17 @@ so rebuilding the app or the database never resets what has been spent.
   until the ledger is applied; today it runs in tests and from the command line.
 - **Owner commands.** `python -m spa.ledger` opens a month from a budget file reviewed
   on `main`, switches spending on or off, closes a month and records billing. Opening a
-  month never switches it on; a fresh healthy snapshot must include it first.
+  month never switches it on; a fresh healthy snapshot must include it first. A budget
+  file sets a month's starting limits only: `set-limits` changes any of them (runs a day,
+  caps, per-call maxima, F0 records) at once, enabled or not. Each change writes a limits
+  record and an audit of the limits before and after, and the snapshot comparison then
+  expects the month to match that record. No limit goes below what is used or held:
+  spending, today's runs and records, reservations and records held for evaluation.
+  Records and owner audits pair one to one, in an unbroken sequence, with the limits
+  before and after; a limit edited alone, or a record or audit out of line, is a
+  mismatch. The comparison detects inconsistent edits, not a writer who forges every
+  matching row. A write-off carries the latest limits its snapshot proves, through any
+  number of write-offs, so approved spending is never charged as an overrun.
 
 ## Request paths (planned)
 

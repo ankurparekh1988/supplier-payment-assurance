@@ -167,9 +167,7 @@ async def test_final_manifest_is_rebuilt_from_final_facts_and_all_slots() -> Non
     reads = MemoryReads(rows={**rows, "member_detail": [rows["member_detail"][0], changed]})
     cited = GOOD | {
         "claims": [
-            {**c, "object": "p3", "values": [
-                {**v, "ref": "p3"} if v["ref"] == "p2" else v for v in c["values"]]}
-            if c["object"] == "p2" else c
+            {**c, "object": "p3"} if c["object"] == "p2" else c
             for c in GOOD["claims"]
         ],
         "missing": [{"code": "invoice_reference", "subject": "p3"}],

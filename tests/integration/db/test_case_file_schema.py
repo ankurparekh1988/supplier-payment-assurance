@@ -254,17 +254,20 @@ async def test_app_reads_published_projection_fields_including_model_prompt_vers
     r = await requested(cf)
     await insert_run(cf, r)
     values = await insert_draft(cf, r)
-    async with as_role(cf, "spa_worker", commit=True) as worker:
-        await worker.execute(PUBLISH, {"r": r.rid})
     columns = ", ".join(sorted(APP_DRAFT_SELECT))
     read = text(f"SELECT {columns} FROM spa.case_file_draft")
+    async with as_role(cf, "spa_app", oid=ANALYST) as app:
+        assert (await app.execute(read)).all() == []  # pending: no one reads it yet
+    async with as_role(cf, "spa_worker", commit=True) as worker:
+        await worker.execute(PUBLISH, {"r": r.rid})
     async with as_role(cf, "spa_app", oid=ANALYST) as app:
         [row] = (await app.execute(read)).mappings().all()
     assert (row["model"], row["prompt_version"]) == (values["model"], values["prompt_version"])
     assert row["generated_at"] == values["generated_at"]
     assert row["missing"] == values["missing"] and row["status"] == "PUBLISHED"
     async with as_role(cf, "spa_app", oid=ANALYST_2) as app:
-        assert (await app.execute(read)).all() == []  # another analyst: the policy hides it
+        # A colleague in the same tenant reads it too (0016); another tenant never does.
+        assert len((await app.execute(read)).all()) == 1
     private = text("SELECT draft FROM spa.case_file_draft")
     assert await _fails(cf, "spa_app", private, {}, oid=ANALYST) == "42501"
 

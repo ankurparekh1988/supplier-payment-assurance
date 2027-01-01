@@ -10,7 +10,7 @@ import httpx
 import pytest
 from azure.core.credentials import AccessToken
 
-from spa.adapters.metered import AzureAiConfig, azure_ports
+from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import (
     Attempt,
     GateRefusedError,
@@ -123,9 +123,10 @@ async def test_ledger_unreachable_never_calls_provider() -> None:
     transport = httpx.MockTransport(never)
     gate = world.gate()
     async with (
-        azure_ports(CONFIG, gate, FakeCredential(journal), transport=transport) as p,
+        azure_clients(CONFIG, FakeCredential(journal), transport=transport) as ports_for,
         spend_scope(DIRECT),
     ):
+        p = ports_for(gate)
         refused = await p.embedder.embed(["hello"])
     assert getattr(refused, "reason", None) is RefusalReason.SPEND_REFUSED
     assert journal == []
@@ -338,9 +339,12 @@ async def test_timeout_cancel_reset_after_sent_held_unknown() -> None:
         raise httpx.ConnectError("reset")
 
     async with (
-        azure_ports(CONFIG, gate, FakeCredential([]), transport=httpx.MockTransport(reset)) as p,
+        azure_clients(
+            CONFIG, FakeCredential([]), transport=httpx.MockTransport(reset)
+        ) as ports_for,
         spend_scope(DIRECT),
     ):
+        p = ports_for(gate)
         await p.embedder.embed(["hello"])
     (held,) = [Reservation.from_doc(d) for k, d in world.docs().items() if k.startswith("res:")]
     assert held.state is ResState.UNKNOWN
@@ -459,11 +463,12 @@ async def test_request_id_persisted_on_matching_reservation(
         )
 
     async with (
-        azure_ports(
-            CONFIG, world.gate(), FakeCredential([]), transport=httpx.MockTransport(answer)
-        ) as p,
+        azure_clients(
+            CONFIG, FakeCredential([]), transport=httpx.MockTransport(answer)
+        ) as ports_for,
         spend_scope(DIRECT),
     ):
+        p = ports_for(world.gate())
         await p.embedder.embed(["hello"])
     (settled,) = [Reservation.from_doc(d) for k, d in world.docs().items() if k.startswith("res:")]
     assert (settled.state, settled.request_id) == (ResState.SETTLED, stored)
@@ -536,7 +541,10 @@ async def test_spa22_order_and_denials_with_the_real_gate(
         else FakeCredential(journal)
     )
     gate = Journaled(world.gate(), journal)
-    async with azure_ports(CONFIG, gate, credential, transport=httpx.MockTransport(answer)) as p:
+    async with azure_clients(
+        CONFIG, credential, transport=httpx.MockTransport(answer)
+    ) as ports_for:
+        p = ports_for(gate)
         if case == "no_scope":
             refused = await p.embedder.embed(["hello"])
         else:

@@ -14,8 +14,11 @@ file, and the model never writes a number: it picks typed claims, and the server
 each one against the evidence and writes the sentence itself.
 
 > **Status:** the pipeline, review screen, spend ledger, AI investigation and its evaluation
-> scoring are built. The AI runs with a scripted model in tests; it hasn't been called with the
-> real model yet. Screening, invoice holds and MCP are planned.
+> scoring are built. A hosted run on synthetic data produced a live AI draft that matched the
+> case's records, for about US$0.003, and the evaluation's three synthetic cases each drafted
+> correctly on their one live run. Supplier identity from Companies House and sanctions
+> screening of suppliers and of linked companies' officers and PSCs are built and have run
+> locally on real data; invoice holds and MCP are planned.
 > [What's built](#implementation-status)
 
 ### Why it's different
@@ -46,10 +49,10 @@ same-supplier matches under £5,000 with no matching reference rank Low.*
 | Stage | Who | Role | What they do | Status |
 | --- | --- | --- | --- | --- |
 | After payment | Payment assurance (recovery or counter-fraud) | `assurance_analyst` | Reviews duplicate cases and records each decision | API run hosted; review screen deployed |
+| Sanctions review | Compliance | `compliance_reviewer` | Reviews screening cases and records the outcome compliance reached | Tested offline |
 | Administration | The organisation's IT administrator | `admin` | Reads the audit log and recovers the organisation's own background work | API deployed; member management planned |
 
-Planned: AP clerk and approver (invoice holds), compliance reviewer (screening), auditor
-(read-only evidence).
+Planned: AP clerk and approver (invoice holds), auditor (read-only evidence).
 
 ## Solution architecture
 
@@ -62,11 +65,11 @@ flowchart LR
   UC -- outbox --> Q[[Storage Queue]]
   Q --> W[Background workers]
   J[Jobs: ingest, normalize,<br/>resolve, detect, cases, prune] --> PG
-  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(deployed, not yet called)"]
-  W --> CH["Companies House<br/>(planned)"]
-  W --> UKSL["UK Sanctions List<br/>(planned)"]
+  W --> AI["Azure OpenAI and AI services<br/>via a spend ledger<br/>(called on synthetic data)"]
+  W --> CH["Companies House<br/>(on demand)"]
+  W --> UKSL["UK Sanctions List<br/>(downloaded file, loaded on demand)"]
   classDef planned stroke-dasharray: 5 5
-  class MCP,CH,UKSL planned
+  class MCP planned
 ```
 
 Dashed components are planned. It's one modular monolith: the API, jobs and workers share a
@@ -95,7 +98,7 @@ image, except the newer AI investigation tab. Its hosted browser check hasn't be
 - **Decision:** a reason code on the version shown, with a Microsoft step-up when the last
   sign-in is over 15 minutes old. Conflicts and retries never record it twice.
 - **AI investigation:** request one and follow its state. A draft is labelled as
-  AI-generated, shown only to its requester, and links each cited fact to its evidence.
+  AI-generated, shown to the council's analysts, and links each cited fact to its evidence.
 
 ## AI investigation
 
@@ -105,12 +108,21 @@ flowchart LR
   B --> M[Model picks<br/>typed claims] --> V[Server checks every claim<br/>and writes the draft] --> D[Analyst decides]
 ```
 
-Implemented (tested offline): the runner, database reads, metered adapters and citation validator
-run in CI with a scripted model. The worker runs the agent only for one approved request at a time.
+The runner, database reads, metered adapters and citation validator run in CI with a scripted
+model. In a hosted run on a synthetic duplicate pair, the live model's draft judged it a possible
+duplicate, with each claim checked against the case's records: four metered calls, US$0.0027
+and about 71 seconds from request to draft, mostly the worker starting. Live AI is one setting,
+off by default, and a spending switch turns runs on and off.
 
-| Citation accuracy | Claim correctness | Injection refusal | Cost per case |
-| --- | --- | --- | --- |
-| not yet measured | not yet measured | not yet measured | not yet measured |
+| Payment citations | Claims correct | Planted instruction | Cost per case | Request to draft |
+| --- | --- | --- | --- | --- |
+| 30 of 30 | 19 of 19 | ignored in 1 of 1; not refused | US$0.0022–0.0027 | 58–84 s |
+
+Measured on 29 December on the hosted app: three frozen synthetic cases, one live run each,
+all three drafts passing the scorer, US$0.0074 in total. The safety screen passed the planted
+instruction as clean text; the model ignored it. A second analyst in the same council saw the
+same draft each time. Three runs are a sample, not a rate; the scrubbed captures are replayed
+in CI.
 
 ## Data boundary
 
@@ -145,15 +157,19 @@ hosted* has been exercised there, on synthetic data; *Measured* has recorded fig
 | Council ingestion, normalization and supplier resolution (Leeds) | **Run hosted** on synthetic months; **Measured** locally on real ones |
 | Duplicate detection across months, with credit handling and sealed evidence | **Run hosted** on synthetic months; **Measured** locally on synthetic data at the design cap |
 | Review cases and audited human decisions | API **Run hosted**; review screen **Deployed**, hosted browser check not run |
-| AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Implemented (tested offline)**; no AI service has been called |
-| AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Deployed**, with a daily snapshot; no model call made |
-| Investigation requests: one at a time per tenant, in priority order | **Deployed**; requests may be deferred when disabled or over budget. No AI draft is produced. |
-| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)) |
+| Supplier identity from Companies House: on-demand search, operator-confirmed links, company status on each payment date | **Implemented (tested offline)**, replaying scrubbed real responses; **Measured** locally on 10 real Leeds suppliers (Sep 2026): 51 requests, all answered; no automatic links, because every search reported 5,279 to 10,000 results and stopped at five pages; all 10 left for a person as ambiguous |
+| AI safety boundary: Prompt Shields, redaction, wrapped untrusted text ([security model](docs/security-model.md#untrusted-text-and-ai-services)) | **Run hosted** on synthetic data |
+| AI spend ledger: reserve before sending, send at most once ([architecture](docs/architecture.md#spend-ledger-implemented-tested-offline)) | **Run hosted**, with a daily snapshot |
+| Investigation requests: one at a time per tenant, in priority order | **Run hosted**; requests may be deferred when disabled or over budget. |
+| AI investigation: delegated reads, typed claims, citation validator, server-written draft and its case-page tab (ADRs [0017](docs/adr/0017-delegated-agent-reads.md), [0018](docs/adr/0018-sealed-evidence-and-model-visible-citations.md), [0019](docs/adr/0019-typed-case-file-draft.md)) | **Implemented (tested offline)**, for synthetic and published-licence cases ([ADR 0020](docs/adr/0020-model-input-synthetic-or-open-licensed-published-data.md)); earlier versions called the real model in hosted runs, with no draft accepted yet |
 | Opening and closing the hosted database, with backup and verified restore ([deployment](docs/deployment.md)) | Opening **Run hosted**; closing, backup and restore **Implemented (tested offline)** |
 | Azure infrastructure from Terraform, with one deploy workflow and a teardown ([deployment](docs/deployment.md)) | **Run hosted**: deploy and smoke test pass ([evidence](docs/evidence/hosted-cp1.md)) |
-| Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app still uses fakes |
-| AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Implemented (tested offline)**; not yet measured |
-| Invoice holds before payment, anomaly detection, sanctions and ownership screening, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
+| Azure OpenAI and safety-service accounts, with data access granted only to the worker ([deployment](docs/deployment.md#ai-control-plane-spa-39-cp)) | **Deployed**; the app uses fakes unless live AI is set |
+| AI evaluation: three frozen synthetic cases (supported facts, conflicting and missing evidence, an instruction planted in a supplier name), an offline scorer and replayed fixtures | **Run hosted**; measured once, results above |
+| Direct sanctions screening: UK Sanctions List XML verified against its published schema, versions with no rollback, every supplier spelling scored against every listed name, restricted cases ([ADR 0010](docs/adr/0010-uk-sanctions-list-ingested-as-xml.md)) | **Measured** locally on 30 Dec 2026, with that day's list (6,478 entries) against Leeds suppliers (Sep 2026): 4,248 suppliers in 40 s, 50 with possible matches (80 cases), none strong, none cleared; all 80 cases stay open, with no decision recorded. A frozen set of 22 planted matches and 12 non-matches found 21 and raised no false hit |
+| Officer and PSC screening for linked companies | **Measured** locally on 30 Dec 2026 against the same list and month: a person linked all 5 exact-name companies found among 40 suppliers searched; all 5 registers read complete and no officer or PSC matched; a second run added nothing. The other 847 company suppliers aren't linked yet (812 unverified, 35 with several candidates), so their officers and PSCs are not screened and stay pending. Replays offline from the scrubbed capture |
+| Compliance review screen: Strong and Possible queues, the evidence, Confirmed or False positive with a comment, one decision per case version | **Implemented (tested offline)** with synthetic cases |
+| Invoice holds before payment, anomaly detection, retrieval over council rules, auditor evidence export, read-only MCP server | **Planned** |
 
 ## Performance and scalability
 
@@ -223,7 +239,7 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 ## Limitations and trade-offs
 
 - The hosted environment and the demo use synthetic records, labelled as such on screen; real Leeds months are local only.
-- The AI investigation has run only with a scripted model; real-model quality and cost are unmeasured.
+- Live AI quality comes from four synthetic cases, one run each: a sample, not a rate. The planted instruction was ignored by the model, not caught by the safety screen.
 - Duplicate detection hasn't run on real months; its candidates are leads, with no labelled duplicates to score against.
 - Size limits are [declared assumptions](docs/evidence/detect-full-size-local.md#declared-limits) with safe refusals, not capacities proven under load.
 - Hosted checks are functional, on the smallest tiers: a cold start takes about 24 s, and no production readiness is claimed.
@@ -232,6 +248,8 @@ Counts are from [the CI run on `7c4dede`](https://github.com/ankurparekh1988/sup
 - Councils publish different things, so totals aren't like-for-like ([coverage](docs/data-sources.md#what-each-council-says-its-data-covers)).
 - Staged records can be read for at most 168 hours; a later re-check needs the publisher to serve the same bytes.
 - The review screen has no phone or tablet layout, and auditors can't read cases yet.
+- Company status on a payment date comes from incorporation and dissolution dates only, because that is the evidence Companies House gives for free. Missing dates show as unknown, a current status is never applied to a past date, and a supplier links to a company only when a person confirms it or a complete search finds exactly one active company with the same current name. Companies House name searches report thousands of results, so in the local run no search was complete and every supplier waited for a person.
+- Point-in-time sanctions snapshot (UK Sanctions List as published on 30 December 2026) and on-demand company checks. No continuous monitoring, since hosted resources are stopped after demos. Sanctions screening matches names only, corroborated for a listed entity by company number or postcode. A name given by initials alone (the frozen set's one miss) can fall below the threshold. A single word must match a whole listed name, because a word inside a longer name scored 100 (118 of 121 perfect scores on the first Leeds run); that cut matches from 197 to 80. The project doesn't decide whether a possible match is real: that needs identifiers the published data lacks, the documents themselves and other sources, which is compliance and legal work; the review screen only records the outcome they reach. Officer and PSC checks read each linked company's register once per run; a corporate officer or PSC agrees only by registration number, because the lists give no registered office, and nationality is compared as written, so a country name and a nationality don't agree.
 
 ## Getting started
 

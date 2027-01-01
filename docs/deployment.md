@@ -135,13 +135,13 @@ The ledger is a bootstrap change to the retained platform, applied only with its
      - for the record, run `bash scripts/retire-queue-grants.sh <commit>` again: it removes nothing and repeats that check;
      - Clear Messages is never tried on the work queue.
 6. **Snapshots:** set the repository variables `SPA_LEDGER_TABLE_ENDPOINT` and `SPA_LEDGER_SNAPSHOT_CONTAINER_URL` from the `ledger` output, then `LEDGER_SNAPSHOTS=enabled`, and re-enable `ledger-snapshot`. The workflow then runs daily as `gh-cost` from `main` (its environment has no reviewer), and a failed or mismatched check fails the run. It stays off until here; its first run is the positive `gh-cost` check.
-7. **Separately authorized afterwards:** budget files and top-ups, the recorded `spa-ledger selftest`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
+7. **Separately authorized afterwards:** budget files and top-ups, the recorded `python -m spa.ledger selftest YYYY-MM`, and the first provider call. The [AI control plane](#ai-control-plane-spa-39-cp) follows step 6 as its own bootstrap change and deploy, unless the owner authorizes it together with steps 2 and 3 at the same reviewed commit.
 
 **A new price version.** Price versions are append-only, and a month's version only ever moves forward. `enable` never changes it, and a refused `reprice` leaves the month as it was. To move an open month to a newly published version:
-1. `spa-ledger disable`, then check that both months are off.
+1. `python -m spa.ledger disable`, then check that both months are off.
 2. Let every run finish, with nothing left `SENT`.
 3. Deploy the build that carries the version, and run the owner commands from that same commit.
-4. `spa-ledger reprice YYYY-MM`, then read the month row.
+4. `python -m spa.ledger reprice YYYY-MM`, then read the month row.
 5. Dispatch `ledger-snapshot`, then `enable` and `selftest`.
 
 A write-off rebuilds a lost month at the highest version the chain, audits, snapshot and reservations prove. It refuses if any applied file's marker is missing, if any of that evidence names an unknown version, or if it contradicts the surviving row. It never restores lost audit records: their loss stays a snapshot mismatch, so the month stays off.
@@ -171,7 +171,7 @@ Off by default, and applied only with its own authorization; it is applied in th
 
 Every account has local (key) authentication disabled and a custom subdomain for Entra tokens, so there are no usable keys and nothing reads them. The provider is set not to purge a deleted account (a purge needs subscription-wide rights the pipeline doesn't have); Azure purges it 48 hours after deletion.
 
-**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment one case at a time, wholly synthetic or wholly published under a recorded open licence, under a fixed question ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The check that enforces this before sending is built and tested offline. Chat requests come only from the worker, during a separately authorized run bound to one approval on a synthetic test tenant; otherwise the app stays in fake AI mode, and no published case has been sent. Global Standard is GPT-5.4 mini's only synchronous pay-per-token deployment type in UK South. Embeddings use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography); both safety services are F0 resources in UK South.
+**Where the chat model runs.** A Global Standard deployment may process prompts and responses in any Azure geography where the model is deployed; Microsoft keeps covered data at rest in the resource's designated geography, the UK. The design sends that deployment one case at a time, wholly synthetic or wholly published under a recorded open licence, under a fixed question ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The check that enforces this before sending is built and tested offline. Chat requests come only from the worker, while live AI is set and the ledger month is enabled, on a synthetic test tenant; otherwise the app stays in fake AI mode or defers the request, and no published case has been sent. Global Standard is GPT-5.4 mini's only synchronous pay-per-token deployment type in UK South. Embeddings use regional Standard in UK South, processed within the UK geography (Microsoft may process across regions in that geography); both safety services are F0 resources in UK South.
 
 **Rollout** (each step authorized separately; the guards are the ledger's):
 
@@ -197,7 +197,7 @@ If an F0 account can't be created (slot taken, region or SKU unavailable), or an
 
 - `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
 - `AZURE_CLIENT_ID_{PLAN,DEPLOY,MIGRATE,CHECKPOINT,REAPER,COST}`, from the bootstrap output.
-- `SPA_WINDOW_RESOURCE_GROUP`, `SPA_BOOTSTRAP_RESOURCE_GROUP` and `SPA_DATA_ACCOUNT`.
+- `SPA_WINDOW_RESOURCE_GROUP`.
 - `SPA_ADMIN_NAME`: `gh-deploy`'s Entra display name.
 - `SPA_MIGRATOR_PRINCIPAL_ID` and `SPA_CHECKPOINT_PRINCIPAL_ID`: the identities' object IDs, from the bootstrap output.
 - `TERRAFORM_SETTINGS`: a JSON object (non-secret; each release manifest records it) with:
@@ -205,7 +205,7 @@ If an F0 account can't be created (slot taken, region or SKU unavailable), or an
   - `TF_VAR_environment`, `TF_VAR_resource_group_name`, `TF_VAR_deploy_principal_id` and `TF_VAR_deploy_principal_name`;
   - the sign-in settings `TF_VAR_entra_api_client_id`, `TF_VAR_entra_spa_client_id` and `TF_VAR_entra_allowed_tenants`;
   - `SPA_WINDOW_RESOURCE_GROUP`;
-  - after their own authorizations, the ledger's `TF_VAR_queue_worker_role_id`, `TF_VAR_ledger` and `TF_VAR_message_processor_retired`, and `TF_VAR_ai_control_plane`.
+  - after their own authorizations, the ledger's `TF_VAR_queue_worker_role_id`, `TF_VAR_ledger` and `TF_VAR_message_processor_retired`, `TF_VAR_ai_control_plane`, and `TF_VAR_ai_mode` (`azure` for live AI; `fake` when absent) with `TF_VAR_agent_prompt`.
 
 **Environment secrets:**
 
@@ -272,45 +272,46 @@ The owner runs these steps in order, and every step reads back its own result. `
 1. **Before anything:**
    - **Image and schema:** main is deployed in **fake** mode on its attested image, with migrations 0014/0015 and the deployment tuple (gpt-5.4-mini 2026-03-17, Global Standard, the worker as the only AI caller).
    - **Ledger month:** `python -m spa.ledger status 2026-12` shows December open and **disabled**. Health and snapshot are fresh.
-   - **Room:** daily capacity, the run's US$0.072 of worst-case room and its run count against the US$1 / 20-run allowance remain, and the claim cut-off is still ahead.
-   - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before any approval. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
+   - **Room:** daily capacity, the run's US$0.072 of worst-case room under the month's cap and one of the day's runs remain, and the claim cut-off is still ahead. If the day's runs or the cap are short, raise them now with `python -m spa.ledger set-limits 2026-12 --runs-per-day N` (or `--cap dev=USD --cap-total-usd USD`); it takes effect at once and needs no deploy.
+   - **Seed:** run `hosted-run seed` (separately authorized), with the second analyst's object ID in the `dev-migrate` secret `SPA_SEED_OID_2`, before anyone signs in and before live AI is set. It clears the test tenant's sessions and queues one smoke event, which must be dead-lettered and gone before step 4. Confirm no older worker execution is running.
 2. **Qualify the AC8 case:**
    - **Set the subject:** compute it privately with `python -m scripts.hosted.digests subject < subject.json`, from the five AC8 fields. Add it to `TERRAFORM_SETTINGS` as `TF_VAR_agent_check_subject` and deploy.
    - **Run:** run `hosted-run agent-check` with the image digest. A failure stops here.
    - **Clear the subject:** remove the key, even after a failure, and deploy again. Then verify the setting is absent from the job (`az containerapp job show -g <rg> -n <agent-check job> --query "properties.template.containers[0].env[].name"`).
 3. **Choose and size the case.** It must be that same qualified case, at the revision the line reports. Check the line's `members=2 flags=1 distinct_names=1 plain_names=1`, then run `python -m scripts.hosted.size_check --case-ref … --revision … --members … --flags … --distinct-names … --plain-names … --longest-bytes …` with the line's values. Anything but `fits=true` stops here. The evaluation's planted-instruction case has a longer name: size it with `--prompt direct`, which bounds a name of up to 128 bytes for the direct prompt alone. Before enabling, write down privately what the draft should hold: the pair, both amounts, the flag, its evidence and the later member the lookup must return.
-4. **Approve the batch, with the month still disabled.** One approval names one prompt and up to four runs, at most a UTC day's four claims:
-   - **Recheck:** each case's current run number (the requester's `GET /api/v1/cases/{id}/investigation` shows `run_no`; 0 if the case was never requested), health, money and daily room, that the consume template is fake, and that no older execution is running.
-   - **Compute one digest per run:** `python -m scripts.hosted.digests approval < approval.json`, once for each run, with that run's case, its `run_no` and the batch's `/3` prompt. A case's next run is its current run number + 1, and its second run in the same batch + 2.
-   - **Apply:** add `TF_VAR_agent_approval` (`{"digests": […], "prompt": …}`) to `TERRAFORM_SETTINGS` and deploy.
-   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the batch's digests (comma-separated, in order), the prompt and the nine settings.
-5. **Enable once:** `python -m spa.ledger enable 2026-12`, keeping its output. The month stays enabled only while every run so far has reconciled `complete`.
-6. **Run the batch in order, one run at a time.** For each run:
+4. **Turn live AI on once, with the month still disabled:**
+   - **Set it:** add `TF_VAR_ai_mode=azure` to `TERRAFORM_SETTINGS`, with `TF_VAR_agent_prompt` for the A5 route (`dup-investigate-a5/6`) or without it for the direct route, and deploy. It stays set between runs.
+   - **Read back:** `az containerapp job show -g <rg> -n <worker job> --query "{image:properties.template.containers[0].image,env:properties.template.containers[0].env[?starts_with(name,'SPA_AI_')||starts_with(name,'SPA_AGENT_')]}"` must show the attested image digest, the prompt and the eight settings.
+   - **What a request does now:** the worker checks the month when it claims a request, not when the request is made. `QUEUED` is still pending, and runs if the month is enabled first. Only a confirmed `DEFERRED_DISABLED` has ended without a run; ask again after enabling.
+5. **Enable once:**
+   - **Account for pending requests first:** every case requested so far must show an ended state in its investigation tab (not queued or running), and no worker execution may be running. If one can't be accounted for, leave the month disabled.
+   - **Enable:** `python -m spa.ledger enable 2026-12`, keeping its output. This is the switch, and it covers every eligible request, from any analyst and including any already queued, within the caps.
+   - The month stays enabled only while every run so far has reconciled `complete`.
+6. **Run one request at a time.** For each run:
    1. **Request:** the requester signs in through the local review screen against the hosted API (`SPA_DEV_API`, see [operations](operations.md#signing-in-locally)) and makes one deliberate request for that run's case. If anything is unclear, or after signing in again, recover by reading only: never a second request.
-   2. **Check the draft:** the requester sees the same run's draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation, and compare the claims and the looked-up member with the record from step 3. The second analyst opens the same case and sees its state only. The analyst's decision is theirs, apart from these platform controls and from any audit.
+   2. **Check the draft:** the tab follows the run and shows the draft, labelled "AI-generated draft. Not a decision.". Follow a member and a flag citation, and compare the claims and the looked-up member with the record from step 3. The second analyst opens the same case and sees the same draft, marked as requested by a colleague. The analyst's decision is theirs, apart from these platform controls and from any audit.
    3. **Reconcile it before the next request:**
       - **Snapshot:** run `ledger-snapshot` and download the snapshot.
-      - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused.
+      - **Evidence line:** from Log Analytics, save exactly one line to the summary file: the run's `agent.run_summary` line, or its `agent.run_trail` line if it ended early. A second line is refused. A draft the validator refused on synthetic data also logs an `agent.refused_draft` line with the draft, its failing rule, the claim or item it failed at and every other failing check; keep it beside the evidence, not in the summary file.
       - **Reconcile:** compute the masked run reference (`python -m scripts.hosted.digests run-ref`, with the run's `run_no` and `attempt` 0; if no run matches, the claim was retried, so try 1 and then 2), then run `python -m scripts.hosted.reconcile_calls --snapshot … --summary … --run-ref … --prompt …`.
-      - **Read the status:** only `status=complete` is a clean run. It needs every field once and well formed, `failures=none`, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one), no other operation and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, recorded in `failures`. `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run. `stop` and `fail` end the batch.
+      - **Read the status:** only `status=complete` is a clean run. It needs every field once and well formed, `failures=none`, every reservation settled, Shield and PII before the first chat, the prompt's chat calls (A5 two, direct one), no other operation and committed registration. For A5 it also needs a released lookup of the flag's later member, bound into request two; direct has no lookup. Whether the draft cites correctly is the validator's check, recorded in `failures`. `diagnostic` explains a run that made no calls or ended early with nothing held against it, and is never a clean run. `stop` and `fail` end the session.
       - **Also check:** quotas, holds and actual cost against the estimate.
    4. **Wait at least 60 seconds** after this run's close before the next request, so two runs never share a minute's token limit.
 
-   **Stop at once:** anything but `status=complete`, any UNKNOWN, an outstanding SENT, a mismatch, a truncation, an unexpected outcome or unexpected evidence, or any doubt, goes straight to step 7. The batch's remaining digests are never used, and a clean run grants no further run.
-7. **On every exit after enable, at the end of the batch or at a stop, in this order:**
-   1. `python -m spa.ledger disable`, keeping its output;
-   2. remove `TF_VAR_agent_approval`, with every digest of the batch, used or not, and deploy;
-   3. verify the consume template is fake and has no AI or approval setting, **even if the disable couldn't be confirmed**.
+   **Stop at once:** anything but `status=complete`, any UNKNOWN, an outstanding SENT, a mismatch, a truncation, an unexpected outcome or unexpected evidence, or any doubt, goes straight to step 7. A clean run grants no further run.
+7. **On every exit after enable, at the end or at a stop:** `python -m spa.ledger disable`, keeping its output, then check the month with `python -m spa.ledger status 2026-12`. No deploy is needed.
+   - If the disable can't be confirmed, remove `TF_VAR_ai_mode` and deploy: the worker then has no AI settings at all.
+   - A run that ended in the stop is still reconciled as in step 6.3.
 
-   Nothing is reused until the owner has checked the month with `python -m spa.ledger status 2026-12`. The reset is verified from the template alone: never start an execution to prove it. A run that ended in the stop is still reconciled as in step 6.3 after the reset.
-8. **Example: a batch of two A5 runs.** Case A was requested 4 times, case B never:
-   1. **Approve:** compute digest a5 for case A with `run_no` 5 and digest b1 for case B with `run_no` 1, both with `dup-investigate-a5/3`. Set `TF_VAR_agent_approval` to `{"digests": ["<a5>", "<b1>"], "prompt": "dup-investigate-a5/3"}`, deploy, and read back `<a5>,<b1>`.
-   2. **Enable** December.
-   3. **Run A:** request case A, check its draft, then snapshot and reconcile run 5. `status=complete` continues; anything else goes straight to the exit, with b1 unused.
-   4. **Run B:** at least 60 seconds after run A closed, request case B, check its draft, then snapshot and reconcile run 1.
-   5. **Exit:** disable, remove both digests and deploy, verify the template is fake, and check the month.
+**Changing the prompt**, from the A5 route to the direct one:
+   1. Disable the month and check it, as in step 7.
+   2. Account for pending requests, as in step 5: a queued one would run under the new prompt.
+   3. Set `TF_VAR_agent_prompt` and apply it: deploy, or, where the owner allows it, update that one setting on the worker job directly. `TERRAFORM_SETTINGS` holds the same value either way, so the next deploy keeps it.
+   4. Read the worker's settings back as in step 4: the new prompt, and nothing else changed. Then enable again.
 
-   **Direct smoke runs** are a batch of their own under `dup-investigate/3`, run the same way only after a clean A5 run: two or three runs, each showing settled Shield and PII calls. Planted attacks, embeddings and the evaluation are separate.
+A clean A5 run comes first, then direct runs. Planted attacks, embeddings and the evaluation are separate.
+
+**Before the first live run, and after any prompt or draft change: the local draft loop.** `python -m scripts.hosted.draft_loop --endpoint https://<openai account>.openai.azure.com --deployment <chat deployment> [--cases all] [--prompt both] [--runs 3] [--out attempts.jsonl]` runs the worker's own runner on made-up cases (the same supplier and amount in one month or across two, a matched credit, a missing date, a different supplier, a pair six days apart across a month end, and both reversals incomplete), never the hosted A5 or evaluation cases, with the ledger in memory: no hosted run, request or deploy. Only the chat calls leave the machine, as the signed-in Azure CLI identity, which needs the Cognitive Services OpenAI User role on the account. Shield and PII answer clean locally, so the hosted run still screens for real. Each attempt prints its outcome, every failing check (not only the first), tokens, cost and draft; the end shows the passes per case and prompt, the judged count and the known cost, with any calls not yet settled and their upper bound. The defaults (seven cases, both prompts, three runs: 42 attempts) fit the default `--max 42`. It exits 0 only if every attempt drafted. Change the prompt or the offer locally and run it again; open the PR only once it passes. Its calls are outside the app's ledger; Azure's budget and anomaly alerts cover them.
 
 ## 6. Teardown (`teardown`, owner-dispatched)
 

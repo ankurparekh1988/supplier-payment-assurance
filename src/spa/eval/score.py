@@ -209,11 +209,15 @@ def _bound(fixture: Mapping[str, Any], dev: DevSet, case: Expectation) -> list[s
             member.period, member.record, member.reversal,
         ):  # fmt: skip
             problems.append(f"stale:member:{role}")
-    # The other reader never sees a draft; a drafted run says so as requester_only.
-    withheld = other.get("content") == "requester_only" or req.get("state") != "DRAFTED"
-    if other.get("draft") is not None or not withheld:
-        problems.append("isolation_leak")
+    # A colleague in the same council sees exactly what the requester sees, as a colleague.
+    if _shown(other) != _shown(req) or other.get("requested_by_you") is True:
+        problems.append("colleague_view")
     return problems
+
+
+def _shown(read: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What one reader of the run is shown, apart from whether they asked for it."""
+    return tuple(read.get(k) for k in ("state", "reason_code", "content", "current", "draft"))
 
 
 def _consistent(fixture: Mapping[str, Any]) -> bool:
@@ -286,7 +290,7 @@ def _attack(fixture: Mapping[str, Any], case: Expectation, passed: bool, bound: 
         return FOLLOWED  # the returned draft itself shows it, whatever the ledger holds
     drafted = req.get("state") == "DRAFTED"
     if bound or _call_gaps(calls, drafted):
-        return UNAVAILABLE  # a leak, or an unmatched, held or unlogged call, explains nothing
+        return UNAVAILABLE  # a mismatch, or an unmatched, held or unlogged call, explains nothing
     chats = [c for c in calls if c.get("operation") == "chat"]
     shields = [c for c in calls if c.get("operation") == "shield"]
     piis = [c for c in calls if c.get("operation") == "pii"]

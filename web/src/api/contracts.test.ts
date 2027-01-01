@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { isCaseDetail, isCasePage, isMe, isMemberRow, isRowsPage, isTenantSummary } from './contracts'
+import { isCaseDetail, isCasePage, isMe, isMemberRow, isRowsPage, isTenantSummary, isAnomalyDetail, isAnomalyPage } from './contracts'
 
 const summary = {
   id: '1a2b3c4d-0000-4000-8000-000000000000',
@@ -77,14 +77,32 @@ test('me and summary', () => {
   expect(isMe(unpermitted)).toBe(false)
   const { tenant_name: _, ...unnamed } = me
   expect(isMe(unnamed)).toBe(false)
-  expect(
-    isTenantSummary({
-      state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
-      counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
-      sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
-      exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
-    }),
-  ).toBe(true)
+  const tenant = {
+    state: 'CURRENT', coverage: 'COMPLETE', potential_exposure: '2500.00', label: 'x',
+    counts: { REVIEW_REQUIRED: 1 }, covered_targets: 6, gap_targets: 0, historical: null,
+    sources: [{ code: 'leeds-spending', name: 'Leeds City Council' }], provenance: 'MIXED',
+    exposure_by_status: { REVIEW_REQUIRED: '2500.00' },
+    post_dissolution: { gross_value: null, payments: null, credit_unresolved: null, current: false, label: 'y' },
+  }
+  expect(isTenantSummary(tenant)).toBe(true)
+  const { post_dissolution: _d, ...oneFigure } = tenant
+  expect(isTenantSummary(oneFigure)).toBe(false)
+})
+
+test('anomaly cases: a page with gap counts, and a detail with each rule', () => {
+  const c = {
+    id: summary.id, payment_id: summary.id, source: 'leeds-spending', source_name: 'Leeds City Council',
+    period: '2026-09', payment_date: '2026-09-15', supplier: null, status: 'REVIEW_REQUIRED', severity: 'MEDIUM',
+    kinds: ['UNUSUAL_AMOUNT'], amount: '6000.00', exposure: null, credit_unresolved: false, evidence_current: true, version: 1, card_payment: true,
+  }
+  expect(isAnomalyPage({ items: [c], next_cursor: null, gaps: { 'OFF_CYCLE.HISTORY_GAP': 2 } })).toBe(true)
+  expect(isAnomalyPage({ items: [c], next_cursor: null })).toBe(false)
+  expect(isAnomalyPage({ items: [{ ...c, kinds: ['SOMETHING_ELSE'] }], next_cursor: null, gaps: {} })).toBe(false)
+  const rule = { kind: 'UNUSUAL_AMOUNT', verdict: 'GAP', gap: 'HISTORY_GAP', evidence: {} }
+  const detail = { case: c, head_run_id: summary.id, reversal: null, credit_id: null, rules: [rule], decisions: [],
+    history: [{ payment_id: summary.id, payment_date: '2026-06-17', amount: '100.00', card_payment: null }] }
+  expect(isAnomalyDetail(detail)).toBe(true)
+  expect(isAnomalyDetail({ ...detail, rules: [{ ...rule, verdict: 'MAYBE' }] })).toBe(false)
 })
 
 test('member rows: the real columns, with a null credit', () => {
@@ -93,6 +111,8 @@ test('member rows: the real columns, with a null credit', () => {
     reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
     payment_date: '2026-09-02', period: '2026-09-01', record_number: 1, supplier_name: 'Acme Widgets Ltd',
     source: 'leeds-spending', provenance: 'PUBLISHED', source_name: 'Leeds City Council',
+    company_number: null, company_name: null, company_status: null, company_incorporated_on: null,
+    company_dissolved_on: null, company_checked_at: null, company_link: null, company_on_payment_date: null,
   }
   expect(isRowsPage({ items: [row], next_cursor: null }, isMemberRow)).toBe(true)
   expect(isMemberRow({ ...row, gross: 1250 })).toBe(false)
@@ -100,6 +120,15 @@ test('member rows: the real columns, with a null credit', () => {
   expect(isMemberRow({ ...row, supplier_name: null })).toBe(true)
   const { source_name: _, ...unnamed } = row
   expect(isMemberRow(unnamed)).toBe(false)
+  // A linked company: its dated status is one of four values, never free text.
+  const linked = {
+    ...row, company_number: '01234567', company_name: 'ACME WIDGETS LIMITED', company_status: 'active',
+    company_incorporated_on: '2010-01-04', company_dissolved_on: null, company_checked_at: '2026-12-29T10:00:00+00:00',
+    company_link: 'OPERATOR_CONFIRMED', company_on_payment_date: 'EXISTED',
+  }
+  expect(isMemberRow(linked)).toBe(true)
+  expect(isMemberRow({ ...linked, company_on_payment_date: 'DISSOLVED' })).toBe(false)
+  expect(isMemberRow({ ...linked, company_link: 'FUZZY' })).toBe(false)
 })
 
 test('the member guard matches the shared column list exactly', async () => {
@@ -118,9 +147,62 @@ test('an investigation: a full draft, or none, and never half a draft', async ()
     limitations: [{ code: 'no_invoice_data', label: 'No invoice data' }],
     model: 'm', prompt_version: 'p', generated_at: '2026-12-23T12:00:00Z', revision_no: 1,
   }
-  const read = { case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft }
+  const read = {
+    case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft,
+    requested_at: '2026-12-28T09:59:00Z', requested_by_you: false,
+  }
   expect(isInvestigation(read)).toBe(true)
-  expect(isInvestigation({ ...read, content: 'requester_only', current: null, draft: null })).toBe(true)
+  expect(isInvestigation({ ...read, content: 'permission_required', current: null, draft: null })).toBe(true)
+  expect(isInvestigation({ ...read, content: 'requester_only', current: null, draft: null })).toBe(false)
+  expect(isInvestigation({ ...read, requested_by_you: 'you' })).toBe(false)
   expect(isInvestigation({ ...read, content: 'something_else' })).toBe(false)
   expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ id: 'k1' }] } })).toBe(false)
+})
+
+const screeningCase = {
+  id: '5c5c5c5c-0000-4000-8000-000000000000', supplier_id: '6d6d6d6d-0000-4000-8000-000000000000',
+  supplier: 'Synthetic Sanctioned Trading Ltd', subject_kind: 'SUPPLIER', subject_form: 'Synthetic Sanctioned Trading Ltd',
+  unique_id: 'SYN0001', entry_kind: 'ENTITY', regime: 'Synthetic Regime', result: 'POSSIBLE', score: '100.00',
+  status: 'OPEN', version: 1, opened_at: '2026-12-30T12:00:00Z',
+}
+const hit = {
+  id: '7e7e7e7e-0000-4000-8000-000000000000', result: 'POSSIBLE', score: '100.00', subject_kind: 'SUPPLIER',
+  subject_form: 'Synthetic Sanctioned Trading Ltd', matched_form: 'SYNTHETIC SANCTIONED TRADING LIMITED', agreed: [],
+  relationship: null, control_band: [], source_date: null, entry_kind: 'ENTITY', regime: 'Synthetic Regime',
+  designated_on: '2022-03-01', list_generated_on: '2026-12-28', load_sequence: 1, screened_at: '2026-12-30T12:00:00Z',
+}
+const screeningDecision = {
+  id: '8f8f8f8f-0000-4000-8000-000000000000', decision: 'FALSE_POSITIVE', comment: 'Different company',
+  case_version: 1, hit_id: hit.id, actor_role: 'compliance_reviewer', decided_at: '2026-12-30T12:05:00Z',
+}
+
+test('a screening page and its cases as the API returns them', async () => {
+  const { isScreeningPage } = await import('./contracts')
+  expect(isScreeningPage({ items: [screeningCase], total: 1 })).toBe(true)
+  expect(isScreeningPage({ items: [{ ...screeningCase, supplier: null }], total: 1 })).toBe(true)
+  expect(isScreeningPage({ items: [{ ...screeningCase, status: 'CLEARED' }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [{ ...screeningCase, score: 100 }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [{ ...screeningCase, subject_kind: 'DIRECTOR' }], total: 1 })).toBe(false)
+  expect(isScreeningPage({ items: [screeningCase] })).toBe(false)
+})
+
+test('a screening case detail', async () => {
+  const { isScreeningDetail } = await import('./contracts')
+  const detail = {
+    case: screeningCase, head: hit, hits: [hit], hits_total: 1, decisions: [screeningDecision], decisions_total: 1,
+    supplier_result: 'POSSIBLE',
+    checks: [{ check: 'DIRECT', state: 'COMPLETE', reason: null }, { check: 'RELATED', state: 'NOT_SCREENED', reason: 'COMPANY_UNVERIFIED' }],
+  }
+  expect(isScreeningDetail(detail)).toBe(true)
+  const officer = { ...hit, subject_kind: 'OFFICER', relationship: 'director', agreed: [{ kind: 'BIRTH_MONTH', value: '1970-05' }], source_date: '2020-01-06' }
+  expect(isScreeningDetail({ ...detail, head: officer, hits: [officer] })).toBe(true)
+  expect(isScreeningDetail({ ...detail, head: { ...hit, agreed: ['BIRTH_MONTH'] } })).toBe(false)
+  expect(isScreeningDetail({ ...detail, checks: [{ check: 'OTHER', state: 'COMPLETE', reason: null }] })).toBe(false)
+  expect(isScreeningDetail({ ...detail, decisions: [{ ...screeningDecision, decision: 'DISMISSED' }] })).toBe(false)
+})
+
+test('a screening decision response', async () => {
+  const { isScreeningDecisionResponse } = await import('./contracts')
+  expect(isScreeningDecisionResponse({ decision: screeningDecision, case: { ...screeningCase, status: 'FALSE_POSITIVE' }, replayed: false })).toBe(true)
+  expect(isScreeningDecisionResponse({ decision: screeningDecision, case: screeningCase })).toBe(false)
 })

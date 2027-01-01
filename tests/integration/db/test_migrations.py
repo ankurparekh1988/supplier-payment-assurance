@@ -130,6 +130,7 @@ async def test_upgrade_downgrade_upgrade_is_identical(cluster: Cluster, fresh: s
         ("0005", "0006"),
         ("0006", "0007"),
         ("0007", "0008"),
+        ("0019", "0020"),
     ],
 )
 async def test_each_revision_downgrades_to_the_previous_shape(
@@ -221,6 +222,10 @@ _SUCCESSFUL_RUN = [
 async def _clear_runs(admin: AsyncConnection) -> None:
     await admin.exec_driver_sql("SET session_replication_role = replica")
     for table in (
+        "spa.anomaly_decision",
+        "spa.anomaly_case",
+        "spa.anomaly_flag",
+        "spa.anomaly_run",
         "spa.investigation_request",
         "spa.investigation",
         "spa.review_decision",
@@ -242,6 +247,16 @@ async def _clear_runs(admin: AsyncConnection) -> None:
         "spa.duplicate_reversal",
         "spa.duplicate_run_slot",
         "spa.duplicate_run",
+        "spa.screening_decision",
+        "spa.screening_hit",
+        "spa.screening_case",
+        "spa.screening_result",
+        "spa.screening_run",
+        "spa.sanction_load",
+        "spa.sanction_entry",
+        "spa.sanction_list",
+        "spa.supplier_company",
+        "spa.company_check",
         "spa.supplier_resolution",
         "spa.supplier_alias",
         "spa.supplier",

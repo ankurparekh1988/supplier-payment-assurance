@@ -13,14 +13,14 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Final, Literal, Protocol
+from typing import Final, Literal
 from uuid import UUID
 
 from spa.agent.gate import RunGate
 from spa.agent.guard import ToolGuard, ToolLimits
 from spa.agent.ports import AgentReads, AgentRefusal, RunAuthority, RunBinding, utcnow
 from spa.agent.prompts import A5
-from spa.agent.runner import RunOutput, limits_for, run_investigation
+from spa.agent.runner import RefusedDraft, RunOutput, limits_for, run_investigation
 from spa.app.ai import (
     AiOperation,
     AiPorts,
@@ -41,14 +41,13 @@ logger = logging.getLogger("spa.agent")
 APPROVAL_KIND: Final = "spa24.live-approval/1"
 AGENT_START_CUTOFF: Final = timedelta(seconds=90)
 """The 300 s execution less a 90 s run, 90 s of cleanup and a 30 s margin (design §9.3)."""
-NOT_APPROVED: Final = "agent_not_available"
 
 
 def approval_digest(request: RunRequest, prompt: str) -> str:
-    """The owner's approval digest for one request and prompt (design §9.4).
+    """One request's own digest: its start step stores it, once per tenant (ADR 0019).
 
     Args:
-        request (RunRequest): The intended fresh request: tenant, case, run number and
+        request (RunRequest): The started run's request: tenant, case, run number and
             requester.
         prompt (str): The prompt version the run will use.
 
@@ -69,101 +68,6 @@ def approval_digest(request: RunRequest, prompt: str) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
-
-
-def next_run_no(current: int | None) -> int:
-    """The run number the next request for a case creates, for the owner's digest.
-
-    Args:
-        current (int | None): The case's current run number; None or 0 when never requested.
-
-    Returns:
-        int: One more than the current run, or 1.
-    """
-    return (current or 0) + 1
-
-
-class Approval(Protocol):
-    """Whether a started run is approved, and the digest its start step consumes."""
-
-    @property
-    def prompt(self) -> Instructions:
-        """The prompt an approved run uses."""
-        ...
-
-    def digest(self, request: RunRequest) -> str | None:
-        """The approval digest this request consumes, or None when it isn't approved."""
-        ...
-
-
-class FixedApproval:
-    """The configured approval: a fixed set of requests, each once, under one prompt.
-
-    Each digest names one run; the start step's per-tenant unique digest spends it once.
-    """
-
-    def __init__(self, digests: tuple[str, ...], prompt: Instructions) -> None:
-        """Keep the owner's digests and the prompt they name.
-
-        Args:
-            digests (tuple[str, ...]): ``SPA_AGENT_APPROVAL``'s digests.
-            prompt (Instructions): The prompt ``SPA_AGENT_PROMPT`` names.
-        """
-        self._digests = frozenset(digests)
-        self._prompt = prompt
-
-    @property
-    def prompt(self) -> Instructions:
-        """The approved prompt.
-
-        Returns:
-            Instructions: As configured.
-        """
-        return self._prompt
-
-    def digest(self, request: RunRequest) -> str | None:
-        """The digest when this request and prompt are the approved ones.
-
-        Args:
-            request (RunRequest): The started run's locked request fields.
-
-        Returns:
-            str | None: The digest, or None for any other request.
-        """
-        computed = approval_digest(request, self._prompt.version)
-        return computed if computed in self._digests else None
-
-
-class EveryRun:
-    """Tests only: every request is approved with its own digest, so each starts once."""
-
-    def __init__(self, prompt: Instructions) -> None:
-        """Keep the prompt.
-
-        Args:
-            prompt (Instructions): The prompt every run uses.
-        """
-        self._prompt = prompt
-
-    @property
-    def prompt(self) -> Instructions:
-        """The prompt.
-
-        Returns:
-            Instructions: As given.
-        """
-        return self._prompt
-
-    def digest(self, request: RunRequest) -> str | None:
-        """This request's own digest.
-
-        Args:
-            request (RunRequest): The started run's locked request fields.
-
-        Returns:
-            str | None: Always the computed digest.
-        """
-        return approval_digest(request, self._prompt.version)
 
 
 class ExecutionBound:
@@ -302,6 +206,26 @@ def run_summary(
     return "agent.run_summary " + " ".join(f"{k}={v}" for k, v in fields)
 
 
+def refused_line(rid: UUID, prompt: str, refused: RefusedDraft) -> str:
+    """A refused synthetic draft's own line, beside the run's evidence line.
+
+    Args:
+        rid (UUID): The ledger run id (masked here).
+        prompt (str): The prompt version.
+        refused (RefusedDraft): The draft, its failing rule and where it failed.
+
+    Returns:
+        str: ``agent.refused_draft``, its fields, every failing check and the draft as
+        compact JSON, last.
+    """
+    draft = json.dumps(refused.draft, separators=(",", ":"), sort_keys=True)
+    checks = ",".join(f"{code}:{at or 'none'}" for code, at in refused.checks) or "none"
+    return (
+        f"agent.refused_draft run_ref={run_ref(rid)} prompt={prompt} rule={refused.rule} "
+        f"at={refused.at or 'none'} checks={checks} draft={draft}"
+    )
+
+
 def run_trail(rid: UUID, prompt: str, trail: Sequence[CallTrace]) -> str:
     """The evidence line of a run that ended before its output: its run and calls only.
 
@@ -327,7 +251,7 @@ class LiveRunner:
         self,
         reads_for: ReadsFor,
         ports_for: PortsFor,
-        approval: Approval,
+        prompt: Instructions,
         bound: ExecutionBound,
         steps: CaseFileSteps,
         *,
@@ -340,7 +264,7 @@ class LiveRunner:
         Args:
             reads_for (ReadsFor): The agent's reads over a run authority.
             ports_for (PortsFor): Metered ports over a run's gate.
-            approval (Approval): Which request may start, and its prompt.
+            prompt (Instructions): The prompt every run uses.
             bound (ExecutionBound): The execution's one-run bound and exit signal.
             steps (CaseFileSteps): The fenced case-file steps.
             deployment (str): The chat deployment the run records.
@@ -349,7 +273,7 @@ class LiveRunner:
         """
         self._reads_for = reads_for
         self._ports_for = ports_for
-        self._approval = approval
+        self._prompt = prompt
         self._bound = bound
         self._steps = steps
         self._deployment = deployment
@@ -360,16 +284,14 @@ class LiveRunner:
         self, task: Task, rid: UUID, lease: Lease, takeover: Takeover, request: RunRequest,
         runs: Runs,
     ) -> RunResult:  # fmt: skip
-        """Run a started run if, and only if, its request is the approved one.
+        """Run a started run, once per request.
 
         Returns:
             RunResult: ``DRAFTED`` once its candidate is written, else the closing code.
         """
         self._bound.enter()
-        digest = self._approval.digest(request)
-        if digest is None:
-            return RunResult("INCOMPLETE", NOT_APPROVED)  # no agent read, nothing spent
-        prompt = self._approval.prompt
+        prompt = self._prompt
+        digest = approval_digest(request, prompt.version)
         reads = self._reads_for(runs)
         binding = await reads.bind_run(task, rid, lease.gen, takeover)
         if not isinstance(binding, RunBinding):
@@ -406,6 +328,8 @@ class LiveRunner:
             return replace(result, stop_unverified=True) if unverified else result
         finally:
             logger.info(run_summary(rid, prompt.version, out, trail, registered))
+            if out.refused is not None:
+                logger.info(refused_line(rid, prompt.version, out.refused))
 
     async def _finish(self, task: Task, rid: UUID, lease: Lease, out: RunOutput) -> RunResult:
         model = self._label

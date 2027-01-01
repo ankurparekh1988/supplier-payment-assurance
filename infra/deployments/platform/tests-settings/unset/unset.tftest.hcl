@@ -148,8 +148,8 @@ run "without_the_setting_consume_is_fake" {
   command = apply
 
   assert {
-    condition     = var.agent_approval == null && var.agent_check_subject == null
-    error_message = "A removed or blank setting leaves the approval and the subject null."
+    condition     = var.ai_mode == "fake" && var.agent_check_subject == null
+    error_message = "A removed or blank setting leaves AI fake and the subject null."
   }
 
   assert {
@@ -159,6 +159,6 @@ run "without_the_setting_consume_is_fake" {
 
   assert {
     condition     = length([for e in module.platform.job_env_names["worker"] : e if startswith(e, "SPA_AI_") || startswith(e, "SPA_AGENT_")]) == 0
-    error_message = "Without the setting consume has no AI or approval settings."
+    error_message = "Without the setting consume has no AI settings."
   }
 }

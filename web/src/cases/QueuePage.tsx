@@ -10,6 +10,7 @@ import { FilterToolbar, GROUP } from '../forms/FilterToolbar'
 import { Loader } from '../Loader'
 import { exposureSplit } from './exposure'
 import { PageContainer, RECOVERY } from '../PageContainer'
+import { Metric, RecoverySwitch, SeparateFigures } from './RecoveryHeader'
 import { caseHref } from '../routes'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -149,6 +150,7 @@ export function QueuePage({ client, focus, limit }: Props) {
   return (
     <>
       <PageContainer title="Duplicate recovery review" subtitle="Review potential duplicate supplier payments within your organisation." trail={RECOVERY} focus={focus} />
+      <RecoverySwitch current="duplicates" />
       <EvidenceBanner summary={summary} />
       {/* The server searches every case the organisation holds, so the note says so. */}
       <FilterToolbar label="Find cases" note="Searches all of your organisation's cases, not only this page.">
@@ -304,7 +306,7 @@ export function QueuePage({ client, focus, limit }: Props) {
 
 /** Numbered pages, centred: First, Previous, the numbers, Next, Last; the range on the
  * left and cases per page on the right. Shown only when the cases fill more than a page. */
-function Pager(props: {
+export function Pager(props: {
   page: number
   size: number
   total: number
@@ -369,7 +371,7 @@ function Pager(props: {
 }
 
 /** A labelled native select: real options on every device, sized to the form. */
-function Choice({
+export function Choice({
   id, label: text, value, onChange, children,
 }: {
   id: string
@@ -433,23 +435,6 @@ function EvidenceBanner({ summary }: { summary: TenantSummary | { error: string 
   )
 }
 
-/** One summary metric: title, value (a dash when the server has none) and a caption. */
-function Metric({ title, value, caption }: { title: string; value: string; caption: string }) {
-  return (
-    <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
-      <Typography component="h3" variant="h3">
-        {title}
-      </Typography>
-      <p className="metric-value" style={{ margin: '8px 0' }}>
-        {value}
-      </p>
-      <p className="caption" style={{ margin: 0 }}>
-        {caption}
-      </p>
-    </Paper>
-  )
-}
-
 function SummaryCards({ s }: { s: TenantSummary }) {
   const periods = s.covered_targets + s.gap_targets
   // The card shows what is still open; decisions move their cases' exposure beside it.
@@ -484,6 +469,7 @@ function SummaryCards({ s }: { s: TenantSummary }) {
       <p className="caption" style={{ margin: '12px 0 0' }}>
         {s.potential_exposure !== null ? `Total ${formatMoney(s.potential_exposure)}: ${s.label}` : s.label}
       </p>
+      <SeparateFigures summary={s} only="second" />
       {s.provenance !== null && (
         <p className="provenance" style={{ margin: '4px 0 0' }}>
           Evidence: {provenanceText(s.provenance, s.sources)}

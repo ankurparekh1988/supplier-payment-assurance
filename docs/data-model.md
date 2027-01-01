@@ -19,7 +19,7 @@ Any login role may be fenced with `NOLOGIN`; a role that never logs in may never
 | Role | Logs in | Purpose | Reaches today |
 | --- | --- | --- | --- |
 | `spa_migrator` | yes | Owns the schema; used only by migrations | Everything it owns, still bound by forced RLS |
-| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change; `payment` (read only, under the engagement policy) |
+| `spa_app` | yes | API request use cases | Tenant rows of the selected tenant; sessions and challenges; the bootstrap and lock functions; outbox metadata and the columns replay and fail change; `payment` (read only, under the engagement policy); supplier identity evidence and the spelling-to-supplier columns (read only) |
 | `spa_worker` | yes | Queue worker, retention and council ingestion | As `spa_app`, plus the outbox lease, outcome and failure columns, `processed_event`, poison obligations, retention deletes in the selected tenant, the lock function, and the ingestion and normalization tables (import runs, source manifests, raw staging, rejections and the current-version views), which no other runtime role can reach |
 | `spa_dispatcher` | yes | Outbox sweep and poison publication | Outbox **metadata columns** in every tenant, and the tenant and dedup key of `processed_event`; nothing else |
 | `spa_scanner` | yes | Document scan job | Nothing yet (its constrained functions are planned) |
@@ -404,8 +404,9 @@ never an edit.
 
 - **Immutable and tenant-scoped.** Every supplier row is insert-only: updates, deletes
   and truncation are refused, even for the owner. Each table has forced RLS and the
-  tenant policy. Only the worker reads or writes them, and the views are
-  `security_invoker`.
+  tenant policy. Only the worker writes them, and the views are `security_invoker`.
+  The API reads only the columns that join a published spelling to its supplier
+  (column grants), to show a member's company.
 - **Short transactions, then publication.** Payments aren't changed. A version's keys,
   suppliers and aliases are written in chunks of 5,000 spellings, each its own
   transaction. Each chunk is idempotent, so a crash between chunks leaves only correct
@@ -444,6 +445,83 @@ never an edit.
   refused if any supplier row exists.
 - **Within the worker's own code**, as for payments: these rules protect the worker's
   path, not against a compromised worker.
+
+## Supplier identity
+
+A supplier is a name grouping, not a company. Linking it to a Companies House company is
+a separate, on-demand step (`python -m spa.screening company ...`), and the link is
+evidence a person can read and reverse, never a change to the grouping.
+
+| Table | Holds | Guarded by |
+| --- | --- | --- |
+| `company_check` | One record per Companies House read for a supplier: a search (the query, every candidate scored by the frozen `screen-name/1` rule, whether it read every result) or a profile (number, name, raw status, incorporation and dissolution dates, previous names), with its outcome and the SHA-256 of the response | Only a found profile carries company facts, and only an answered read carries a digest; a failure (`NO_KEY`, `CH_UNAVAILABLE`, `CH_RATE_LIMITED`, or `CH_INCOMPLETE` at the per-supplier cap) is recorded too. Classification fixed to `STANDARD`, with the screening policy |
+| `supplier_company` | Each supplier's link history as numbered versions: `LINK` (number, method `AUTO_EXACT_CURRENT` or `OPERATOR_CONFIRMED`, and the profile check it rests on) or `UNLINK` | Versions run 1, 2, … with no gap (a self-reference to the previous one). A link cites a found profile of the same tenant, supplier and number. An unlink follows a link. An automatic link is only ever version 1, so a supplier a person has unlinked is never re-linked automatically. Classification fixed to `STANDARD` |
+
+- **Applicability by legal form.** Identity applies only to a supplier whose name ends
+  in a company legal form (Ltd, PLC, LLP and their long forms); anyone else is
+  `NOT_APPLICABLE`, never searched or verified, never pending, even if linked.
+- **Automatic links are narrow.** Exactly one active company whose current name equals
+  the supplier's after normalization among the results returned, no other exact name
+  with an unknown status, confirmed by a profile read of that same number. A search
+  that stopped at five pages still qualifies, and its stop stays in the evidence; an
+  exact company on an unread page can't be seen. Everything else waits for a person to
+  confirm a number at a prompt.
+- **Re-checks.** A failed or empty read of the linked number leaves the link in place
+  but the identity not screened, with its reason, until a later read succeeds. A
+  confirmed profile with changed facts becomes a new link version, so the dated view
+  follows it; the same facts write nothing. Reads of other numbers never displace it.
+- **Status on a payment date** comes only from the linked profile's incorporation and
+  dissolution dates: before incorporation, existed, after dissolution, or unknown when
+  a date is missing or the dates disagree. The current status is shown apart.
+- **Immutable and tenant-scoped**, as for suppliers: insert-only, forced RLS and the
+  tenant policy. The worker writes; the API only reads. Migration `0017` is refused
+  on downgrade if any row exists.
+- **Request limits** are settings: 550 requests per 300 s, 250 per supplier, at most
+  five pages of 100 per search, no retry. After a 429 nothing more is sent in that run.
+  An incomplete or failed read leaves the supplier pending with its reason, never "no
+  company".
+
+## Sanctions screening
+
+The UK Sanctions List is reference data shared by every tenant, so its tables have no
+tenant column; what a tenant's suppliers matched is the tenant's own restricted data.
+
+| Table | Holds | Guarded by |
+| --- | --- | --- |
+| `sanction_list` | One version per distinct file: its SHA-256, DateGenerated, how it was validated (the published schema's path and SHA-256, or fields only) and its counts | Shared, insert-only; read by the app and the worker |
+| `sanction_entry` | Each designation of a version: Unique ID, kind (individual, entity, ship), regime, date designated, every name and alias, registration numbers, postcodes, birth months, nationalities | Shared, insert-only, keyed by version and Unique ID |
+| `sanction_load` | Every load attempt, numbered 1, 2, … with no gap: `SUCCEEDED` with the version it activated, or `FAILED` with its reason (`NOT_XML`, `DOCTYPE`, `SCHEMA`, `FIELDS`) | Shared, insert-only. The latest attempt alone decides the active list |
+| `screening_run` | One run for a tenant: the attempt and version it used (none when no list is active), the rule, and counts by result | Tenant-scoped, insert-only, classification fixed to `SCREENING` |
+| `screening_result` | Each supplier's result in a run, with the direct, identity and related check states and reasons, and the linked company its related check read | As above. A hit count goes with `STRONG` or `POSSIBLE`; `NO_MATCH` needs every applicable check complete |
+| `screening_case` | One case per supplier, subject (the supplier, or one of its officers or PSCs) and listed entry: status (`OPEN`, `CONFIRMED`, `FALSE_POSITIVE`), version and current hit | As above; never deleted. A moved head raises the version by one and reopens the case; a status changes only to the decision recorded for its version |
+| `screening_hit` | Each hit's evidence: both names, the score, which identifiers agreed and their compared values, the result, a related subject's role, natures of control and appointed or notified date, and a digest of that evidence | As above, insert-only; at most one hit per case in a run |
+| `screening_decision` | A compliance reviewer's Confirmed or False positive, with a comment (up to 2,000 characters), on one case version and its head hit: the reviewer's pseudonym and role, when, and the request's idempotency key and digest | As above, insert-only, written by the app; one per case version. It is the decision's only record: no audit event |
+
+- **Activation never rolls back.** The active list is the latest attempt's version if
+  it succeeded, otherwise none (`NO_ACTIVE_LIST`, `LIST_INVALID`). A file not newer than
+  the last version is refused without an attempt, except that version's own file,
+  which is validated again and reactivated. The active file again is a no-op only when
+  it validates; failing, it is a failed attempt. Loads take a lock and a concurrent one
+  is refused. A run publishes only if no load was recorded after it read the list,
+  checked under that lock held shared; otherwise it writes nothing.
+- **Results.** `STRONG` is a name scoring 85 or more under `screen-name/2` (a
+  single-word name is compared whole) with an agreeing identifier: for a company (the
+  supplier) a listed entity's company number or registered-office postcode, for a
+  corporate officer or PSC its registration number only,
+  for a person (an individual officer or PSC) a listed individual's birth month or
+  nationality. `POSSIBLE` is the name alone, and a listed ship is always `POSSIBLE`. A
+  non-company supplier's old link corroborates nothing, and its officers and PSCs are
+  never read. A check that couldn't run, or read only part of a register, makes a
+  hit-free result `NOT_SCREENED`; only personal details that agreed are stored.
+- **Cases keep their evidence.** Each run's hit on the same entry joins the case when
+  its evidence digest differs from the head's (a new link, another agreeing number, a
+  better alias, a changed entry), or when a newer list gives the same evidence; only a changed digest moves
+  the head and version and reopens the case. A replay adds nothing. Runs and loads are numbered, never rewritten. Migrations `0018`
+  and `0019` are refused on downgrade if any row exists.
+- **Review.** The app reads these tables only for a compliance reviewer, whose
+  transaction holds the screening permission; any other role, or another tenant, sees
+  no row and no count. Payments since a designation stay a worker read (the CLI's
+  single-supplier `screen`): the app reaches payments only through the base table.
 
 ## Duplicate candidates
 
@@ -625,6 +703,42 @@ unclassified.
   organisation. The tenant is always the one chosen from the person's live membership;
   the name is never read from a data source and never decides access.
 
+## Anomaly cases
+
+Migration `0020`. Single-payment rule flags (`anom/1`), run by the worker over a pinned
+detection and decided by people. Every table is tenant-bearing with forced row-level
+security, like the case tables. The rules and planted results are on the
+[evidence page](evidence/anomaly-rules.md).
+
+| Table | Holds | Mutability |
+| --- | --- | --- |
+| `anomaly_run` | One run of one month: rule fingerprint, pinned duplicate run, the month slots it read, snapshot and company digests, company watermark and row count, counts by rule, verdict and gap reason | worker, insert-only |
+| `anomaly_flag` | One flag: payment, rule, severity, every rule's outcome for the payment, credit status | worker, insert-only |
+| `anomaly_case` | A case per payment: status, version, head run, digest, rules, severity, exposure, credit unresolved | updated only through its guard |
+| `anomaly_decision` | A person's decision on one version, citing the head run and digest | app, insert-only |
+
+- **Runs are pinned and rechecked.** In the write transaction the worker locks each month
+  it read and checks that the snapshot, the latest sealed duplicate run, the company
+  evidence and the cases are still the ones it computed from; any difference refuses the
+  write.
+- **Cases follow the evidence.** A new digest on an undecided case is a new version; a
+  new digest on a decided case, or any flag on a superseded case, reopens it; an
+  undecided case no longer flagged is superseded; unchanged evidence only moves the head
+  run. A superseded case keeps the rules that flagged it, but shows no exposure or credit
+  mark, since no rule flags the payment now.
+- **Decisions bind to current evidence.** A decision must cite the case's head run and
+  digest at its locked version, and the head run must be current.
+- **Currency** comes from one fixed function, `spa.anomaly_evidence_state()`, owned by
+  the same no-login reader as `spa.case_evidence_state()`. It returns each
+  month's latest run as `CURRENT` or `STALE`, and each current month without a run as
+  `MISSING`. A run is current only while its pinned duplicate run's own month slots still
+  hold too: that run reads later months than the anomaly run does, where a credit can
+  reverse a payment.
+- **Company evidence is counted as well as timed.** Link and check rows are stamped
+  when inserted, not when committed, so a run records the tenant's row count beside the
+  latest time; a check that commits after the run moves the count and makes it stale.
+- **Migration:** a downgrade is refused while any anomaly row exists.
+
 ## Window state and checkpoints
 
 A hosted window has one state row, `spa.window_state`: `RESTORING`, `OPEN`, `CLOSING` or
@@ -750,5 +864,4 @@ Each check is also run against a deliberately broken schema to prove it fires.
 ## Planned tables
 
 Added by later increments, each with a registry entry and the same template:
-the shared sanctions list root; screening results; documents, with the scanner's
-constrained functions.
+documents, with the scanner's constrained functions.

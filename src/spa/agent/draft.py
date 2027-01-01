@@ -1,13 +1,16 @@
-"""``draft/2``: the model's answer as typed claims over refs, with no free text anywhere.
+"""``draft/3``: the model's answer as typed claims over refs, with no free text anywhere.
 
-Every string in a draft is a closed code, a ref, a claim id or a closed path. The schema
+Every string in a draft is a closed code, a ref or a claim id. The schema
 is offered to the model as its strict response format, and :func:`parse` enforces it
 again on whatever comes back: an extra key, an unknown code or a bound exceeded is a
-schema failure, whatever the text says.
+schema failure, whatever the text says. What each claim cites isn't the model's to say:
+:func:`citations` derives it from the claim's predicate and refs.
 """
 
 import json
 import re
+import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -29,7 +32,7 @@ PAIR_PATHS: Final[dict[str, tuple[str, ...]]] = {
 """The pair predicates: each compares these paths of the flag pair's two members."""
 SINGLE_PATHS: Final[dict[str, tuple[str, ...]]] = {
     "flagged_pair": ("earlier", "later"),
-    "credit_matched": ("reversal", "credit"),
+    "credit_matched": ("reversal",),
     "no_credit": ("reversal",),
     "case_severity": ("severity",),
     "case_status": ("status",),
@@ -54,13 +57,6 @@ STANCE: Final = {
     "case_exposure": CONTEXT,
 }  # fmt: skip
 PREDICATES: Final = tuple(STANCE)
-PATHS: Final = (
-    "family", "revision", "severity", "amount", "n", "exposure", "reasons", "status",
-    "role", "gross", "date", "source", "period", "record", "reversal", "supplier_text",
-    "credit", "rule", "disposition", "earlier", "later",
-)  # fmt: skip
-"""Every field a value may name: the case's, a member's and a flag's."""
-
 REASONS: Final[dict[str, tuple[tuple[str, ...], str]]] = {
     "same_amount_and_supplier": (
         ("same_gross", "same_supplier_text"),
@@ -104,15 +100,7 @@ LIMITATIONS: Final = {
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
 }
-BOUNDS: Final = {"claims": 8, "missing": 4, "next_steps": 4, "reasoning": 4, "limitations": 4}
-
-
-@dataclass(frozen=True, slots=True)
-class Value:
-    """A value a claim cites: a ref and one of its fields."""
-
-    ref: str
-    path: str
+BOUNDS: Final = {"claims": 16, "missing": 4, "next_steps": 4, "reasoning": 6, "limitations": 4}
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +111,6 @@ class Claim:
     predicate: str
     subject: str
     object: str | None
-    values: tuple[Value, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +131,7 @@ class Reason:
 
 @dataclass(frozen=True, slots=True)
 class Draft:
-    """A parsed ``draft/2``."""
+    """A parsed ``draft/3``."""
 
     assessment: str
     claims: tuple[Claim, ...]
@@ -154,15 +141,18 @@ class Draft:
     limitations: tuple[str, ...]
 
 
-def _string(enum: Any) -> dict[str, Any]:
+def enum_of(enum: Any) -> dict[str, Any]:
+    """A strict string schema allowing only these values."""
     return {"type": "string", "enum": list(enum)}
 
 
-_REF = {"type": "string", "pattern": f"^{REF.pattern}$"}
-_ID = {"type": "string", "pattern": f"^{CLAIM_ID.pattern}$"}
+# Azure's strict mode doesn't support ``pattern`` or array bounds, so none is offered: the
+# prompt states a ref's and an id's form and each list's limit, and :func:`parse` enforces them.
+_TEXT = {"type": "string"}
 
 
-def _object(properties: dict[str, Any]) -> dict[str, Any]:
+def closed_object(properties: dict[str, Any]) -> dict[str, Any]:
+    """A strict object schema: every property required, no others."""
     return {
         "type": "object",
         "properties": properties,
@@ -171,44 +161,40 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _array(items: dict[str, Any], key: str, minimum: int = 0) -> dict[str, Any]:
-    return {"type": "array", "items": items, "minItems": minimum, "maxItems": BOUNDS.get(key, 2)}
+def array_of(items: dict[str, Any]) -> dict[str, Any]:
+    """An array schema, unbounded: strict mode offers no bounds."""
+    return {"type": "array", "items": items}
 
 
-DRAFT_SCHEMA: Final = _object(
+def _claims(table: dict[str, tuple[str, ...]], other: dict[str, Any]) -> dict[str, Any]:
+    """The claims of one table: their predicates and what they allow as an object.
+
+    The predicate comes first, and no two variants share one, so it alone picks the variant.
+    """
+    return closed_object(
+        {"predicate": enum_of(table), "id": _TEXT, "subject": _TEXT, "object": other}
+    )
+
+
+DRAFT_SCHEMA: Final = closed_object(
     {
-        "assessment": _string(ASSESSMENTS),
-        "claims": _array(
-            _object(
-                {
-                    "id": _ID,
-                    "predicate": _string(PREDICATES),
-                    "subject": _REF,
-                    "object": {"anyOf": [_REF, {"type": "null"}]},
-                    "values": {
-                        "type": "array",
-                        "items": _object({"ref": _REF, "path": _string(PATHS)}),
-                        "minItems": 1,
-                        "maxItems": 4,
-                    },
-                }
-            ),
-            "claims",
+        "assessment": enum_of(ASSESSMENTS),
+        "claims": array_of(
+            {"anyOf": [_claims(PAIR_PATHS, _TEXT), _claims(SINGLE_PATHS, {"type": "null"})]}
         ),
-        "missing": _array(_object({"code": _string(MISSING), "subject": _REF}), "missing"),
-        "next_steps": _array(_object({"code": _string(NEXT_STEPS), "subject": _REF}), "next_steps"),
-        "reasoning": _array(
-            _object({"code": _string(REASONS), "claims": _array(_ID, "pair", minimum=1)}),
-            "reasoning",
+        "missing": array_of(closed_object({"code": enum_of(MISSING), "subject": _TEXT})),
+        "next_steps": array_of(closed_object({"code": enum_of(NEXT_STEPS), "subject": _TEXT})),
+        "reasoning": array_of(
+            closed_object({"code": enum_of(REASONS), "claims": array_of(_TEXT)}),
         ),
-        "limitations": _array(_string(LIMITATIONS), "limitations"),
+        "limitations": array_of(enum_of(LIMITATIONS)),
     }
 )
 """The strict response format offered to the model."""
 
 
 class SchemaError(ValueError):
-    """The text is not a ``draft/2``."""
+    """The text is not a ``draft/3``."""
 
 
 def _keys(value: Any, names: tuple[str, ...]) -> dict[str, Any]:
@@ -229,23 +215,21 @@ def _match(value: Any, pattern: re.Pattern[str]) -> str:
     return value
 
 
-def _list(value: Any, key: str, low: int = 0, high: int | None = None) -> list[Any]:
-    top = BOUNDS[key] if high is None else high
+def _list(
+    value: Any, key: str, bounds: Mapping[str, int], low: int = 0, high: int | None = None
+) -> list[Any]:
+    top = bounds.get(key, sys.maxsize) if high is None else high
     if not isinstance(value, list) or not low <= len(value) <= top:
         raise SchemaError("wrong list")
     return value
 
 
 def _claim(raw: Any) -> Claim:
-    c = _keys(raw, ("id", "predicate", "subject", "object", "values"))
+    c = _keys(raw, ("id", "predicate", "subject", "object"))
     obj = None if c["object"] is None else _match(c["object"], REF)
-    values = tuple(
-        Value(_match(v["ref"], REF), _closed(v["path"], PATHS))
-        for v in (_keys(x, ("ref", "path")) for x in _list(c["values"], "claims", 1, 4))
-    )
     return Claim(
         _match(c["id"], CLAIM_ID), _closed(c["predicate"], PREDICATES),
-        _match(c["subject"], REF), obj, values,
+        _match(c["subject"], REF), obj,
     )  # fmt: skip
 
 
@@ -254,11 +238,26 @@ def _item(raw: Any, codes: Any) -> Item:
     return Item(_closed(i["code"], codes), _match(i["subject"], REF))
 
 
-def parse(text: str) -> Draft:
-    """Parse the model's text as a strict ``draft/2``.
+def citations(claim: Claim) -> tuple[tuple[str, str], ...]:
+    """The (ref, path) pairs a claim rests on, from the predicate tables.
+
+    Args:
+        claim (Claim): A claim whose subject and object fit its predicate.
+
+    Returns:
+        tuple[tuple[str, str], ...]: Each path, for every payment the claim compares.
+    """
+    paths = PAIR_PATHS.get(claim.predicate) or SINGLE_PATHS[claim.predicate]
+    refs = [r for r in (claim.subject, claim.object) if r is not None]
+    return tuple((ref, path) for path in paths for ref in refs)
+
+
+def parse(text: str, *, bounds: Mapping[str, int] = BOUNDS) -> Draft:
+    """Parse the model's text as a strict ``draft/3``.
 
     Args:
         text (str): The response text.
+        bounds (Mapping[str, int]): Each list's limit; a list not named here has none.
 
     Returns:
         Draft: The draft.
@@ -275,17 +274,19 @@ def parse(text: str) -> Draft:
         reasoning = tuple(
             Reason(
                 _closed(r["code"], REASONS),
-                tuple(_match(k, CLAIM_ID) for k in _list(r["claims"], "reasoning", 1, 2)),
+                tuple(_match(k, CLAIM_ID) for k in _list(r["claims"], "reasoning", bounds, 1, 2)),
             )
-            for r in (_keys(x, ("code", "claims")) for x in _list(d["reasoning"], "reasoning"))
+            for r in (
+                _keys(x, ("code", "claims")) for x in _list(d["reasoning"], "reasoning", bounds)
+            )
         )
         return Draft(
             _closed(d["assessment"], ASSESSMENTS),
-            tuple(_claim(c) for c in _list(d["claims"], "claims")),
-            tuple(_item(m, MISSING) for m in _list(d["missing"], "missing")),
-            tuple(_item(n, NEXT_STEPS) for n in _list(d["next_steps"], "next_steps")),
+            tuple(_claim(c) for c in _list(d["claims"], "claims", bounds)),
+            tuple(_item(m, MISSING) for m in _list(d["missing"], "missing", bounds)),
+            tuple(_item(n, NEXT_STEPS) for n in _list(d["next_steps"], "next_steps", bounds)),
             reasoning,
-            tuple(_closed(x, LIMITATIONS) for x in _list(d["limitations"], "limitations")),
+            tuple(_closed(x, LIMITATIONS) for x in _list(d["limitations"], "limitations", bounds)),
         )
     except (KeyError, TypeError) as exc:
         raise SchemaError("malformed") from exc

@@ -143,30 +143,26 @@ variables {
   }
 }
 
-# The approval travels root variable → platform module → consume job, and nowhere else.
-run "approval_reaches_consume_through_the_root" {
+# The AI mode and prompt travel root variable → platform module → consume job, and nowhere else.
+run "live_ai_reaches_consume_through_the_root" {
   command = apply
 
   variables {
-    agent_approval = {
-      digests = ["2222222222222222222222222222222222222222222222222222222222222222"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode      = "azure"
+    agent_prompt = "dup-investigate-a5/6"
   }
 
   assert {
-    condition = {
-      for e in module.platform.job_env_names["worker"] : e => true if startswith(e, "SPA_AGENT_")
-    } == { SPA_AGENT_APPROVAL = true, SPA_AGENT_PROMPT = true }
-    error_message = "The approval reaches the consume job."
+    condition     = contains(module.platform.job_env_names["worker"], "SPA_AI_MODE") && contains(module.platform.job_env_names["worker"], "SPA_AGENT_PROMPT")
+    error_message = "The AI settings reach the consume job."
   }
 }
 
-run "null_removes_it" {
+run "fake_by_default" {
   command = apply
 
   assert {
     condition     = length([for e in module.platform.job_env_names["worker"] : e if startswith(e, "SPA_AI_") || startswith(e, "SPA_AGENT_")]) == 0
-    error_message = "With the approval removed, consume has no AI or approval settings."
+    error_message = "Without ai_mode, consume has no AI settings."
   }
 }

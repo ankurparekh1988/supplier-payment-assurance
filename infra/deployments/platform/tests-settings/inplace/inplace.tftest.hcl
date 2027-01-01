@@ -145,32 +145,26 @@ variables {
 
 # Run only by scripts/tests/settings-path-test.sh, with -verbose: the plan of the second run
 # must show the setting as an in-place update of the consume job and nothing else.
-run "deployed_without_an_approval" {
+run "deployed_fake" {
   command = apply
 }
 
-run "approval_added" {
+run "live_ai_turned_on" {
   command = plan
 
   variables {
-    agent_approval = {
-      digests = ["3333333333333333333333333333333333333333333333333333333333333333"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode = "azure"
   }
 }
 
-run "deployed_with_the_approval" {
+run "deployed_live" {
   command = apply
 
   variables {
-    agent_approval = {
-      digests = ["3333333333333333333333333333333333333333333333333333333333333333"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode = "azure"
   }
 }
 
-run "approval_removed" {
+run "live_ai_turned_off" {
   command = plan
 }

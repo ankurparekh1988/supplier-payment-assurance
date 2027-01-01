@@ -9,6 +9,10 @@ import {
   isFlagRow, isLinkRow, isMe, isMemberRow, isProblem, isRowsPage, isTenantSummary,
   type DecisionRow, type FlagRow, type LinkRow, type MemberRow,
   type Investigation, type InvestigationState, isInvestigation, isInvestigationState,
+  type ScreeningDecisionResponse, type ScreeningDetail, type ScreeningPage, type ScreeningStatus,
+  isScreeningDecisionResponse, isScreeningDetail, isScreeningPage,
+  type AnomalyDecisionCode, type AnomalyDecisionResponse, type AnomalyDetail, type AnomalyPage, type AnomalyStatus,
+  isAnomalyDecisionResponse, isAnomalyDetail, isAnomalyPage,
 } from './contracts'
 
 export class ApiError extends Error {
@@ -24,6 +28,10 @@ export class ApiError extends Error {
 }
 
 export type DecisionBody = { decision: string; expected_version: number; revision_no: number }
+export type ScreeningDecisionBody = { decision: 'CONFIRMED' | 'FALSE_POSITIVE'; comment: string; expected_version: number }
+export type ScreeningQuery = { status?: ScreeningStatus[]; limit?: number; offset?: number }
+export type AnomalyDecisionBody = { decision: AnomalyDecisionCode; expected_version: number }
+export type AnomalyQuery = { status?: AnomalyStatus[]; kind?: string; severity?: string; limit?: number; cursor?: string }
 /** Who an operation was made for: the session epoch, account and tenant at the time. */
 export type Scope = { epoch: number; account: string | null; tenant: string | null }
 /** Why the page's sign-in no longer holds: the session ended, or the account or tenant changed. */
@@ -57,6 +65,16 @@ export type ApiClient = {
   requestInvestigation(id: string, key: string): Promise<InvestigationState>
   /** Sent only while the session is still the scope the decision was made in. */
   decide(id: string, body: DecisionBody, key: string, scope: Scope): Promise<DecisionResponse>
+  screeningCases(q: ScreeningQuery): Promise<ScreeningPage>
+  screeningDetail(id: string): Promise<ScreeningDetail>
+  /** Sent only while the session is still the scope the decision was made in. */
+  decideScreening(id: string, body: ScreeningDecisionBody, key: string, scope: Scope): Promise<ScreeningDecisionResponse>
+  anomalyCases(q: AnomalyQuery): Promise<AnomalyPage>
+  anomalyDetail(id: string): Promise<AnomalyDetail>
+  /** Sent only while the session is still the scope the decision was made in. */
+  decideAnomaly(id: string, body: AnomalyDecisionBody, key: string, scope: Scope): Promise<AnomalyDecisionResponse>
+  /** The nonce a sign-in carries; asked for before anyone is signed in. */
+  signInNonce(): Promise<Challenge>
   challenge(): Promise<Challenge>
   /** Finish a sign-in; with a scope, only while the session is still that scope. */
   complete(idToken: string, accessToken: string, scope?: Scope): Promise<void>
@@ -158,6 +176,20 @@ export function createClient(
     return body
   }
 
+  // Nobody is signed in yet, so this names no account or tenant and touches no session.
+  const signInNonce = async (): Promise<Challenge> => {
+    let response: Response
+    try {
+      response = await fetchImpl('/api/v1/sign-in/nonce', { method: 'POST', cache: 'no-store' })
+    } catch {
+      throw new ApiError('network', 0)
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (!response.ok) throw new ApiError(isProblem(body) ? body.code : 'unexpected', response.status)
+    if (!isChallenge(body)) throw new ApiError('unexpected', response.status)
+    return body
+  }
+
   const query = (q: CaseQuery): string => {
     const params = new URLSearchParams()
     for (const s of q.status ?? []) params.append('status', s)
@@ -195,6 +227,35 @@ export function createClient(
       call(`/api/v1/cases/${id(caseId)}/decisions`, isDecisionResponse, {
         method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
       }),
+    screeningCases: (q) => {
+      const params = new URLSearchParams()
+      for (const s of q.status ?? []) params.append('status', s)
+      if (q.limit !== undefined) params.set('limit', String(q.limit))
+      if (q.offset) params.set('offset', String(q.offset))
+      const text = params.toString()
+      return call(`/api/v1/cases/screening${text ? `?${text}` : ''}`, isScreeningPage, { read: true })
+    },
+    screeningDetail: (caseId) => call(`/api/v1/cases/screening/${id(caseId)}`, isScreeningDetail, { read: true }),
+    decideScreening: (caseId, body, key, s) =>
+      call(`/api/v1/cases/screening/${id(caseId)}/decisions`, isScreeningDecisionResponse, {
+        method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
+      }),
+    anomalyCases: (q) => {
+      const params = new URLSearchParams()
+      for (const s of q.status ?? []) params.append('status', s)
+      if (q.kind) params.set('kind', q.kind)
+      if (q.severity) params.set('severity', q.severity)
+      if (q.limit !== undefined) params.set('limit', String(q.limit))
+      if (q.cursor) params.set('cursor', q.cursor)
+      const text = params.toString()
+      return call(`/api/v1/cases/anomalies${text ? `?${text}` : ''}`, isAnomalyPage, { read: true })
+    },
+    anomalyDetail: (caseId) => call(`/api/v1/cases/anomalies/${id(caseId)}`, isAnomalyDetail, { read: true }),
+    decideAnomaly: (caseId, body, key, s) =>
+      call(`/api/v1/cases/anomalies/${id(caseId)}/decisions`, isAnomalyDecisionResponse, {
+        method: 'POST', body, headers: { 'Idempotency-Key': key }, scope: s,
+      }),
+    signInNonce,
     challenge: () => call('/api/v1/step-up/challenge', isChallenge, { method: 'POST', touches: false }),
     complete: (idToken, accessToken, s) =>
       call('/api/v1/step-up/complete', null, { method: 'POST', body: { id_token: idToken }, token: accessToken, scope: s }),

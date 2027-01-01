@@ -1,0 +1,257 @@
+[
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+1+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0001.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+1+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0002.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+1+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0003.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+1+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0004.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+1+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0005.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+2+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0006.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+2+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0007.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+2+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0008.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+2+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0009.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+2+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0010.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+3+Limited&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0011.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+3+Limited&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0012.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+3+Limited&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0013.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+3+Limited&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0014.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+3+Limited&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0015.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+4+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0016.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+4+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0017.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+4+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0018.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+4+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0019.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+4+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0020.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+5+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0021.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+5+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0022.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+5+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0023.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+5+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0024.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+5+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0025.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+6+Limited&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0026.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+6+Limited&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0027.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+6+Limited&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0028.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+6+Limited&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0029.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+6+Limited&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0030.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+7+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0031.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+7+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0032.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+7+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0033.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+7+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0034.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+7+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0035.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+8+Plc&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0036.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+8+Plc&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0037.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+8+Plc&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0038.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+8+Plc&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0039.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+8+Plc&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0040.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+9+Ltd&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0041.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+9+Ltd&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0042.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+9+Ltd&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0043.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+9+Ltd&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0044.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+9+Ltd&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0045.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+10+Limited&items_per_page=100&start_index=0",
+    "status": 200,
+    "body": "0046.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+10+Limited&items_per_page=100&start_index=100",
+    "status": 200,
+    "body": "0047.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+10+Limited&items_per_page=100&start_index=200",
+    "status": 200,
+    "body": "0048.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+10+Limited&items_per_page=100&start_index=300",
+    "status": 200,
+    "body": "0049.json"
+  },
+  {
+    "request": "GET /search/companies?q=Synthetic+Supplier+10+Limited&items_per_page=100&start_index=400",
+    "status": 200,
+    "body": "0050.json"
+  },
+  {
+    "request": "GET /company/ZZ000001",
+    "status": 200,
+    "body": "0051.json"
+  }
+]

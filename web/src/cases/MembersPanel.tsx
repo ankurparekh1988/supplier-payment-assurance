@@ -157,6 +157,7 @@ export function MembersPanel({ load, showSupplier, showSource, locate }: Props) 
                 </TableSortLabel>
               </TableCell>
               <TableCell scope="col">Reversal</TableCell>
+              <TableCell scope="col">Company on payment date</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -181,12 +182,49 @@ export function MembersPanel({ load, showSupplier, showSource, locate }: Props) 
                   {formatMoney(r.gross)}
                 </TableCell>
                 <TableCell>{r.reversal_status.toLowerCase().replaceAll('_', ' ')}</TableCell>
+                <CompanyCell row={r} />
               </TableRow>
             ))}
           </TableBody>
         </Table>
       )}
     </>
+  )
+}
+
+const ON_DATE: Record<NonNullable<MemberRow['company_on_payment_date']>, string> = {
+  BEFORE_INCORPORATION: 'Not yet incorporated',
+  EXISTED: 'Existed on this date',
+  AFTER_DISSOLUTION: 'Already dissolved',
+  UNKNOWN: 'Unknown: dates incomplete',
+}
+const LINK: Record<NonNullable<MemberRow['company_link']>, string> = {
+  AUTO_EXACT_CURRENT: 'auto-linked (exact current name)',
+  OPERATOR_CONFIRMED: 'operator-confirmed',
+}
+
+/** A member's company status on its payment date, from the company's dates only; the
+ * current status is shown apart, never as the status on that date. */
+export function companyText(r: MemberRow): { status: string; detail: string | null } {
+  if (r.company_number === null || r.company_on_payment_date === null) return { status: 'Not verified', detail: null }
+  const parts = [r.company_number]
+  if (r.company_status) parts.push(`now ${r.company_status.replaceAll('-', ' ')}`)
+  if (r.company_link) parts.push(LINK[r.company_link])
+  if (r.company_checked_at) parts.push(`checked ${formatDate(r.company_checked_at)}`)
+  return { status: ON_DATE[r.company_on_payment_date], detail: parts.join(' · ') }
+}
+
+function CompanyCell({ row }: { row: MemberRow }) {
+  const { status, detail } = companyText(row)
+  return (
+    <TableCell>
+      {status}
+      {detail && (
+        <Box component="span" className="note" sx={{ display: 'block' }}>
+          {detail}
+        </Box>
+      )}
+    </TableCell>
   )
 }
 

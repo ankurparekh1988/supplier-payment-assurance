@@ -24,6 +24,9 @@ module "platform" {
   queue_worker_role_id      = var.queue_worker_role_id
   message_processor_retired = var.message_processor_retired
   ai_control_plane          = var.ai_control_plane
-  agent_approval            = var.agent_approval
+  ai_mode                   = var.ai_mode
+  agent_prompt              = var.agent_prompt
   agent_check_subject       = var.agent_check_subject
+
+  companies_house_secret_name = var.companies_house_secret_name
 }

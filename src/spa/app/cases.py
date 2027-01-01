@@ -16,8 +16,8 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
@@ -43,6 +43,7 @@ from spa.domain import cases
 from spa.domain import duplicates as dup
 from spa.domain.case_plan import CaseCapError, CaseCaps, TargetIdentity
 from spa.domain.cases import CaseInvariantError, FlagIn, PaymentIn, RunIn
+from spa.domain.screening import CompanyDates, date_status
 from spa.domain.sources import source_name
 from spa.domain.states import CaseState
 
@@ -576,6 +577,28 @@ class CaseDetail:
 
 
 @dataclass(frozen=True, slots=True)
+class PostDissolution:
+    """The value of payments made after the supplier company's dissolution date.
+
+    Gross: a payment later reversed by a matched credit still counts at its amount. It
+    may overlap the duplicate figure and is never added to it.
+
+    Attributes:
+        gross_value (str | None): The distinct flagged payments' gross amount.
+        payments (int | None): How many.
+        credit_unresolved (int | None): How many have a contested, ambiguous or
+            incomplete credit.
+        current (bool): Every month with a current version has a run on current
+            evidence; the other fields are null unless it does.
+    """
+
+    gross_value: str | None
+    payments: int | None
+    credit_unresolved: int | None
+    current: bool
+
+
+@dataclass(frozen=True, slots=True)
 class TenantSummary:
     """The tenant's case evidence at a glance.
 
@@ -593,6 +616,7 @@ class TenantSummary:
             before any build.
         exposure_by_status (dict[str, str]): The aggregate's cases' potential exposure by
             live status; empty unless the aggregate is shown.
+        post_dissolution (PostDissolution): The separate anomaly figure.
     """
 
     state: str
@@ -605,6 +629,9 @@ class TenantSummary:
     sources: tuple[SourceRef, ...] = ()
     provenance: str | None = None
     exposure_by_status: dict[str, str] = field(default_factory=dict)
+    post_dissolution: PostDissolution = field(
+        default_factory=lambda: PostDissolution(None, None, None, current=False)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -789,6 +816,33 @@ def _page_key(kind: str, value: str) -> str:
     raise InvalidRequestError("invalid cursor")
 
 
+def _day(value: object) -> date | None:
+    return date.fromisoformat(value) if isinstance(value, str) else None
+
+
+def member_company_status(row: dict[str, object]) -> str | None:
+    """Return a member payment's company status on its payment date (SPA-15).
+
+    From the linked profile's incorporation and dissolution dates only; the current
+    status is never applied to a past date.
+
+    Args:
+        row (dict[str, object]): A member row with its linked company's columns.
+
+    Returns:
+        str | None: The date status, or None when the supplier has no linked company.
+    """
+    paid = _day(row.get("payment_date"))
+    if row.get("company_number") is None or paid is None:
+        return None
+    company = CompanyDates(
+        _day(row.get("company_incorporated_on")),
+        _day(row.get("company_dissolved_on")),
+        str(row.get("company_status") or ""),
+    )
+    return date_status(paid, company).value
+
+
 class CaseService:
     """Case reads and human decisions, for people (never auditors in SPA-10)."""
 
@@ -818,8 +872,12 @@ class CaseService:
         Returns:
             TenantSummary: State, coverage, aggregate and live counts.
         """
-        async with self._reading(token, tenant) as cases_tx:
-            return await cases_tx.summary()
+        async with self._identity.authorize(token, tenant, Permission.CASE_READ) as request:
+            _refuse_auditors(request.principal)
+            summary = await request.transaction.cases().summary()
+            # The anomaly figure sits beside the duplicate one; it is never added to it.
+            second = await request.transaction.anomalies().post_dissolution()
+            return replace(summary, post_dissolution=second)
 
     async def list_cases(
         self,
@@ -944,6 +1002,7 @@ class CaseService:
             row.pop("key", None)
             if kind == "members":
                 row["source_name"] = source_name(str(row["source"]))
+                row["company_on_payment_date"] = member_company_status(row)
         return page, next_cursor
 
     async def decide(

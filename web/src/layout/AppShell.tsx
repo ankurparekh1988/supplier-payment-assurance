@@ -18,20 +18,23 @@ import { BrandMark, BrandName } from './Brand'
 
 const WIDTH = 248
 
-// The payment lifecycle (AMD-06, design §16.1). Only the recovery review is built; the
-// rest is labelled planned and stays inert: no link, button, sample result or request.
+// The payment lifecycle (AMD-06, design §16.1). The recovery review and supplier screening
+// are built; the rest is labelled planned and stays inert: no link, button, sample result or
+// request.
 // Each entry shows only to a person holding one of its permissions, as /me lists them from
 // the server's own table; the server still refuses anything else.
-const GROUPS: { title: string; name: string; note: string; needs: string[]; live?: true }[] = [
+export type Area = 'recovery' | 'screening'
+
+const GROUPS: { title: string; name: string; note: string; needs: string[]; live?: { area: Area; href: string } }[] = [
   { title: 'Finance', name: 'Invoice controls', note: 'Before payment · Planned', needs: ['invoice.register', 'invoice.read', 'hold.decide'] },
-  { title: 'Payment assurance', name: 'Recovery review', note: 'After payment', needs: ['case.read'], live: true },
-  { title: 'Compliance', name: 'Supplier screening', note: 'Planned', needs: ['screening.read'] },
+  { title: 'Payment assurance', name: 'Recovery review', note: 'After payment', needs: ['case.read'], live: { area: 'recovery', href: '#/' } },
+  { title: 'Compliance', name: 'Supplier screening', note: 'Sanctions list matches', needs: ['screening.read'], live: { area: 'screening', href: '#/cases/screening' } },
   { title: 'Independent audit', name: 'Audit evidence', note: 'Planned', needs: ['evidence.export'] },
 ]
 
 type Props = {
-  /** Whether the queue itself is showing, or a page inside the recovery review. */
-  current: 'queue' | 'section' | 'none'
+  /** The area showing, and whether it is that area's list or a page inside it; null for neither. */
+  current: { area: Area; page: 'list' | 'item' } | null
   /** The signed-in person's permissions, from /me. */
   permissions: readonly string[]
   /** The signed-in organisation, as the server names the tenant; never an evidence source. */
@@ -48,7 +51,9 @@ export function AppShell({ current, permissions, organisation, account, children
       <Toolbar />
       <Box component="nav" aria-label="Sections" sx={{ flexGrow: 1, overflowY: 'auto', py: 1 }}>
         {visible.length === 0 && <p className="caption" style={{ padding: '16px 24px', margin: 0 }}>No business areas for your role.</p>}
-        {visible.map(({ title, name, note, live }) => (
+        {visible.map(({ title, name, note, live }) => {
+          const here = live !== undefined && current?.area === live.area
+          return (
           <List
             key={title}
             dense
@@ -66,16 +71,16 @@ export function AppShell({ current, permissions, organisation, account, children
               {live ? (
                 <ListItemButton
                   component="a"
-                  href="#/"
-                  selected={current !== 'none'}
-                  aria-current={current === 'queue' ? 'page' : current === 'section' ? 'true' : undefined}
+                  href={live.href}
+                  selected={here}
+                  aria-current={here ? (current?.page === 'list' ? 'page' : 'true') : undefined}
                   sx={{
                     borderRadius: '6px',
                     borderLeft: '3px solid transparent',
                     '&.Mui-selected, &.Mui-selected:hover': { bgcolor: token('success-bg'), borderLeftColor: token('brand-gold') },
                   }}
                 >
-                  <NavText name={name} note={note} selected={current !== 'none'} />
+                  <NavText name={name} note={note} selected={here} />
                 </ListItemButton>
               ) : (
                 <Box sx={{ px: 2, py: 1, borderLeft: '3px solid transparent' }}>
@@ -84,7 +89,8 @@ export function AppShell({ current, permissions, organisation, account, children
               )}
             </ListItem>
           </List>
-        ))}
+          )
+        })}
       </Box>
       <Box sx={{ px: 3, py: 1.5, borderTop: 1, borderColor: 'divider' }}>
         <StatusPanel />

@@ -64,6 +64,7 @@ forbidden_modules =
     cryptography
     azure
     aiohttp
+    lxml
 
 [importlinter:contract:entrypoints-use-app]
 name = Entry points call application use cases only (rule 5)
@@ -116,3 +117,51 @@ forbidden_modules =
 # The ledger's run authority answers in the agent's refusal codes (ADR 0017).
 ignore_imports =
     spa.app.spend_runs -> spa.agent.ports
+
+[importlinter:contract:screening-no-ai]
+name = Screening code never imports the agent or a model client (no model calls)
+type = forbidden
+# Direct imports only: shared database helpers (spa.db.outbox) reach the app wiring.
+allow_indirect_imports = True
+source_modules =
+    spa.domain.screening
+    spa.app.screening
+    spa.db.screening
+    spa.adapters.companies_house
+    spa.domain.sanctions
+    spa.app.sanctions
+    spa.db.sanctions
+    spa.adapters.uksl
+    spa.screening
+forbidden_modules =
+    spa.agent
+    spa.adapters.metered
+    spa.app.ai
+    spa.app.ai_cache
+    spa.app.ai_text
+    spa.app.investigations
+    spa.main
+
+[importlinter:contract:anomaly-no-ai]
+name = Anomaly rules and cases never import the agent or a model client (no model calls)
+# Direct imports only, as for screening.
+type = forbidden
+allow_indirect_imports = True
+source_modules =
+    spa.domain.anomalies
+    spa.domain.anomaly_cases
+    spa.domain.anomaly_features
+    spa.ml
+    spa.app.anomalies
+    spa.app.anomaly_cases
+    spa.db.anomalies
+    spa.db.anomaly_cases
+    spa.api.anomalies
+forbidden_modules =
+    spa.agent
+    spa.adapters.metered
+    spa.app.ai
+    spa.app.ai_cache
+    spa.app.ai_text
+    spa.app.investigations
+    spa.main

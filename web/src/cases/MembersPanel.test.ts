@@ -1,11 +1,13 @@
 import { expect, test } from 'vitest'
 import type { MemberRow } from '../api/contracts'
-import { arrange, bounds, problems } from './MembersPanel'
+import { arrange, bounds, companyText, problems } from './MembersPanel'
 
 const row = (id: string, date: string, gross: string, role = 'COPY'): MemberRow => ({
   payment_id: id, role, gross, reversal_status: 'NONE', reversal_source: 'ROW', credit_payment_id: null,
   payment_date: date, period: `${date.slice(0, 7)}-01`, record_number: 1, supplier_name: 'Acme Widgets Ltd',
   source: 'leeds-spending', provenance: 'SYNTHETIC', source_name: 'Leeds City Council',
+  company_number: null, company_name: null, company_status: null, company_incorporated_on: null,
+  company_dissolved_on: null, company_checked_at: null, company_link: null, company_on_payment_date: null,
 })
 const ANY = { from: '', to: '', min: '', max: '' }
 const rows = [row('a', '2026-09-02', '1250.00', 'ORIGINAL'), row('b', '2026-09-08', '99.50'), row('c', '2026-09-05', '1250.00')]
@@ -43,4 +45,23 @@ test('values outside the bounds, or in the wrong order, are explained and not ap
   expect(problems({ ...ANY, max: '5000' }, b).max).toBe('At most £1,250.00, the largest payment.')
   expect(problems({ ...ANY, min: '900', max: '100' }, b).max).toBe('At least the minimum amount.')
   expect(problems({ ...ANY, from: '2026-09-03', min: '0', max: '1250' }, b)).toEqual({})
+})
+
+test('a member without a linked company says so', () =>
+  expect(companyText(row('a', '2026-09-02', '1.00'))).toEqual({ status: 'Not verified', detail: null }))
+
+test("a linked company's status is dated on the payment, with its current status apart", () => {
+  const linked: MemberRow = {
+    ...row('a', '2026-09-02', '1.00'), company_number: '01234567', company_name: 'ACME WIDGETS LIMITED',
+    company_status: 'dissolved', company_incorporated_on: '2010-01-04', company_dissolved_on: '2024-06-30',
+    company_checked_at: '2026-12-29T10:00:00+00:00', company_link: 'AUTO_EXACT_CURRENT', company_on_payment_date: 'EXISTED',
+  }
+  expect(companyText(linked)).toEqual({
+    status: 'Existed on this date',
+    detail: '01234567 · now dissolved · auto-linked (exact current name) · checked 29/12/2026',
+  })
+  expect(companyText({ ...linked, company_on_payment_date: 'BEFORE_INCORPORATION' }).status).toBe('Not yet incorporated')
+  expect(companyText({ ...linked, company_on_payment_date: 'AFTER_DISSOLUTION' }).status).toBe('Already dissolved')
+  expect(companyText({ ...linked, company_on_payment_date: 'UNKNOWN' }).status).toBe('Unknown: dates incomplete')
+  expect(companyText({ ...linked, company_link: 'OPERATOR_CONFIRMED' }).detail).toContain('operator-confirmed')
 })

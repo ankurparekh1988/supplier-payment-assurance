@@ -1,9 +1,9 @@
-"""The requester's draft reader (AC10): ``GET /cases/{id}/investigation`` under ``spa_app``.
+"""The draft reader (AC10): ``GET /cases/{id}/investigation`` under ``spa_app``.
 
 Each draft is published by the real worker path (claim, fenced steps, close, apply), then
-read through the real API. Content is returned only to the person who requested the run,
-while they still hold ``investigation.request``, for the current run, and while the case
-is exactly as the draft was bound to it.
+read through the real API. Content is returned to anyone in the run's tenant who can see
+the case and holds ``investigation.request``, for the current run, and while the case is
+exactly as the draft was bound to it.
 """
 
 from collections.abc import AsyncIterator
@@ -17,9 +17,17 @@ import pytest
 
 from spa.app.investigations import RunResult
 from tests.integration.db.case_env import builder, decide, line, published, redetect
-from tests.integration.db.case_file_env import Running, as_role
-from tests.integration.db.ingest_env import TENANT_A, ingest_db  # noqa: F401
-from tests.integration.db.people import ANALYST, ANALYST_2, APPROVER, AUDITOR, seed_member
+from tests.integration.db.case_file_env import Running, as_role, requested
+from tests.integration.db.ingest_env import TENANT_A, TENANT_B, ingest_db  # noqa: F401
+from tests.integration.db.people import (
+    ANALYST,
+    ANALYST_2,
+    ANALYST_B,
+    APPROVER,
+    AUDITOR,
+    seed_member,
+)
+from tests.integration.db.registry import DRAFT_PUBLISHED_POLICY
 from tests.integration.db.support import require_database
 from tests.integration.db.test_case_file_publication import Drafting, candidate, claimed
 from tests.integration.db.test_investigations import Inv, built, inv  # noqa: F401
@@ -51,9 +59,16 @@ def _projection(r: Running, payment: UUID) -> dict[str, Any]:
     }  # fmt: skip
 
 
-async def drafted(inv: Inv, case_id: UUID) -> tuple[Running, dict[str, Any]]:  # noqa: F811
-    """Request the case as the analyst and publish a draft for that run."""
-    r = await claimed(inv, case_id)
+async def drafted(
+    inv: Inv,  # noqa: F811
+    case_id: UUID,
+    oid: UUID = ANALYST,
+) -> tuple[Running, dict[str, Any]]:
+    """Request the case as ``oid`` and publish a draft for that run."""
+    r = await requested(inv, case_id, oid)
+    assert await inv.deliver(await inv.selected(case_id)) == ["done"]
+    r = replace(r, row=await inv.row(case_id))
+    assert r.row.state == "RUNNING"
     [member, *_] = await inv.sql(
         "SELECT payment_id FROM spa.case_payment WHERE case_id = :c", c=case_id
     )
@@ -91,12 +106,43 @@ async def test_requester_sees_draft_content(inv: Inv) -> None:  # noqa: F811
     }  # fmt: skip
 
 
-async def test_other_case_reader_sees_state_without_content(inv: Inv) -> None:  # noqa: F811
+async def test_a_colleague_reads_the_same_draft(inv: Inv) -> None:  # noqa: F811
     r, _ = await drafted(inv, inv.cases_a[0].id)
-    for reader in (ANALYST_2, APPROVER):  # one may request investigations, one may not
-        body = await read(inv, r.row.case_id, reader)
-        assert body["state"] == "DRAFTED"
-        assert shown_parts(body) == {**NO_CONTENT, "content": "requester_only"}
+    mine, theirs = await read(inv, r.row.case_id), await read(inv, r.row.case_id, ANALYST_2)
+    assert (theirs["content"], theirs["current"]) == ("available", True)
+    assert theirs["draft"] == mine["draft"]
+    # Who asked is "you" or "a colleague", never a name.
+    assert (mine["requested_by_you"], theirs["requested_by_you"]) == (True, False)
+    assert mine["requested_at"] == theirs["requested_at"] is not None
+    assert not {"requester_oid", "requester_directory", "requested_by"} & theirs.keys()
+
+
+async def test_a_reader_without_investigation_rights_sees_state_only(
+    inv: Inv,  # noqa: F811
+) -> None:
+    r, _ = await drafted(inv, inv.cases_a[0].id)
+    body = await read(inv, r.row.case_id, APPROVER)
+    assert body["state"] == "DRAFTED"
+    assert shown_parts(body) == {**NO_CONTENT, "content": "permission_required"}
+
+
+async def test_after_a_colleagues_new_run_the_first_analyst_reads_it(
+    inv: Inv,  # noqa: F811
+) -> None:
+    first, _ = await drafted(inv, inv.cases_a[0].id)
+    second, _ = await drafted(inv, first.row.case_id, ANALYST_2)
+    body = await read(inv, first.row.case_id)  # the first requester, no longer the requester
+    assert (body["run_no"], body["content"], body["requested_by_you"]) == (
+        second.row.run_no, "available", False,
+    )  # fmt: skip
+    assert body["draft"]["claims"][0]["sentence"].startswith("Run 2:")
+
+
+async def test_another_tenant_gets_not_found(inv: Inv) -> None:  # noqa: F811
+    r, _ = await drafted(inv, inv.cases_a[0].id)
+    refused = await inv.read(ANALYST_B, r.row.case_id, TENANT_B)
+    assert refused.status_code == 404
+    assert "claims" not in refused.text
 
 
 @asynccontextmanager
@@ -119,7 +165,7 @@ async def test_requester_without_investigation_rights_sees_no_content(
     async with _approver_only(inv, ANALYST):
         body = await read(inv, r.row.case_id)
     assert body["state"] == "DRAFTED"
-    assert shown_parts(body) == {**NO_CONTENT, "content": "requester_only"}
+    assert shown_parts(body) == {**NO_CONTENT, "content": "permission_required"}
 
 
 async def test_auditor_refused(inv: Inv) -> None:  # noqa: F811
@@ -204,8 +250,22 @@ async def test_current_run_query_under_the_real_app_login(inv: Inv) -> None:  # 
         assert draft is not None and draft.current
         assert await rows.published_draft(found, UUID(int=1)) is None  # that run only
     async with as_role(inv, "spa_app", oid=ANALYST_2) as app:
-        # The database refuses another member the row, whatever the service asks.
-        assert await PostgresInvestigations(app).published_draft(found, r.rid) is None
+        # A colleague in the same tenant reads the published row; the service decides who.
+        assert await PostgresInvestigations(app).published_draft(found, r.rid) is not None
+
+
+async def test_the_app_still_reads_published_drafts_only_and_by_classification(
+    inv: Inv,  # noqa: F811
+) -> None:
+    # A SCREENING draft can't exist yet (the STANDARD-only check); the classification,
+    # tenant and member policies that will guard one stay, beside the published-only rule.
+    policies = await inv.sql(
+        "SELECT policyname FROM pg_policies WHERE schemaname = 'spa' "
+        "AND tablename = 'case_file_draft'"
+    )
+    names = {p.policyname for p in policies}
+    assert DRAFT_PUBLISHED_POLICY[0] in names and "draft_requester_only" not in names
+    assert {"tenant_isolation", "screening_restricted", "case_member_only"} <= names
 
 
 async def test_head_change_after_publication_is_out_of_date_without_content(

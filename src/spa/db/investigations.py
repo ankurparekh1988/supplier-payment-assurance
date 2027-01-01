@@ -45,7 +45,7 @@ from spa.domain.states import InvestigationState
 
 _COLUMNS: Final = (
     "tenant_id, id, case_id, state, run_no, attempt, in_flight, selected_outbox_id, "
-    "reason_code, requester_directory, requester_oid"
+    "reason_code, requester_directory, requester_oid, requested_at"
 )
 _LOCK_SLOT = text("SELECT pg_advisory_xact_lock(hashtextextended('spa.investigation:' || :t, 0))")
 _LOCK = text(
@@ -124,7 +124,7 @@ def _row(row: Row[Any]) -> Investigation:
     return Investigation(
         row.tenant_id, row.id, row.case_id, InvestigationState(row.state), row.run_no,
         row.attempt, row.in_flight, row.selected_outbox_id, row.reason_code,
-        row.requester_directory, row.requester_oid,
+        row.requester_directory, row.requester_oid, row.requested_at,
     )  # fmt: skip
 
 
@@ -178,7 +178,8 @@ class PostgresInvestigations:
     async def published_draft(self, row: Investigation, rid: UUID) -> DraftProjection | None:
         """The run's published draft, with whether the case is still as it was drafted.
 
-        The table's policy returns a draft only to the person who requested it.
+        The table's policies return a published draft of a case the caller can see; the
+        service decides who in the tenant may read it.
 
         Args:
             row (Investigation): The case's investigation.

@@ -5,7 +5,6 @@ import { type SessionProof, SignInRequired, type TokenSource } from '../src/auth
 const PERSON = 'e2e.person'
 const SIGN_IN_AS = 'e2e.sign-in-as'
 const MODE = 'e2e.mode'
-const FRESH = 'e2e.fresh-sign-in'
 
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -34,27 +33,20 @@ export function createHarnessSource(): TokenSource {
       const response = await fetch(`/__e2e/token?person=${encodeURIComponent(name)}`)
       return ((await response.json()) as { access_token: string }).access_token
     },
-    signIn: async () => {
+    // No page to leave: the proof comes straight back.
+    signIn: async (nonce) => {
       if (cancelled()) throw new SignInRequired('sign-in cancelled')
-      sessionStorage.setItem(PERSON, sessionStorage.getItem(SIGN_IN_AS) ?? 'analyst')
-      sessionStorage.setItem(FRESH, '1')
+      sessionStorage.setItem(PERSON, person() ?? sessionStorage.getItem(SIGN_IN_AS) ?? 'analyst')
+      return stepUp(nonce)
     },
     displayName: () => {
       const name = person()
       return name === null ? null : name.charAt(0).toUpperCase() + name.slice(1)
     },
-    // No page to leave: the proof comes straight back.
-    startSession: (nonce) => stepUp(nonce),
     takeSessionProof: () => null,
-    takeFreshSignIn: () => {
-      const fresh = sessionStorage.getItem(FRESH) === '1'
-      sessionStorage.removeItem(FRESH)
-      return fresh
-    },
     stepUp,
     signOut: async () => {
       sessionStorage.removeItem(PERSON)
-      sessionStorage.removeItem(FRESH)
     },
   }
 }

@@ -79,3 +79,14 @@ describe('identity binding', () => {
 
 test('any 5xx is unknown, whatever its code', () =>
   expect(reduce(submitting, { type: 'error', code: 'conflict', status: 500 })).toEqual(unknown))
+
+describe('a screening decision on the same machine', () => {
+  type Body = { decision: 'CONFIRMED' | 'FALSE_POSITIVE'; comment: string; expected_version: number }
+  const screening: PendingOperation<Body> = { ...op, body: { decision: 'FALSE_POSITIVE', comment: 'Different company', expected_version: 2 } }
+  const waiting: DecisionState<Body> = { kind: 'unknown', op: screening }
+  test('an unchanged version is not resolution; there is no revision to compare', () =>
+    expect(reduce(waiting, { type: 'readback', version: 2 })).toEqual(waiting))
+  test('a moved version resolves as changed', () => expect(reduce(waiting, { type: 'readback', version: 3 })).toEqual({ kind: 'changed' }))
+  test('a retry keeps the same comment and key', () =>
+    expect(reduce(waiting, { type: 'retry' })).toEqual({ kind: 'submitting', op: screening }))
+})

@@ -1,14 +1,13 @@
 """The owner's private digests, computed locally from values the owner holds.
 
 Usage:
-    python -m scripts.hosted.digests approval < approval.json
     python -m scripts.hosted.digests subject < subject.json
     python -m scripts.hosted.digests run-ref < run.json
 
-It reads one JSON object from standard input and prints only the digest: the approval
-(``spa.live.approval_digest``), the agent-check subject (``spa.agent_check.subject_digest``)
-or a run's masked reference (``spa.app.ai.run_ref`` of ``spa.domain.ledger.run_id``). The
-input is never echoed; unknown, missing or malformed fields exit 2 with a fixed code.
+It reads one JSON object from standard input and prints only the digest: the agent-check
+subject (``spa.agent_check.subject_digest``) or a run's masked reference
+(``spa.app.ai.run_ref`` of ``spa.domain.ledger.run_id``). The input is never echoed;
+unknown, missing or malformed fields exit 2 with a fixed code.
 """
 
 import json
@@ -17,24 +16,13 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
-from spa.agent.prompts import PROMPTS
 from spa.agent_check import subject_digest
 from spa.app.ai import run_ref
-from spa.app.investigations import RunRequest
 from spa.domain.ledger import run_id
-from spa.live import approval_digest
 
 _UUID = ("tenant", "case", "investigation", "requester_directory", "requester_oid")
-_CODES = frozenset({"usage", "kind", "json", "fields", "prompt", "run_no", "attempt", *_UUID})
+_CODES = frozenset({"usage", "kind", "json", "fields", "run_no", "attempt", *_UUID})
 """The only refusal codes printed; any other failure is ``input``, never its message."""
-
-
-def _approval(v: dict[str, Any]) -> str:
-    if v["prompt"] not in PROMPTS:
-        raise ValueError("prompt")
-    request = RunRequest(v["tenant"], v["case"], v["run_no"], v["requester_directory"],
-                         v["requester_oid"])  # fmt: skip
-    return approval_digest(request, v["prompt"])
 
 
 def _subject(v: dict[str, Any]) -> str:
@@ -47,10 +35,6 @@ def _run_ref(v: dict[str, Any]) -> str:
 
 
 _KINDS: dict[str, tuple[frozenset[str], Callable[[dict[str, Any]], str]]] = {
-    "approval": (
-        frozenset({"tenant", "case", "run_no", "requester_directory", "requester_oid", "prompt"}),
-        _approval,
-    ),
     "subject": (
         frozenset({"tenant", "investigation", "case", "requester_directory", "requester_oid"}),
         _subject,
@@ -63,7 +47,7 @@ def digest(kind: str, raw: str) -> str:
     """The digest of one JSON object.
 
     Args:
-        kind (str): ``approval``, ``subject`` or ``run-ref``.
+        kind (str): ``subject`` or ``run-ref``.
         raw (str): The JSON object.
 
     Returns:

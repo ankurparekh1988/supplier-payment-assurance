@@ -1,6 +1,8 @@
 """``python -m spa.ledger``: the owner's spend-ledger commands and the snapshot run.
 
 Owner commands sign in with the owner's Azure CLI identity and refuse any other.
+``set-limits`` changes an open month's limits at once, from its arguments: every change is
+recorded with the limits before and after, so it needs no new budget file.
 Budget files are read from one resolved ``origin/main`` commit (reviewed in a PR) and
 bound by their git blob hash, whose exact bytes are the ones parsed; the working tree is
 never trusted. Output is amounts and codes only, and identities are masked. A check that
@@ -22,10 +24,12 @@ import yaml
 from spa.app.spend import Ledger, Refused
 from spa.app.spend_owner import (
     BudgetFile,
+    LimitChange,
     NotOwnerError,
     OwnerOps,
     Snapshotter,
     maintain,
+    micro_usd,
     parse_budget,
 )
 from spa.domain.ledger import Allocation, BudgetError, Month
@@ -138,7 +142,53 @@ def _parser() -> argparse.ArgumentParser:
     write_off = commands.add_parser("write-off")
     write_off.add_argument("month")
     write_off.add_argument("n", type=int)
+    limits = commands.add_parser("set-limits", help="change an open month's limits now")
+    limits.add_argument("month")
+    limits.add_argument("--runs-per-day", type=int)
+    limits.add_argument("--cap-total-usd")
+    for flag, what in (
+        ("--cap", "ALLOCATION=USD"), ("--direct", "PURPOSE=USD"),
+        ("--f0-per-day", "SERVICE=RECORDS"), ("--f0-per-month", "SERVICE=RECORDS"),
+    ):  # fmt: skip
+        limits.add_argument(flag, action="append", default=[], metavar=what)
     return parser
+
+
+def _pairs(values: Sequence[str], flag: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for value in values:
+        name, sep, amount = value.partition("=")
+        if not sep or not name or not amount:
+            raise BudgetError(f"{flag} takes NAME=VALUE")
+        found[name] = amount
+    return found
+
+
+def _count(value: str, name: str) -> int:
+    if not value.isdigit():
+        raise BudgetError(f"{name} must be a whole number")
+    return int(value)
+
+
+def limit_change(args: argparse.Namespace) -> LimitChange:
+    """The ``set-limits`` arguments as a change: only the limits named are changed."""
+    total = args.cap_total_usd
+    return LimitChange(
+        runs_per_day=args.runs_per_day,
+        cap_total=None if total is None else micro_usd(total, "--cap-total-usd"),
+        caps={k: micro_usd(v, f"--cap {k}") for k, v in _pairs(args.cap, "--cap").items()},
+        direct_purposes={
+            k: micro_usd(v, f"--direct {k}") for k, v in _pairs(args.direct, "--direct").items()
+        },
+        f0_per_day={
+            k: _count(v, f"--f0-per-day {k}")
+            for k, v in _pairs(args.f0_per_day, "--f0-per-day").items()
+        },
+        f0_per_month={
+            k: _count(v, f"--f0-per-month {k}")
+            for k, v in _pairs(args.f0_per_month, "--f0-per-month").items()
+        },
+    )
 
 
 async def run(args: argparse.Namespace, settings: LedgerSettings) -> tuple[str, bool]:
@@ -170,6 +220,8 @@ async def run(args: argparse.Namespace, settings: LedgerSettings) -> tuple[str, 
             revision = reviewed_revision()
             chain = [budget_file(args.month, i, revision) for i in range(args.n)]
             await owner.write_off(chain, budget_file(args.month, args.n, revision))
+        elif args.command == "set-limits":
+            await owner.set_limits(args.month, limit_change(args))
         elif args.command == "selftest":
             report = await owner.selftest(args.month)
             return "\n".join(f"{k}: {v}" for k, v in report.items()), report["result"] == "ok"

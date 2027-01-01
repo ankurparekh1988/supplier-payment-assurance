@@ -160,6 +160,51 @@ _RESOLUTION_INSERT = (
     "absent_payments, distinct_spellings, resolved_spellings, excluded_spellings, "
     "exact_only_spellings, resolved_payments, excluded_payments"
 )
+_COMPANY_CHECK_INSERT = (
+    "tenant_id, id, supplier_id, kind, outcome, rule_version, query, company_number, "
+    "company_name, raw_status, previous_names, incorporated_on, dissolved_on, postcode, "
+    "candidates, incomplete, response_sha256, restricted_class"
+)
+_SUPPLIER_COMPANY_INSERT = (
+    "tenant_id, supplier_id, version, action, method, company_number, profile_check_id, "
+    "rule_version, restricted_class"
+)
+# The app's path from a member payment's spelling to its supplier (SPA-15), and no more.
+_APP_SUPPLIER_READ = "tenant_id, id, origin_rule_version, origin_key"
+_SANCTION_LIST_INSERT = (
+    "id, file_sha256, generated_on, validation, schema_path, schema_sha256, entries, names"
+)
+_SANCTION_ENTRY_INSERT = (
+    "list_id, unique_id, kind, regime, designated_on, names, registration_numbers, postcodes, "
+    "birth_months, nationalities"
+)
+_SANCTION_LOAD_INSERT = (
+    "sequence, file_sha256, outcome, reason, list_id, validation, schema_path, schema_sha256, "
+    "generated_on"
+)
+_SCREENING_RUN_INSERT = (
+    "tenant_id, id, load_sequence, list_id, rule_version, scope, suppliers, strong, possible, "
+    "not_screened, no_match, started_at, restricted_class"
+)
+_SCREENING_RESULT_INSERT = (
+    "tenant_id, run_id, supplier_id, result, direct_state, direct_reason, identity_state, "
+    "identity_reason, related_state, related_reason, hits, company_number, restricted_class"
+)
+_SCREENING_CASE_INSERT = (
+    "tenant_id, id, case_key, supplier_id, subject_kind, subject_key, unique_id, status, "
+    "version, head_hit_id, restricted_class"
+)
+_SCREENING_HIT_INSERT = (
+    "tenant_id, id, case_id, run_id, supplier_id, subject_kind, subject_key, subject_form, "
+    "list_id, unique_id, matched_form, score, corroboration, agreed, result, relationship, "
+    "control_band, source_date, evidence_digest, restricted_class"
+)
+_SCREENING_DECISION_INSERT = (
+    "tenant_id, id, case_id, case_version, hit_id, decision, comment, actor_pseudonym, "
+    "actor_role, idempotency_key, request_digest, restricted_class"
+)
+_SCREENING_READ = frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")})
+_APP_ALIAS_READ = "tenant_id, rule_version, exact_name, name_key"
 ENGAGEMENT_PAYMENT: Policy = (
     "engagement_scope",
     "RESTRICTIVE",
@@ -443,7 +488,10 @@ TABLES: dict[str, Table] = {
         "tenant",
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", "SELECT")}),
-        column_grants=frozenset(_columns(_SUPPLIER_INSERT, ("spa_worker",), "INSERT")),
+        column_grants=frozenset(
+            _columns(_SUPPLIER_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_APP_SUPPLIER_READ, ("spa_app",), "SELECT")
+        ),
         foreign_keys=frozenset(
             {
                 TENANT_FK,
@@ -467,7 +515,10 @@ TABLES: dict[str, Table] = {
         "tenant",
         policies=frozenset({TENANT_POLICY}),
         grants=frozenset({("spa_worker", "SELECT")}),
-        column_grants=frozenset(_columns(_ALIAS_INSERT, ("spa_worker",), "INSERT")),
+        column_grants=frozenset(
+            _columns(_ALIAS_INSERT, ("spa_worker",), "INSERT")
+            | _columns(_APP_ALIAS_READ, ("spa_app",), "SELECT")
+        ),
         foreign_keys=frozenset(
             {
                 TENANT_FK,
@@ -496,6 +547,165 @@ TABLES: dict[str, Table] = {
     ),
     "spa.payment_supplier": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
     "spa.month_supplier_coverage": Table("view", grants=frozenset({("spa_worker", "SELECT")})),
+    # Supplier identity (SPA-15): worker-written, immutable company evidence; the app reads
+    # it for the case-detail member company status.
+    "spa.company_check": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_COMPANY_CHECK_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({TENANT_FK, _supplier_fk("supplier_id")}),
+        classification="root",
+    ),
+    "spa.supplier_company": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SUPPLIER_COMPANY_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (
+                    ("tenant_id", "supplier_id", "previous_version"),
+                    "spa.supplier_company",
+                    ("tenant_id", "supplier_id", "version"),
+                    "a",
+                ),
+                (
+                    ("tenant_id", "profile_check_id", "supplier_id", "company_number"),
+                    "spa.company_check",
+                    ("tenant_id", "id", "supplier_id", "company_number"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
+    # The UK Sanctions List (SPA-17): shared reference data, no tenant; worker-written,
+    # immutable, read by the app and the worker.
+    "spa.sanction_list": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_LIST_INSERT, ("spa_worker",), "INSERT")),
+    ),
+    "spa.sanction_entry": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_ENTRY_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset({(("list_id",), "spa.sanction_list", ("id",), "a")}),
+    ),
+    "spa.sanction_load": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT"), ("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SANCTION_LOAD_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                (("previous_sequence",), "spa.sanction_load", ("sequence",), "a"),
+                (("list_id", "file_sha256"), "spa.sanction_list", ("id", "file_sha256"), "a"),
+            }
+        ),
+    ),
+    # Screening (SPA-18 to SPA-20): the tenant's restricted results, worker-written and
+    # read by the app's review routes; the app records decisions and sets case status.
+    # Each is a root fixed to SCREENING.
+    "spa.screening_run": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=_SCREENING_READ,
+        column_grants=frozenset(_columns(_SCREENING_RUN_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (("load_sequence",), "spa.sanction_load", ("sequence",), "a"),
+                (("list_id",), "spa.sanction_list", ("id",), "a"),
+                (("load_sequence", "list_id"), "spa.sanction_load", ("sequence", "list_id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_result": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=_SCREENING_READ,
+        column_grants=frozenset(_columns(_SCREENING_RESULT_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (("tenant_id", "run_id"), "spa.screening_run", ("tenant_id", "id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_case": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=_SCREENING_READ,
+        column_grants=frozenset(
+            _columns(_SCREENING_CASE_INSERT, ("spa_worker",), "INSERT")
+            | _columns("status, version, head_hit_id", ("spa_worker",), "UPDATE")
+            | _columns("status", ("spa_app",), "UPDATE")
+        ),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                _supplier_fk("supplier_id"),
+                (
+                    ("tenant_id", "head_hit_id", "id"),
+                    "spa.screening_hit",
+                    ("tenant_id", "id", "case_id"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_hit": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=_SCREENING_READ,
+        column_grants=frozenset(_columns(_SCREENING_HIT_INSERT, ("spa_worker",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    (
+                        "tenant_id",
+                        "case_id",
+                        "supplier_id",
+                        "subject_kind",
+                        "subject_key",
+                        "unique_id",
+                    ),
+                    "spa.screening_case",
+                    ("tenant_id", "id", "supplier_id", "subject_kind", "subject_key", "unique_id"),
+                    "a",
+                ),
+                (("tenant_id", "run_id"), "spa.screening_run", ("tenant_id", "id"), "a"),
+                (("list_id", "unique_id"), "spa.sanction_entry", ("list_id", "unique_id"), "a"),
+            }
+        ),
+        classification="root",
+    ),
+    "spa.screening_decision": Table(
+        "tenant",
+        policies=frozenset({TENANT_POLICY, SCREENING_POLICY}),
+        grants=frozenset({("spa_app", "SELECT")}),
+        column_grants=frozenset(_columns(_SCREENING_DECISION_INSERT, ("spa_app",), "INSERT")),
+        foreign_keys=frozenset(
+            {
+                TENANT_FK,
+                (
+                    ("tenant_id", "hit_id", "case_id"),
+                    "spa.screening_hit",
+                    ("tenant_id", "id", "case_id"),
+                    "a",
+                ),
+            }
+        ),
+        classification="root",
+    ),
     # Duplicate detection (SPA-09): worker-only, immutable, published by a seal.
     "spa.duplicate_run": Table(
         "tenant",
@@ -880,6 +1090,8 @@ FUNCTIONS: dict[str, Function] = {
     "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier_resolution()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_supplier_company()": Function(owner="spa_migrator", security_definer=False),
+    "spa.guard_screening_case()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_unsealed()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_slot()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_duplicate_flag()": Function(owner="spa_migrator", security_definer=False),
@@ -1078,8 +1290,8 @@ for _name, _source in (
         owner="spa_view_owner",
     )
 
-# The case file (migration 0015): the worker writes it; the app reads only a published draft,
-# as its requester; the agent role reads nothing.
+# The case file (migration 0015): the worker writes it; the app reads only a published draft
+# (any in the tenant since 0016, the service deciding who); the agent role reads nothing.
 _RUN_KEY = ("tenant_id", "run_id", "investigation_id", "case_id", "revision_no", "restricted_class")
 _RUN_FK: ForeignKey = (_RUN_KEY, "spa.agent_run", _RUN_KEY, "a")
 _W_RUN_READ = (
@@ -1098,14 +1310,12 @@ _A_DRAFT_READ = (
     "reasoning, missing, next_steps, limitations, model, prompt_version, generated_at, "
     "revision_no, build_id, case_version"
 )
-DRAFT_REQUESTER_POLICY: Policy = (
-    "draft_requester_only",
+DRAFT_PUBLISHED_POLICY: Policy = (
+    "draft_published_only",
     "RESTRICTIVE",
     ("spa_app",),
     "SELECT",
-    "((status = 'PUBLISHED'::text) AND (requester_directory = (NULLIF(current_setting("
-    "'app.auth_tid'::text, true), ''::text))::uuid) AND (requester_oid = (NULLIF("
-    "current_setting('app.auth_oid'::text, true), ''::text))::uuid))",
+    "(status = 'PUBLISHED'::text)",
     None,
 )
 _WORKER_INSERT = frozenset({("spa_worker", "INSERT")})
@@ -1142,7 +1352,7 @@ TABLES["spa.evidence_registration"] = Table(
 )
 TABLES["spa.case_file_draft"] = Table(
     "tenant",
-    policies=_CLASSIFIED_POLICIES | {DRAFT_REQUESTER_POLICY},
+    policies=_CLASSIFIED_POLICIES | {DRAFT_PUBLISHED_POLICY},
     grants=_WORKER_INSERT,
     column_grants=frozenset(
         _columns(_W_DRAFT_READ, ("spa_worker",), "SELECT")
@@ -1156,18 +1366,154 @@ TABLES["spa.case_file_draft"] = Table(
 for _function in ("spa.agent_run_outcome_once()", "spa.case_file_draft_publish_once()"):
     FUNCTIONS[_function] = Function(owner="spa_migrator", security_definer=False)
 
+# Payment anomalies (SPA-16, migration 0020): worker runs and cases, people's decisions.
+_W_ANOMALY_RUN = (
+    "tenant_id, id, manifest_id, source, period, rule_version, rule_fingerprint, "
+    "dup_run_id, slots, snapshot_digest, company_digest, company_watermark, company_rows, "
+    "counts, outcome"
+)
+_W_ANOMALY_FLAG = (
+    "tenant_id, id, run_id, payment_id, kind, severity, outcomes, reversal, credit_id, "
+    "amount, digest, exposure, credit_unresolved"
+)
+_W_ANOMALY_CASE = (
+    "tenant_id, id, case_key, payment_id, source, period, status, version, head_run_id, "
+    "digest, kinds, severity, exposure, credit_unresolved"
+)
+_W_ANOMALY_CASE_UPDATE = (
+    "status, version, head_run_id, digest, kinds, severity, exposure, credit_unresolved, updated_at"
+)
+_A_ANOMALY_DECISION = (
+    "tenant_id, id, case_id, case_version, head_run_id, digest, decision, actor_directory, "
+    "actor_oid, actor_pseudonym, actor_role, label_source, label_kind, rule_fingerprint, "
+    "idempotency_key, request_digest"
+)
+ANOMALY_CURRENCY_READS = {
+    "spa.anomaly_run": (
+        "tenant_id, id, manifest_id, source, period, dup_run_id, slots, company_watermark, "
+        "company_rows, sealed_at"
+    ),
+    "spa.supplier_company": "tenant_id, created_at",
+    "spa.company_check": "tenant_id, checked_at",
+}
+"""The currency role's reads for ``spa.anomaly_evidence_state()``."""
+ANOMALY_SEAL_READS = {"spa.duplicate_run_seal": "sealed_at"}
+"""Plus the seal time, on a table that already admits the currency role."""
+_ANOMALY_RUN_FK: ForeignKey = (("tenant_id", "run_id"), "spa.anomaly_run", ("tenant_id", "id"), "a")
+TABLES.update(
+    {
+        "spa.anomaly_run": Table(
+            "tenant",
+            policies=_CASE_POLICIES | {CURRENCY_POLICY},
+            grants=_BOTH_READ,
+            column_grants=frozenset(
+                _columns(_W_ANOMALY_RUN, ("spa_worker",), "INSERT")
+                | _columns(
+                    ANOMALY_CURRENCY_READS["spa.anomaly_run"], ("spa_case_currency",), "SELECT"
+                )
+            ),
+            foreign_keys=frozenset(
+                {
+                    TENANT_FK,
+                    (
+                        ("tenant_id", "manifest_id", "source", "period"),
+                        "spa.source_manifest",
+                        ("tenant_id", "id", "source", "period"),
+                        "a",
+                    ),
+                    (("tenant_id", "dup_run_id"), "spa.duplicate_run", ("tenant_id", "id"), "a"),
+                }
+            ),
+        ),
+        "spa.anomaly_flag": _case_table(
+            _W_ANOMALY_FLAG,
+            {_ANOMALY_RUN_FK, _payment_fk("payment_id"), _payment_fk("credit_id")},
+        ),
+        "spa.anomaly_case": _case_table(
+            _W_ANOMALY_CASE,
+            {
+                _payment_fk("payment_id"),
+                (
+                    ("tenant_id", "head_run_id", "source", "period"),
+                    "spa.anomaly_run",
+                    ("tenant_id", "id", "source", "period"),
+                    "a",
+                ),
+            },
+            extra_columns=_columns(_W_ANOMALY_CASE_UPDATE, ("spa_worker",), "UPDATE")
+            | _columns("status, version, updated_at", ("spa_app",), "UPDATE"),
+        ),
+        "spa.anomaly_decision": Table(
+            "tenant",
+            policies=_CASE_POLICIES,
+            grants=_BOTH_READ,
+            column_grants=frozenset(_columns(_A_ANOMALY_DECISION, ("spa_app",), "INSERT")),
+            foreign_keys=frozenset(
+                {
+                    TENANT_FK,
+                    (("tenant_id", "case_id"), "spa.anomaly_case", ("tenant_id", "id"), "a"),
+                    (("tenant_id", "head_run_id"), "spa.anomaly_run", ("tenant_id", "id"), "a"),
+                }
+            ),
+        ),
+    }
+)
+for _name in ("spa.supplier_company", "spa.company_check"):
+    TABLES[_name] = replace(
+        TABLES[_name],
+        policies=TABLES[_name].policies | {CURRENCY_POLICY},
+        column_grants=TABLES[_name].column_grants
+        | _columns(ANOMALY_CURRENCY_READS[_name], ("spa_case_currency",), "SELECT"),
+    )
+TABLES["spa.duplicate_run_seal"] = replace(
+    TABLES["spa.duplicate_run_seal"],
+    column_grants=TABLES["spa.duplicate_run_seal"].column_grants
+    | _columns(ANOMALY_SEAL_READS["spa.duplicate_run_seal"], ("spa_case_currency",), "SELECT"),
+)
+FUNCTIONS.update(
+    {
+        **{
+            f"spa.{name}()": Function(owner="spa_migrator", security_definer=False)
+            for name in (
+                "guard_anomaly_case",
+                "guard_anomaly_decision",
+                "require_anomaly_transition",
+            )
+        },
+        "spa.anomaly_evidence_state()": Function(
+            owner="spa_case_currency",
+            security_definer=True,
+            search_path="pg_catalog",
+            execute=("spa_app", "spa_worker"),
+        ),
+    }
+)
+
 # The checkpoint role reads every relation, for the full logical backup, and nothing else.
 for _name, _table in list(TABLES.items()):
     TABLES[_name] = replace(_table, grants=_table.grants | {("spa_checkpoint", "SELECT")})
 
-CLASSIFICATION_ROOTS = frozenset({"spa.review_case", "spa.screening_result", "spa.duplicate_flag"})
-"""The only tables allowed to set their own class (a screening result may precede any
-case). Every other classified table is a dependent of one of these, directly or not."""
+# Company evidence is a root fixed to STANDARD, like duplicate flags; screening rows are
+# roots fixed to SCREENING.
+CLASSIFICATION_ROOTS = frozenset(
+    {
+        "spa.review_case",
+        "spa.duplicate_flag",
+        "spa.company_check",
+        "spa.supplier_company",
+        "spa.screening_run",
+        "spa.screening_result",
+        "spa.screening_case",
+        "spa.screening_hit",
+        "spa.screening_decision",
+    }
+)
+"""The only tables allowed to set their own class. Every other classified table is a
+dependent of one of these, directly or not."""
 
 FUTURE = {
     # Tables later PRs add, with their own registry entries and template checks.
-    "spa.fanout_root": "SPA-17 (first UKSL activation)",
-    "spa.screening_result": "screening PR (classified)",
+    "spa.fanout_root": "scheduled list refresh (Later: on-demand loads need no fan-out)",
     "spa.document_asset": "SPA-28 (scanner functions)",
 }
 """Planned tables. Each is absent today; adding one without a registry entry fails."""

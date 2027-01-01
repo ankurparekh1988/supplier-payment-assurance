@@ -16,7 +16,7 @@ from spa.db import checkpoint as checkpoint_module
 from spa.db.auth import DatabaseTarget
 from spa.db.checkpoint import CheckpointError, Manifest, PgTools, dump, restore, verify
 from spa.db.qualify import qualify
-from spa.db.roles import FUNCTION_OWNERS
+from spa.db.roles import FUNCTION_OWNERS, SCHEMAS
 from spa.domain.ids import new_epoch
 from tests.integration.db.checkpoint_env import (
     ADMIN,
@@ -48,6 +48,14 @@ async def _empty_restore_target(cluster: Cluster) -> None:
     await _superuser(cluster, f"ALTER DATABASE {RESTORED} OWNER TO {QUOTED}")
 
 
+async def _catalog(cluster: Cluster, database: str | None = None) -> list[str]:
+    """The catalog lines the fingerprint hashes, so a difference is named, not just hashed."""
+    async with connect(cluster, "admin", database=database) as connection, connection.begin():
+        await connection.execute(text("SELECT set_config('search_path', 'pg_catalog', true)"))
+        found = await connection.execute(checkpoint_module._CATALOG, {"s": list(SCHEMAS)})
+        return sorted(found.scalars().all())
+
+
 async def _dump(cluster: Cluster, epoch: UUID, out: Path, tools: PgTools) -> Manifest:
     return await dump(_target(cluster, "spa_checkpoint"), out, epoch, new_epoch(), KEYS, tools)
 
@@ -63,6 +71,7 @@ async def test_a_checkpoint_round_trips_every_tenant_and_every_grant(
 
     await _empty_restore_target(cluster)
     await restore(admin, RESTORED, archive, manifest, KEYS, tools)
+    assert await _catalog(cluster, RESTORED) == await _catalog(cluster)
     await verify(_target(cluster, "spa_checkpoint"), RESTORED, manifest)
 
     async with connect(cluster, "admin", database=RESTORED) as connection:

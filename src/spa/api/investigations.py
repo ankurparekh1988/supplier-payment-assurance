@@ -92,13 +92,16 @@ class DraftResponse(BaseModel):
 class InvestigationReadResponse(InvestigationResponse):
     """The state, plus a drafted run's draft or why it is withheld.
 
-    ``content`` is ``requester_only`` for anyone but the requester, and ``out_of_date``
-    (with ``current`` false) once the case has changed since the draft.
+    ``content`` is ``permission_required`` for a reader who may not request
+    investigations, and ``out_of_date`` (with ``current`` false) once the case has changed
+    since the draft. ``requested_by_you`` says whether the reader asked; never who did.
     """
 
     content: Content | None
     current: bool | None
     draft: DraftResponse | None
+    requested_at: datetime | None
+    requested_by_you: bool | None
 
 
 def investigation_service(request: Request) -> InvestigationService:
@@ -190,6 +193,8 @@ def investigations_router() -> APIRouter:
             content=view.content,
             current=view.current,
             draft=DraftResponse.model_validate(view.draft) if view.draft else None,
+            requested_at=view.requested_at,
+            requested_by_you=view.requested_by_you,
         )
 
     return router

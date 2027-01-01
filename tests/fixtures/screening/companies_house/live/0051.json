@@ -1,0 +1,11 @@
+{
+  "company_status": "active",
+  "type": "ltd",
+  "date_of_creation": "2006-09-07",
+  "company_number": "ZZ000001",
+  "company_name": "SYNTHETIC COMPANY 1 LIMITED",
+  "registered_office_address": {
+    "postal_code": "ZZ1 1ZZ",
+    "locality": "Synthetic Town"
+  }
+}

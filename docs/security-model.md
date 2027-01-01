@@ -104,20 +104,23 @@ The person's identifier (`oid`, `tid`, `sid`) stays internal: it isn't returned 
 
 **Idle timeout.** A request extends the session only if it was used within the idle limit: 15 minutes unless `SPA_SESSION_IDLE_MINUTES` sets 1 to 60. `/me` reports the limit so the web page follows the same value. There is no absolute session lifetime: an active person stays signed in. One `UPDATE` both checks and extends it. A refused or failed request rolls back, so it doesn't extend the session.
 
-**Creating or renewing a session.** Only a completed **step-up** creates or renews a session; an ordinary request never does.
-1. `POST /api/v1/step-up/challenge` needs a valid access token and a live membership, but no session, because that is how the first session starts.
+**Creating or renewing a session.** Only a completed sign-in that carried a server nonce creates or renews a session; an ordinary request never does.
+1. The server issues the nonce, in one of two ways:
+   - **Signing in:** `POST /api/v1/sign-in/nonce` needs no token, because nobody has signed in yet. The nonce holds its own time and an HMAC signature under a labelled use of `SPA_PSEUDONYM_KEY`, lives ten minutes, and nothing is stored. So one trip to Microsoft both signs the person in and starts the session. The nonce names no tenant, so its proof is accepted only from a person with a live membership in exactly one: with several, the answer is `tenant_required`, whatever `X-Tenant` says, and each tenant's session needs its own challenge.
+   - **A fresh sign-in for a decision:** `POST /api/v1/step-up/challenge` needs a valid access token and a live membership. The rest of this step is about this challenge.
    - It returns a 256-bit random nonce once.
    - Only the nonce's SHA-256 hash is stored, bound to the person and tenant (and recorded against the sign-in session that asked for it).
    - The challenge expires after five minutes. A new challenge replaces the previous one.
 2. The client signs in interactively with that nonce, then posts the resulting **ID token** to `POST /api/v1/step-up/complete`, along with a valid access token. The ID token is checked by a separate verifier:
    - audience is the web client, not the API;
    - same person, same sign-in session (`sid`) and same `auth_time` as the access token sent with it, so both tokens come from one sign-in;
-   - its nonce, hashed, equals a live, unused challenge for that person and tenant;
-   - `auth_time` is no more than five minutes old, no more than 60 s in the future, no more than 60 s before the challenge was issued, and strictly newer than the session's last fresh sign-in.
+   - its nonce is a live sign-in nonce of this server, or, hashed, equals a live, unused challenge for that person and tenant;
+   - `auth_time` is no more than five minutes old, no more than 60 s in the future, no more than 60 s before the nonce was issued, and strictly newer than the session's last fresh sign-in.
    Entra gives a forced sign-in a new `sid`, so the challenge may name the earlier one. The session is then started under the new `sid`, and the audit entry records `new_sign_in_session`. The earlier sign-in session gains nothing: its tokens carry the old `sid`, and if it already had a live session, that session keeps only its own earlier freshness and idle limit. It isn't revoked either: this isn't a global sign-out.
-3. In one transaction, the API locks the person's membership, consumes the challenge, starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
+3. In one transaction, the API locks the person's membership, consumes the challenge (if there was one), starts or renews the session, and writes `session.started` or `session.renewed` plus `step_up.completed` to the audit log. If any step fails, none of it happens.
 
 **Replay protection:**
+- A sign-in nonce isn't stored, so it isn't what makes a proof single-use. That comes from the session: it only starts or renews from an `auth_time` strictly newer than its last. With only one tenant's session to start, the same proof never works twice, even sent at the same moment.
 - Session rows are never deleted. An expired session keeps its last fresh sign-in time, so replaying the same proof can't revive it.
 - An access token whose `auth_time` is older than the session's latest fresh sign-in can't use the session. The two provider markers are compared exactly, with no tolerance.
   - **Why `auth_time` and not `iat`:** Entra backdates `iat` by about five minutes, so `iat` can't tell an earlier token from a new one.
@@ -173,7 +176,7 @@ A sensitive action calls `auth.lock_my_membership()`. The function:
 
 The built UI is served by the API container with its own headers; API responses never get
 them. The content security policy allows only same-origin scripts, styles and requests,
-plus requests to Microsoft sign-in, and no frames: sign-in and the session start are full-page redirects, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
+plus requests to Microsoft sign-in, and no frames: signing in, which also starts the session, is one full-page redirect, and a decision's fresh sign-in is a pop-up that must be the same account. Each page gets a
 fresh style nonce for Material UI's styles. Tokens stay in session storage, per tab.
 A read refused because the session ended returns the person to "Your session has ended"
 to sign in again. That happens after the idle limit, or in a tab whose tokens predate a
@@ -182,7 +185,9 @@ activity: the page passes it on to the server as a keep-alive (`GET /me`), at mo
 minute. The tab doesn't wait for a click: once the idle limit passes with no answered
 request and no input, the page and its data are replaced by that screen. Only requests
 that touch the session count as answers: a step-up challenge, which the server issues
-without one, doesn't keep a still page open. A page restored from the browser's
+without one, doesn't keep a still page open. While an investigation is queued or running, its tab
+checks every three seconds for at most five minutes, which delays the idle limit by no more
+than that. A page restored from the browser's
 back-forward cache shows nothing until `/me` confirms the session again. After signing
 in, the person starts at the case list and chooses where to go.
 Once `/me` answers, the page pins its account and tenant: every later request, including
@@ -204,9 +209,10 @@ file. Auditors get no case views yet: the API refuses them until auditor access 
 | `GET /api/v1/cases/{id}`, `/{id}/members`, `/{id}/flags`, `/{id}/links` | session, `case.read` | A case with its suppliers, data sources and provenance; its evidence rows by cursor |
 | `POST /api/v1/cases/{id}/decisions` | session, `case.decide`, fresh sign-in, `Idempotency-Key` | One decision on the version and revision seen; the same key replays it; a moved case is a conflict |
 | `POST /api/v1/cases/{id}/investigation` | session, `investigation.request`, `Idempotency-Key` | Queues an investigation of a case the person can see (202); the same key replays it; while one is queued or running it is a conflict |
-| `GET /api/v1/cases/{id}/investigation` | session, `case.read` | The case's investigation state, run number and a safe reason code; never that the case was investigated. The AI-generated draft is returned only to the person who requested that run, while they hold `investigation.request` and the case hasn't changed since; the database policy also limits it to that person |
+| `GET /api/v1/cases/{id}/investigation` | session, `case.read` | The case's investigation state, run number and a safe reason code; never that the case was investigated. Auditors are refused. The AI-generated draft is returned to any colleague in the same council who holds `investigation.request`, for the current run only and while the case hasn't changed since; the database policy returns only published drafts, within the reader's tenant and classification. The requester's delegated evidence reads are unchanged |
+| `POST /api/v1/sign-in/nonce` | nothing | The nonce a sign-in carries; `Cache-Control: no-store` |
 | `POST /api/v1/step-up/challenge` | token, membership | Nonce, once; `Cache-Control: no-store` |
-| `POST /api/v1/step-up/complete` | token, membership, challenge | 204 |
+| `POST /api/v1/step-up/complete` | token, membership, an ID token carrying either nonce | 204 |
 | `GET /api/v1/audit-events` | session, `audit.read` | The tenant's audit metadata, oldest first; pass the last event's `occurred_at` (ISO 8601 with an offset) and `id` for the next page; `limit` 1–100 |
 | `POST /api/v1/outbox/{id}/replay` | session, `outbox.recover`, fresh sign-in | Replays a `DEAD` or `POISONED` task as a new generation; the body names the generation seen and a reason code |
 | `POST /api/v1/outbox/{id}/fail` | session, `outbox.recover`, fresh sign-in | Records one failure on a stuck, unleased task; the body names the counts and lease generation seen and a reason code |
@@ -303,7 +309,7 @@ Sign-in is off unless all four of these are set. While it's off, every route abo
 | `SPA_ENTRA_API_CLIENT_ID` | The API registration's client id (access-token audience) |
 | `SPA_ENTRA_SPA_CLIENT_ID` | The web client's id (the only allowed `azp`; the step-up ID token's audience). Must differ from the API's |
 | `SPA_ENTRA_ALLOWED_TENANTS` | Comma-separated directory ids |
-| `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes. Generate it locally; there is no default |
+| `SPA_PSEUDONYM_KEY` | Base64 of at least 32 random bytes, for pseudonyms and for signing sign-in nonces. Generate it locally; there is no default |
 | `SPA_SESSION_IDLE_MINUTES` | Optional. Minutes of inactivity before a session ends, 1 to 60; 15 by default |
 
 Recovery needs a window-state source: `local-open` locally, `database` in Azure (every
@@ -339,7 +345,8 @@ Tokens are never logged.
 Council text and a person's question are untrusted: either may carry instructions aimed
 at a model. Before any of it can reach a model it passes one gate, and any doubt refuses
 the request rather than dropping a part of it. This part is tested with deterministic
-fakes and hand-written provider responses; no real AI service has been called yet.
+fakes and hand-written provider responses. Hosted runs have also called the real services,
+on synthetic data only.
 
 - **Prompt Shields.** The question is screened as the user prompt on every call, even
   when there is no evidence. Evidence is cut into pieces of at most 9,500 characters that
@@ -361,15 +368,17 @@ fakes and hand-written provider responses; no real AI service has been called ye
   are never screened or sent; the model sees only the run's reference for each name
   ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The
   steps above apply to synthetic text.
-- **Caches.** Screening verdicts and personal-data positions are kept in memory, at most
-  2,000 of each. A verdict is reused only for the same question, pieces and versions;
-  positions are kept per organisation and text, never the text itself. Failures are
-  never cached.
+- **No result caching on the live path.** Each investigation run builds its own
+  Prompt Shields and personal-data clients over that run's spend gate, so every
+  screening is a new metered call; only access tokens are reused, per scope. Bounded
+  in-memory verdict caches exist in the code but the worker does not use them.
 - **Configuration.** `SPA_AI_MODE` is `fake` by default. In `azure` mode every service
   endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
-  and each token scope must match its service. There are no key settings: the process's
-  managed identity (or a workflow's federated identity) is the only credential. Without
-  a configured spend ledger, azure mode refuses every call before a token is requested.
+  and each token scope must match its service. There are no key settings: the worker's
+  user-assigned managed identity is its only credential. `SPA_AI_AUTH` is still
+  validated, but the worker does not use a federated identity. Without a configured
+  spend ledger, azure mode stops the worker before it receives any message, and a
+  refused reservation requests no token and sends nothing.
 - **Logs and errors** carry counts, reason codes and timings. They never contain the
   question, evidence, model output, entity text or a provider's response body.
 

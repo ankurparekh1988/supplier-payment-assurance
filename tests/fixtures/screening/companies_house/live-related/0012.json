@@ -1,0 +1,43 @@
+{
+  "kind": "officer-list",
+  "total_results": 2,
+  "items_per_page": 100,
+  "start_index": 0,
+  "active_count": 2,
+  "resigned_count": 0,
+  "inactive_count": 0,
+  "items": [
+    {
+      "officer_role": "director",
+      "appointed_on": "2018-02-12",
+      "links": {
+        "self": "/company/ZZ011092/appointments/syn-appt-96",
+        "officer": {
+          "appointments": "/officers/syn-officer-97/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 42",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    },
+    {
+      "officer_role": "director",
+      "appointed_on": "2018-02-12",
+      "links": {
+        "self": "/company/ZZ011092/appointments/syn-appt-98",
+        "officer": {
+          "appointments": "/officers/syn-officer-99/appointments"
+        }
+      },
+      "name": "SYNTHETIC, Officer 43",
+      "date_of_birth": {
+        "month": 1,
+        "year": 1970
+      },
+      "nationality": "Syntheticland"
+    }
+  ]
+}

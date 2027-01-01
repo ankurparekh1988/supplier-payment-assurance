@@ -101,3 +101,87 @@ oldest unresolved versions, and `detect --tenant "$TENANT"` detects the oldest c
 versions without a current run (`--from-period YYYY-MM` resumes after a refusal).
 Without the flags, one job chains every step, and stops at the first step that needs
 maintenance.
+
+## Supplier identity
+
+Companies House checks run on demand, as the worker, with your own free API key in
+`.env` (`COMPANIES_HOUSE_API_KEY`). Nothing runs them on a schedule, and the hosted
+jobs don't run them.
+
+```bash
+docker compose build api   # the jobs image is the API image
+docker compose run --rm screening company search --tenant "$TENANT" --all --capture /captures/run1
+docker compose run --rm screening pending --tenant "$TENANT"
+docker compose run --rm screening company verify --tenant "$TENANT" --supplier "$SUPPLIER" --number 01234567
+docker compose run --rm screening company unlink --tenant "$TENANT" --supplier "$SUPPLIER"
+```
+
+`--all` searches every supplier with a company legal form that has never been linked;
+a supplier without one is refused before any request. `verify` shows the company's
+profile and links only when you answer `y`. `pending` lists each supplier still waiting,
+with its reason, then the counts. Request limits are the `SPA_SCREENING_*` settings in
+`.env.example` (lower them freely; searches read at most five pages). If Companies
+House answers 429, the run stops, says how many suppliers it didn't search, and exits
+3; nothing is retried.
+
+`--capture` keeps every request and response under `./captures`, which git ignores. The
+key is never written there. Before any of it is committed as a test fixture, scrub it:
+`uv run python -m scripts.screening.scrub_capture captures/run1 tests/fixtures/screening/companies_house/live`
+keeps only statuses, types and dates, with synthetic names, numbers and addresses, and
+the replay tests then run on it offline.
+
+## Sanctions screening
+
+Download the UK Sanctions List XML and the schema GOV.UK publishes with it into
+`./captures` yourself (nothing here fetches it), then load it and screen, as the worker:
+
+```bash
+docker compose run --rm screening list load --file /captures/uksl/UK-Sanctions-List.xml --schema /captures/uksl/schema.xsd
+docker compose run --rm screening screen --tenant "$TENANT" --all
+docker compose run --rm screening screen --tenant "$TENANT" --supplier "$SUPPLIER"
+docker compose run --rm screening pending --tenant "$TENANT"
+```
+
+`list load` validates the file against the schema (or, with `--no-published-schema`
+when none is published for it, only the required fields) and refuses any document type
+declaration. A valid file newer than the last version becomes the active list; the
+same file again changes nothing if it still validates (failing, it is a failed
+attempt); a file not newer than the last version is refused
+unless it is that version's own file. An invalid file is recorded as a failed attempt,
+and screening reports `LIST_INVALID` until a valid file loads: an older list never
+comes back by itself. It exits 1 when the file fails or is refused.
+
+`screen` scores every spelling of each supplier against every name on the active list
+with the `screen-name/2` rule (`screen-name/1`, except that a single-word name is
+compared whole, so a word contained in a longer name doesn't score 100) and prints counts by result, never names; for one
+supplier it also prints each hit, with the payments made on or after the entry's date
+of designation, and an officer's or PSC's role. For each supplier with a verified
+company it reads that company's officers, PSCs and PSC statements once per run, shared
+by every supplier linked to it (up to five pages each, within the same request limits),
+and screens every active one: a person against listed individuals, corroborated by
+birth month or nationality, a company against listed entities by registration number
+only (the lists give no registered office). A register read in part or repeating
+itself, no officer list, a party with no usable name, a PSC that exists but isn't
+identified or confirmed, or a failed read leaves the related check `NOT_SCREENED` with
+its reason; matches read before a failure keep their cases. Only a supplier whose every
+applicable check completed with no hit is `NO_MATCH`. After a 429 nothing more is sent: the run finishes with the
+remaining related checks not screened, says how many, and exits 3. `--capture` works
+here too, and the scrub also covers officers, PSCs and statements. A run refuses to
+write, and exits 1, if a list
+was loaded while it scored: run it again. `pending` adds each supplier not yet screened
+against the active list: with `NO_ACTIVE_LIST` or `LIST_INVALID` while no list is
+active, otherwise `DIRECT_NOT_RUN` until it has been screened against that list, and
+`RELATED_NOT_RUN` (or the last failure's reason) until its related check completed
+against that list for the company it is linked to now.
+
+Compliance reviewers see the cases under **Supplier screening** in the app: Strong and
+Possible apart, the evidence and the supplier's open checks; payments since the
+designation are in `screen --supplier`. The app doesn't judge a match: compliance checks
+it against documents and other sources, then records Confirmed or False positive with a
+comment, after a fresh sign-in. A decision never changes a screening result, and a later
+run with changed evidence reopens the case.
+
+The scrubbed list fixture is made the same way as the Companies House one:
+`uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`
+keeps twenty designations' structure and replaces every value.
+

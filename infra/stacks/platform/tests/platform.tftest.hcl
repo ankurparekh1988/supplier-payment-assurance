@@ -652,9 +652,9 @@ run "ai_control_plane" {
   }
 }
 
-# --- One live approval, for the consume job only (first live investigation) -----------------
+# --- Live AI, for the consume job only -----------------
 
-run "approval_reaches_consume_only" {
+run "live_ai_reaches_consume_only" {
   command = apply
 
   variables {
@@ -666,10 +666,8 @@ run "approval_reaches_consume_only" {
       snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
       owner_object_id        = "00000000-0000-0000-0000-000000000003"
     }
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
-      prompt  = "dup-investigate-a5/3"
-    }
+    ai_mode      = "azure"
+    agent_prompt = "dup-investigate-a5/6"
   }
 
   assert {
@@ -684,10 +682,9 @@ run "approval_reaches_consume_only" {
       SPA_AI_CHAT_DEPLOYMENT      = "chat"
       SPA_AI_EMBEDDING_DEPLOYMENT = "embeddings"
       SPA_AI_AZURE_CLIENT_ID      = "00000000-0000-0000-0000-0000000000f2"
-      SPA_AGENT_APPROVAL          = "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222"
-      SPA_AGENT_PROMPT            = "dup-investigate-a5/3"
+      SPA_AGENT_PROMPT            = "dup-investigate-a5/6"
     }
-    error_message = "Consume carries exactly the nine AI and approval settings, with the worker's client ID."
+    error_message = "Consume carries exactly the eight AI settings, with the worker's client ID."
   }
 
   assert {
@@ -697,7 +694,7 @@ run "approval_reaches_consume_only" {
         !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
       ])
     ])
-    error_message = "No job but consume gets AI or approval settings."
+    error_message = "No job but consume gets AI settings."
   }
 
   assert {
@@ -705,11 +702,11 @@ run "approval_reaches_consume_only" {
       for e in azurerm_container_app.api[0].template[0].container[0].env :
       !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
     ])
-    error_message = "The API never gets AI or approval settings."
+    error_message = "The API never gets AI settings."
   }
 }
 
-run "no_approval_no_ai" {
+run "ai_is_fake_by_default" {
   command = apply
 
   variables {
@@ -724,11 +721,11 @@ run "no_approval_no_ai" {
         !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_AGENT_")
       ])
     ])
-    error_message = "Without an approval no job gets AI settings: consume stays fake."
+    error_message = "Without ai_mode azure no job gets AI settings: consume stays fake."
   }
 }
 
-run "approval_needs_the_control_plane" {
+run "live_ai_needs_the_control_plane" {
   command = plan
 
   variables {
@@ -739,93 +736,42 @@ run "approval_needs_the_control_plane" {
       snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
       owner_object_id        = "00000000-0000-0000-0000-000000000003"
     }
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode = "azure"
   }
 
   expect_failures = [azurerm_container_app_job.this]
 }
 
-run "approval_needs_the_ledger" {
+run "live_ai_needs_the_ledger" {
   command = plan
 
   variables {
     image_digest     = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
     ai_control_plane = true
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode          = "azure"
   }
 
   expect_failures = [azurerm_container_app_job.this]
 }
 
-run "approval_digest_is_validated" {
+run "ai_mode_is_validated" {
   command = plan
 
   variables {
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111ABC"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode = "live"
   }
 
-  expect_failures = [var.agent_approval]
+  expect_failures = [var.ai_mode]
 }
 
-run "approval_names_at_most_four_distinct_runs" {
+run "agent_prompt_is_validated" {
   command = plan
 
   variables {
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111", "1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
-    }
+    agent_prompt = "dup-investigate/1"
   }
 
-  expect_failures = [var.agent_approval]
-}
-
-run "approval_names_at_most_a_days_claims" {
-  command = plan
-
-  variables {
-    agent_approval = {
-      digests = [for c in ["1", "2", "3", "4", "5"] : join("", [for i in range(64) : c])]
-      prompt  = "dup-investigate/3"
-    }
-  }
-
-  expect_failures = [var.agent_approval]
-}
-
-run "approval_names_at_least_one_run" {
-  command = plan
-
-  variables {
-    agent_approval = {
-      digests = []
-      prompt  = "dup-investigate/3"
-    }
-  }
-
-  expect_failures = [var.agent_approval]
-}
-
-run "approval_prompt_is_validated" {
-  command = plan
-
-  variables {
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/1"
-    }
-  }
-
-  expect_failures = [var.agent_approval]
+  expect_failures = [var.agent_prompt]
 }
 
 # --- The one-time qualification job (agent-check) -------------------------------------------
@@ -868,10 +814,7 @@ run "agent_check_subject_only_there_and_no_ai_or_ledger" {
       snapshot_container_url = "https://stspaldgabc123.blob.core.windows.net/ledger-snapshots"
       owner_object_id        = "00000000-0000-0000-0000-000000000003"
     }
-    agent_approval = {
-      digests = ["1111111111111111111111111111111111111111111111111111111111111111"]
-      prompt  = "dup-investigate/3"
-    }
+    ai_mode = "azure"
   }
 
   assert {
@@ -896,7 +839,7 @@ run "agent_check_subject_only_there_and_no_ai_or_ledger" {
       !startswith(e.name, "SPA_AI_") && !startswith(e.name, "SPA_LEDGER_")
       && (e.name == "SPA_AGENT_CHECK_SUBJECT" || !startswith(e.name, "SPA_AGENT_"))
     ])
-    error_message = "agent-check gets no AI, approval or ledger settings, even with all of them set."
+    error_message = "agent-check gets no AI or ledger settings, even with all of them set."
   }
 
   assert {
@@ -913,4 +856,66 @@ run "agent_check_subject_is_validated" {
   }
 
   expect_failures = [var.agent_check_subject]
+}
+
+run "companies_house_key_absent_by_default" {
+  command = apply
+
+  variables {
+    image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      length([for s in job.secret : s if s.name == "companies-house-key"]) == 0
+      && !contains([for e in job.template[0].container[0].env : e.name], "COMPANIES_HOUSE_API_KEY")
+    ])
+    error_message = "With no secret name, no job gets the Companies House key."
+  }
+}
+
+run "companies_house_key_reaches_the_worker_job_only" {
+  command = apply
+
+  variables {
+    image_digest                = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    companies_house_secret_name = "spa-companies-house-key"
+  }
+
+  assert {
+    condition = {
+      for name, job in azurerm_container_app_job.this : name => [
+        for e in job.template[0].container[0].env : e.secret_name if e.name == "COMPANIES_HOUSE_API_KEY"
+      ]
+      } == {
+      worker        = ["companies-house-key"]
+      maintenance   = []
+      daily         = []
+      campaign      = []
+      startup       = []
+      "agent-check" = []
+    }
+    error_message = "The key reaches the worker job only, by secret reference."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, job in azurerm_container_app_job.this :
+      length([for s in job.secret : s if s.name == "companies-house-key"]) == (name == "worker" ? 1 : 0)
+    ])
+    error_message = "Only the worker job holds the Key Vault reference."
+  }
+
+  assert {
+    condition = [
+      for s in azurerm_container_app_job.this["worker"].secret : s.key_vault_secret_id if s.name == "companies-house-key"
+    ] == ["${azurerm_key_vault.this.vault_uri}secrets/spa-companies-house-key"]
+    error_message = "The worker's reference names the configured secret."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app.api[0].template[0].container[0].env : e.name], "COMPANIES_HOUSE_API_KEY")
+    error_message = "The API never gets the key."
+  }
 }

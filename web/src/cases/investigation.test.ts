@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import type { Draft } from '../api/contracts'
 import { DraftView, Sentence } from './InvestigationPanel'
-import { type Ask, reasonEvidence, reduceAsk, sentenceParts, statusText } from './investigation'
+import { type Ask, checkAgainIn, hasCurrentDraft, reasonEvidence, reduceAsk, requestedText, sentenceParts, statusText } from './investigation'
 
 const sending: Ask = { kind: 'sending', key: 'k1' }
 
@@ -26,6 +26,13 @@ test('a definite answer ends the attempt, so the next click gets its own key', (
   expect(refused).toEqual({ kind: 'refused', code: 'conflict_version' })
   expect(reduceAsk(refused, { type: 'ask', key: 'k2' })).toEqual({ kind: 'sending', key: 'k2' })
   expect(reduceAsk(sending, { type: 'done' })).toEqual({ kind: 'idle' })
+})
+
+test('a waiting run is checked every few seconds, for a few minutes', () => {
+  expect(checkAgainIn(0)).toBe(3_000)
+  expect(checkAgainIn(4 * 60_000)).toBe(3_000)
+  // Each check extends the server session, so an unattended page must stop asking.
+  expect(checkAgainIn(5 * 60_000)).toBeNull()
 })
 
 test('every state is told in words, with its reason when there is one', () => {
@@ -96,4 +103,21 @@ test('an item stored before items named their payments keeps its one payment lin
 
 test('a draft of another revision says so before its links are followed', () => {
   expect(shown(draft(2), 1)).toContain('This draft describes case revision 2; this page shows revision 1.')
+})
+
+test('who asked is you or a colleague, with when, and never a name', () => {
+  const at = '2026-12-28T09:59:00Z'
+  expect(requestedText({ requested_at: at, requested_by_you: true })).toBe('Requested 28/12/2026 09:59:00 GMT by you.')
+  expect(requestedText({ requested_at: at, requested_by_you: false })).toBe('Requested 28/12/2026 09:59:00 GMT by a colleague.')
+  expect(requestedText({ requested_at: null, requested_by_you: null })).toBeNull()
+})
+
+test('a current draft makes asking again the lesser choice', () => {
+  const view = {
+    case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false,
+    content: 'available', current: true, draft: null, requested_at: null, requested_by_you: null,
+  } as const
+  expect(hasCurrentDraft(view)).toBe(true)
+  expect(hasCurrentDraft({ ...view, content: 'out_of_date', current: false })).toBe(false)
+  expect(hasCurrentDraft({ ...view, content: 'permission_required', current: null })).toBe(false)
 })

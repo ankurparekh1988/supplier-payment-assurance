@@ -67,7 +67,6 @@ async function requestDraft(page: Page): Promise<void> {
   await panel(page).getByRole('button', { name: 'Request investigation' }).click()
   await expect(panel(page)).toContainText('Queued')
   await work(page)
-  await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
   await expect(panel(page)).toContainText('AI-generated draft. Not a decision.')
 }
 
@@ -109,11 +108,13 @@ test('the analyst requests, the worker publishes and the draft links to paged me
   await panel(page).getByRole('button', { name: 'Request investigation' }).click()
   await panel(page).getByRole('button', { name: 'Try again' }).click()
   await expect(panel(page)).toContainText('Queued')
+  // Nothing to click while it waits: the page follows the run by itself.
+  await expect(panel(page).getByRole('button')).toHaveCount(0)
+  await expect(panel(page).getByRole('status')).toContainText('This page updates by itself')
   expect(posts).toHaveLength(2)
   expect(posts[1]).toBe(posts[0])
 
   await work(page)
-  await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
   await expect(panel(page)).toContainText('AI-generated draft. Not a decision.')
   await expect(panel(page)).toContainText('Possible duplicate')
   await expect(panel(page)).toContainText('offline-fixture')
@@ -165,22 +166,28 @@ test('the analyst requests, the worker publishes and the draft links to paged me
   expect(cspViolations).toEqual([])
 })
 
-test('another reader sees state only and the auditor is refused', async ({ page, browser }) => {
+test('a colleague reads the same draft, a reader without the right sees state only, and the auditor is refused', async ({ page, browser }) => {
   const [first] = await reset(page)
   await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
   await requestDraft(page)
-  for (const [person, text] of [
-    ['analyst2', 'Only the person who requested it can read the draft.'],
-    ['approver', 'Only the person who requested it can read the draft.'],
-  ]) {
+  await expect(panel(page)).toContainText('by you.')
+  for (const person of ['analyst2', 'approver']) {
     const context = await browser.newContext({ baseURL: new URL(page.url()).origin })
     const other = await context.newPage()
     await signInAs(other, person, 'fresh', `/#/cases/${first.id}`)
     await openPanel(other)
-    await expect(panel(other)).toContainText(text)
-    await expect(panel(other)).not.toContainText('The duplicate rule flagged this pair.')
-    // Only someone who may request an investigation is offered the button.
-    await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(person === 'analyst2' ? 1 : 0)
+    await expect(panel(other)).toContainText('by a colleague.')
+    if (person === 'analyst2') {
+      // Covering for the requester: the same draft, with asking again offered but secondary.
+      await expect(panel(other)).toContainText('AI-generated draft. Not a decision.')
+      await expect(panel(other)).toContainText('The duplicate rule flagged this pair.')
+      await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(1)
+      await expect(panel(other)).toContainText('This uses another AI run.')
+    } else {
+      await expect(panel(other)).toContainText('Reading it needs permission to request investigations.')
+      await expect(panel(other)).not.toContainText('The duplicate rule flagged this pair.')
+      await expect(panel(other).getByRole('button', { name: 'Request a new investigation' })).toHaveCount(0)
+    }
     await context.close()
   }
   // Auditors are refused the whole case page for now, and the investigation API itself.
@@ -213,11 +220,12 @@ test('an older draft response after a non-final decision is dropped and its link
   await openPanel(page)
   await panel(page).getByRole('button', { name: 'Request investigation' }).click()
   await expect(panel(page)).toContainText('Queued')
-  await work(page)
   // The read that would show the draft is held while the analyst records a query.
-  const held = holdNextRead(page)
-  await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
-  await held.seen
+  let answer!: () => void
+  const held = holdNextRead(page, new Promise<void>((r) => (answer = r)))
+  await held.seen // the page checks by itself
+  await work(page)
+  answer()
   expect(await held.body).toContain('"content":"available"')
   const decision = page.getByRole('region', { name: 'Decision' })
   await decision.getByRole('radio', { name: /Query with budget holder/ }).check()
@@ -295,11 +303,29 @@ test('a manual decision works with no draft', async ({ page }) => {
   await panel(page).getByRole('button', { name: 'Request investigation' }).click()
   await expect(panel(page)).toContainText('Queued')
   await work(page, false)
-  await panel(page).getByRole('button', { name: 'Check for the draft' }).click()
   await expect(panel(page)).toContainText("No AI draft. The investigation didn't finish: the AI agent isn't available here.")
   const decision = page.getByRole('region', { name: 'Decision' })
   await decision.getByRole('radio', { name: /Not a duplicate/ }).check()
   await decision.getByRole('button', { name: 'Record decision' }).click()
   await expect(page.getByText('Decision recorded: Not a duplicate')).toBeVisible()
   expect(await decisionCount(page, first.id)).toBe(1)
+})
+
+test('a run that takes too long stops the checks and offers one', async ({ page }) => {
+  const [first] = await reset(page)
+  await page.clock.install()
+  await signInAs(page, 'analyst', 'fresh', `/#/cases/${first.id}`)
+  await openPanel(page)
+  await panel(page).getByRole('button', { name: 'Request investigation' }).click()
+  await expect(panel(page)).toContainText('Queued')
+  // One check at a time: each is answered before the next is due.
+  for (let i = 0; i < 100; i++) {
+    const checked = page.waitForResponse((r) => r.url().endsWith('/investigation') && r.request().method() === 'GET', { timeout: 1500 }).catch(() => null)
+    await page.clock.fastForward('00:05')
+    if ((await checked) === null) break
+  }
+  await expect(panel(page)).toContainText('taking longer than usual')
+  await work(page)
+  await panel(page).getByRole('button', { name: 'Check again' }).click()
+  await expect(panel(page)).toContainText('AI-generated draft. Not a decision.')
 })

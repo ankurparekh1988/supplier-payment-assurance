@@ -72,6 +72,12 @@ variable "envelope_secret_name" {
   default     = "spa-envelope-key"
 }
 
+variable "companies_house_secret_name" {
+  description = "Key Vault secret holding the Companies House API key for on-demand screening, given to the worker job only as COMPANIES_HOUSE_API_KEY. Null (the default) wires nothing."
+  type        = string
+  default     = null
+}
+
 variable "entra_api_client_id" {
   description = "The API registration's client ID (sign-in)."
   type        = string
@@ -165,23 +171,27 @@ variable "ai_control_plane" {
   default     = false
 }
 
-variable "agent_approval" {
-  description = "The owner's live approval (one to four run digests and their one prompt), for the consume job only; null (the default) keeps it fake. Reset by removing the setting."
-  type = object({
-    digests = list(string)
-    prompt  = string
-  })
-  default = null
+variable "ai_mode" {
+  description = "Whether the consume job may call live AI: \"azure\", or \"fake\" (the default). Set once; the spend ledger's enable and disable then turn live runs on and off without a deploy."
+  type        = string
+  default     = "fake"
+  nullable    = false
 
   validation {
-    condition = var.agent_approval == null ? true : (
-      length(var.agent_approval.digests) >= 1
-      && length(var.agent_approval.digests) <= 4
-      && length(distinct(var.agent_approval.digests)) == length(var.agent_approval.digests)
-      && alltrue([for d in var.agent_approval.digests : can(regex("^[0-9a-f]{64}$", d))])
-      && contains(["dup-investigate/3", "dup-investigate-a5/3"], var.agent_approval.prompt)
-    )
-    error_message = "agent_approval needs 1 to 4 distinct 64 lower-case hex digests and one of the two fixed prompts."
+    condition     = contains(["fake", "azure"], var.ai_mode)
+    error_message = "ai_mode is fake or azure."
+  }
+}
+
+variable "agent_prompt" {
+  description = "The fixed prompt every live run uses: the direct route, or the A5 route with its one lookup."
+  type        = string
+  default     = "dup-investigate/6"
+  nullable    = false
+
+  validation {
+    condition     = contains(["dup-investigate/6", "dup-investigate-a5/6"], var.agent_prompt)
+    error_message = "agent_prompt is one of the two fixed prompts."
   }
 }
 

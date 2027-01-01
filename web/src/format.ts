@@ -77,6 +77,27 @@ const LABELS = {
   },
   stance: { supports: 'Supports a duplicate', challenges: 'Challenges a duplicate', context: 'Context' },
   coverage: { COMPLETE: 'complete', PARTIAL: 'partial', NO_TARGETS: 'no months to cover' },
+  screeningStatus: { OPEN: 'Open', CONFIRMED: 'Confirmed match', FALSE_POSITIVE: 'False positive' },
+  screeningDecision: { CONFIRMED: 'Confirmed match', FALSE_POSITIVE: 'False positive' },
+  hitResult: { STRONG: 'Strong match', POSSIBLE: 'Possible match' },
+  screenResult: { STRONG: 'Strong match', POSSIBLE: 'Possible match', NOT_SCREENED: 'Not screened: not cleared', NO_MATCH: 'No match' },
+  subject: { SUPPLIER: 'Supplier', OFFICER: 'Officer', PSC: 'Person with significant control' },
+  entryKind: { INDIVIDUAL: 'Individual', ENTITY: 'Entity', SHIP: 'Ship' },
+  agreed: { COMPANY_NUMBER: 'Company number', POSTCODE: 'Postcode', BIRTH_MONTH: 'Birth month', NATIONALITY: 'Nationality' },
+  check: { DIRECT: 'Supplier name', IDENTITY: 'Company identity', RELATED: 'Officers and PSCs' },
+  checkState: { COMPLETE: 'Complete', NOT_SCREENED: 'Not screened', NOT_APPLICABLE: 'Not applicable' },
+  checkReason: {
+    NO_KEY: 'no Companies House key configured',
+    COMPANY_UNVERIFIED: 'company not verified',
+    COMPANY_AMBIGUOUS: 'company match ambiguous',
+    CH_UNAVAILABLE: 'Companies House unavailable',
+    CH_RATE_LIMITED: 'Companies House rate limit reached',
+    CH_INCOMPLETE: 'Companies House record incomplete',
+    NO_ACTIVE_LIST: 'no active sanctions list',
+    LIST_INVALID: 'the latest sanctions list failed validation',
+    RELATED_NOT_RUN: 'not run against the current list or company yet',
+    DIRECT_NOT_RUN: 'not run against the current list yet',
+  },
 } satisfies Record<string, Record<string, string>>
 
 export type LabelKind = keyof typeof LABELS

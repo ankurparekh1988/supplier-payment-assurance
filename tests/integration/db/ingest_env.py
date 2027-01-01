@@ -286,6 +286,7 @@ class Env:
 
 
 CLEARED = (
+    "anomaly_decision", "anomaly_case", "anomaly_flag", "anomaly_run",
     "case_file_draft", "evidence_registration", "agent_run",
     "investigation_request", "investigation", "review_decision", "case_build_seal",
     "case_build_batch",
@@ -293,7 +294,10 @@ CLEARED = (
     "case_revision_seal",
     "case_revision", "review_case", "case_build_batch_plan", "case_build_target",
     "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
-    "duplicate_run_slot", "duplicate_run", "supplier_resolution", "supplier_alias",
+    "duplicate_run_slot", "duplicate_run", "screening_decision", "screening_hit", "screening_case",
+    "screening_result", "screening_run", "sanction_load", "sanction_entry", "sanction_list",
+    "supplier_company", "company_check",
+    "supplier_resolution", "supplier_alias",
     "supplier_key", "supplier", "payment", "payment_rejection", "normalized_version",
     "raw_row", "source_manifest", "import_run",
 )  # fmt: skip

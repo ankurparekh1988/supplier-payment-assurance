@@ -35,10 +35,7 @@ from spa.domain.envelope import seal
 from spa.domain.states import InvestigationState
 from spa.live import (
     AGENT_START_CUTOFF,
-    Approval,
-    EveryRun,
     ExecutionBound,
-    FixedApproval,
     LiveRunner,
     approval_digest,
     consume_exit,
@@ -81,31 +78,16 @@ class _CountingReads(PostgresAgentReads):
         return await super().bind_run(task, rid, lease_gen, takeover)
 
 
-class _CountingApproval:
-    """Wraps an approval, counting how often a run asked it."""
-
-    def __init__(self, inner: Approval) -> None:
-        self.inner, self.asked = inner, 0
-
-    @property
-    def prompt(self) -> Any:
-        return self.inner.prompt
-
-    def digest(self, request: RunRequest) -> str | None:
-        self.asked += 1
-        return self.inner.digest(request)
-
-
 Compose = Callable[..., tuple[LiveRunner, FixtureChat, ExecutionBound]]
 
 
 @pytest.fixture
 async def live(cf: Inv) -> AsyncIterator[Compose]:  # noqa: F811
-    """Compose a live runner with offline ports as ``cf``'s agent, under a given approval."""
+    """Compose a live runner with offline ports as ``cf``'s agent, under a given prompt."""
     engine = agent_engine(target(cf.cluster, "spa_worker", DATABASE))
     _CountingReads.binds = 0
 
-    def compose(approval: Any = None) -> tuple[LiveRunner, FixtureChat, ExecutionBound]:
+    def compose(prompt: Any = DIRECT) -> tuple[LiveRunner, FixtureChat, ExecutionBound]:
         chat = FixtureChat()
         bound = ExecutionBound(asyncio.Event())
 
@@ -114,7 +96,7 @@ async def live(cf: Inv) -> AsyncIterator[Compose]:  # noqa: F811
 
         runner = LiveRunner(
             reads, lambda gate: AiPorts(FakeShield(), FakePii(), FakeEmbedder(), chat),
-            approval or EveryRun(DIRECT), bound, _STEPS, deployment=MODEL,
+            prompt, bound, _STEPS, deployment=MODEL,
             clock=cf.ledger.clock, label=MODEL,
         )  # fmt: skip
         cf.runner = runner
@@ -137,24 +119,9 @@ def _reservations(cf: Inv) -> list[Any]:  # noqa: F811
     return [d for k, d in cf.ledger.docs().items() if k.startswith("res:")]
 
 
-async def test_unapproved_run_closes_agent_not_available_with_zero_reads_and_spend(
-    cf: Inv,  # noqa: F811
-    live: Compose,
-) -> None:
+async def test_a_requested_run_starts_and_publishes(cf: Inv, live: Compose) -> None:  # noqa: F811
     r = await claimed(cf)
-    other = approval_digest(_request(r, run_no=r.row.run_no + 1), DIRECT.version)
-    _, chat, bound = live(FixedApproval((other,), DIRECT))
-    assert await _run_event(cf, r.row.case_id) == ["done"]
-    assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
-    assert _CountingReads.binds == 0  # never bound, so no agent read at all
-    assert (chat.calls, _reservations(cf)) == (0, [])
-    assert await cf.sql("SELECT 1 FROM spa.agent_run") == []
-    assert not bound.stop_unverified
-
-
-async def test_the_approved_run_starts_and_publishes(cf: Inv, live: Compose) -> None:  # noqa: F811
-    r = await claimed(cf)
-    live(FixedApproval((approval_digest(_request(r), DIRECT.version),), DIRECT))
+    live()
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("DRAFTED", None, False)
     [run] = await cf.sql("SELECT approval_digest, prompt_version FROM spa.agent_run")
@@ -162,31 +129,29 @@ async def test_the_approved_run_starts_and_publishes(cf: Inv, live: Compose) -> 
     assert run.prompt_version == DIRECT.version
 
 
-async def test_one_approval_one_start_across_redeliveries(cf: Inv, live: Compose) -> None:  # noqa: F811
+async def test_one_request_one_start_across_redeliveries(cf: Inv, live: Compose) -> None:  # noqa: F811
     first, second = cf.cases_a[0], cf.cases_a[1]
     used = await claimed(cf, first.id)
-    # The next request for the second case, by the same analyst, and its approval.
+    # The next request for the second case, by the same analyst, and its digest.
     target = RunRequest(used.row.tenant_id, second.id, 1, used.row.requester_directory,
                         used.row.requester_oid)  # fmt: skip
     digest = approval_digest(target, DIRECT.version)
-    # An earlier start already consumed this exact approval (UNIQUE per tenant).
+    # An earlier start already consumed this exact digest (UNIQUE per tenant).
     seen: list[object] = []
     await drive(cf, used, start(used, seen, approval_digest=digest))
     assert [getattr(o, "name", o) for o in seen] == ["STARTED"]
     r = await claimed(cf, second.id)
     assert _request(r) == target
-    _, chat, _ = live(FixedApproval((digest,), DIRECT))
+    _, chat, _ = live()
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("INCOMPLETE", "agent_not_available", False)
     assert chat.calls == 0
     assert [d for d in _reservations(cf) if d.get("run_id") == str(r.rid)] == []
 
 
-async def test_only_started_tries_to_consume_the_approval(cf: Inv, live: Compose) -> None:  # noqa: F811
+async def test_a_replayed_close_never_starts_again(cf: Inv, live: Compose) -> None:  # noqa: F811
     r = await claimed(cf)
-    runner, _, _ = live()
-    counting = _CountingApproval(EveryRun(DIRECT))
-    runner._approval = counting
+    live()
 
     def crash(handler: Handler) -> Handler:
         if handler.event_type != RUN:
@@ -202,14 +167,14 @@ async def test_only_started_tries_to_consume_the_approval(cf: Inv, live: Compose
         assert await _run_event(cf, r.row.case_id) == ["retry"]
     finally:
         cf.wrap = None
-    assert counting.asked == 1
+    assert _CountingReads.binds == 1
     await _expire(cf, r)
     assert await _run_event(cf, r.row.case_id) == ["done"]  # CLOSED: replayed
-    assert counting.asked == 1  # the replay never asked
+    assert _CountingReads.binds == 1  # the replay read and spent nothing
     assert await _state(cf, r) == ("DRAFTED", None, False)
 
 
-async def test_interrupted_closing_and_closed_keep_their_outcomes_after_the_approval_is_removed(
+async def test_interrupted_closing_and_closed_keep_their_outcomes_once_live_ai_is_off(
     cf: Inv,  # noqa: F811
     live: Compose,
 ) -> None:
@@ -223,7 +188,7 @@ async def test_interrupted_closing_and_closed_keep_their_outcomes_after_the_appr
 
     cf.runner = _Lost()
     assert await _run_event(cf, r.row.case_id) == ["retry"]
-    cf.runner = None  # the approval is gone: no runner is composed any more
+    cf.runner = None  # live AI is off: no runner is composed any more
     await _expire(cf, r)
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("FAILED", "run_interrupted", False)  # not agent_not_available
@@ -256,7 +221,7 @@ async def test_recorded_drafted_is_never_replaced_by_agent_not_available(
         assert await _run_event(cf, r.row.case_id) == ["retry"]
     finally:
         cf.wrap = None
-    cf.runner = None  # the approval is gone
+    cf.runner = None  # live AI is off
     await _expire(cf, r)
     assert await _run_event(cf, r.row.case_id) == ["done"]
     assert await _state(cf, r) == ("DRAFTED", None, False)
@@ -477,7 +442,7 @@ async def metered(cf: Inv) -> AsyncIterator[Callable[..., Any]]:  # noqa: F811
         prompt = DIRECT if scenario in ("attack", "truncated") or scenario.isdigit() else A5
         cf.runner = LiveRunner(
             lambda runs: PostgresAgentReads(engine, runs, clock=cf.ledger.clock), ports_for,
-            EveryRun(prompt), bound, _STEPS, deployment="chat", clock=cf.ledger.clock,
+            prompt, bound, _STEPS, deployment="chat", clock=cf.ledger.clock,
         )  # fmt: skip
         return provider, bound
 
@@ -557,7 +522,7 @@ async def test_live_runner_failures_close_once_with_the_right_reservations(
     assert (state[0], state[1]) == ("INCOMPLETE", code), (delivered, state)
     assert _states(cf, "chat") == chat
     assert _closes(cf) == 1
-    assert await cf.sql("SELECT 1 FROM spa.agent_run") != []  # the approval was used
+    assert await cf.sql("SELECT 1 FROM spa.agent_run") != []  # it started
     if scenario == "mismatch":
         month = cf.ledger.docs()["month:2026-12"]
         assert (month["enabled"], month["disabled_reason"]) == (False, "model_mismatch")
@@ -612,7 +577,7 @@ async def test_an_unverified_stop_is_a_counted_failure_even_when_the_close_succe
     assert _closes(cf) == 1
     assert cf.ledger.docs()["month:2026-12"]["enabled"]  # the stop never landed: owner checks
     assert _states(cf, "chat") == ["UNKNOWN"]  # the liability stays at its maximum
-    assert len(await cf.sql("SELECT 1 FROM spa.agent_run")) == 1  # the one approval is used
+    assert len(await cf.sql("SELECT 1 FROM spa.agent_run")) == 1  # one start only
     # The next delivery replays the recorded close: no second send, no second start.
     monkeypatch.setattr(Ledger, "stop_for_mismatch", real)
     assert await _run_event(cf, r.row.case_id) == ["done"]  # the failure released the lease

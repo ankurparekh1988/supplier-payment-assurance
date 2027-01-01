@@ -15,9 +15,11 @@ dependencies = [
     "azure-storage-queue>=12.13",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
+    "lxml>=6.0",
     "pydantic-settings>=2.16.3",
     "pyjwt[crypto]>=2.10",
     "pyyaml>=6.0.2",
+    "rapidfuzz>=3.14",
     "sqlalchemy[asyncio]>=2.1.9",
     "tzdata>=2026.6",
     "uvicorn[standard]>=0.55.0",
@@ -40,6 +42,10 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
+]
+ml = [
+    "mlflow-skinny>=3.1",
+    "scikit-learn>=1.7",
 ]
 
 [tool.ruff]
@@ -66,7 +72,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["importlinter.*", "grimp.*", "yaml"]
+module = ["importlinter.*", "grimp.*", "yaml", "lxml.*", "sklearn.*", "mlflow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
