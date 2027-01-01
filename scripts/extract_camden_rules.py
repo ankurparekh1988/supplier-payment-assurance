@@ -20,7 +20,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pypdf import PdfReader, __version__
 
@@ -47,7 +47,7 @@ class Clause:
         return " ".join(" ".join(self.lines).split())
 
 
-def _pages(path: Path, mode: str = "plain") -> list[str]:
+def _pages(path: Path, mode: Literal["plain", "layout"] = "plain") -> list[str]:
     reader = PdfReader(path)
     return [
         unicodedata.normalize("NFC", p.extract_text(extraction_mode=mode) or "")

@@ -156,11 +156,12 @@ def _kinds(kinds: str) -> list[str]:
 VIEW = [
     rule_view(),
     QUERY_VIEW,
-    # Hand the views to their NOLOGIN owner (the 0014 pattern); the agent reads only these.
+    # Grant while the migrator still owns them, then hand them to their NOLOGIN owner (the
+    # 0014 order): after the hand-over the migrator can no longer grant on them.
+    *(f"GRANT SELECT ON spa.{v} TO spa_agent_ro" for v in RULE_VIEWS),
     "GRANT CREATE ON SCHEMA spa TO spa_view_owner",
     *(f"ALTER VIEW spa.{v} OWNER TO spa_view_owner" for v in RULE_VIEWS),
     "REVOKE CREATE ON SCHEMA spa FROM spa_view_owner",
-    *(f"GRANT SELECT ON spa.{v} TO spa_agent_ro" for v in RULE_VIEWS),
 ]
 
 
