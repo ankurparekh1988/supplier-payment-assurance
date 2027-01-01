@@ -487,6 +487,7 @@ async def test_a5_drafts_through_real_reads_metered_adapters_and_the_ledger(
     assert _closes(cf) == 1
     [line] = [m for m in caplog.messages if m.startswith("agent.run_summary ")]
     assert " lookup_member=flag_later " in line and " request2_binds_lookup=true " in line
+    assert " rules=none " in line
     run = traced(line)
     matches = match_calls(_reservations(cf), run)
     assert [m.status for m in matches] == ["matched"] * len(run.calls)

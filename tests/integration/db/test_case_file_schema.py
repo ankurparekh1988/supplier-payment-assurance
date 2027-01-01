@@ -333,6 +333,8 @@ async def test_0014_to_0015_with_the_agent_views_present_keeps_preflight_and_qua
         ("agent_case", "spa_view_owner"),
         ("agent_flag", "spa_view_owner"),
         ("agent_member", "spa_view_owner"),
+        ("agent_rule", "spa_view_owner"),  # at head, migration 0021's views too
+        ("agent_rule_query", "spa_view_owner"),
         ("agent_run", "spa_migrator"),
         ("case_file_draft", "spa_migrator"),
         ("evidence_registration", "spa_migrator"),

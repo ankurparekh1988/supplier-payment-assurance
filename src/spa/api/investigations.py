@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.errors import ServiceUnavailableError
@@ -63,8 +63,8 @@ class DraftClaim(BaseModel):
     target: Literal["case", "flag", "members", "rule"]
     sentence: str
     payments: list[UUID]
-    rule: DraftRule | None = None
-    """For a ``rule`` claim: the clause, from the sealed row."""
+    rule: DraftRule | None = Field(default=None, exclude_if=lambda rule: rule is None)
+    """For a ``rule`` claim: the clause, from the sealed row. Other claims omit it."""
 
 
 class DraftReason(BaseModel):

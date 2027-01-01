@@ -296,6 +296,7 @@ CLEARED = (
     "case_build", "duplicate_run_seal", "duplicate_flag", "duplicate_reversal",
     "duplicate_run_slot", "duplicate_run", "screening_decision", "screening_hit", "screening_case",
     "screening_result", "screening_run", "sanction_load", "sanction_entry", "sanction_list",
+    "rule_query_embedding", "rule_clause_embedding", "rule_clause", "rule_version", "rulebook",
     "supplier_company", "company_check",
     "supplier_resolution", "supplier_alias",
     "supplier_key", "supplier", "payment", "payment_rejection", "normalized_version",

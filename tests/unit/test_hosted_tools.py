@@ -586,3 +586,50 @@ def test_the_collector_allows_exactly_the_agents_refusal_codes() -> None:
     forms = Path("scripts/hosted/agent-check-forms.sh").read_text(encoding="utf-8")
     [listed] = re.findall(r"^refusals='([a-z_|]+)'$", forms, re.MULTILINE)
     assert set(listed.split("|")) == {r.value for r in AgentRefusal}
+
+
+# --- The rule lookup's field: the current line layout and the rule prompt's shape ---------
+
+
+def _ruled(line: str, rules: str) -> str:
+    return line.replace(" calls=", f" rules={rules} calls=", 1)
+
+
+RULE_FIELDS = {**DIRECT_FIELDS, "prompt": "dup-investigate-rule/1"}
+RULE_LINE = _summary(FULL, **RULE_FIELDS)
+
+
+def _rule(entities: dict[str, Any], line: str) -> dict[str, Any]:
+    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate-rule/1")
+
+
+def test_a_line_with_the_rules_field_reconciles_as_the_earlier_layout_does() -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), _ruled(_summary(FULL), "none"))
+    assert (result["status"], result["matched"]) == ("complete", 4), result
+
+
+@pytest.mark.parametrize("rules", ["duplicate_recovery:3", "credit_note:0"])
+def test_a_rule_run_with_its_lookup_reconciles(rules: str) -> None:
+    result = _rule(_snapshot(*RESERVATIONS), _ruled(RULE_LINE, rules))
+    assert (result["status"], result["matched"]) == ("complete", 4), result
+
+
+A5, RULE = "dup-investigate-a5/6", "dup-investigate-rule/1"
+
+
+@pytest.mark.parametrize(
+    ("line", "prompt", "outcome"),
+    [
+        (_ruled(RULE_LINE, "none"), RULE, ("stop", "evidence_lookup")),  # the lookup never ran
+        (RULE_LINE, RULE, ("stop", "evidence_lookup")),  # a layout without the field
+        (_ruled(_summary(FULL), "duplicate_recovery:1"), A5, ("stop", "evidence_lookup")),
+        (_ruled(RULE_LINE, "invented_topic:1"), RULE, ("fail", "fields")),
+        (_ruled(RULE_LINE, "duplicate_recovery:x"), RULE, ("fail", "fields")),
+    ],
+    ids=["no-lookup", "no-field", "a5-with-rules", "unknown-topic", "bad-count"],
+)
+def test_a_rule_lookup_out_of_shape_is_refused(
+    line: str, prompt: str, outcome: tuple[str, str]
+) -> None:
+    result = reconcile_calls.reconcile(_snapshot(*RESERVATIONS), line, REF, prompt)
+    assert (result["status"], result["code"]) == outcome, result
