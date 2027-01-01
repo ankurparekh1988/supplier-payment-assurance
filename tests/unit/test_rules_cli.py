@@ -163,10 +163,21 @@ async def test_calls_are_spaced_by_the_pause_and_none_follows_the_last(
     assert order == ["call"] * 7  # a zero pause sends back to back, with no wait at all
 
 
+def test_the_command_line_maximum_admits_the_reviewed_plan() -> None:
+    limit = parse_args(["index", "--max-usd", "0.01"]).max_usd
+    assert plan(_texts(), limit).total == 9_336
+    with pytest.raises(PlanError):
+        plan(_texts(), parse_args(["index", "--max-usd", "0.009335"]).max_usd)
+
+
 def test_index_needs_an_explicit_maximum() -> None:
     with pytest.raises(SystemExit):
         parse_args(["index"])
-    assert str(parse_args(["index", "--max-usd", "0.01"]).max_usd) == "0.01"
+    # Dollars on the command line, micro-dollars in the plan: 0.01 is 10,000, not 1.
+    assert parse_args(["index", "--max-usd", "0.01"]).max_usd == 10_000
+    for bad in ("-0.01", "0.0000001", "ten"):
+        with pytest.raises(SystemExit):
+            parse_args(["index", "--max-usd", bad])
     assert parse_args(["index", "--max-usd", "0.01", "--dry-run"]).dry_run is True
     assert parse_args(["index", "--max-usd", "0.01"]).pause_s == 60
     assert parse_args(["index", "--max-usd", "0.01", "--pause-s", "90"]).pause_s == 90

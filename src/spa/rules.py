@@ -36,7 +36,6 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 from statistics import median
 from typing import Any, Final
@@ -45,6 +44,7 @@ from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import AiOperation, Attempt, Embeddings, Refusal
 from spa.app.prices import PRICE_VERSION, max_cost
 from spa.app.spend import DirectScope, Ledger, LedgerGate, spend_scope
+from spa.app.spend_owner import micro_usd
 from spa.db.engine import identity_engine, require_identity
 from spa.db.rules import (
     EMBEDDING_MODEL,
@@ -58,7 +58,7 @@ from spa.db.rules import (
     rank,
     store_embeddings,
 )
-from spa.domain.ledger import to_micro
+from spa.domain.ledger import BudgetError
 from spa.domain.rules import (
     METHODS,
     TOPICS,
@@ -203,6 +203,14 @@ async def index(
     return {"calls": calls, "stored": stored, "refused": None}
 
 
+def _max_usd(value: str) -> int:
+    # Dollars in, whole micro-dollars out, as the ledger's own command line reads them.
+    try:
+        return micro_usd(value, "--max-usd")
+    except BudgetError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _seconds(value: str) -> float:
     seconds = float(value)
     if not 0 <= seconds <= 3600:
@@ -334,7 +342,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("load")
     idx = sub.add_parser("index")
-    idx.add_argument("--max-usd", type=Decimal, required=True)
+    idx.add_argument("--max-usd", type=_max_usd, required=True)
     idx.add_argument("--dry-run", action="store_true")
     idx.add_argument("--pause-s", type=_seconds, default=60)
     bench = sub.add_parser("benchmark")
@@ -347,7 +355,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 async def _index(args: argparse.Namespace, engine: Any) -> int:
     pending = await pending_texts(engine.begin, queries())
     try:
-        planned = plan([p.text for p in pending], to_micro(args.max_usd))
+        planned = plan([p.text for p in pending], args.max_usd)
     except PlanError as exc:
         logger.error("rules.refused reason=plan_over_limit detail=%s", exc)
         return 1
