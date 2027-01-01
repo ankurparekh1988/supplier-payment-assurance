@@ -171,6 +171,25 @@ _SUPPLIER_COMPANY_INSERT = (
 )
 # The app's path from a member payment's spelling to its supplier (SPA-15), and no more.
 _APP_SUPPLIER_READ = "tenant_id, id, origin_rule_version, origin_key"
+# Spelled out here, not imported, so the registry checks the migration independently.
+_RULE_INSERTS = {
+    "rulebook": (
+        "key, publisher, title, applies_source, corpus_class, licence, licence_url, attribution"
+    ),
+    "rule_version": "rulebook_key, version, version_label, effective_from, file_sha256, source",
+    "rule_clause": "rulebook_key, version, clause_id, ordinal, heading, body, text_sha256, page",
+    "rule_clause_embedding": "rulebook_key, version, clause_id, model, embedding",
+    "rule_query_embedding": "text_sha256, model, query, embedding",
+}
+RULE_OWNER_READS = {
+    "rulebook": (
+        "key, publisher, title, applies_source, corpus_class, licence, licence_url, attribution"
+    ),
+    "rule_version": "rulebook_key, version, version_label, effective_from",
+    "rule_clause": "rulebook_key, version, clause_id, ordinal, heading, body, text_sha256, tsv",
+    "rule_clause_embedding": "rulebook_key, version, clause_id, model, embedding",
+    "rule_query_embedding": "text_sha256, model, embedding",
+}
 _SANCTION_LIST_INSERT = (
     "id, file_sha256, generated_on, validation, schema_path, schema_sha256, entries, names"
 )
@@ -604,6 +623,62 @@ TABLES: dict[str, Table] = {
                 (("previous_sequence",), "spa.sanction_load", ("sequence",), "a"),
                 (("list_id", "file_sha256"), "spa.sanction_list", ("id", "file_sha256"), "a"),
             }
+        ),
+    ),
+    # Procedure rules (SPA-21): shared reference data, no tenant; worker-written and
+    # immutable, read only by the worker and, through the agent's rule views, their owner.
+    "spa.rulebook": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RULE_INSERTS["rulebook"], ("spa_worker",), "INSERT")
+            | _columns(RULE_OWNER_READS["rulebook"], ("spa_view_owner",), "SELECT")
+        ),
+    ),
+    "spa.rule_version": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RULE_INSERTS["rule_version"], ("spa_worker",), "INSERT")
+            | _columns(RULE_OWNER_READS["rule_version"], ("spa_view_owner",), "SELECT")
+        ),
+        foreign_keys=frozenset({(("rulebook_key",), "spa.rulebook", ("key",), "a")}),
+    ),
+    "spa.rule_clause": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RULE_INSERTS["rule_clause"], ("spa_worker",), "INSERT")
+            | _columns(RULE_OWNER_READS["rule_clause"], ("spa_view_owner",), "SELECT")
+        ),
+        foreign_keys=frozenset(
+            {(("rulebook_key", "version"), "spa.rule_version", ("rulebook_key", "version"), "a")}
+        ),
+    ),
+    "spa.rule_clause_embedding": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RULE_INSERTS["rule_clause_embedding"], ("spa_worker",), "INSERT")
+            | _columns(RULE_OWNER_READS["rule_clause_embedding"], ("spa_view_owner",), "SELECT")
+        ),
+        foreign_keys=frozenset(
+            {
+                (
+                    ("rulebook_key", "version", "clause_id"),
+                    "spa.rule_clause",
+                    ("rulebook_key", "version", "clause_id"),
+                    "a",
+                )
+            }
+        ),
+    ),
+    "spa.rule_query_embedding": Table(
+        "shared",
+        grants=frozenset({("spa_worker", "SELECT")}),
+        column_grants=frozenset(
+            _columns(_RULE_INSERTS["rule_query_embedding"], ("spa_worker",), "INSERT")
+            | _columns(RULE_OWNER_READS["rule_query_embedding"], ("spa_view_owner",), "SELECT")
         ),
     ),
     # Screening (SPA-18 to SPA-20): the tenant's restricted results, worker-written and
@@ -1086,6 +1161,9 @@ FUNCTIONS: dict[str, Function] = {
     "spa.guard_outcome()": Function(owner="spa_migrator", security_definer=False),
     "spa.require_verified()": Function(owner="spa_migrator", security_definer=False),
     "spa.reject_outcome_change()": Function(owner="spa_migrator", security_definer=False),
+    "spa.embedding_norm(real[])": Function(
+        owner="spa_migrator", security_definer=False, execute=("spa_worker",)
+    ),
     "spa.guard_supplier_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.require_key_alias()": Function(owner="spa_migrator", security_definer=False),
     "spa.guard_supplier()": Function(owner="spa_migrator", security_definer=False),
@@ -1282,6 +1360,7 @@ for _name, _source in (
     ("spa.agent_case", "spa.case_revision"),
     ("spa.agent_member", "spa.case_payment"),
     ("spa.agent_flag", "spa.case_flag"),
+    ("spa.agent_rule", "spa.case_payment"),  # migration 0021
 ):
     TABLES[_name] = Table(
         "barrier",
@@ -1289,6 +1368,10 @@ for _name, _source in (
         class_source=_source,
         owner="spa_view_owner",
     )
+# The rule lookup's fixed query embeddings (migration 0021): shared, with no class.
+TABLES["spa.agent_rule_query"] = Table(
+    "barrier", grants=frozenset({("spa_agent_ro", "SELECT")}), owner="spa_view_owner"
+)
 
 # The case file (migration 0015): the worker writes it; the app reads only a published draft
 # (any in the tenant since 0016, the service deciding who); the agent role reads nothing.

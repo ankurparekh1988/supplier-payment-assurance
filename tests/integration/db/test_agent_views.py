@@ -183,12 +183,16 @@ async def test_only_the_owner_create_is_revoked_and_the_migrator_keeps_its_own(e
         ("agent_case", "spa_view_owner"),
         ("agent_flag", "spa_view_owner"),
         ("agent_member", "spa_view_owner"),
+        ("agent_rule", "spa_view_owner"),
+        ("agent_rule_query", "spa_view_owner"),
     ]
     barrier = await env.sql(
         "SELECT relname FROM pg_class WHERE relnamespace = 'spa'::regnamespace "
         "AND relname LIKE 'agent\\_%' AND 'security_barrier=true' = ANY(reloptions) ORDER BY 1"
     )
-    assert [r.relname for r in barrier] == ["agent_case", "agent_flag", "agent_member"]
+    assert [r.relname for r in barrier] == [
+        "agent_case", "agent_flag", "agent_member", "agent_rule", "agent_rule_query",
+    ]  # fmt: skip
 
 
 async def test_agent_cannot_select_or_write_base_tables(env: Env) -> None:
@@ -206,7 +210,9 @@ async def test_agent_cannot_select_or_write_base_tables(env: Env) -> None:
         "SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'spa'::regnamespace "
         "AND has_table_privilege('spa_agent_ro', c.oid, 'SELECT') ORDER BY 1"
     )
-    assert [r.relname for r in granted] == ["agent_case", "agent_flag", "agent_member"]
+    assert [r.relname for r in granted] == [
+        "agent_case", "agent_flag", "agent_member", "agent_rule", "agent_rule_query",
+    ]  # fmt: skip
     # And through the real role switch, in a read-write transaction: denied by grants,
     # not by read-only.
     for table in BASE_TABLES:

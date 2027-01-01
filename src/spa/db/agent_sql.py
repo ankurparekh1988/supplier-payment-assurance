@@ -12,6 +12,8 @@ the tenant, member or service mode, the case and the revision. No view reads the
 
 from spa.db.cases import CURRENT_RULE, PROVENANCE_COMBINE
 from spa.db.rls import CURRENT_TENANT
+from spa.db.rules import CLAUSE_COLUMNS, CLAUSE_JOINS, IN_FORCE, ranking_sql
+from spa.domain.rules import DEFAULT_METHOD, RESULTS, RRF_K, Method
 
 AGENT_CASE = "NULLIF(current_setting('app.agent_case', true), '')::uuid"
 """The case the agent transaction is pinned to, or NULL when unset."""
@@ -49,6 +51,18 @@ OWNER_READS = {
 """The only columns the view owner may read, per source table."""
 
 VIEWS = ("agent_case", "agent_member", "agent_flag")
+"""Migration 0014's views; ``agent_rule`` is migration 0021's."""
+
+RULE_OWNER_READS = {
+    "rulebook": (
+        "key, publisher, title, applies_source, corpus_class, licence, licence_url, attribution"
+    ),
+    "rule_version": "rulebook_key, version, version_label, effective_from",
+    "rule_clause": "rulebook_key, version, clause_id, ordinal, heading, body, text_sha256, tsv",
+    "rule_clause_embedding": "rulebook_key, version, clause_id, model, embedding",
+    "rule_query_embedding": "text_sha256, model, embedding",
+}
+"""The shared rule columns the view owner may read."""
 
 
 def _class_of(schema: str, payment: str) -> str:
@@ -123,6 +137,58 @@ def views(schema: str = "spa") -> list[str]:
     ]
 
 
+def rule_view() -> str:
+    """The agent's rule view: each pinned payment's clauses in force, nothing else.
+
+    A rulebook serves a payment only for the payment's own source and class (a synthetic
+    rulebook never reaches a published payment, nor the reverse), in the version in force
+    on the payment's date. An unknown class matches no rulebook.
+    """
+    rule = IN_FORCE.format(source="p.source", cls=f"({PAYMENT_CLASS})", on="p.payment_date")
+    return f"""CREATE VIEW spa.agent_rule WITH (security_barrier = true) AS
+        SELECT cp.tenant_id, cp.case_id, cp.revision_no, cp.payment_id, cp.restricted_class,
+               {CLAUSE_COLUMNS}
+          FROM spa.case_payment cp
+          JOIN spa.payment p ON p.tenant_id = cp.tenant_id AND p.id = cp.payment_id
+          LEFT JOIN spa.source_manifest m ON m.tenant_id = p.tenant_id AND m.id = p.manifest_id
+          CROSS JOIN spa.rulebook b
+          JOIN spa.rule_version v ON {rule}
+          {CLAUSE_JOINS}
+         WHERE cp.case_id = {AGENT_CASE} AND cp.revision_no = {AGENT_REVISION}"""
+
+
+QUERY_VIEW = """CREATE VIEW spa.agent_rule_query WITH (security_barrier = true) AS
+    SELECT text_sha256, model, embedding FROM spa.rule_query_embedding"""
+"""The fixed query embeddings a hybrid lookup compares with: shared, never tenant data."""
+
+RULE_COLUMNS = (
+    "CAST(:topic AS text) AS topic, e.tenant_id, e.case_id, e.revision_no, e.payment_id, "
+    "e.restricted_class, e.provenance, "
+    "e.rulebook_key, e.version, e.version_label, e.effective_from, e.effective_to, "
+    "e.publisher, e.title, e.licence, e.licence_url, e.attribution, e.clause_id, e.heading, "
+    "e.body, e.text_sha256"
+)
+
+
+def rule_templates(method: Method, rrf_k: int = RRF_K) -> dict[str, str]:
+    """The rule lookup for one retrieval method: one payment's eligible clauses, ranked.
+
+    Args:
+        method (Method): ``keyword`` or ``hybrid``.
+        rrf_k (int): Hybrid's fusion constant.
+
+    Returns:
+        dict[str, str]: ``find_rule``, taking ``:payment_id``, ``:topic``, ``:query`` and
+        ``:query_sha256``.
+    """
+    eligible = "SELECT * FROM spa.agent_rule WHERE payment_id = :payment_id"
+    sql = ranking_sql(
+        eligible, method, columns=RULE_COLUMNS, limit=str(RESULTS), rrf_k=str(int(rrf_k)),
+        queries="spa.agent_rule_query",
+    )  # fmt: skip
+    return {"find_rule": sql}
+
+
 HEAD = (
     "WITH e AS (SELECT generation, build_id FROM spa.case_evidence_state()) "
     "SELECT c.status, c.version, c.revision_no, c.restricted_class, "
@@ -157,5 +223,6 @@ TEMPLATES = {
     ),
     "case_members": f'{_MEMBER} ORDER BY ({_MEMBER_KEY}) COLLATE "C"',
     "member_detail": f"{_MEMBER} WHERE payment_id = :payment_id",
+    **rule_templates(DEFAULT_METHOD),
 }
 """The agent's fixed statements, by the name the guard passes; none takes a tenant or case."""
