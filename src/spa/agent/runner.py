@@ -2,8 +2,10 @@
 
 A normal run reads the pack, screens its supplier text once and makes one strict-schema
 draft call with no tools. The A5 run forces one ``member_detail`` lookup first, then
-drafts from request 2 over the facts as that lookup left them. Each provider-calling step
-runs inside ``lease.external_send()``; the run's gate rechecks authority at every send.
+drafts from request 2 over the facts as that lookup left them. The rule run forces one
+``find_rule`` lookup the same way, and request 2 shows the clauses it found, or the gap.
+Each provider-calling step runs inside ``lease.external_send()``; the run's gate rechecks
+authority at every send.
 The draft is validated against the producing request's manifest and rendered by the
 server before it becomes a candidate.
 """
@@ -25,7 +27,7 @@ from spa.agent.guard import ToolGuard, ToolRefusal, closes
 from spa.agent.offer import Offer, complete, offer, offered_schema
 from spa.agent.pack import ModelInputManifest, Pack, manifest, pack
 from spa.agent.ports import SYNTHETIC, AgentRefusal, RunBinding, utcnow
-from spa.agent.prompts import A5
+from spa.agent.prompts import A5, RULE
 from spa.agent.render import render
 from spa.app.ai import (
     AiPorts,
@@ -45,6 +47,7 @@ from spa.app.prices import PRICE_VERSION, REASONING_EFFORT, chat_identity
 from spa.app.spend import Refused
 from spa.domain.evidence import Evidence
 from spa.domain.ledger import CLEANUP_GRACE
+from spa.domain.rules import TOPICS
 from spa.domain.states import InvestigationState
 
 DRAFT_CAP: Final = 1_000
@@ -58,6 +61,7 @@ CITATION_INVALID: Final = "citation_invalid"
 MODEL_MISMATCH: Final = "model_mismatch"
 TOOL_FAILED: Final = AgentRefusal.TOOL_FAILED.value
 LOOKUP: Final = "member_detail"
+FIND_RULE: Final = "find_rule"
 
 
 def response_format(o: Offer) -> dict[str, Any]:
@@ -78,6 +82,26 @@ MEMBER_DETAIL: Final = {
             "type": "object",
             "properties": {"payment_ref": {"type": "string"}},
             "required": ["payment_ref"],
+            "additionalProperties": False,
+        },
+    },
+}
+FIND_RULE_TOOL: Final = {
+    "type": "function",
+    "function": {
+        "name": FIND_RULE,
+        "description": (
+            "Find the procedure rule in force for one payment of this case, by topic. "
+            "Returns rule refs, or none when no authorized rule applies."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "enum": list(TOPICS)},
+                "payment_ref": {"type": "string"},
+            },
+            "required": ["topic", "payment_ref"],
             "additionalProperties": False,
         },
     },
@@ -128,6 +152,8 @@ class RunOutput:
         stop_confirmed (bool | None): After a model mismatch, whether the month's stop
             was read back; None when there was no mismatch.
         refused (RefusedDraft | None): A refused draft, on synthetic evidence only.
+        rules (tuple[Evidence, ...]): The rule run: the clauses its lookup released, none
+            for the gap.
     """
 
     state: InvestigationState
@@ -139,10 +165,11 @@ class RunOutput:
     usage: RunUsage
     stop_confirmed: bool | None
     refused: RefusedDraft | None = None
+    rules: tuple[Evidence, ...] = ()
 
 
 def limits_for(prompt: Instructions) -> RunLimits:
-    """The run's bounds for its prompt: one model call, or two for A5.
+    """The run's bounds for its prompt: one model call, or two for a forced lookup.
 
     Args:
         prompt (Instructions): The run's prompt.
@@ -150,7 +177,7 @@ def limits_for(prompt: Instructions) -> RunLimits:
     Returns:
         RunLimits: C4, the model calls and the pack's three tool calls plus the lookup.
     """
-    return RunLimits(model_calls=2 if prompt.version == A5.version else 1)
+    return RunLimits(model_calls=2 if prompt.version in (A5.version, RULE.version) else 1)
 
 
 class _StoppedError(Exception):
@@ -199,6 +226,7 @@ class _Run:
     released: dict[str, list[int]] = field(default_factory=dict)
     stop_confirmed: bool | None = None
     lookup: Evidence | None = None
+    rules: tuple[Evidence, ...] = ()
     offer: Offer = field(default_factory=lambda: Offer((), (), (), (), ()))
     """The drafting request's offer; empty until that request is built."""
     shown: ModelInputManifest | None = None
@@ -289,25 +317,35 @@ class _Run:
             reasoning_effort=EFFORT,
         )  # fmt: skip
 
-    def _lookup_ref(self, result: ChatResult) -> str:
+    def _lookup_args(self, result: ChatResult, tool: str, keys: set[str]) -> dict[str, str]:
         # Anything but exactly one well-formed call for an issued payment ref is malformed.
-        if len(result.tool_calls) != 1 or result.tool_calls[0].name != LOOKUP:
+        if len(result.tool_calls) != 1 or result.tool_calls[0].name != tool:
             raise _StoppedError(MODEL_MALFORMED)
         try:
             args = json.loads(result.tool_calls[0].arguments)
         except ValueError:
             raise _StoppedError(MODEL_MALFORMED) from None
-        ref = args.get("payment_ref") if isinstance(args, dict) else None
-        if not isinstance(args, dict) or args.keys() != {"payment_ref"} or not isinstance(ref, str):
+        if not isinstance(args, dict) or args.keys() != keys:
             raise _StoppedError(MODEL_MALFORMED)
+        if not all(isinstance(v, str) for v in args.values()):
+            raise _StoppedError(MODEL_MALFORMED)
+        ref = args["payment_ref"]
         if not ref.startswith("p") or not self.guard.refs.issued(ref):
             raise _StoppedError(MODEL_MALFORMED)
-        return ref
+        return args
+
+    def _lookup_ref(self, result: ChatResult) -> str:
+        return self._lookup_args(result, LOOKUP, {"payment_ref"})["payment_ref"]
 
     def _built(
-        self, case: Evidence, members: Sequence[Evidence], flags: Sequence[Evidence]
+        self,
+        case: Evidence,
+        members: Sequence[Evidence],
+        flags: Sequence[Evidence],
+        rules: Sequence[Evidence] = (),
+        lookup: tuple[str, str] | None = None,
     ) -> Pack:
-        built = pack(case, members, flags, self.guard.refs)
+        built = pack(case, members, flags, self.guard.refs, rules, lookup)
         if isinstance(built, AgentRefusal):
             raise _StoppedError(built.value)
         return built
@@ -320,6 +358,8 @@ class _Run:
         self._check([case, *members, *flags], built)
         screened = await self._screen(built)
         first = manifest(self.binding.run_id, 1, built, screened)
+        if self.prompt.version == RULE.version:
+            return await self._rule_route(case, members, flags, built, screened, first)
         if self.prompt.version != A5.version:
             self.shown = first  # kept even if the draft fails: the request it was sent
             result = await self._chat(self._draft_request(built, screened, {1: first}, 1))
@@ -343,6 +383,34 @@ class _Run:
         self.shown = second  # so a failed draft still shows which payment was looked up
         manifests = {1: first, 2: second}
         result = await self._chat(self._draft_request(built_2, screened_2, manifests, 2))
+        return self._validated(result, manifests, 2)
+
+    async def _rule_route(
+        self,
+        case: Evidence,
+        members: Sequence[Evidence],
+        flags: Sequence[Evidence],
+        built: Pack,
+        screened: ScreenedContext,
+        first: ModelInputManifest,
+    ) -> Candidate:
+        call_1 = ChatRequest(
+            self.prompt, screened, LOOKUP_CAP, tools=(FIND_RULE_TOOL,), facts=built.facts,
+            tool_choice=FIND_RULE, parallel_tool_calls=False, reasoning_effort=EFFORT,
+        )  # fmt: skip
+        args = self._lookup_args(await self._chat(call_1), FIND_RULE, {"topic", "payment_ref"})
+        if args["topic"] not in TOPICS:
+            raise _StoppedError(MODEL_MALFORMED)
+        # None found is an answer, not a failure: request 2 shows the gap and the draft states it.
+        self.rules = await self._tool(FIND_RULE, json.dumps(args, sort_keys=True))
+        lookup = (args["topic"], args["payment_ref"])
+        built_2 = self._built(case, members, flags, self.rules, lookup)
+        # The clauses must share the case's one class, or nothing is sent.
+        self._check([case, *members, *flags, *self.rules], built_2)
+        second = manifest(self.binding.run_id, 2, built_2, screened)
+        self.shown = second
+        manifests = {1: first, 2: second}
+        result = await self._chat(self._draft_request(built_2, screened, manifests, 2))
         return self._validated(result, manifests, 2)
 
     def _validated(
@@ -475,7 +543,7 @@ async def run_investigation(
     except _StoppedError as stopped:
         return RunOutput(
             _state(stopped.code), stopped.code, stopped.failure_codes, None, run.shown,
-            run.lookup, run.usage(), run.stop_confirmed, stopped.refused,
+            run.lookup, run.usage(), run.stop_confirmed, stopped.refused, run.rules,
         )  # fmt: skip
     return RunOutput(InvestigationState.DRAFTED, None, (), candidate, run.shown, run.lookup,
-                     run.usage(), run.stop_confirmed)  # fmt: skip
+                     run.usage(), run.stop_confirmed, rules=run.rules)  # fmt: skip

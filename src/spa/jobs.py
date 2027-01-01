@@ -125,6 +125,7 @@ from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Timings
 from spa.db.agent_qualify import qualify
 from spa.db.agent_session import PostgresAgentReads, agent_engine
+from spa.db.agent_sql import TEMPLATES, rule_templates
 from spa.db.anomalies import PostgresAnomalyStore
 from spa.db.auth import database_target
 from spa.db.campaign import PostgresCampaignStore
@@ -1002,9 +1003,10 @@ async def _live_runner(
         azure_clients(config, managed_identity(ai.azure_client_id)) as ports_for,
     ):
         engine = agent_engine(target, admission=_admission(settings.window_state, mode))
+        templates = {**TEMPLATES, **rule_templates(agent.retrieval, agent.rrf_k)}
         try:
             runner = LiveRunner(
-                lambda runs: PostgresAgentReads(engine, runs), ports_for,
+                lambda runs: PostgresAgentReads(engine, runs, templates=templates), ports_for,
                 PROMPTS[agent.prompt], bound,
                 CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of),
                 deployment=config.chat_deployment,

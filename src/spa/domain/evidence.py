@@ -26,12 +26,14 @@ class EvidenceKind(StrEnum):
     CASE = "case"
     MEMBER = "member"
     FLAG = "flag"
+    CLAUSE = "clause"
 
 
 BINDING_KEYS: dict[EvidenceKind, frozenset[str]] = {
     EvidenceKind.CASE: frozenset({"case_id", "revision_no"}),
     EvidenceKind.MEMBER: frozenset({"payment_id", "manifest_id", "record_number"}),
     EvidenceKind.FLAG: frozenset({"case_id", "revision_no", "pair_key"}),
+    EvidenceKind.CLAUSE: frozenset({"rulebook_key", "version", "clause_id"}),
 }
 """The keys naming each kind's immutable source, so it can be read again for audit."""
 

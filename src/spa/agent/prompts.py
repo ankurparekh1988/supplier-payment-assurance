@@ -51,5 +51,15 @@ A5: Final = Instructions(
 )
 """The A5 route: one forced ``member_detail`` lookup, then the draft."""
 
-PROMPTS: Final = {p.version: p for p in (DIRECT, A5)}
+RULE: Final = Instructions(
+    "dup-investigate-rule/1",
+    _RULES + " Before drafting, call find_rule exactly once, for the later payment of the "
+    "flagged pair, with the topic a reviewer of a possible duplicate payment needs checked. "
+    "The procedure block then lists the rule refs found, or none: a rule ref stands for a "
+    "clause the server shows with its own text, so claim it and never describe it. When none "
+    "is found, no procedure rule applies and the server states that limitation.",
+)
+"""The rule route: one forced ``find_rule`` lookup, then the draft."""
+
+PROMPTS: Final = {p.version: p for p in (DIRECT, A5, RULE)}
 """Every prompt a run may use, by version."""

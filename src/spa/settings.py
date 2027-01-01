@@ -17,6 +17,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from spa.db.auth import DatabaseAuth, DatabaseAuthMode
+from spa.domain.rules import DEFAULT_METHOD, RRF_K, Method
 
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
 # Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
@@ -790,7 +791,7 @@ class ScreeningSettings(BaseSettings):
         return value.rstrip("/")
 
 
-AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6"]
+AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6", "dup-investigate-rule/1"]
 """The fixed prompts a live run may use (``spa.agent.prompts.PROMPTS``)."""
 
 
@@ -800,6 +801,9 @@ class AgentSettings(BaseSettings):
     Attributes:
         prompt (AgentPrompt): The fixed prompt every live run uses; the direct route by
             default.
+        retrieval (Method): How the rule lookup ranks eligible clauses: keyword unless the
+            held-out benchmark showed hybrid strictly better.
+        rrf_k (int): Hybrid's fusion constant, as tuned on the development questions.
     """
 
     model_config = SettingsConfigDict(
@@ -807,6 +811,8 @@ class AgentSettings(BaseSettings):
     )
 
     prompt: AgentPrompt = "dup-investigate/6"
+    retrieval: Method = DEFAULT_METHOD
+    rrf_k: int = Field(default=RRF_K, ge=1, le=1000)
 
 
 class LedgerSettings(BaseSettings):

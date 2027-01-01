@@ -10,7 +10,16 @@ from uuid import UUID
 
 from spa.agent.ports import SYNTHETIC, AgentRefusal, Rows, RunBinding, Scope
 from spa.agent.seal import SEAL
-from tests.unit.agent.example import CASE, MANIFEST, P_A, P_B, REVISION, RUN, TENANT
+from tests.unit.agent.example import (
+    CASE,
+    MANIFEST,
+    P_A,
+    P_B,
+    REVISION,
+    RUN,
+    TENANT,
+    clause_fields,
+)
 
 
 def binding(seconds: float = 60, **changes: Any) -> RunBinding:
@@ -64,6 +73,19 @@ def flag_row(**changes: Any) -> dict[str, Any]:
     return row
 
 
+def rule_row(payment: UUID = P_B, clause_id: str = "P5", rank: int = 1,
+             **changes: Any) -> dict[str, Any]:  # fmt: skip
+    """A ranked ``agent_rule`` row for one member payment."""
+    fields = clause_fields(payment, clause_id, rank)
+    del fields["topic"]  # the template echoes the topic it was asked
+    row: dict[str, Any] = {
+        **fields, "tenant_id": TENANT, "case_id": CASE, "revision_no": REVISION,
+        "restricted_class": "STANDARD", "provenance": SYNTHETIC, "score": Decimal("1.0"),
+    }  # fmt: skip
+    row.update(changes)
+    return row
+
+
 def example_rows() -> dict[str, list[dict[str, Any]]]:
     members = [member_row(P_A, 118), member_row(P_B, 342, payment_date=date(2026, 11, 10))]
     return {
@@ -71,6 +93,7 @@ def example_rows() -> dict[str, list[dict[str, Any]]]:
         "case_members": members,
         "member_detail": members,
         "list_case_flags": [flag_row()],
+        "find_rule": [rule_row()],
     }
 
 
@@ -114,6 +137,9 @@ class MemoryReads:
         if template == "member_detail":
             found = [r for r in found if r["payment_id"] == args["payment_id"]]
             provenance = self.lookup_provenance or provenance
+        if template == "find_rule":
+            found = [{**r, "topic": args["topic"]} for r in found
+                     if r["payment_id"] == args["payment_id"]]  # fmt: skip
         return Rows(rows=tuple(found), status=self.status, provenance=provenance)
 
     def with_rows(self, template: str, rows: list[dict[str, Any]]) -> "MemoryReads":

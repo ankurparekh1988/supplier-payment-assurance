@@ -37,6 +37,7 @@ SINGLE_PATHS: Final[dict[str, tuple[str, ...]]] = {
     "case_severity": ("severity",),
     "case_status": ("status",),
     "case_exposure": ("exposure",),
+    "rule_in_force": ("payment", "effective_from", "effective_to"),
 }
 """The other predicates: these paths of their subject alone."""
 SUBJECT_LETTER: Final = {
@@ -47,6 +48,7 @@ SUBJECT_LETTER: Final = {
     "case_severity": "c",
     "case_status": "c",
     "case_exposure": "c",
+    "rule_in_force": "r",
 }
 STANCE: Final = {
     "same_gross": SUPPORTS, "different_gross": CHALLENGES,
@@ -54,7 +56,7 @@ STANCE: Final = {
     "same_source_period": SUPPORTS, "different_source_period": CHALLENGES,
     "date_gap": CONTEXT, "flagged_pair": SUPPORTS, "credit_matched": CHALLENGES,
     "no_credit": CONTEXT, "case_severity": CONTEXT, "case_status": CONTEXT,
-    "case_exposure": CONTEXT,
+    "case_exposure": CONTEXT, "rule_in_force": CONTEXT,
 }  # fmt: skip
 PREDICATES: Final = tuple(STANCE)
 REASONS: Final[dict[str, tuple[tuple[str, ...], str]]] = {
@@ -99,7 +101,10 @@ LIMITATIONS: Final = {
     "no_remittance_data": "Remittance data is not part of the published records",
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
+    "no_procedure_rule": "No authorized procedure rule applies to this payment",
 }
+PROCEDURE_GAP: Final = "no_procedure_rule"
+"""Stated exactly when a rule lookup found nothing: the draft rests on payment facts only."""
 BOUNDS: Final = {"claims": 16, "missing": 4, "next_steps": 4, "reasoning": 6, "limitations": 4}
 
 

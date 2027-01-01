@@ -1,15 +1,17 @@
 """The draft validator: every claim cited, visible, bound to its pair and true.
 
 The steps run in order and the first that fails decides: schema, identifiers, source,
-visibility, binding (with the pair rule), truth, missing facts, completeness and
-one-sidedness, then reasoning. A failure keeps only closed codes, where it failed and the
-text's digest, never the text. Values are always read from the manifest of the request that produced
-the draft, never from the model, so a claim is judged on what the model was shown.
+visibility, binding (with the pair rule), truth, the rule lookup's outcome, missing facts,
+completeness and one-sidedness, then reasoning. A failure keeps only closed codes, where it
+failed and the text's digest, never the text. Values are always read from the manifest of
+the request that produced the draft, never from the model, so a claim is judged on what the
+model was shown.
 """
 
 import hashlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -17,6 +19,7 @@ from spa.agent.draft import (
     CHALLENGES,
     MISSING_FIELDS,
     PAIR_PATHS,
+    PROCEDURE_GAP,
     REASONS,
     SINGLE_PATHS,
     STANCE,
@@ -34,11 +37,14 @@ from spa.domain.evidence import BINDING_KEYS, Evidence, EvidenceKind, verify
 
 FAILURES = (
     "schema", "identifiers", "subject", "object", "source", "visibility", "binding", "pair",
-    "truth", "missing_subject", "missing_present", "completeness", "one_sided", "reasoning",
+    "truth", "procedure", "missing_subject", "missing_present", "completeness", "one_sided",
+    "reasoning",
 )  # fmt: skip
 """The closed failure codes, stored on the run; never text.
 
 ``binding`` is only in runs before ``draft/3``, when the model named each claim's fields.
+``procedure`` is a rule lookup's outcome misstated: a found rule left uncited, or the gap
+unstated, or stated when no lookup came back empty.
 """
 
 Pair = tuple[str, str]
@@ -46,7 +52,10 @@ Pair = tuple[str, str]
 
 MONEY_PATHS = ("amount", "exposure", "gross")
 """The paths shown as GBP money, each named as its source field."""
-KINDS = {"c": EvidenceKind.CASE, "p": EvidenceKind.MEMBER, "f": EvidenceKind.FLAG}
+KINDS = {
+    "c": EvidenceKind.CASE, "p": EvidenceKind.MEMBER, "f": EvidenceKind.FLAG,
+    "r": EvidenceKind.CLAUSE,
+}  # fmt: skip
 """The evidence kind behind each ref letter."""
 SUPPLIER_COMPARISONS = ("same_supplier_text", "different_supplier_text")
 """The claims that compare supplier text, so a draft can't also say it never did."""
@@ -274,7 +283,51 @@ def _holds(c: Claim, shown: ModelInputManifest, status: str) -> bool:
         return bool(_displayed(shown, s, "reversal") == "NONE")
     if c.predicate == "case_status":
         return bool(status)
+    if c.predicate == "rule_in_force":
+        return _displayed(shown, s, "effective_from") is not None
     return _displayed(shown, s, SINGLE_PATHS[c.predicate][0]) is not None
+
+
+def _day(value: Any) -> date | None:
+    return None if value is None else date.fromisoformat(str(value))
+
+
+def _rule_true(
+    c: Claim,
+    shown: ModelInputManifest,
+    manifests: Mapping[int, ModelInputManifest],
+    registered: Mapping[str, Evidence],
+) -> None:
+    """A rule claim's clause was found for a shown payment, and was in force on its date.
+
+    Read from the sealed rows, not only the manifest: the clause's own payment must be the
+    payment its ref is shown for, and that payment's date inside the version's window.
+    """
+    if c.predicate != "rule_in_force":
+        return
+    clause = _evidence(c.subject, manifests, registered, c.id)
+    ref = _displayed(shown, c.subject, "payment")
+    _require(isinstance(ref, str) and ref[:1] == "p" and _shown_ref(shown, ref), "truth", c.id)
+    member = _evidence(ref, manifests, registered, c.id)
+    g, m = clause.fields, member.fields
+    _require(g.get("payment_id") == member.source_binding["payment_id"], "truth", c.id)
+    paid, start, end = (
+        _day(m.get("payment_date")),
+        _day(g["effective_from"]),
+        _day(g["effective_to"]),
+    )
+    _require(paid is not None and start is not None and start <= paid, "truth", c.id)
+    assert paid is not None  # noqa: S101 - required just above
+    _require(end is None or paid < end, "truth", c.id)
+
+
+def _procedure(draft: Draft, shown: ModelInputManifest) -> None:
+    """The lookup's outcome as it was: each found rule cited, the gap stated only if real."""
+    found = any(lookup.found for lookup in shown.lookups)
+    gap = any(not lookup.found for lookup in shown.lookups)
+    _require((PROCEDURE_GAP in draft.limitations) == gap, "procedure")
+    cited = {c.subject for c in draft.claims if c.predicate == "rule_in_force"}
+    _require(not found or bool(cited), "procedure")
 
 
 def signals(pair: Pair, shown: ModelInputManifest) -> set[tuple[str, str, str | None]]:
@@ -365,8 +418,10 @@ def validate(
         _pair_rule(draft, shown)
         for c in draft.claims:
             _require(_holds(c, shown, status), "truth", c.id)
+            _rule_true(c, shown, manifests, registered)
         compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
         _require(not compared or "supplier_text_not_compared" not in draft.limitations, "truth")
+        _procedure(draft, shown)
         fields = [
             (f"missing[{n}]", i.subject, MISSING_FIELDS[i.code])
             for n, i in enumerate(draft.missing)
@@ -401,6 +456,7 @@ def _alone(
     _endpoints(one, shown, manifests, registered)
     _pair_rule(one, shown)
     _require(_holds(c, shown, status), "truth", c.id)
+    _rule_true(c, shown, manifests, registered)
 
 
 def holds_alone(
@@ -526,6 +582,7 @@ def diagnose(
     compared = any(c.predicate in SUPPLIER_COMPARISONS for c in draft.claims)
     unmarked = not compared or "supplier_text_not_compared" not in draft.limitations
     _first(found, lambda: _require(unmarked, "truth"))
+    _first(found, lambda: _procedure(draft, shown))
     _first(found, lambda: _completeness(draft, shown))
     by_id = {c.id: c for c in draft.claims}
     for i, r in enumerate(draft.reasoning):
