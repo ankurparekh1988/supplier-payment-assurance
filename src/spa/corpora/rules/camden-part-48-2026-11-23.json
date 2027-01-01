@@ -1,0 +1,563 @@
+{
+ "format": "spa-rules/1",
+ "document_key": "camden-part-48",
+ "publisher": "London Borough of Camden",
+ "title": "Part 48 Contract Standing Orders",
+ "version": 1,
+ "version_label": "23 November 2026",
+ "effective_from": "2026-11-23",
+ "applies_source": "camden-spending",
+ "corpus_class": "PUBLISHED",
+ "licence": "OGL-UK-3.0",
+ "licence_url": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+ "attribution": "Contains public sector information licensed under the Open Government Licence v3.0. Source: London Borough of Camden. No endorsement by the Council is implied.",
+ "source": {
+  "file_sha256": "819f85aa1fc617c32d106004b2860d979f32b77039627d592e666b83c7ac5e03",
+  "file_bytes": 162769,
+  "pages": 16,
+  "published_with": "Camden Constitution, agenda of Constitution, 23 November 2026"
+ },
+ "extraction": {
+  "tool": "pypdf 7.4.2",
+  "notes": [
+   "Footnotes are left out; their markers stay as printed.",
+   "Camden prints two sections as A3; the second is A3-Roles.",
+   "C2.4 is printed empty and is left out.",
+   "Read as tables, so checked by their words, not order: A4.1, C4.1, C4.2."
+  ]
+ },
+ "clauses": [
+  {
+   "clause_id": "A1.1",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "Contract Standing Orders (“CSOs”) form part of the Constitution of the London Borough of Camden (“the Council”) and govern contracts as described below in CSO A3 (Scope of Contract Standing Orders). The Council is required by section 135 of the Local Government Act 1972 to maintain these orders as part of our Constitution.",
+   "text_sha256": "95b9db1fe0154a2ddc24a5c0a6affe756d38b8542523652faa849d1405a19517"
+  },
+  {
+   "clause_id": "A1.2",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "The Council is legally obliged to have standing orders. CSOs must include provision for securing competition in the award of contracts and for regulating the manner in which tenders are invited.",
+   "text_sha256": "43b16d68cb2c3fd1249be31091d120a587d565a0be892ece48e8eed8eef5ab95"
+  },
+  {
+   "clause_id": "A1.3",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "These CSOs must be complied with together with the Council’s Financial Standing Orders, the Council’s Procurement Guides1, UK Procurement Legislation2, instructions from central government (including National Procurement Policy Statements and Procurement Policy Notes) and any updated procurement policies, templates or guidance issued by Procurement which reflect best practice and/or changes in law affecting these Orders, shall be considered part of these rules to be followed.",
+   "text_sha256": "21d3d27b02530ec0c5cad3d7661084628d19e7a9a323d498dba62547ad8ad2ac"
+  },
+  {
+   "clause_id": "A1.4",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "It is suggested CSOs are reviewed every two years or if the law is changed in a way that affects these Orders and/or there is amended guidance from a procurement policy note issued by the Cabinet Office.",
+   "text_sha256": "c9481283dd73f8edeaba9a1b26a56b525b20f83ed562cf183152c6459d6fe54a"
+  },
+  {
+   "clause_id": "A1.5",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "It may be a disciplinary offence for officers not to comply with these CSOs. Staff have a duty to report breaches to an appropriate senior manager at Chief Officer3 level, the Borough Solicitor and the Head of Internal Audit and Risk.",
+   "text_sha256": "bfc6fadc1ce75ba35b280603130a158ef38b9179d37b3f0e8f6d9f096ca762a0"
+  },
+  {
+   "clause_id": "A1.6",
+   "heading": "Legislation Governing these Contract Standing Orders",
+   "page": 2,
+   "text": "A decision taken by the Council may either be a non-key executive or a key decision. Key decisions must be included on the forward plan for procurement activities and published. Non-key executive decisions do not require inclusion on the forward plan, however the decision and report must be published in line with the Local Authorities Regulations 2012. The process is set out in guidance notes held by Committee Services4.",
+   "text_sha256": "8f4d09a42007c2e453db646f5b60cc052bee1eb7ac97768f983d5053a1167ef2"
+  },
+  {
+   "clause_id": "A2.1",
+   "heading": "Basic Principles",
+   "page": 3,
+   "text": "The procurement of supplies, services, and works of any value must always: • Comply with the UK Procurement Legislation and any such amendments; • Provide value for money; • Maximise public benefit; • Be undertaken in a fair, transparent, equal, and non-discriminatory manner; • Ensure that public money is spent legally and fairly, not involving fraud, corruption, or misrepresentation • Adhere to ethical and sustainable procurement practices; • Ensure the relevant and appropriate approval to tender or award a contract is received; • Have a signed or sealed (where appropriate) contract in place; • Have appropriate contract management performance measures in place and within the contract and provide relevant reporting requirements to procurement in a timely manner; • Ensure the delivery of in scope social value obligations are included in your procurement. • Comply with the Council’s various codes of practice as well as any applicable policies; and • Ensure that for the procurement there is adequate budget available.",
+   "text_sha256": "750c9b7d0b668e12c477b0c60dc20910541ec606975b80272404c7ce7c9e75c3"
+  },
+  {
+   "clause_id": "A3.1",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 3,
+   "text": "These CSOs apply to all contracts awarded by the Council for works, services, or supplies, regardless of the source of funding for the contract, and to the award of concession contracts. They apply equally to contracts awarded by any person, firm or body acting on the Council’s behalf.",
+   "text_sha256": "b6c3baaec2e150d8abe2208448b4a8e986e76a7cbf2d3578c9ad7196c2f2dca6"
+  },
+  {
+   "clause_id": "A3.2",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 3,
+   "text": "In addition, each Directorate must have and adhere to the Financial Scheme of Delegation. The Financial Scheme of Delegation will set out what level of financial authority officers in each Directorate have.",
+   "text_sha256": "01d1109fb61ca73bd974c5cab92f1c56e3b34970a0d7cb8f3860f2fc6f90263c"
+  },
+  {
+   "clause_id": "A3.3",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 3,
+   "text": "Where works, services or supplies are awarded (called off) from a framework agreement (and the Council is satisfied that the framework has been set up in accordance with UK law) then they must be awarded in line with the terms of the framework agreement. The method of call-off (e.g. mini-competition or direct award) must be endorsed by the relevant Chief Officer5.",
+   "text_sha256": "699ad2d4a79948de12b0c363ac480a3207f2aca71ff3c3fa3a8dbb14529e7db3"
+  },
+  {
+   "clause_id": "A3.4",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 4,
+   "text": "Where such works, services or supplies are to be awarded (called off) from a framework agreement procured in line with UK Procurement Legislation6, the procurement procedures set out in C1 to C3 do not apply. The approvals process set out in C4 must still be followed.",
+   "text_sha256": "ab9b7782306c1ee013c5505cb7868e8d6a66a1e7925d81989b2968354179ddfb"
+  },
+  {
+   "clause_id": "A3.5",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 4,
+   "text": "In certain cases, the Council may enter into partnership agreements or other collaborative agreements for the procurement of shared goods and services with other parties, including other councils or public bodies. Such agreements may contain delegations to either individual officers, joint committees, or other Councils to authorise procurement strategies and/or contract awards in compliance|` with a third party’s contract standing orders. The partnership / collaborative agreement / shared services arrangement must be authorised at the outset at the appropriate level pursuant to section C4of these CSOs, relevant to the potential aggregate value of the contracts to be entered into.",
+   "text_sha256": "6d71f4738de01736bff5ace59420715f69449547470de5d4ae3661f66964fe35"
+  },
+  {
+   "clause_id": "A3.6",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 4,
+   "text": "Concession Contracts are contract under which the Council outsources work or services to a supplier, who then has the right to commercially exploit these works or services in order to recoup its investment and make a return. The key feature is that the supplier bears the operating risk of the arrangement and so has no guarantee of recouping its investment or operating costs. Where such works or services are procured through the use of Concession Contracts, we entrust to the supplier with the right to deliver a contract as an economic operator, whereby they are compensated either through the right to exploit the works/services or through this right along with payment. Concession contracts must follow the Procurement Act 2023.",
+   "text_sha256": "398bdb94b9e84010a8077995381d3cadf733fd6b48331890ffc321fe4704c297"
+  },
+  {
+   "clause_id": "A3.7",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 4,
+   "text": "These CSOs do not apply to: o Grant Arrangements; o Contracts for permanent or fixed term employment; o Land Transactions (which solely relate to contracts for the acquisition or lease of land and/or any other interest in land); o Contracts for the provision of packages of social care, educational and welfare services to individual clients, where the aggregate value of such contracts does not exceed the UK Procurement Threshold for supplies and services.7; o Contracts with agencies for the provision of individual temporary staff where the Head of Procurement, (after liaison with the Director of People and Inclusion) agree that use of the vendor managed service is not appropriate. o Contracts with Barristers for particular instructions where the Borough Solicitor considers the instructions do not require a procurement exercise and can be commissioned outside of any current framework agreement for those services. o Contracts entered into for or by school governing bodies are covered by separate standing orders issued as part of the Council’s scheme for financing schools. o Services covered by the Provider Selection Regime8 as part of the Health and Care Act 2022 but their approval must be pursuant to these Contract Standing Orders. o A declared emergency authorised by the Emergency Planning/Civil Protection Officer or their equivalent acting in compliance with The Civil Contingencies Act 2004.",
+   "text_sha256": "d707a2ae751559528ed485533eb91e7c79572ad2db57ce09ed729ae7f436f016"
+  },
+  {
+   "clause_id": "A3.8",
+   "heading": "Scope of Contract Standing Orders",
+   "page": 5,
+   "text": "All procurements where the anticipated total contract value is more than £2million must be reported to the Corporate Procurement Team to publish the mandatory Pipeline Notice9.",
+   "text_sha256": "f3de9ed7792359ae8c932baf0bd60d0e67f7180f959a93df2b9fde3631a80ca2"
+  },
+  {
+   "clause_id": "A3-Roles.1",
+   "heading": "Roles and Responsibilities",
+   "page": 5,
+   "text": "Chief Officers have responsibility and accountability for all contracts led by their Directorate, with the Council’s Section 151 Officer (held by the Director of Finance)10 having an oversight over all contracting activity across the Council. The Council’s Director of Finance is responsible for ensuring that relevant processes and procedures are in place in relation to the endorsement of procurement related reports.",
+   "text_sha256": "80c33a482ff3c582ee27772fe645c2cf323974e8838f09dcc17fb40f3bd06691"
+  },
+  {
+   "clause_id": "A3-Roles.2",
+   "heading": "Roles and Responsibilities",
+   "page": 5,
+   "text": "Chief Officers are responsible for ensuring that mandatory processes under UK law and Council Policy are adhered to, that good practice is followed, and for taking immediate action in the event of a breach of CSOs within their area.",
+   "text_sha256": "d47fef0a9808f6a3d65744f87cc08f421c1d39e5ca972370b027bcc8d57a0430"
+  },
+  {
+   "clause_id": "A3-Roles.3",
+   "heading": "Roles and Responsibilities",
+   "page": 5,
+   "text": "The procurement team ensures compliance with laws and best practices, manages the procurement process, and develops strategic sourcing plans. Working with the legal team we ensure legal compliance, draft, and review contracts, and manage legal risks. Procurement and legal teams collaborate closely to ensure procurement activities are efficient, legally sound, and aligned with The Council’s objectives, maintaining transparency, accountability, and integrity throughout the process.",
+   "text_sha256": "22380099723d6d559f02a62c3135b6faf9dbc0082599557c9ca15d8d90f766df"
+  },
+  {
+   "clause_id": "A4.1",
+   "heading": "Governance",
+   "page": 6,
+   "text": "The Commissioning and Procurement Boards (CPB) including CIP Gateway or any other Procurement Board are not formal decision making forums but are required to evaluate and endorse the following reports before they progress to a formal decision by a Chief Officer, Cabinet Member or Cabinet (in line with Contract Standing Orders C4, E1, E2 and F3). If a Board does not endorse a report this needs to be stated in writing to the decision maker. Report Endorsement Required Approximate report timeframes Strategic Assessment (Tollgate 0) Shape planning for the provision of future commissioning for existing and new services through examining at an early stage, all options for service delivery (including as a minimum exploring advantages and disadvantages of both insourcing and outsourcing) and ensuring that the Council’s capacity to facilitate the option is considered and appropriate challenge is made. Early-stage social value ask discussions. 2 years before expiry of current contract/new commissioning starts, or otherwise as determined by the Board. Procurement Strategy (Tollgate 1) Guided by the preferred option for the mode of delivery arrived at through the Strategic Assessment: • Reviewing the Tollgate to ensure most advantageous approach and social value are achieved and the Council’s practical capacity is substantiated; and • Deciding to proceed with the mode of commissioning For each commissioning, 12 weeks after presentation of the Strategic Assessment, or otherwise as determined by the Board. Contract Award (Tollgate 2) Endorsement of the contract award and confirmation that the deliverables outlined in Tollgate 1 have been achieved. 3 months before new contract starts, where possible. Mid Contract Review (Tollgate 3) The Contract Review template should be used: • To undertake mid-contract review of existing contract; • To apply for an extension where the mid contract review establishes that the service/goods have been delivered within budget and/or the KPI’s have been met; • To apply for permission for a contract variation; and • To apply for permission for a contract novation. • Review of social value delivered Reporting • For contracts over £5million reporting metrics should be submitted to the Board on the key performance indicators; and • For all contracts reporting metrics should be submitted to the Social Value Lead by the responsible officer for managing the service. The Report should then be compiled by the Social Value Lead with the Services being responsible for input providing detail of whether social value outcomes have been achieved. Annually – one month past the annual contract date or earlier. No less than 4 weeks in advance of the report deadline",
+   "text_sha256": "3ed3359666f208b2ecfbf431a99c296c178a14281b584eaa67c524633724b087"
+  },
+  {
+   "clause_id": "B1.1",
+   "heading": "Responsible Procurement",
+   "page": 7,
+   "text": "Social value must be considered in all procurement. Consideration must be taken in how the goods, services or works being purchased might improve the economic, social, and environmental well-being of the Council and its residents.",
+   "text_sha256": "002556680342d6f304e3449327e666c6e756f334dac1c1eae48175136390d29d"
+  },
+  {
+   "clause_id": "B1.2",
+   "heading": "Responsible Procurement",
+   "page": 7,
+   "text": "Social value in a procurement should support We Make Camden’s mission statements. This must include paying staff working on council contracts the London Living Wage, ensure suppliers adopt robust modern slavery approaches and that they ensure equality and diversity considerations throughout all aspects of their delivery.",
+   "text_sha256": "532a93bad331dc19549484594f2a451f5ee9613784057dc22e9287737dadc2dc"
+  },
+  {
+   "clause_id": "B1.3",
+   "heading": "Responsible Procurement",
+   "page": 7,
+   "text": "Social value should form part of the tender evaluation process and a minimum weighting of 10% evaluation is mandated for all above threshold procurements, unless otherwise agreed by the Head of Procurement and Social Value.",
+   "text_sha256": "3b75e1c5ea3654cec7d33838eb5520dceebae07536b22f963352cba9f3529082"
+  },
+  {
+   "clause_id": "B2.1",
+   "heading": "Preliminary Market Engagement",
+   "page": 7,
+   "text": "Any preliminary engagement with the supply chain must follow clear guidelines as set out in the Procurement Act 2023, (section 16 and 17): • Suppliers participating in the preliminary market engagement are not put at an unfair advantage, and • Competition in relation to the award of a contract is not otherwise distorted.",
+   "text_sha256": "88caa5fe81bd06fbc78e88917e2106b4839b5b2686222a58da5334801f8fd9ab"
+  },
+  {
+   "clause_id": "B2.2",
+   "heading": "Preliminary Market Engagement",
+   "page": 8,
+   "text": "If any preliminary market engagement has put the supplier at an unfair advantage that cannot be avoided, officers must exclude the supplier from the tender process.",
+   "text_sha256": "779e05355e69683dd558987325d9fe58e54617444014a96554a6264d6c33db30"
+  },
+  {
+   "clause_id": "B2.3",
+   "heading": "Preliminary Market Engagement",
+   "page": 8,
+   "text": "Where any preliminary market engagement is carried out, a preliminary market engagement notice11 must be published before a tender notice is published or provide reasons for not doing so.",
+   "text_sha256": "7e3e5ae859109da430dfa759736025c98dcae41b6024b390a295312467ade532"
+  },
+  {
+   "clause_id": "B3.1",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "Before entering into any contract an estimate of contract value must be calculated. The estimated value is to be based on the total amount payable to the supplier over the whole contract period, net of Value Added Tax (VAT). This is to include any option(s) to vary or extend the contract as set out in the procurement documents.",
+   "text_sha256": "583aae1188d769dcd497679bb8589e234d7ef3f5b488ad1581806c8cb75685b3"
+  },
+  {
+   "clause_id": "B3.2",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "In the case of framework agreements and dynamic purchasing systems, the value to be taken into consideration shall be the maximum estimated value of all call- offs to be awarded for the total term of the framework agreement or dynamic purchasing system net of VAT.",
+   "text_sha256": "d684e390d5af803f5952c572ec31e3bf12289ce068b955500ea9572eca72e2b0"
+  },
+  {
+   "clause_id": "B3.3",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "In the case of works contracts, the calculation of the estimated value is the total amount payable including the cost of the works and the total estimated value of the supplies and services made available to the supplier, net of VAT.",
+   "text_sha256": "ebc32276cdcf86e772949b7b76102592548a6d89f7295fabfdb9432fcb29a707"
+  },
+  {
+   "clause_id": "B3.4",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "In the case of supplies and services contracts without a fixed term or with a term greater than 48 months the estimated value shall be the monthly value multiplied by 48 net of VAT.",
+   "text_sha256": "d2e859a019eed29d6af17d8f7894053eace36169a16f013ff5e3ca2bf1f10bb2"
+  },
+  {
+   "clause_id": "B3.5",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "The value of concession contracts shall be the estimated total turnover of the concession generated over the duration of the contract, net of VAT.",
+   "text_sha256": "0be3be107e729cafe6ffc3a7f41d49213ef23d0f319b25ff0b25703b8942d105"
+  },
+  {
+   "clause_id": "B3.6",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "A contract that would ordinarily be treated as a single contract, may not be divided, or disaggregated into two or more contracts solely in order to reduce the value to below any of the threshold sums mentioned in the Procurement Regulations or these CSO’s.",
+   "text_sha256": "02a7b9a06992627f9fa356058496c7ac801dcc8c58e7872ecbd54a28b2bab57f"
+  },
+  {
+   "clause_id": "B3.7",
+   "heading": "Estimating Value",
+   "page": 8,
+   "text": "The value of any Contract to be undertaken in phases is the aggregated value of all phases combined.",
+   "text_sha256": "cd51f28bfe2d038f34aafb4ebe5f4cf950e91bd9d277de64da59e0e6c9253aae"
+  },
+  {
+   "clause_id": "B4.1",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "The Council has a statutory duty to achieve best value, and it is in the Council’s best interests to spend public money in this way. Therefore, every contract for the procurement of goods, works and services by the Council must be for the purpose of achieving the Council’s statutory or approved objectives.",
+   "text_sha256": "6eafe0d213e4113ca1f82dfa9057fe775bad5abf3ab12fc513555eedc701aa65"
+  },
+  {
+   "clause_id": "B4.2",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "Contracts must be awarded on the basis of the most advantageous tender, quotation, or proposal, as determined by such criteria as are relevant to the type of goods, works or services. This will generally cover the optimum combination of whole life costs and benefits, including such factors as quality, initial price, running costs and disposal costs.",
+   "text_sha256": "820da66efccbaa2de868ee05fa40b89b1c378d227abdb67648b7b4b4860f668c"
+  },
+  {
+   "clause_id": "B4.3",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "Conflicts of interest must be declared in advance by those conducting a procurement and/or forming part of the evaluation panel. Where a conflict arises once the bidders on a procurement are known, a conflict-of-interest declaration form must be updated.",
+   "text_sha256": "a5418d8f455091554c309570edcff5c331dcf505154b84252c86e71751502aaf"
+  },
+  {
+   "clause_id": "B4.4",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "A tender notice must be published when undertaking an above threshold procurement.",
+   "text_sha256": "fced36792bf3c2643245426d1a0c88bb6bba0764d7167d4459433f6c58dd346e"
+  },
+  {
+   "clause_id": "B4.5",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "A contract award notice must be published for all over threshold procurements prior to awarding a contract.",
+   "text_sha256": "c4da3f99f8897711e34b6333df03a336c4617e0fb23d3661254c7c819fe5f429"
+  },
+  {
+   "clause_id": "B4.6",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "Below threshold Procurements must take into consideration the use of local, small, and medium sized enterprises (SMEs).",
+   "text_sha256": "439e622f82223c38661f0ab68423f397996f2d114ee9d968b3987a34be885356"
+  },
+  {
+   "clause_id": "B4.7",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "A contract details notice of award must be published for all procurements of £30,000, inclusive of VAT, or above on Contracts Finder.",
+   "text_sha256": "e7bee6ab77efdf5854c6b1cba3c9bb6d8b3cec042f576b9199faa4f4d86fed95"
+  },
+  {
+   "clause_id": "B4.8",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "Where a direct award has been approved, a transparency notice must be published prior to award.",
+   "text_sha256": "e499fd0d9579f1304cf2596872942086453e26be3135a26b6ec7a26b42f53ac6"
+  },
+  {
+   "clause_id": "B4.9",
+   "heading": "Advertising and Contract award principles",
+   "page": 9,
+   "text": "To open up the market to SMEs, we have a duty when tendering to consider lots, which means lots should be considered prior to undertaking a procurement and publishing a tender notice. If it is determined that lots are not appropriate, then the reason for not doing so must be included in the tender notice.",
+   "text_sha256": "4d537880103aafdbac4d4c5c94068977e71fb74cfbe2e12476116cbaa0e1cc2b"
+  },
+  {
+   "clause_id": "C1.1",
+   "heading": "Contracts with an Estimated Value of less than £45,000 and contracts required to allow the Council to comply with its regulatory/safety requirements of less than £150,000",
+   "page": 10,
+   "text": "A Head of Service (tier 3 in the Council’s organisational structure) must determine the best method of appointing a provider where the total contract value is estimated to be £45,000, net of VAT, or below.",
+   "text_sha256": "709640cacd6431dbd44641c96455403a872351a4a3c6dde28bc4083d01736995"
+  },
+  {
+   "clause_id": "C1.2",
+   "heading": "Contracts with an Estimated Value of less than £45,000 and contracts required to allow the Council to comply with its regulatory/safety requirements of less than £150,000",
+   "page": 10,
+   "text": "A Chief Officer may determine the best method of appointing a provider where the total contract value is estimated to be £150,000,inclusive of VAT, or below for those works to enable the Council to comply with its regulatory requirements and for reasons connected with the safety of the public and/or staff such to be confirmed in writing by the authorising Chief Officer and agreed by the Borough Solicitor. A record of the decision-making process shall be retained, and a copy provided to the Head of Procurement, so that they may be used for audit purposes.",
+   "text_sha256": "bfeb674545922f0cc4b0d2c46a9bae83030d82d5a5dffa5d764c78c3d30d4d44"
+  },
+  {
+   "clause_id": "C1.3",
+   "heading": "Contracts with an Estimated Value of less than £45,000 and contracts required to allow the Council to comply with its regulatory/safety requirements of less than £150,000",
+   "page": 10,
+   "text": "All relevant below threshold notices must comply with and be published in accordance with the transparency requirements set out in the Procurement Act12.",
+   "text_sha256": "529a8957a93f8e7c665cd3fba086e62778d76711669d92ed8a0b83a41def6467"
+  },
+  {
+   "clause_id": "C1.4",
+   "heading": "Contracts with an Estimated Value of less than £45,000 and contracts required to allow the Council to comply with its regulatory/safety requirements of less than £150,000",
+   "page": 10,
+   "text": "The method chosen must be able to objectively demonstrate that both best value has been obtained for the Council and that there has been consideration of local and/or SME suppliers being invited to quote.",
+   "text_sha256": "36b0ec0f2397fff47aa9e768fc481aabd2b0ade70a183f81f92e09cf7cfc01a6"
+  },
+  {
+   "clause_id": "C2.1",
+   "heading": "Contracts with an Estimated Value of £45,001, or in the case of contracts subject to C1.2 of £150,001 and above, but less than the UK Procurement Threshold(s)13",
+   "page": 10,
+   "text": "A Chief Officer must approve the strategy and award of contracts with a value between £45,001, net of VAT, or in the case of contracts required to ensure the Council complies with its regulatory or safety requirements between the value of £150,000, inclusive of VAT and the UK Procurement Threshold for supplies and services. Contracts of this value must be procured by inviting at least 3 written quotations, including a Camden local/and or SME supplier where possible. The quotes and a record of the decision-making process shall be retained so that they may be used for audit purposes.",
+   "text_sha256": "a4e3a1322602031cb0df73e7717f1dfaeef1320884cb0886aa4b176e3913ea0d"
+  },
+  {
+   "clause_id": "C2.2",
+   "heading": "Contracts with an Estimated Value of £45,001, or in the case of contracts subject to C1.2 of £150,001 and above, but less than the UK Procurement Threshold(s)13",
+   "page": 10,
+   "text": "Requests for quotations must be submitted electronically and advertised on the Central Digital Platform where applicable.",
+   "text_sha256": "165fc9d782c9bb86d3351738bafd1b843dbe31415ed70a59b7c60057a7b17b37"
+  },
+  {
+   "clause_id": "C2.3",
+   "heading": "Contracts with an Estimated Value of £45,001, or in the case of contracts subject to C1.2 of £150,001 and above, but less than the UK Procurement Threshold(s)13",
+   "page": 11,
+   "text": "All relevant threshold notices must be published in accordance with the Transparency requirements set out in the Procurement Act 202314.",
+   "text_sha256": "d0650572e5e2be5eb175abf5b4badcd40e77bfe7f9d77d45389a25d22349d577"
+  },
+  {
+   "clause_id": "C3.1",
+   "heading": "Contracts with an Estimated Value over the UK Procurement Threshold(s)",
+   "page": 11,
+   "text": "Contracts with an estimated value in excess of the relevant (Supplies or Services or Works) UK Procurement Threshold15, in accordance with the subject matter be it supplies, services or works, must be subject to a competitive tendering process unless they are specifically excluded, or any exemptions apply, under the Procurement Act 2023.",
+   "text_sha256": "6c0e8ead19f0fdc5aa94bbeff8f66fbed03b0981c3019d54887b1600dca34041"
+  },
+  {
+   "clause_id": "C3.2",
+   "heading": "Contracts with an Estimated Value over the UK Procurement Threshold(s)",
+   "page": 11,
+   "text": "If the estimated contract value is within 10% of the relevant UK procurement threshold (Supplies or Services or Works), advice from the Procurement must be sought on the appropriate procedure.",
+   "text_sha256": "32384e9beb5d3039f7857edcc45eac75221e83f3d8439d5325527603a0976416"
+  },
+  {
+   "clause_id": "C3.3",
+   "heading": "Contracts with an Estimated Value over the UK Procurement Threshold(s)",
+   "page": 11,
+   "text": "Tenders must be submitted electronically via the Council’s approved electronic tendering system and in accordance with the instructions set out in the invitation to tender.",
+   "text_sha256": "906b0e969c3bcd269993bcd2964568332f6fc362d27aeb24b4d33c21754ca3cb"
+  },
+  {
+   "clause_id": "C3.4",
+   "heading": "Contracts with an Estimated Value over the UK Procurement Threshold(s)",
+   "page": 11,
+   "text": "All relevant threshold notices must be published in accordance with the Transparency requirements set out in the Procurement Act16.",
+   "text_sha256": "b50db29185961562e26f63b9822e13b0590b0a16cab694a668164701253577c7"
+  },
+  {
+   "clause_id": "C3.5",
+   "heading": "Contracts with an Estimated Value over the UK Procurement Threshold(s)",
+   "page": 11,
+   "text": "The following tables provide the final approval routes for each level of decision making17.",
+   "text_sha256": "062f6651a74410d54c8c39240a7977705688ecf579479f5bf20779e1ec8cf12b"
+  },
+  {
+   "clause_id": "C4.1",
+   "heading": "Approval processes",
+   "page": 11,
+   "text": "Revenue Contracts Revenue contracts relate to the purchase of services or the supply of goods, such as office supplies or mobile phones. Approval for revenue contracts must be sought as follows: Total Estimated Contract Value (for the life of the contract) Procurement Strategy– Final Approval Contract Award – Final Approval £1 to £45,000 N/A Head of Service £45,001 to £500,000 Chief Officer(s) Chief Officer(s) £500,001 to £1,000,000 Executive Director(s) Chief Officer(s) £1,000,001 to £2,000,000 Executive Director(s) following consultation with the relevant Cabinet Member(s) Chief Officer(s) £2,000,001 to £5,000,000 (or less than £2,000,000 per annum) Cabinet Member(s) Executive Director(s) £5,000,001 to £10,000,000 Cabinet Cabinet Member(s) £10,000,001 and greater (or £2,000,000 or greater per annum) Cabinet Cabinet",
+   "text_sha256": "201cdfb703d8209528a4bffc49a5a8658ce60f28afdd7b5e1585e717e92ead13"
+  },
+  {
+   "clause_id": "C4.2",
+   "heading": "Approval processes",
+   "page": 12,
+   "text": "Capital and Concession Contracts Capital contracts that relate to the acquisition of long-term assets, such as buildings or equipment. Approval for capital contracts must be sought as follows: Total Estimated Contract Value (for the life of the contract) Procurement Strategy– Final Approval Contract Award – Final Approval £1 to £45,000 N/A Head of Service £45,001 to £500,000 * Chief Officer(s) Chief Officer(s) £500,001 to £2,000,000 Chief Officer(s) Chief Officer(s) £2,000,001 to £5,000,000 Executive Director(s) following consultation with the relevant Cabinet Member(s) Executive Director(s) £5,000,001 to £10,000,000 Cabinet Cabinet Member(s) £10,000,001 and greater Cabinet Cabinet * Refer to C1.2 for approval processes for certain works contracts valued between £45,001 and £150,000",
+   "text_sha256": "1ef8bfd56fda13e11e256b290f7a37a69165d06fc5a9596e045f5eba0e711203"
+  },
+  {
+   "clause_id": "D1.1",
+   "heading": "CONTRACT CONDITIONS",
+   "page": 13,
+   "text": "All contracts of £45,001and over in value must be in writing save for contracts made in extreme urgency which must be subsequently confirmed in writing.",
+   "text_sha256": "33f1d758d16ebf984132f52140c1b6d6beda35214b03a647f7a9ce767df6d07e"
+  },
+  {
+   "clause_id": "D1.2",
+   "heading": "CONTRACT CONDITIONS",
+   "page": 13,
+   "text": "Contracts of £45,001 and over in value must be signed by one officer authorised by the Financial Scheme of Delegation.",
+   "text_sha256": "281469b5bc7bc50ac0e5efecb5f65b025f07fb5cb598c7aff4870958db404e8c"
+  },
+  {
+   "clause_id": "D1.3",
+   "heading": "CONTRACT CONDITIONS",
+   "page": 13,
+   "text": "Contracts in excess of £1,000,000 must be forwarded to Law and Governance for execution as a deed unless the Monitoring Officer (post held by the Borough Solicitor18) agrees otherwise.",
+   "text_sha256": "3b1a989536bb43c65f1c8837f1c7ab7b872eab2c63fddb43b7c527453def2042"
+  },
+  {
+   "clause_id": "D1.4",
+   "heading": "CONTRACT CONDITIONS",
+   "page": 13,
+   "text": "All terms and conditions, used for spend above £45,000, in a procurement must be approved by Procurement and/or Legal. The Council suite of terms and conditions templates must be used wherever possible. Further legal advice must be sought where necessary.",
+   "text_sha256": "665992ee14b77607b68ae4746e232afe344b65bb149ef82a4106f3d68131d573"
+  },
+  {
+   "clause_id": "D2.1",
+   "heading": "CONTRACT PERFORMANCE MANAGEMENT",
+   "page": 13,
+   "text": "All contracts must be appointed a contract manager for the duration of the contract. The contract manager is responsible for ensuring the following: • Management of all aspects of the contract, including risk and commercial terms, and ensuring successful delivery of the contract objectives. • Ensuring value for money to the Council. • Maximising public benefit. • The supplier provides an annual updated insurance policy as required under the contract. • The supplier provides an annual declaration that all staff working on the contract have been paid the current London Living Wage rate. • The supplier is compliant with the Council’s policies and relevant changes in legislation. • That KPIs are met and recorded ensuring compliance with section 71 of the Procurement Act 2023. • Delivering the social value commitments identified within the contract. • That the information held on London Living Wage, Social Value and KPI performance are fed back to the Procurement Team on at least a quarterly basis.",
+   "text_sha256": "a9d08881d2c0509ea13fb0ba50fdbc44ea7f2c88f038b32b84ee00f896e71da6"
+  },
+  {
+   "clause_id": "E1.1",
+   "heading": "MODIFICATION/VARIATION AND EXTENSION OF CONTRACTS WITHIN THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "Contracts may be modified/varied or extended, in the circumstances provided for under UK Procurement Legislation, and such changes that are provided for within the terms of the contract. Legal advice should be sought before any changes are executed. Contracts may also be modified or extended in the circumstances provided for in the Provider Selection Regime and similar approval processes must be followed as set out in E1.3 and E1.4.",
+   "text_sha256": "9dfc5988d3e68223ca92817f3e90241cefec89fd989a0f59e79890188d007049"
+  },
+  {
+   "clause_id": "E1.2",
+   "heading": "MODIFICATION/VARIATION AND EXTENSION OF CONTRACTS WITHIN THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "Modifications to contracts above threshold must also observe UK Procurement Legislation requirements for publishing change notices, standstill periods and transparency, where applicable.",
+   "text_sha256": "6680493cebfd779c7a0b28ab46e28fd21fd52da74ef6520e63cbd8d60bcd6cb6"
+  },
+  {
+   "clause_id": "E1.3",
+   "heading": "MODIFICATION/VARIATION AND EXTENSION OF CONTRACTS WITHIN THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "Where the Contract was awarded by the Cabinet or a Cabinet Member, an extension to the length of a contract or a variation of a contract, allowable under the terms of the contract must be agreed by the Chief Officer only after consultation with the relevant Cabinet Member who made the original decision, or who is responsible for that area should the matter have been agreed by Cabinet. Where contracts were awarded by an officer, then the same level of officer must agree the extension or variation.",
+   "text_sha256": "da7d2bb7bda6a7324e93072a23b7a58b1fbac124bb06a2fd6611f46d5741c0a5"
+  },
+  {
+   "clause_id": "E1.4",
+   "heading": "MODIFICATION/VARIATION AND EXTENSION OF CONTRACTS WITHIN THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "Where the contract was awarded by the Cabinet or a Cabinet Member, any significant modification/variation must be agreed by the Chief Officer, only after consultation with the relevant Cabinet Member who made the original decision or who is responsible for that area should Cabinet have agreed the matter. A significant modification is defined as in excess of a 10% increase for services or 15% increase for works to the aggregate contract price originally approved. Legal services must also be consulted before a significant modification is implemented to ensure such modification complies with the UK Procurement Legislation. Where contracts were awarded by a Chief Officer or other officer, then the same level of officer must agree the modification/variation.",
+   "text_sha256": "531e8be4e7011775d71be39523d267099434d97f37830563ece7c1914f96caa7"
+  },
+  {
+   "clause_id": "E2.1",
+   "heading": "MODIFICATIONS/VARIATIONS THAT FALL OUTSIDE THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "A Chief Officer must authorise modifications/variations and extensions to an existing contract, which are not provided for in the terms of the contract, in the circumstances provided for in the UK Procurement Legislation.",
+   "text_sha256": "f93995250e7ceae77efd448ab2d9c2f3db0828998fb9d724dd5cff963a11f9c8"
+  },
+  {
+   "clause_id": "E2.2",
+   "heading": "MODIFICATIONS/VARIATIONS THAT FALL OUTSIDE THE TERMS OF THE CONTRACT",
+   "page": 14,
+   "text": "A modification or extension to the length of a contract not allowable under the terms of the contract requires a waiver that must satisfy at least one of the grounds in CSO F2 and is approved in line with CSO F3, based on the value of the extension or modification. The general provisions in CSO F1 also apply. Where CSOs apply to a contract, any individual provision may be waived so long as this will not lead to a breach of UK law on tendering.",
+   "text_sha256": "04e25ad10f40b58ada7fea66ea44955c0920ad7c4b5928e2821d9b9e6637a9a9"
+  },
+  {
+   "clause_id": "F1.1",
+   "heading": "WAIVING CONTRACT STANDING ORDERS",
+   "page": 15,
+   "text": "Following consideration of a written waiver report, exceptions to these CSOs may be granted. The grounds for granting waivers set out at CSO F2 must be complied with at all times.",
+   "text_sha256": "a4b9e30fd67eebf7b1482fb5feefde8917e9ee698841a68dbb7be0c62daf0228"
+  },
+  {
+   "clause_id": "F2.1",
+   "heading": "WAIVER GROUNDS:",
+   "page": 15,
+   "text": "The grounds for granting waivers are as follows. No exception to these CSOs may be permitted unless the authoriser (acting with the agreement of the Council’s Executive Director Corporate Services or another Executive Director) is satisfied that: i) the circumstances of the proposed waiver are permitted by English law; or ii) there are exceptional circumstances that have led to a need to depart from the CSOs, and evidence has been provided which demonstrates the waiver is necessary to achieve the Council’s objectives; or iii) the nature of the market for the works to be carried out, or the services or supplies to be provided, has been investigated and it has been demonstrated that due to a lack of competition in the market, a departure from the requirements of CSOs is justifiable; or iv) the contract is for works, services, or supplies that are required in circumstances of urgency and as such could not reasonably have been foreseen.",
+   "text_sha256": "77a891554e1a54e7522d165b859f323b3168f803235a37e983f88e59fc5fd82c"
+  },
+  {
+   "clause_id": "F3.1",
+   "heading": "WAIVER APPROVAL",
+   "page": 15,
+   "text": "A waiver relating to contracts with a total value of up to £45,000 must be granted by the relevant Chief Officer.",
+   "text_sha256": "ce3f81cdf86faf11598d50b3f8d0c509722ac9ec27d267c61ebfda896bfed2e2"
+  },
+  {
+   "clause_id": "F3.2",
+   "heading": "WAIVER APPROVAL",
+   "page": 15,
+   "text": "A waiver relating to contracts with a total value between £45,001 and £100,000 must be granted by the relevant Chief Officer, subject to the approval of the Director of Finance.",
+   "text_sha256": "1d19a409d501a9a2a2efdff1f8f9e6aa985584754dbc8e570a6e5f302b48300c"
+  },
+  {
+   "clause_id": "F3.3",
+   "heading": "WAIVER APPROVAL",
+   "page": 15,
+   "text": "A waiver relating to contracts with a total value of £100,001 to £500,000 must be granted by the relevant Chief Officer subject to the approval of the Executive Director Corporate Services, or another Executive Director if the waiver is requested by Corporate Services.",
+   "text_sha256": "bf7b013a218d64576791052a52493455e5450e7dabb14592c14449888ae3fca5"
+  },
+  {
+   "clause_id": "F3.4",
+   "heading": "WAIVER APPROVAL",
+   "page": 15,
+   "text": "A waiver relating to contracts with a total value of between £500,001 and £5,000,000 must be granted by the relevant Chief Officer, with agreement by the Executive Director Corporate Services, or another Executive Director if the waiver is requested by Corporate Services and approved by the relevant Cabinet Member. For contracts of £5,000,001 and above the same process applies but approval must be sought from Cabinet.",
+   "text_sha256": "c2f5999b403b080e730fe8e380f223033cd496b29b5dc6c5e51e9b69f28191b4"
+  },
+  {
+   "clause_id": "F3.5",
+   "heading": "WAIVER APPROVAL",
+   "page": 16,
+   "text": "When calculating the value of the waiver being requested the values of any previous waivers must be included.",
+   "text_sha256": "48bc6f49c069c49aa10293a1e5f3d9638f4a94e9cc930644440a4b14b9aa96a9"
+  },
+  {
+   "clause_id": "G.1",
+   "heading": "CONTRACT NOVATION",
+   "page": 16,
+   "text": "A Chief Officer may agree the novation (transfer) of any contract subject to UK law.",
+   "text_sha256": "d38f0734d88bcf03061898f3083d21b1f04eacab12457892df6670439f5039c2"
+  },
+  {
+   "clause_id": "G.2",
+   "heading": "CONTRACT NOVATION",
+   "page": 16,
+   "text": "Legal advice should be sought, and the UK Procurement Legislation must be adhered to.",
+   "text_sha256": "57d8a8db55f49973251fabc17d1e06c9c32f267bea1a5089ffd61c96958ee5f1"
+  },
+  {
+   "clause_id": "G.3",
+   "heading": "CONTRACT NOVATION",
+   "page": 16,
+   "text": "A contract novation must be approved as per the thresholds referenced in CSO C4.1 or C4.2. The value used to determine the level of approval should be the value of the remaining term of the contract.",
+   "text_sha256": "b57ae5fb2c431b923b58e1043c6dba318dd5ced74331a26792ea7fd4a7af1383"
+  }
+ ]
+}
