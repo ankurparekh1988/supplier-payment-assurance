@@ -115,7 +115,7 @@ def composed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(jobs, "ledger_runs", lambda: None)
     monkeypatch.setattr(jobs, "database_target", lambda *a, **k: _yielding(object()))
     monkeypatch.setattr(jobs, "agent_engine", lambda *a, **k: _Engine())
-    monkeypatch.setattr(jobs, "managed_identity", lambda client_id: object())
+    monkeypatch.setattr(jobs, "ai_identity", lambda ai: object())
     monkeypatch.setattr(jobs, "azure_clients", lambda *a, **k: _yielding(lambda gate: object()))
 
     def handlers(*args: Any, runner: Any = None, **kwargs: Any) -> dict[str, Any]:

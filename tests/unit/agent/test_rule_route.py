@@ -13,7 +13,7 @@ import pytest
 
 from spa.adapters.metered import CHAT_PATH
 from spa.agent.citations import Invalid, Valid, validate
-from spa.agent.draft import PROCEDURE_GAP
+from spa.agent.draft import LIMITATIONS, PROCEDURE_GAP
 from spa.agent.offer import complete, offer
 from spa.agent.pack import ModelInputManifest, Pack, Refs, pack
 from spa.agent.prompts import RULE
@@ -121,8 +121,9 @@ async def test_no_rule_found_is_the_stated_gap_and_the_draft_rests_on_payment_fa
         '{"payment_ref":"p2"}',
         '{"payment_ref":"p2","topic":"duplicate_recovery","query":"anything"}',
         '{"payment_ref":"p2","topic":["duplicate_recovery"]}',
+        '{"payment_ref":"p1","topic":"duplicate_recovery"}',
     ],
-    ids=["unknown-topic", "unissued", "flag-ref", "no-topic", "extra-key", "list-topic"],
+    ids=["unknown-topic", "unissued", "flag-ref", "no-topic", "extra-key", "list-topic", "earlier"],
 )
 async def test_a_malformed_lookup_is_refused_before_any_read(arguments: str) -> None:
     reads = MemoryReads()
@@ -188,6 +189,20 @@ async def test_a_found_rule_left_uncited_or_the_gap_claimed_over_it_is_refused()
     for body in (uncited, gap):
         result = _check(body, shown, registered)
         assert isinstance(result, Invalid) and result.codes == ("procedure",), body
+
+
+async def test_every_found_rule_must_be_cited_not_just_one() -> None:
+    shown, registered = await _with(
+        [clause(), clause(clause_id="P11", rank=2), clause(clause_id="P12", rank=3)]
+    )
+    body = {**GOOD, "claims": [*GOOD["claims"], RULE_CLAIM], "limitations": LIMITS}
+    result = _check(body, shown, registered)
+    assert isinstance(result, Invalid) and result.codes == ("procedure",), result
+
+
+async def test_the_gap_says_nothing_was_found_not_that_no_rule_exists() -> None:
+    # Keyword search finds nothing when no clause matches the topic, even under a rulebook.
+    assert LIMITATIONS[PROCEDURE_GAP] == "No procedure rule in force was found for this payment"
 
 
 async def test_an_empty_lookup_must_state_the_gap_and_no_lookup_may_not() -> None:

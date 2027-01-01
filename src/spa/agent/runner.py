@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Protocol
 
-from spa.agent.citations import Check, Invalid, Valid, diagnose, validate
+from spa.agent.citations import Check, Invalid, Valid, diagnose, pairs, validate
 from spa.agent.dispatch_check import WORKER, dispatch_check
 from spa.agent.gate import RunGate, RunLimits, refusal_code
 from spa.agent.guard import ToolGuard, ToolRefusal, closes
@@ -399,9 +399,10 @@ class _Run:
             tool_choice=FIND_RULE, parallel_tool_calls=False, reasoning_effort=EFFORT,
         )  # fmt: skip
         args = self._lookup_args(await self._chat(call_1), FIND_RULE, {"topic", "payment_ref"})
-        if args["topic"] not in TOPICS:
+        later = {pair[1] for pair in pairs(first).values()}
+        if args["topic"] not in TOPICS or args["payment_ref"] not in later:
             raise _StoppedError(MODEL_MALFORMED)
-        # None found is an answer, not a failure: request 2 shows the gap and the draft states it.
+        # Only a flagged pair's later payment; none found is an answer: the draft states the gap.
         self.rules = await self._tool(FIND_RULE, json.dumps(args, sort_keys=True))
         lookup = (args["topic"], args["payment_ref"])
         built_2 = self._built(case, members, flags, self.rules, lookup)

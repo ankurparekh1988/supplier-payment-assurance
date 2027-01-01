@@ -327,7 +327,8 @@ def _procedure(draft: Draft, shown: ModelInputManifest) -> None:
     gap = any(not lookup.found for lookup in shown.lookups)
     _require((PROCEDURE_GAP in draft.limitations) == gap, "procedure")
     cited = {c.subject for c in draft.claims if c.predicate == "rule_in_force"}
-    _require(not found or bool(cited), "procedure")
+    rules = {e.ref for e in shown.entries if e.ref.startswith("r")}
+    _require(not found or (bool(rules) and rules <= cited), "procedure")
 
 
 def signals(pair: Pair, shown: ModelInputManifest) -> set[tuple[str, str, str | None]]:

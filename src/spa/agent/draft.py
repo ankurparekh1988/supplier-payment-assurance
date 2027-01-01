@@ -101,7 +101,7 @@ LIMITATIONS: Final = {
     "no_remittance_data": "Remittance data is not part of the published records",
     "supplier_text_not_compared": "Published supplier names were not compared",
     "single_source_only": "Only one published source was available",
-    "no_procedure_rule": "No authorized procedure rule applies to this payment",
+    "no_procedure_rule": "No procedure rule in force was found for this payment",
 }
 PROCEDURE_GAP: Final = "no_procedure_rule"
 """Stated exactly when a rule lookup found nothing: the draft rests on payment facts only."""
