@@ -164,6 +164,12 @@ def _binds_lookup(out: RunOutput) -> bool:
     return any(e.evidence_id == out.lookup.evidence_id for e in out.manifest.entries)
 
 
+def _rules(out: RunOutput) -> str:
+    # Topic codes and counts only: the payment ref a lookup names stays out of the log.
+    lookups = out.manifest.lookups if out.manifest is not None else ()
+    return ",".join(f"{lookup.topic}:{lookup.found}" for lookup in lookups) or "none"
+
+
 def _calls(trail: Sequence[CallTrace]) -> str:
     made, chats = [], 0
     for trace in trail:
@@ -201,7 +207,8 @@ def run_summary(
         ("code", out.code or "none"), ("failures", ",".join(out.failure_codes) or "none"),
         ("lookup", lookup), ("lookup_member", lookup_member(out)),
         ("registered", "committed" if registered else "none"),
-        ("request2_binds_lookup", str(_binds_lookup(out)).lower()), ("calls", _calls(trail)),
+        ("request2_binds_lookup", str(_binds_lookup(out)).lower()), ("rules", _rules(out)),
+        ("calls", _calls(trail)),
     )  # fmt: skip
     return "agent.run_summary " + " ".join(f"{k}={v}" for k, v in fields)
 

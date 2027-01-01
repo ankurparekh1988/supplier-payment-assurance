@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
 
-from spa.agent.pack import Entry, ModelInputManifest, Relation
-from spa.agent.prompts import A5, DIRECT
+from spa.agent.pack import Entry, Lookup, ModelInputManifest, Relation
+from spa.agent.prompts import A5, DIRECT, RULE
 from spa.agent.runner import RefusedDraft, RunOutput
 from spa.app.ai import AiOperation, CallTrace, run_ref
 from spa.app.case_file import RunUsage
@@ -51,7 +51,7 @@ def test_evidence_lines_hold_only_codes_counts_and_masked_refs() -> None:
     fields = dict(f.split("=", 1) for f in line.split(" ")[1:])
     assert list(fields) == [
         "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
-        "registered", "request2_binds_lookup", "calls",
+        "registered", "request2_binds_lookup", "rules", "calls",
     ]  # fmt: skip
     assert fields["failures"] == "none"
     assert fields["run_ref"] == run_ref(RUN) and re.fullmatch(r"[0-9a-f]{16}", fields["run_ref"])
@@ -65,6 +65,19 @@ def test_evidence_lines_hold_only_codes_counts_and_masked_refs() -> None:
     assert fields["request2_binds_lookup"] == "true"
     assert str(RUN) not in line and "ev-later" not in line
     assert not re.search(r"[=:,][pf]\d+(?![0-9a-f])", line)  # no case refs
+
+
+def test_a_rule_run_logs_each_lookups_topic_and_count_but_no_ref() -> None:
+    out = _out(None)
+    assert out.manifest is not None
+    found = replace(
+        out, manifest=replace(out.manifest, lookups=(Lookup("duplicate_recovery", "p2", 3),))
+    )
+    gap = replace(out, manifest=replace(out.manifest, lookups=(Lookup("credit_note", "p2", 0),)))
+    for run, expected in ((found, "duplicate_recovery:3"), (gap, "credit_note:0"), (out, "none")):
+        line = run_summary(RUN, RULE.version, run, [], registered=False)
+        assert dict(f.split("=", 1) for f in line.split(" ")[1:])["rules"] == expected
+        assert not re.search(r"[=:,][pf]\d+(?![0-9a-f])", line)
 
 
 def test_summary_without_registration_or_lookup() -> None:
