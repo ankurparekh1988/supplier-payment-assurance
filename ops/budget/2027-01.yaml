@@ -14,7 +14,8 @@ agent_runs_per_day: 60
 # Per-attempt maxima. safety_smoke admits only F0 calls (they reserve no money).
 direct_purposes_usd:
   embedding_smoke: 0.002
-  # The rules index: one embeddings call for every clause and fixed query (reserves about 0.0094).
+  # The rules index, per call: 7 calls of at most 32 texts, the largest reserving 0.002349;
+  # the command refuses a plan whose reservations total more than its --max-usd (0.01).
   retrieval_index: 0.01
   safety_smoke: 0
 f0:
