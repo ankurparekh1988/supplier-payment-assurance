@@ -521,6 +521,10 @@ def _ai_origin(value: str | None, name: str) -> str:
     return f"https://{host}"
 
 
+AiCredential = Literal["managed-identity", "azure-cli"]
+"""The identity AI calls are signed with (``SPA_AI_CREDENTIAL``)."""
+
+
 class AiSettings(BaseSettings):
     """The AI services (``SPA_AI_*``): fakes by default, keyless Entra in Azure.
 
@@ -541,6 +545,9 @@ class AiSettings(BaseSettings):
         auth (DatabaseAuthMode): ``entra-mi`` or ``entra-oidc``.
         azure_client_id (str | None): The identity's client id.
         azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+        credential (AiCredential): Which identity signs AI calls: the managed identity
+            (hosted, the default) or the operator's Azure CLI sign-in, for a run from a
+            checkout only.
     """
 
     model_config = SettingsConfigDict(
@@ -558,6 +565,7 @@ class AiSettings(BaseSettings):
     auth: DatabaseAuthMode = DatabaseAuthMode.ENTRA_MI
     azure_client_id: str | None = None
     azure_tenant_id: str | None = None
+    credential: AiCredential = "managed-identity"
 
     @field_validator(
         "openai_endpoint",

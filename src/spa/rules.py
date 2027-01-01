@@ -3,7 +3,7 @@
 Run one of::
 
     python -m spa.rules load
-    python -m spa.rules index --max-usd 0.01 [--ai-auth entra-cli|entra-mi]
+    python -m spa.rules index --max-usd 0.01
     python -m spa.rules benchmark --report PATH
     python -m spa.rules export-embeddings --file PATH
     python -m spa.rules import-embeddings --file PATH
@@ -36,7 +36,6 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Final
 
-from spa.adapters.azure_identity import cli_identity, managed_identity
 from spa.adapters.metered import AzureAiConfig, azure_clients
 from spa.app.ai import AiOperation, Attempt, Embeddings, Refusal
 from spa.app.prices import PRICE_VERSION, max_cost
@@ -66,7 +65,7 @@ from spa.domain.rules import (
     score,
     tune,
 )
-from spa.main import ledger_stores, log_to_stderr
+from spa.main import ai_identity, ledger_stores, log_to_stderr
 from spa.settings import AiSettings, DatabaseJobSettings, LedgerSettings
 
 logger = logging.getLogger("spa.rules")
@@ -260,7 +259,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub.add_parser("load")
     idx = sub.add_parser("index")
     idx.add_argument("--max-usd", type=Decimal, required=True)
-    idx.add_argument("--ai-auth", choices=("entra-cli", "entra-mi"), default="entra-cli")
     bench = sub.add_parser("benchmark")
     bench.add_argument("--report", type=Path, required=True)
     for name in ("export-embeddings", "import-embeddings"):
@@ -280,9 +278,7 @@ async def _index(args: argparse.Namespace, engine: Any) -> int:
         embedding_deployment=ai.embedding_deployment, openai_scope=ai.openai_scope,
         cognitive_scope=ai.cognitive_scope,
     )  # fmt: skip
-    credential = (
-        cli_identity() if args.ai_auth == "entra-cli" else managed_identity(ai.azure_client_id)
-    )
+    credential = ai_identity(ai)
     async with (
         ledger_stores(LedgerSettings()) as (store, snapshots, caller),
         azure_clients(config, credential) as ports_for,

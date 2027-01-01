@@ -86,7 +86,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from spa.adapters.azure_identity import managed_identity
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.councils.synthetic import INSTRUCTION_LABEL, LEEDS_SIZE, SyntheticSource
@@ -140,7 +139,7 @@ from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWor
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
 from spa.live import ExecutionBound, LiveRunner, consume_exit
-from spa.main import ledger_stores, log_to_stderr
+from spa.main import ai_identity, ledger_stores, log_to_stderr
 from spa.settings import AgentSettings, AiSettings, DatabaseJobSettings, JobSettings, LedgerSettings
 from spa.worker.consume import consume
 
@@ -1000,7 +999,7 @@ async def _live_runner(
     bound = ExecutionBound(stop, started=started)
     async with (
         database_target(settings.database_url.get_secret_value(), settings.auth()) as target,
-        azure_clients(config, managed_identity(ai.azure_client_id)) as ports_for,
+        azure_clients(config, ai_identity(ai)) as ports_for,
     ):
         engine = agent_engine(target, admission=_admission(settings.window_state, mode))
         templates = {**TEMPLATES, **rule_templates(agent.retrieval, agent.rrf_k)}

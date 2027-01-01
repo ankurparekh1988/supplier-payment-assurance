@@ -376,7 +376,9 @@ on synthetic data only.
   endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
   and each token scope must match its service. There are no key settings: the worker's
   user-assigned managed identity is its only credential. `SPA_AI_AUTH` is still
-  validated, but the worker does not use a federated identity. Without a configured
+  validated, but the worker does not use a federated identity. A run from a checkout may
+  set `SPA_AI_CREDENTIAL=azure-cli` to sign with the operator's own Azure CLI sign-in,
+  which needs its own role on each AI resource; the hosted jobs never set it. Without a configured
   spend ledger, azure mode stops the worker before it receives any message, and a
   refused reservation requests no token and sends nothing.
 - **Logs and errors** carry counts, reason codes and timings. They never contain the

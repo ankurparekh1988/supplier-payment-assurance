@@ -123,3 +123,13 @@ async def test_refused_reservations_request_no_token_and_call_no_service() -> No
         assert await ports.pii.detect(fixtures.TENANT, ["x"]) == refused
     assert journal == []
     assert credential.closed
+
+
+def test_ai_calls_are_signed_by_the_managed_identity_unless_a_local_run_says_otherwise() -> None:
+    from spa.main import ai_identity
+
+    assert settings().credential == "managed-identity"
+    assert type(ai_identity(settings())).__name__ == "ManagedIdentityCredential"
+    assert type(ai_identity(settings(credential="azure-cli"))).__name__ == "AzureCliCredential"
+    with pytest.raises(ValidationError):
+        settings(credential="client-secret")
