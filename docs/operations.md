@@ -185,3 +185,34 @@ The scrubbed list fixture is made the same way as the Companies House one:
 `uv run python -m scripts.screening.scrub_uksl captures/uksl/UK-Sanctions-List.xml captures/uksl/schema.xsd tests/fixtures/screening/uksl/scrubbed-list.xml`
 keeps twenty designations' structure and replaces every value.
 
+
+## Procedure rules
+
+The rules command runs from a checkout as the worker (`SPA_DATABASE_URL` for `spa_worker`):
+
+```bash
+uv run python -m spa.rules load
+uv run python -m spa.rules index --max-usd 0.01
+uv run python -m spa.rules benchmark --report rules-benchmark.json
+uv run python -m spa.rules export-embeddings --file rule-embeddings.json
+uv run python -m spa.rules import-embeddings --file rule-embeddings.json
+```
+
+`load` inserts each corpus file under `src/spa/corpora/rules` once; running it again
+changes nothing, and a version already loaded from a different file is refused. `index`
+embeds every clause, topic query and benchmark question without a stored embedding. It
+needs live AI settings and a spend ledger whose month allows the `retrieval_index` direct
+purpose, and it splits the work into calls whose reserved maximum stays within
+`--max-usd`. The whole current corpus is one call, reserving about US$0.0094. It stops
+at the first refusal. From a checkout, set `SPA_AI_CREDENTIAL=azure-cli` and
+`SPA_LEDGER_AUTH=entra-cli` to sign in as yourself: your sign-in needs its own role on
+the AI resource.
+
+`benchmark` runs the 62 frozen questions through keyword and hybrid ranking on the stored
+rows. It tunes the fusion constant on the 24 development questions, decides on the 38
+held-out ones and reports hits at 5, mean reciprocal rank and latency. Hybrid is chosen
+only when its held-out hits at 5 are strictly higher. The decision is a report, not a
+switch: retrieval stays `SPA_AGENT_RETRIEVAL=keyword` until someone changes the setting.
+`export-embeddings` writes a replay file with hashes, the model name and vectors, and no
+clause text. `import-embeddings` checks each entry against the loaded clauses before it
+stores anything.
