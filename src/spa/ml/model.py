@@ -1,4 +1,4 @@
-"""A fixed-seed Isolation Forest over ``feat/1`` (SPA-35).
+"""A fixed-seed Isolation Forest over the anomaly features (SPA-35).
 
 Refitted from its recorded window, never loaded from a pickle; its hash covers the
 parameters, the training features and the scikit-learn version, so the same inputs give

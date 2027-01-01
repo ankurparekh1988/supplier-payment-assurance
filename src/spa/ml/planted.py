@@ -9,7 +9,6 @@ data and the frozen spec, so the same inputs give the same set.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import random
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -21,6 +20,7 @@ from typing import Final
 from uuid import UUID, uuid5
 
 from spa.domain import anomalies as anom
+from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
 
@@ -29,7 +29,8 @@ _NS: Final = UUID("2f7a1c52-0b8e-4d0e-9a51-6c1f3e5d8b20")
 _RECORD_BASE: Final = 900_000_000
 _CENT: Final = Decimal("0.01")
 _UNUSUAL_DAYS: Final = 4
-"""An unusual day is at least this many days of the month from every history payment's."""
+"""An unusual day is at least this many days from every history payment's day of the month,
+around the same 31-day cycle as the day-distance feature."""
 
 
 class PlantingError(ValueError):
@@ -139,8 +140,9 @@ def _amount(value: Decimal) -> Decimal:
     return value.quantize(_CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _cycle(history: list[dup.Row]) -> Decimal:
-    return anom._median([Decimal((b.date - a.date).days) for a, b in itertools.pairwise(history)])
+def _cycle(history: list[dup.Row]) -> float:
+    # The same distinct-date interval as the gap-ratio feature: a batch is one payment date.
+    return feat.median_interval(history)
 
 
 def _usual_day(history: list[dup.Row]) -> int:
@@ -180,7 +182,7 @@ FAMILIES: Final[dict[str, _Pattern]] = {
     ),
     "UNUSUAL_DAY": _Pattern(
         2,
-        lambda h, d: min(abs(d.day - r.date.day) for r in h) >= _UNUSUAL_DAYS,
+        lambda h, d: min(feat.cycle_distance(d.day, r.date.day) for r in h) >= _UNUSUAL_DAYS,
         (1.0, 1.5),
     ),
     # Two companions in the six days before it make three payments in seven days.

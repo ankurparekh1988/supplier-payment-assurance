@@ -1,14 +1,18 @@
-"""Past-only anomaly features, ``feat/1`` (SPA-34).
+"""Past-only, supplier-relative anomaly features, ``feat/2`` (SPA-34).
 
 Each positive payment of a target month is described against its supplier's earlier
 history as published by that month, the same history ``anom/1`` reads: a later
-publication or a later amount never changes an earlier feature. Short or gapped history
-is an unscored reason, never a low score. Pure and deterministic.
+publication or a later amount never changes an earlier feature. Every feature is relative
+to the supplier's own rhythm, so a day or a gap that is common across suppliers can still
+stand out for this one. Short or gapped history is an unscored reason, never a low score.
+Pure and deterministic.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
+import statistics
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,9 +24,13 @@ from uuid import UUID
 from spa.domain import anomalies as anom
 from spa.domain import duplicates as dup
 
-FEATURE_VERSION: Final = "feat/1"
+FEATURE_VERSION: Final = "feat/2"
 SD_FLOOR: Final = 0.1
-PRIOR_DAYS: Final = 30
+BURST_DAYS: Final = 7
+MONTH_CYCLE: Final = 31
+MIN_INTERVAL: Final = 1
+"""With fewer than two distinct payment dates there is no interval; the ratio uses 1 day,
+the finest a date resolves, so it stays defined and finite."""
 
 
 class MixedTenantsError(ValueError):
@@ -55,17 +63,21 @@ class Features:
 
     Attributes:
         log_amount_z (float): Log amount against the history's log amounts.
-        days_since_previous (int): Days after the latest history payment.
-        count_prior_30 (int): History payments in the 30 days before it.
-        day_of_month (int): Its day of month.
-        history_length (int): History payments.
+        gap_ratio (float): ``log1p`` of the days since the latest history payment over the
+            median interval between the history's distinct payment dates (1 day when it
+            has fewer than two).
+        day_distance (int): Days from its day of month to the nearest history day, around
+            a 31-day cycle.
+        burst_ratio (float): ``log1p`` of the history's distinct payment dates in the 7 days
+            before it over the count its distinct dates' rate expects in 7 days.
+        log_history_length (float): Log of the history payments.
     """
 
     log_amount_z: float
-    days_since_previous: int
-    count_prior_30: int
-    day_of_month: int
-    history_length: int
+    gap_ratio: float
+    day_distance: int
+    burst_ratio: float
+    log_history_length: float
 
     def vector(self) -> tuple[float, ...]:
         """Return the features in fixed order, for the model.
@@ -73,26 +85,64 @@ class Features:
         Returns:
             tuple[float, ...]: The five values.
         """
-        return (
-            self.log_amount_z,
-            float(self.days_since_previous),
-            float(self.count_prior_30),
-            float(self.day_of_month),
-            float(self.history_length),
+        return tuple(
+            float(v)
+            for v in (
+                self.log_amount_z,
+                self.gap_ratio,
+                self.day_distance,
+                self.burst_ratio,
+                self.log_history_length,
+            )
         )
+
+
+def cycle_distance(a: int, b: int) -> int:
+    """Return the days between two days of the month, around a 31-day cycle.
+
+    Args:
+        a (int): A day of the month.
+        b (int): Another.
+
+    Returns:
+        int: 0 to 15; the 31st and the 2nd are 2 days apart.
+    """
+    d = abs(a - b)
+    return min(d, MONTH_CYCLE - d)
+
+
+def median_interval(history: Sequence[dup.Row]) -> float:
+    """Return the median days between a history's consecutive distinct payment dates.
+
+    A batch paid on one day is one payment date, so it never shortens the interval.
+
+    Args:
+        history (Sequence[dup.Row]): A supplier's history.
+
+    Returns:
+        float: The median interval, or 1 day with fewer than two distinct dates.
+    """
+    dates = sorted({r.date for r in history})
+    intervals = [(b - a).days for a, b in itertools.pairwise(dates)]
+    return float(statistics.median(intervals)) if intervals else float(MIN_INTERVAL)
 
 
 def _describe(row: dup.Row, found: list[dup.Row]) -> Features:
     logs = [math.log(r.amount) for r in found]
     mean = math.fsum(logs) / len(logs)
     spread = math.sqrt(math.fsum((x - mean) ** 2 for x in logs) / len(logs))
-    prior = row.date - timedelta(days=PRIOR_DAYS)
+    # Timing reads distinct dates, so a batch paid on one day is one payment date.
+    dates = sorted({r.date for r in found})
+    interval = median_interval(found)
+    recent = row.date - timedelta(days=BURST_DAYS)
+    # The history spans the 92 days before the row, so this is its date rate over 7 days.
+    expected = len(dates) * BURST_DAYS / anom.HISTORY_DAYS
     return Features(
         log_amount_z=(math.log(row.amount) - mean) / max(spread, SD_FLOOR),
-        days_since_previous=(row.date - found[-1].date).days,
-        count_prior_30=sum(1 for r in found if r.date >= prior),
-        day_of_month=row.date.day,
-        history_length=len(found),
+        gap_ratio=math.log1p((row.date - dates[-1]).days / interval),
+        day_distance=min(cycle_distance(row.date.day, d.day) for d in dates),
+        burst_ratio=math.log1p(sum(1 for d in dates if d >= recent) / expected),
+        log_history_length=math.log(len(found)),
     )
 
 

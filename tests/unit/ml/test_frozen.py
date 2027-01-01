@@ -3,6 +3,7 @@
 import gzip
 import json
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -14,8 +15,9 @@ from spa.domain import anomalies as anom
 from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
-from spa.ml import frozen, planted
+from spa.ml import frozen, model, planted
 from spa.ml.data import Data
+from tests.unit.domain.anomaly_builders import history
 from tests.unit.ml import background
 from tests.unit.ml.conftest import SPEC
 
@@ -147,6 +149,43 @@ def test_an_unknown_family_is_refused_when_the_spec_is_read(tmp_path: Path) -> N
     raw["splits"]["test"]["families"][0]["family"] = "NEW_PATTERN"
     (tmp_path / "spec.json").write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(planted.PlantingError, match="unknown family NEW_PATTERN"):
+        frozen.read_spec(tmp_path / "spec.json")
+
+
+@pytest.mark.parametrize(("day", "unusual"), [(2, False), (3, False), (4, True)])
+def test_unusual_day_planting_measures_days_around_the_month_end(day: int, unusual: bool) -> None:
+    # Every history payment is on the 31st: day 2 is 2 days on, around the month end.
+    found = history("100.00", date(2026, 5, 31), date(2026, 7, 31), date(2026, 8, 31))
+    fits = planted.FAMILIES["UNUSUAL_DAY"].fits
+    assert fits(found, date(2026, 9, day)) is unusual
+
+
+def test_one_near_history_day_keeps_a_day_from_being_unusual() -> None:
+    found = history("100.00", date(2026, 7, 31), date(2026, 8, 12), date(2026, 8, 31))
+    fits = planted.FAMILIES["UNUSUAL_DAY"].fits
+    assert fits(found, date(2026, 9, 4)) is True  # 4 from the 31st, 8 from the 12th
+    assert fits(found, date(2026, 9, 10)) is False  # 2 from the 12th
+
+
+def test_a_batch_supplier_plants_on_its_cycle_of_distinct_dates() -> None:
+    # Two payments on each of 1, 8 and 15 September: a 7-day cycle, not a 0-day median.
+    days = [date(2026, 9, d) for d in (1, 1, 8, 8, 15, 15)]
+    found = history("100.00", *days)
+    assert planted.FAMILIES["ON_CYCLE"].fits(found, date(2026, 9, 22)) is True
+    assert planted.FAMILIES["EARLY_REPEAT"].fits(found, date(2026, 9, 18)) is True
+
+
+def test_the_spec_fixes_one_model_and_no_grid() -> None:
+    spec = frozen.read_spec(SPEC)
+    assert spec.version == "frozen/2"
+    assert spec.params == model.Params(seed=20260701, n_estimators=100, max_samples=256)
+
+
+def test_an_earlier_spec_version_is_refused(tmp_path: Path) -> None:
+    raw = json.loads(SPEC.read_text(encoding="utf-8"))
+    raw["version"] = "frozen/1"
+    (tmp_path / "spec.json").write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(frozen.SpecVersionError, match="frozen/1"):
         frozen.read_spec(tmp_path / "spec.json")
 
 

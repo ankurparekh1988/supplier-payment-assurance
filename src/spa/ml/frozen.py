@@ -29,6 +29,7 @@ from spa.ml.data import (
     parse_row,
     row_fields,
 )
+from spa.ml.model import Params
 from spa.ml.planted import (
     FAMILIES,
     SPLITS,
@@ -41,6 +42,8 @@ from spa.ml.planted import (
     plant,
 )
 
+SPEC_VERSION: Final = "frozen/2"
+"""One fixed model and no grid; ``frozen/1`` was run by the earlier method."""
 SPEC: Final = "spec.json"
 ALLOCATION: Final = "allocation.json"
 PLANTS: Final = "plants.csv.gz"
@@ -68,6 +71,10 @@ class FrozenSetChangedError(ValueError):
     """The frozen record, or the data it was frozen from, differs from the one recorded."""
 
 
+class SpecVersionError(ValueError):
+    """A spec this code does not run: an earlier experiment keeps its own method."""
+
+
 @dataclass(frozen=True, slots=True)
 class Spec:
     """The frozen spec.
@@ -77,16 +84,14 @@ class Spec:
         source (str): The source policy key.
         splits (tuple[Split, ...]): Development, validation and test, in order.
         salt (str): The supplier-allocation salt.
-        model_seed (int): The model's ``random_state``.
-        grid (tuple[tuple[int, int], ...]): (n_estimators, max_samples) choices.
+        params (Params): The one model: seed, trees and rows per tree.
     """
 
     version: str
     source: str
     splits: tuple[Split, ...]
     salt: str
-    model_seed: int
-    grid: tuple[tuple[int, int], ...]
+    params: Params
 
     def split(self, name: str) -> Split:
         """Return a split by name.
@@ -119,8 +124,11 @@ def read_spec(path: Path) -> Spec:
 
     Raises:
         PlantingError: A family this code cannot plant.
+        SpecVersionError: Not a ``frozen/2`` spec.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("version") != SPEC_VERSION:
+        raise SpecVersionError(f"spec {raw.get('version')} is not {SPEC_VERSION}")
     splits = tuple(
         Split(
             name=name,
@@ -130,14 +138,13 @@ def read_spec(path: Path) -> Spec:
         )
         for name in SPLITS
     )
-    grid = raw["grid"]
+    fixed = raw["model"]
     return Spec(
         version=raw["version"],
         source=raw["source"],
         splits=splits,
         salt=raw["allocation_salt"],
-        model_seed=int(raw["model_seed"]),
-        grid=tuple((int(n), int(s)) for n in grid["n_estimators"] for s in grid["max_samples"]),
+        params=Params(int(fixed["seed"]), int(fixed["n_estimators"]), int(fixed["max_samples"])),
     )
 
 
