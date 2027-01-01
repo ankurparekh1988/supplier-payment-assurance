@@ -16,10 +16,11 @@ def test_a_claim_without_a_rule_keeps_its_stored_shape() -> None:
 
 def test_a_rule_claim_carries_its_clause() -> None:
     rule = DraftRule(
-        corpus="synthetic", label="Synthetic rule for testing.", publisher="Brackenford (fictional)",
-        title="Rules", clause_id="P5", heading="Recovering duplicate payments", text="Recover.",
-        version_label="Version 2", effective_from="2026-10-01", effective_to=None,
-        licence="synthetic", licence_url=None, attribution="Synthetic.",
+        corpus="synthetic", label="Synthetic rule for testing.",
+        publisher="Brackenford (fictional)", title="Rules", clause_id="P5",
+        heading="Recovering duplicate payments", text="Recover.", version_label="Version 2",
+        effective_from="2026-10-01", effective_to=None, licence="synthetic", licence_url=None,
+        attribution="Synthetic.",
     )  # fmt: skip
     claim = DraftClaim.model_validate({**BASE, "target": "rule", "rule": rule.model_dump()})
     dumped = claim.model_dump(mode="json")

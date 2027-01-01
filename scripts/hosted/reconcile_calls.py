@@ -12,10 +12,11 @@ same run and prompt. Only then are its ``res:`` documents matched to the line's 
 present once and well formed, a DRAFTED outcome, every reservation matched and settled, and
 the supported shape's evidence: screening (Shield and PII) before the first chat, the
 prompt's chat ordinals (A5 and rule 1 and 2, direct 1), committed registration, for A5 only
-a released lookup of the flag's later member bound into request two, and for the rule
-prompt only its one rule lookup. A line from before the ``rules`` field reads as none. A failure trail or a run
-with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a mismatch, an
-unconfirmed stop, a truncation, any other outcome or unexpected evidence is a ``stop``.
+a released lookup of the flag's later member bound into request two, and for the rule prompt
+only its one rule lookup. A line from before the ``rules`` field reads as none. A failure
+trail or a run with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a
+mismatch, an unconfirmed stop, a truncation, any other outcome or unexpected evidence is a
+``stop``.
 Citation validity is the validator's, not this tool's. Matching never permits continuing:
 every status but complete ends the session, with no retry or next approval. Counts only.
 """
