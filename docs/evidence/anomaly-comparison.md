@@ -3,11 +3,19 @@
 A fixed-seed Isolation Forest was compared with the `anom/1` rules on the same incremental
 capacity: the next 100 payments a reviewer would see after the rules' own flags. The
 comparison ran once, locally, on Leeds City Council's published spending for April to
-September 2026. **The result is unavailable**, so it supports neither adopting the model
-nor a negative result. The rules stay as they are and nothing changes at runtime;
-scikit-learn stays in the optional `ml` dependency group.
+September 2026.
+
+**The formal decision was unavailable, because labelled precision was undefined. Recall
+was 0 of 50 for the model against 5 of 50 for the rules.** The features described timing
+in absolute terms, so they could not represent anomalies that are unusual only for the
+supplier concerned. That is the main limitation found, and the likely explanation for
+the result. The rules stay as they are and nothing changes at runtime; scikit-learn
+stays in the optional `ml` dependency group.
 
 ## Method (frozen before any fit)
+
+The method as run. The [next experiment](#changes-for-the-next-experiment) changes the
+features, the model configuration and one adoption criterion.
 
 - **Labels.** Real payments are unlabelled and never count as negatives. Each split gets
   labelled synthetic rows planted on its own suppliers: 50 positives of a pattern family
@@ -59,7 +67,8 @@ approaches.
 | Development check: amount spikes in the model's 100 | not applicable | 15 of 48 (0.31) |
 | Test: bursts in the 100 | 2 of 25 (0.08) | 0 of 25 |
 | Test: unusual-day payments in the 100 | 3 of 25 (0.12) | 0 of 25 |
-| Test: planted recall at 100 | 0.10 | 0.00 |
+| Test: planted recall at 100 | 0.10 (5 of 50) | 0.00 (0 of 50) |
+| Test: expected recall of a random 100 (100 ÷ 3,652 eligible) | 0.027 | 0.027 |
 | Test: planted precision at 100 | 0.625 (5 positives and 3 negatives among the 8 planted rows in its 100) | **unavailable**: no planted row of either label in the model's 100 |
 
 - **Decision: UNAVAILABLE (unavailable precision).** The model's 100 September payments
@@ -74,6 +83,21 @@ approaches.
 - **Reproducibility.** A second fit with the same parameters gave the same model hash and
   identical test scores.
 
+## Why the model missed the patterns
+
+Three of the four planted families break a supplier's own rhythm: an early repeat, a
+burst, a payment on an unusual day. `feat/1` describes timing in absolute terms: the
+day of the month, the days since the previous payment and the payments in the prior 30
+days. An Isolation Forest scores points that are rare across the whole population. Day 14,
+or a gap of 10 days, is common across Leeds suppliers even when it is unusual for one of
+them, so those patterns looked ordinary to the model. Only the amount was relative to the
+supplier, and amount spikes were the only family it partly found (15 of 48 in
+development). The raw history length and prior-30-day count also made high-volume
+suppliers look isolated, which drew real payments into its 100.
+
+So the test measured the features more than the method. Rerunning with `feat/1` would
+very likely give zero recall again.
+
 ## Correction after the run
 
 In the run above, each split's real payments were featured, checked by the rules and
@@ -82,8 +106,9 @@ real payment's history, and the model was fitted on a development window that in
 98 planted rows. The code now does the real payments first, with no plants: their
 eligibility, history, rule flags and the training window never depend on a planted row.
 Plants are then scored over the real rows and their own split's plants, so a burst keeps
-its companions, and the labelled ones join the same population for both queues. When
-precision is unavailable, the report also keeps both queues' results.
+its companions, and the labelled ones join the same population for both queues. The
+report keeps both queues' results; from the next experiment on, an undefined precision
+no longer stops the comparison.
 
 Recomputed on the same frozen record, without fitting or scoring anything:
 
@@ -97,13 +122,39 @@ Every floor still holds. The result above stands as recorded for that run. It wa
 re-scored, because its September test payments have already been seen: a new
 measurement needs a new frozen record whose test month hasn't been looked at.
 
+## Changes for the next experiment
+
+These apply to a new frozen record with an unseen test month. They do not change the
+decision above, and no improvement is claimed until it is measured.
+
+- **Features `feat/2`.** Each one is relative to the supplier's own past-only history:
+  - the log-amount z-score, unchanged;
+  - the gap ratio: days since the previous payment over the history's median interval,
+    with a 1-day floor when several history payments share a date;
+  - the day distance: days from this payment's day of month to the nearest history day,
+    around a 31-day cycle;
+  - the burst ratio: history payments in the 7 days before it over the count the
+    history's rate expects in 7 days;
+  - the log of the history length.
+- **One model, no grid.** 100 trees, 256 rows per tree, seed 20260701, fixed in the spec
+  (`frozen/2`). Validation recall is reported as a sanity check and selects nothing; all
+  four grid settings scored 0.00 above, so the choice carried no information.
+- **Adoption.** The precision criterion is replaced by a count that is always defined:
+  the model's 100 may hold no more than two planted hard negatives beyond the rules' 100.
+  About 99 labelled rows among 3,652 mean a random 100 holds about 2.7 of them and none
+  about 7% of the time, so precision at 100 is usually undefined at this planting
+  density. The recall gain of at least 0.10 and the lower bound above 0 are unchanged.
+  Labelled precision is still reported where it is defined.
+- **Random baseline.** Each reported comparison shows the expected recall of a random 100
+  from its own eligible population.
+
 ## Versions
 
 | Item | Value |
 | --- | --- |
 | Rules | `anom/1`, fingerprint `3afe4828df5acec479027862477f5c34aab20c7ecd42ad4d7c90dd90bf440804` |
 | Features | `feat/1` |
-| Spec | `frozen/1` ([`tests/fixtures/anomaly/frozen/spec.json`](../../tests/fixtures/anomaly/frozen/spec.json)) |
+| Spec | `frozen/1` ([`spec.json` at `f869085`](https://github.com/ankurparekh1988/supplier-payment-assurance/blob/f86908539f7749c6e59d0a7b4b1602bc542015af/tests/fixtures/anomaly/frozen/spec.json)) |
 | Frozen record | SHA-256 `56e408a021584c29f3130be7eefd2e5ff379cbe00acf726df0c11b9bfccdb7d4` |
 | Data | SHA-256 `adc5e22fa3ce35a1362cb33e59902db50603d73d95ced210b23e15c68244e3e3` |
 | Model | SHA-256 `f19a52908bfb0c5a04ba9652d064d021c0a8a6830efbdad22dea3e85e195e5f5` (seed 20260701, 100 trees, 256 rows per tree) |
@@ -120,7 +171,9 @@ measurement needs a new frozen record whose test month hasn't been looked at.
 
 ## Reproducing it
 
-With a local database holding the six months:
+The run above used the code at `f869085`. Current code reads `frozen/2` specs only and
+refuses a `frozen/1` spec. With that commit checked out and a local database holding the
+six months:
 
 ```bash
 uv run python -m scripts.anomaly_export --tenant <tenant id> --first 2026-04 --last 2026-09 --out captures/anomaly/data

@@ -334,7 +334,7 @@ def history(
 ) -> list[dup.Row] | tuple[Gap, dict[str, object]]:
     """Return a row's history as published by ``target``, or why it has none.
 
-    The one definition both history rules and the ``feat/1`` features read.
+    The one definition both history rules and the anomaly features read.
 
     Args:
         policy (dup.SourcePolicy): The source policy.

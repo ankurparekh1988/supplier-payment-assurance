@@ -1,14 +1,18 @@
-"""Past-only anomaly features, ``feat/1`` (SPA-34).
+"""Past-only, supplier-relative anomaly features, ``feat/2`` (SPA-34).
 
 Each positive payment of a target month is described against its supplier's earlier
 history as published by that month, the same history ``anom/1`` reads: a later
-publication or a later amount never changes an earlier feature. Short or gapped history
-is an unscored reason, never a low score. Pure and deterministic.
+publication or a later amount never changes an earlier feature. Every feature is relative
+to the supplier's own rhythm, so a day or a gap that is common across suppliers can still
+stand out for this one. Short or gapped history is an unscored reason, never a low score.
+Pure and deterministic.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
+import statistics
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,9 +24,13 @@ from uuid import UUID
 from spa.domain import anomalies as anom
 from spa.domain import duplicates as dup
 
-FEATURE_VERSION: Final = "feat/1"
+FEATURE_VERSION: Final = "feat/2"
 SD_FLOOR: Final = 0.1
-PRIOR_DAYS: Final = 30
+BURST_DAYS: Final = 7
+MONTH_CYCLE: Final = 31
+MIN_INTERVAL: Final = 1
+"""A same-day history has a median interval of 0 days; the ratio uses 1, the finest a date
+resolves, so it stays defined and finite."""
 
 
 class MixedTenantsError(ValueError):
@@ -55,17 +63,20 @@ class Features:
 
     Attributes:
         log_amount_z (float): Log amount against the history's log amounts.
-        days_since_previous (int): Days after the latest history payment.
-        count_prior_30 (int): History payments in the 30 days before it.
-        day_of_month (int): Its day of month.
-        history_length (int): History payments.
+        gap_ratio (float): Days since the latest history payment over the history's
+            median interval (at least 1 day).
+        day_distance (int): Days from its day of month to the nearest history day, around
+            a 31-day cycle.
+        burst_ratio (float): History payments in the 7 days before it over the count the
+            history's rate expects in 7 days.
+        log_history_length (float): Log of the history payments.
     """
 
     log_amount_z: float
-    days_since_previous: int
-    count_prior_30: int
-    day_of_month: int
-    history_length: int
+    gap_ratio: float
+    day_distance: int
+    burst_ratio: float
+    log_history_length: float
 
     def vector(self) -> tuple[float, ...]:
         """Return the features in fixed order, for the model.
@@ -73,26 +84,38 @@ class Features:
         Returns:
             tuple[float, ...]: The five values.
         """
-        return (
-            self.log_amount_z,
-            float(self.days_since_previous),
-            float(self.count_prior_30),
-            float(self.day_of_month),
-            float(self.history_length),
+        return tuple(
+            float(v)
+            for v in (
+                self.log_amount_z,
+                self.gap_ratio,
+                self.day_distance,
+                self.burst_ratio,
+                self.log_history_length,
+            )
         )
+
+
+def _cycle_distance(a: int, b: int) -> int:
+    d = abs(a - b)
+    return min(d, MONTH_CYCLE - d)
 
 
 def _describe(row: dup.Row, found: list[dup.Row]) -> Features:
     logs = [math.log(r.amount) for r in found]
     mean = math.fsum(logs) / len(logs)
     spread = math.sqrt(math.fsum((x - mean) ** 2 for x in logs) / len(logs))
-    prior = row.date - timedelta(days=PRIOR_DAYS)
+    intervals = [(b.date - a.date).days for a, b in itertools.pairwise(found)]
+    interval = max(statistics.median(intervals), MIN_INTERVAL)
+    recent = row.date - timedelta(days=BURST_DAYS)
+    # The history spans the 92 days before the row, so this is its rate over 7 days.
+    expected = len(found) * BURST_DAYS / anom.HISTORY_DAYS
     return Features(
         log_amount_z=(math.log(row.amount) - mean) / max(spread, SD_FLOOR),
-        days_since_previous=(row.date - found[-1].date).days,
-        count_prior_30=sum(1 for r in found if r.date >= prior),
-        day_of_month=row.date.day,
-        history_length=len(found),
+        gap_ratio=(row.date - found[-1].date).days / interval,
+        day_distance=min(_cycle_distance(row.date.day, r.date.day) for r in found),
+        burst_ratio=sum(1 for r in found if r.date >= recent) / expected,
+        log_history_length=math.log(len(found)),
     )
 
 

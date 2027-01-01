@@ -14,7 +14,7 @@ from spa.domain import anomalies as anom
 from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
-from spa.ml import frozen, planted
+from spa.ml import frozen, model, planted
 from spa.ml.data import Data
 from tests.unit.ml import background
 from tests.unit.ml.conftest import SPEC
@@ -147,6 +147,20 @@ def test_an_unknown_family_is_refused_when_the_spec_is_read(tmp_path: Path) -> N
     raw["splits"]["test"]["families"][0]["family"] = "NEW_PATTERN"
     (tmp_path / "spec.json").write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(planted.PlantingError, match="unknown family NEW_PATTERN"):
+        frozen.read_spec(tmp_path / "spec.json")
+
+
+def test_the_spec_fixes_one_model_and_no_grid() -> None:
+    spec = frozen.read_spec(SPEC)
+    assert spec.version == "frozen/2"
+    assert spec.params == model.Params(seed=20260701, n_estimators=100, max_samples=256)
+
+
+def test_an_earlier_spec_version_is_refused(tmp_path: Path) -> None:
+    raw = json.loads(SPEC.read_text(encoding="utf-8"))
+    raw["version"] = "frozen/1"
+    (tmp_path / "spec.json").write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(frozen.SpecVersionError, match="frozen/1"):
         frozen.read_spec(tmp_path / "spec.json")
 
 

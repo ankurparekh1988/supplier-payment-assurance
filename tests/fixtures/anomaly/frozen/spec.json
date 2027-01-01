@@ -1,10 +1,9 @@
 {
- "version": "frozen/1",
+ "version": "frozen/2",
  "source": "leeds-spending",
  "history": ["2026-04", "2026-05", "2026-06"],
  "allocation_salt": "anomaly-thirds/1",
- "model_seed": 20260701,
- "grid": {"n_estimators": [100, 300], "max_samples": [256, 2048]},
+ "model": {"seed": 20260701, "n_estimators": 100, "max_samples": 256},
  "splits": {
   "development": {
    "month": "2026-07",

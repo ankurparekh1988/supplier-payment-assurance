@@ -1,4 +1,4 @@
-"""``feat/1``: past-only features, as published by the row's own month (SPA-34)."""
+"""``feat/2``: past-only, supplier-relative features, as published by the row's month (SPA-34)."""
 
 import math
 import random
@@ -31,19 +31,55 @@ def run(
     return feat.features(LEEDS, scoped(rows), slots(states), as_of)
 
 
-def test_features_describe_the_row_against_its_earlier_history() -> None:
+def test_features_describe_the_row_against_its_own_supplier_history() -> None:
     earlier = [*history("100.00", *DAYS[:3]), row(DAYS[3], "400.00")]
-    target = row(date(2026, 9, 20), "800.00")
+    target = row(date(2026, 9, 24), "800.00")
     found = run([*earlier, target])[target.id]
     assert isinstance(found, feat.Features)
     logs = [math.log(100.0)] * 3 + [math.log(400.0)]
     mean = sum(logs) / 4
     sd = math.sqrt(sum((x - mean) ** 2 for x in logs) / 4)
     assert found.log_amount_z == pytest.approx((math.log(800.0) - mean) / sd)
-    assert found.days_since_previous == 19
-    assert found.count_prior_30 == 1  # 1 September only; 10 August is 41 days back
-    assert found.day_of_month == 20
-    assert found.history_length == 4
+    # Intervals 19, 21 and 22 days: median 21; the last payment was 23 days earlier.
+    assert found.gap_ratio == pytest.approx(23 / 21)
+    # History days 1, 20, 10 and 1: day 20 is the nearest, 4 days away.
+    assert found.day_distance == 4
+    assert found.burst_ratio == 0.0  # nothing in the 7 days before it
+    assert found.log_history_length == pytest.approx(math.log(4))
+
+
+def test_day_distance_wraps_around_the_month_end() -> None:
+    days = (date(2026, 7, 2), date(2026, 8, 2), date(2026, 9, 1), date(2026, 9, 2))
+    target = row(date(2026, 9, 30), "100.00")
+    found = run([*history("100.00", *days), target])[target.id]
+    assert isinstance(found, feat.Features)
+    assert found.day_distance == 2  # 30 to 1 across the month end, not 29
+
+
+def test_burst_ratio_is_recent_payments_over_the_history_rate() -> None:
+    days = (date(2026, 7, 1), date(2026, 8, 1), date(2026, 9, 12), date(2026, 9, 13))
+    target = row(date(2026, 9, 20), "100.00")
+    found = run([*history("100.00", *days), target])[target.id]
+    assert isinstance(found, feat.Features)
+    # 13 September is exactly 7 days back and counts; 12 September does not.
+    # Four payments over 92 days expect 4 * 7 / 92 in any 7 days.
+    assert found.burst_ratio == pytest.approx(1 / (4 * 7 / 92))
+
+
+def test_a_same_day_history_uses_a_one_day_interval() -> None:
+    # Three payments on 1 July: the median interval is 0 days, so the ratio is undefined.
+    days = (date(2026, 7, 1), date(2026, 7, 1), date(2026, 7, 1), date(2026, 8, 1))
+    target = row(date(2026, 9, 20), "100.00")
+    found = run([*history("100.00", *days), target])[target.id]
+    assert isinstance(found, feat.Features)
+    assert found.gap_ratio == 50.0  # 50 days over the finest interval a date resolves
+    assert all(math.isfinite(v) for v in found.vector())
+
+
+def test_the_feature_vector_is_in_fixed_order() -> None:
+    f = feat.Features(0.5, 1.25, 3, 2.0, 1.5)
+    assert f.vector() == (0.5, 1.25, 3.0, 2.0, 1.5)
+    assert feat.FEATURE_VERSION == "feat/2"
 
 
 def test_the_spread_floor_keeps_constant_history_finite() -> None:

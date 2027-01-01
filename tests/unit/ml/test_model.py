@@ -28,7 +28,7 @@ def test_the_hash_moves_with_parameters_and_window(
     base = model.model_hash(params, train)
     assert model.model_hash(replace(params, n_estimators=300), train) != base
     key = next(iter(train))
-    moved = {**train, key: replace(train[key], day_of_month=train[key].day_of_month % 28 + 1)}
+    moved = {**train, key: replace(train[key], day_distance=train[key].day_distance + 1)}
     assert model.model_hash(params, moved) != base
 
 

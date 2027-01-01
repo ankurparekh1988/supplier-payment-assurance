@@ -1,11 +1,12 @@
 """Rules alone against rules plus model, on the same incremental capacity (SPA-35).
 
 Both approaches keep every ``anom/1`` flag; each then picks the next K = 100 payments from
-the same eligible population, by amount or by Isolation Forest score. Planted recall and
-labelled precision at K are compared with a paired, label-stratified bootstrap, and the
-model is adopted only if all three frozen criteria hold. An unavailable comparison
-supports neither adoption nor a negative result. ``report.json`` is the record; MLflow
-logging is best effort and never a gate.
+the same eligible population, by amount or by Isolation Forest score. Planted recall at K
+is compared with a paired, label-stratified bootstrap, and the model is adopted only if
+all three criteria hold: the recall gain, its lower bound, and no more than two extra
+planted hard negatives in its K. Labelled precision is reported where defined, but it no
+longer decides. An unavailable comparison supports neither adoption nor a negative
+result. ``report.json`` is the record; MLflow logging is best effort and never a gate.
 """
 
 from __future__ import annotations
@@ -32,11 +33,13 @@ from spa.ml.planted import Label, Plant, Split
 
 K: Final = 100
 RECALL_GAIN: Final = Fraction(1, 10)
-PRECISION_DROP: Final = Fraction(1, 20)
+HARD_NEGATIVE_MARGIN: Final = 2
 RESAMPLES: Final = 2000
 BOOTSTRAP_SEED: Final = 20261231
 MIN_DEVELOPMENT: Final = 1000
-"""Frozen (D4): K, +0.10, lower bound > 0, -0.05, 2,000 resamples, and the stop thresholds."""
+"""Frozen (D4): K, +0.10, lower bound > 0, 2,000 resamples, and the stop thresholds. The
+hard-negative margin replaces the -0.05 precision criterion for experiments after the
+first: at this planting density labelled precision at K is usually undefined."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +73,15 @@ class Measures:
     positives_in_k: int
     labelled_in_k: int
 
+    @property
+    def negatives_in_k(self) -> int:
+        """Planted hard negatives in K.
+
+        Returns:
+            int: Labelled items in K that are not positives.
+        """
+        return self.labelled_in_k - self.positives_in_k
+
 
 @dataclass(frozen=True, slots=True)
 class Bootstrap:
@@ -94,7 +106,7 @@ class Comparison:
         rules (Measures): Rules alone, by amount.
         model (Measures): Rules plus model, by score.
         d_recall (Fraction): Model minus rules.
-        d_precision (Fraction): Model minus rules.
+        d_precision (Fraction | None): Model minus rules; None when either is undefined.
         bootstrap (Bootstrap): The intervals.
         eligible (int): The eligible population.
         positives (int): Eligible planted positives.
@@ -104,7 +116,7 @@ class Comparison:
     rules: Measures
     model: Measures
     d_recall: Fraction
-    d_precision: Fraction
+    d_precision: Fraction | None
     bootstrap: Bootstrap
     eligible: int
     positives: int
@@ -117,13 +129,9 @@ class Unavailable:
 
     Attributes:
         reason (str): Why.
-        rules (Measures | None): The rules' queue results, when both queues were built.
-        model (Measures | None): The model's queue results, when both queues were built.
     """
 
     reason: str
-    rules: Measures | None = None
-    model: Measures | None = None
 
 
 # --- Population and queues ---------------------------------------------------------------
@@ -204,6 +212,19 @@ def score_queue(
 
 
 # --- Measures ----------------------------------------------------------------------------
+
+
+def random_recall(population: int, k: int = K) -> Fraction | None:
+    """Return the recall a random K from the population is expected to reach.
+
+    Args:
+        population (int): The eligible population.
+        k (int): Capacity.
+
+    Returns:
+        Fraction | None: K over the population, at most 1; None for an empty population.
+    """
+    return Fraction(min(k, population), population) if population else None
 
 
 def _labelled(labels: Mapping[UUID, Plant], pool: Sequence[UUID]) -> dict[UUID, Label]:
@@ -364,14 +385,13 @@ def compare(
         return Unavailable("missing labels")
     by_amount, by_score = amount_queue(pool, rows, k), score_queue(pool, scores, rows, k)
     rules, scored = measure(by_amount, pool, labels), measure(by_score, pool, labels)
-    if rules.precision is None or scored.precision is None:
-        return Unavailable("unavailable precision", rules, scored)
     assert rules.recall is not None and scored.recall is not None  # noqa: S101 - positives > 0
+    a, b = rules.precision, scored.precision
     return Comparison(
         rules=rules,
         model=scored,
         d_recall=scored.recall - rules.recall,
-        d_precision=scored.precision - rules.precision,
+        d_precision=None if a is None or b is None else b - a,
         bootstrap=bootstrap(by_amount, by_score, pool, labels),
         eligible=len(pool),
         positives=positives,
@@ -380,19 +400,19 @@ def compare(
 
 
 def adopt(c: Comparison) -> bool:
-    """Apply the frozen adoption criteria to an available comparison.
+    """Apply the adoption criteria to an available comparison.
 
     Args:
         c (Comparison): The comparison.
 
     Returns:
         bool: True only if recall gains ≥ 0.10, its interval's lower bound is above 0 and
-        precision drops by no more than 0.05.
+        the model's K holds no more than two planted hard negatives beyond the rules'.
     """
     return (
         c.d_recall >= RECALL_GAIN
         and c.bootstrap.recall.low > 0
-        and c.d_precision >= -PRECISION_DROP
+        and c.model.negatives_in_k <= c.rules.negatives_in_k + HARD_NEGATIVE_MARGIN
     )
 
 
@@ -506,6 +526,7 @@ def _measures(m: Measures) -> dict[str, Any]:
         "precision": _num(m.precision),
         "unlabelled_in_k": m.unlabelled,
         "positives_in_k": m.positives_in_k,
+        "negatives_in_k": m.negatives_in_k,
         "labelled_in_k": m.labelled_in_k,
     }
 
@@ -566,7 +587,7 @@ def eligibility(
         "criteria": {
             "recall_gain": float(RECALL_GAIN),
             "recall_lower_bound_above": 0.0,
-            "precision_drop": float(PRECISION_DROP),
+            "hard_negative_margin": HARD_NEGATIVE_MARGIN,
             "resamples": RESAMPLES,
             "bootstrap_seed": BOOTSTRAP_SEED,
         },
@@ -599,8 +620,14 @@ def eligibility(
     return report, runs
 
 
+def _check(fitted: model.Model, run: _SplitRun, key: str) -> dict[str, float | None]:
+    queue = score_queue(run.pool, fitted.score(run.features), run.rows)
+    recall = measure(queue, run.pool, run.labels).recall
+    return {key: _num(recall), "random_recall": _num(random_recall(len(run.pool)))}
+
+
 def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dict[str, Any]:
-    """Run the frozen comparison: eligibility, fit, grid choice, one test score, decision.
+    """Run the frozen comparison: eligibility, one fit, sanity checks, one test score.
 
     Args:
         data (data_dir.Data): The data the record was frozen from.
@@ -618,35 +645,22 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
 
     if not report["eligible"]:
         return unavailable(report["reason"])
-    spec = record.spec
+    params = record.spec.params
+    report["model"] = asdict(params)
     dev, val, test = runs["development"], runs["validation"], runs["test"]
-    grid: list[dict[str, Any]] = []
-    best: tuple[Fraction, model.Model] | None = None
-    for n_estimators, max_samples in spec.grid:
-        params = model.Params(spec.model_seed, n_estimators, max_samples)
-        fitted = model.fit(dev.background, params)
-        queue = score_queue(val.pool, fitted.score(val.features), val.rows)
-        recall = measure(queue, val.pool, val.labels).recall
-        grid.append(
-            {"n_estimators": n_estimators, "max_samples": max_samples, "recall": _num(recall)}
-        )
-        if recall is not None and (best is None or recall > best[0]):
-            best = (recall, fitted)
-    report["validation"] = {"grid": grid}
-    if best is None:
-        return unavailable("no eligible planted positive in validation")
-    chosen = best[1]
-    report["validation"]["chosen"] = asdict(chosen.params)
-    dev_queue = score_queue(dev.pool, chosen.score(dev.features), dev.rows)
-    report["development"] = {"recall_check": _num(measure(dev_queue, dev.pool, dev.labels).recall)}
+    fitted = model.fit(dev.background, params)
+    # Sanity checks, never a selection: the parameters are fixed by the spec.
+    report["validation"] = _check(fitted, val, "recall")
+    report["development"] = _check(fitted, dev, "recall_check")
 
-    scores = chosen.score(test.features)
-    again = model.fit(dev.background, chosen.params)
-    report["repeat_run_match"] = again.hash == chosen.hash and again.score(test.features) == scores
-    report["versions"]["model"] = chosen.hash
+    scores = fitted.score(test.features)
+    again = model.fit(dev.background, params)
+    report["repeat_run_match"] = again.hash == fitted.hash and again.score(test.features) == scores
+    report["versions"]["model"] = fitted.hash
     by_amount = amount_queue(test.pool, test.rows)
     by_score = score_queue(test.pool, scores, test.rows)
     report["test"] = {
+        "random_recall": _num(random_recall(len(test.pool))),
         "family_recall": {
             "rules": _families(family_recall(by_amount, test.pool, test.labels)),
             "rules_plus_model": _families(family_recall(by_score, test.pool, test.labels)),
@@ -654,22 +668,11 @@ def evaluate(data: data_dir.Data, record: frozen.Frozen, frozen_sha: str) -> dic
     }
     result = compare(test.pool, test.rows, scores, test.labels)
     if isinstance(result, Unavailable):
-        if result.rules is not None and result.model is not None:
-            # Both queues were measured: keep them, with no precision or decision made up.
-            r, m = result.rules.recall, result.model.recall
-            report["test"] |= {
-                "rules": _measures(result.rules),
-                "rules_plus_model": _measures(result.model),
-                "difference": {
-                    "recall": None if r is None or m is None else float(m - r),
-                    "precision": None,
-                },
-            }
         return unavailable(result.reason)
     report["test"] |= {
         "rules": _measures(result.rules),
         "rules_plus_model": _measures(result.model),
-        "difference": {"recall": float(result.d_recall), "precision": float(result.d_precision)},
+        "difference": {"recall": float(result.d_recall), "precision": _num(result.d_precision)},
         "bootstrap": asdict(result.bootstrap),
     }
     report["decision"] = decision(result).value

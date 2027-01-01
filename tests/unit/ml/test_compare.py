@@ -22,7 +22,7 @@ from tests.unit.ml.conftest import SPEC
 
 LEEDS = dup.POLICIES["leeds-spending"]
 POS, NEG = Plant(Label.POSITIVE, "BURST"), Plant(Label.NEGATIVE, "ON_CYCLE")
-F = feat.Features(0.0, 7, 4, 15, 8)
+F = feat.Features(0.0, 1.0, 4, 0.5, 2.0)
 
 
 def ids(n: int, start: int = 0) -> list[UUID]:
@@ -37,11 +37,15 @@ def rows_for(keys: list[UUID], amounts: list[str] | None = None) -> dict[UUID, d
     return out
 
 
-def comparison(d_recall: Fraction, low: float, d_precision: Fraction) -> compare.Comparison:
-    base = compare.Measures(Fraction(1, 5), Fraction(1, 2), 80, 10, 20)
-    better = compare.Measures(Fraction(1, 5) + d_recall, Fraction(1, 2) + d_precision, 80, 10, 20)
-    boot = compare.Bootstrap(compare.Interval(low, 0.5), compare.Interval(-0.1, 0.1), 0)
-    return compare.Comparison(base, better, d_recall, d_precision, boot, 150, 50, 50)
+def comparison(
+    d_recall: Fraction, low: float, model_negatives: int, rules_negatives: int = 3
+) -> compare.Comparison:
+    """Rules hold 10 positives; the model gains ``d_recall`` of 50 with its own negatives."""
+    hits = 10 + int(d_recall * 50)
+    base = compare.Measures(Fraction(10, 50), None, 0, 10, 10 + rules_negatives)
+    better = compare.Measures(Fraction(hits, 50), None, 0, hits, hits + model_negatives)
+    boot = compare.Bootstrap(compare.Interval(low, 0.5), None, 0)
+    return compare.Comparison(base, better, d_recall, None, boot, 150, 50, 50)
 
 
 # --- Eligibility and queues ------------------------------------------------------------
@@ -123,16 +127,18 @@ def test_no_eligible_planted_positive_makes_recall_and_the_comparison_unavailabl
     assert result.reason == "no eligible planted positive"
 
 
-def test_unavailable_precision_makes_the_comparison_unavailable_not_negative() -> None:
+def test_undefined_precision_still_gives_an_available_comparison() -> None:
     pool = ids(150)
     rows = rows_for(pool)
     # Both labelled rows have the smallest amounts and scores: neither queue holds a label.
     labels = {pool[0]: POS, pool[1]: NEG}
     scores = {k: float(i) for i, k in enumerate(pool)}
     result = compare.compare(pool, rows, scores, labels)
-    assert isinstance(result, compare.Unavailable)
-    assert result.reason == "unavailable precision"
-    assert compare.decision(result) == "UNAVAILABLE"
+    assert isinstance(result, compare.Comparison)
+    assert result.rules.precision is None and result.model.precision is None
+    assert result.d_precision is None
+    assert result.rules.negatives_in_k == result.model.negatives_in_k == 0
+    assert compare.decision(result) == "RETAIN"  # a measured result: no recall gain
 
 
 def test_fewer_than_k_eligible_is_unavailable() -> None:
@@ -210,12 +216,24 @@ def test_the_bootstrap_holds_the_label_counts() -> None:
 
 
 def test_adopt_and_retain_from_fixed_inputs() -> None:
-    assert compare.adopt(comparison(Fraction(1, 10), 0.01, Fraction(-1, 20)))
-    assert not compare.adopt(comparison(Fraction(9, 100), 0.01, Fraction(0)))  # gain short
-    assert not compare.adopt(comparison(Fraction(1, 5), 0.0, Fraction(0)))  # bound not > 0
-    assert not compare.adopt(comparison(Fraction(1, 5), 0.01, Fraction(-51, 1000)))  # precision
-    assert compare.decision(comparison(Fraction(1, 5), 0.0, Fraction(0))) == "RETAIN"
-    assert compare.decision(comparison(Fraction(1, 5), 0.2, Fraction(0))) == "ADOPT"
+    assert compare.adopt(comparison(Fraction(1, 10), 0.01, 5))  # 5 hard negatives = 3 + 2
+    assert not compare.adopt(comparison(Fraction(1, 10), 0.01, 6))  # 6 > 3 + 2
+    assert not compare.adopt(comparison(Fraction(9, 100), 0.01, 0))  # gain short
+    assert not compare.adopt(comparison(Fraction(1, 5), 0.0, 0))  # bound not > 0
+    assert compare.decision(comparison(Fraction(1, 5), 0.0, 0)) == "RETAIN"
+    assert compare.decision(comparison(Fraction(1, 5), 0.2, 0)) == "ADOPT"
+
+
+def test_a_precision_drop_alone_no_longer_blocks_adoption() -> None:
+    # 20 positives and 5 hard negatives against 10 and 3: within the margin of 2.
+    c = replace(comparison(Fraction(1, 5), 0.2, 5), d_precision=Fraction(-1, 10))
+    assert compare.adopt(c)
+
+
+def test_random_recall_is_k_over_the_eligible_population() -> None:
+    assert compare.random_recall(3652) == Fraction(100, 3652)
+    assert compare.random_recall(100) == Fraction(1)
+    assert compare.random_recall(0) is None
 
 
 # --- The command -----------------------------------------------------------------------
@@ -269,12 +287,38 @@ def test_the_report_records_eligibility_versions_and_the_decision(report: dict[s
         )
     assert report["splits"]["development"]["counts"]["eligible_rows"] >= 1000
     versions = report["versions"]
-    assert versions["features"] == "feat/1" and versions["rules"].startswith("3afe4828")
+    assert versions["features"] == "feat/2" and versions["rules"].startswith("3afe4828")
     assert len(versions["frozen"]) == 64 and len(versions["model"]) == 64
     assert report["repeat_run_match"] is True
     assert report["tracking"] == "written"
     assert set(report["test"]["family_recall"]["rules_plus_model"]) == {"BURST", "UNUSUAL_DAY"}
     assert "common_rule_coverage" in report["splits"]["test"]
+
+
+def test_the_report_uses_the_specified_model_without_a_grid(report: dict[str, Any]) -> None:
+    assert report["model"] == {"seed": 20260701, "n_estimators": 100, "max_samples": 256}
+    assert set(report["validation"]) == {"recall", "random_recall"}  # a sanity check only
+    assert report["criteria"]["hard_negative_margin"] == 2
+    assert "precision_drop" not in report["criteria"]
+
+
+def test_supplier_relative_features_let_the_model_see_timing_patterns(
+    report: dict[str, Any],
+) -> None:
+    # Synthetic regression evidence only: with feat/1 the model found no planted burst here.
+    families = report["test"]["family_recall"]
+    for name in ("BURST", "UNUSUAL_DAY"):
+        assert families["rules_plus_model"][name] > families["rules"][name]
+
+
+def test_each_reported_comparison_carries_its_random_baseline(report: dict[str, Any]) -> None:
+    for name, section in (("validation", "validation"), ("development", "development")):
+        population = report["splits"][name]["counts"]["eligible_population"]
+        assert report[section]["random_recall"] == pytest.approx(100 / population)
+    population = report["splits"]["test"]["counts"]["eligible_population"]
+    assert report["test"]["random_recall"] == pytest.approx(100 / population)
+    for side in ("rules", "rules_plus_model"):
+        assert {"negatives_in_k", "positives_in_k", "labelled_in_k"} <= set(report["test"][side])
 
 
 def test_the_frozen_hash_is_checked_before_scoring(
@@ -419,7 +463,7 @@ def test_the_training_window_does_not_depend_on_the_development_plants(
     assert all(alone[k] == f for k, f in seen[0].items())
 
 
-def test_an_unavailable_precision_keeps_both_queue_results(
+def test_an_undefined_precision_no_longer_stops_the_comparison(
     data: Data, record: frozen.Frozen, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     planted_ids = set(record.labels)
@@ -436,12 +480,12 @@ def test_an_unavailable_precision_keeps_both_queue_results(
 
     monkeypatch.setattr(model, "fit", lambda *_: Fixed())
     report = compare.evaluate(data, record, "0" * 64)
-    assert report["decision"] == "UNAVAILABLE" and report["reason"] == "unavailable precision"
+    assert report["decision"] == "RETAIN" and "reason" not in report
     test = report["test"]
     rules, scored = test["rules"], test["rules_plus_model"]
     assert rules["precision"] is not None and rules["labelled_in_k"] > 0
     assert scored["precision"] is None and scored["labelled_in_k"] == 0
     assert scored["recall"] == 0.0 and scored["unlabelled_in_k"] == compare.K
+    assert scored["negatives_in_k"] == 0
     assert test["difference"] == {"recall": -rules["recall"], "precision": None}
-    assert set(test["family_recall"]["rules_plus_model"]) == {"BURST", "UNUSUAL_DAY"}
-    assert "bootstrap" not in test
+    assert test["bootstrap"]["recall"]["low"] <= 0
