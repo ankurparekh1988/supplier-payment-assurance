@@ -21,6 +21,7 @@ from typing import Final
 from uuid import UUID, uuid5
 
 from spa.domain import anomalies as anom
+from spa.domain import anomaly_features as feat
 from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
 
@@ -29,7 +30,8 @@ _NS: Final = UUID("2f7a1c52-0b8e-4d0e-9a51-6c1f3e5d8b20")
 _RECORD_BASE: Final = 900_000_000
 _CENT: Final = Decimal("0.01")
 _UNUSUAL_DAYS: Final = 4
-"""An unusual day is at least this many days of the month from every history payment's."""
+"""An unusual day is at least this many days from every history payment's day of the month,
+around the same 31-day cycle as the day-distance feature."""
 
 
 class PlantingError(ValueError):
@@ -180,7 +182,7 @@ FAMILIES: Final[dict[str, _Pattern]] = {
     ),
     "UNUSUAL_DAY": _Pattern(
         2,
-        lambda h, d: min(abs(d.day - r.date.day) for r in h) >= _UNUSUAL_DAYS,
+        lambda h, d: min(feat.cycle_distance(d.day, r.date.day) for r in h) >= _UNUSUAL_DAYS,
         (1.0, 1.5),
     ),
     # Two companions in the six days before it make three payments in seven days.

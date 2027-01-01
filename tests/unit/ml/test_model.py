@@ -37,7 +37,7 @@ def test_a_far_outlier_scores_above_the_window(
 ) -> None:
     train = windows["development"]
     fitted = model.fit(train, model.Params(11, 100, 256))
-    odd = feat.Features(12.0, 0, 9, 31, 4)
+    odd = feat.Features(12.0, 5.0, 15, 5.0, 8.0)  # far out on every feat/2 feature
     scores = fitted.score({**train, background.TENANT: odd})
     assert scores[background.TENANT] > max(v for k, v in scores.items() if k != background.TENANT)
 

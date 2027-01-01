@@ -127,24 +127,32 @@ measurement needs a new frozen record whose test month hasn't been looked at.
 These apply to a new frozen record with an unseen test month. They do not change the
 decision above, and no improvement is claimed until it is measured.
 
-- **Features `feat/2`.** Each one is relative to the supplier's own past-only history:
+- **Features `feat/2`.** Each one is relative to the supplier's own past-only history.
+  Timing reads the history's distinct payment dates, so a batch paid on one day counts as
+  one date:
   - the log-amount z-score, unchanged;
-  - the gap ratio: days since the previous payment over the history's median interval,
-    with a 1-day floor when several history payments share a date;
+  - the gap ratio: `log1p` of the days since the latest payment date over the median
+    interval between consecutive distinct dates, or over 1 day when there are fewer than
+    two;
   - the day distance: days from this payment's day of month to the nearest history day,
-    around a 31-day cycle;
-  - the burst ratio: history payments in the 7 days before it over the count the
-    history's rate expects in 7 days;
-  - the log of the history length.
+    around a 31-day cycle (the 31st and the 2nd are 2 days apart);
+  - the burst ratio: `log1p` of the distinct dates in the 7 days before it over the count
+    expected from the distinct dates, × 7 ÷ 92;
+  - the log of the history length, in payments.
+- **Unusual-day planting.** A planted unusual day is at least 4 days from every history
+  day, measured around the same 31-day cycle as the feature. The first run measured it
+  without wrapping, so a day near the month start could count as unusual next to a
+  history on the 31st. The other families are unchanged.
 - **One model, no grid.** 100 trees, 256 rows per tree, seed 20260701, fixed in the spec
   (`frozen/2`). Validation recall is reported as a sanity check and selects nothing; all
   four grid settings scored 0.00 above, so the choice carried no information.
 - **Adoption.** The precision criterion is replaced by a count that is always defined:
   the model's 100 may hold no more than two planted hard negatives beyond the rules' 100.
-  About 99 labelled rows among 3,652 mean a random 100 holds about 2.7 of them and none
-  about 7% of the time, so precision at 100 is usually undefined at this planting
-  density. The recall gain of at least 0.10 and the lower bound above 0 are unchanged.
-  Labelled precision is still reported where it is defined.
+  Sparse labels can leave precision at 100 undefined: with 99 labelled payments among
+  3,652 eligible, a uniform random 100 drawn without replacement selects none about 6.16%
+  of the time, and the first run's model selected none. The recall gain of at least 0.10
+  and the lower bound above 0 are unchanged. Labelled precision is still reported where
+  it is defined.
 - **Random baseline.** Each reported comparison shows the expected recall of a random 100
   from its own eligible population.
 
@@ -154,7 +162,7 @@ decision above, and no improvement is claimed until it is measured.
 | --- | --- |
 | Rules | `anom/1`, fingerprint `3afe4828df5acec479027862477f5c34aab20c7ecd42ad4d7c90dd90bf440804` |
 | Features | `feat/1` |
-| Spec | `frozen/1` ([`spec.json` at `f869085`](https://github.com/ankurparekh1988/supplier-payment-assurance/blob/f86908539f7749c6e59d0a7b4b1602bc542015af/tests/fixtures/anomaly/frozen/spec.json)) |
+| Spec | `frozen/1` ([`spec.json` at `ab998b3`](https://github.com/ankurparekh1988/supplier-payment-assurance/blob/ab998b36bab267110e24f1a12039de53f17c637a/tests/fixtures/anomaly/frozen/spec.json)) |
 | Frozen record | SHA-256 `56e408a021584c29f3130be7eefd2e5ff379cbe00acf726df0c11b9bfccdb7d4` |
 | Data | SHA-256 `adc5e22fa3ce35a1362cb33e59902db50603d73d95ced210b23e15c68244e3e3` |
 | Model | SHA-256 `f19a52908bfb0c5a04ba9652d064d021c0a8a6830efbdad22dea3e85e195e5f5` (seed 20260701, 100 trees, 256 rows per tree) |
@@ -171,9 +179,10 @@ decision above, and no improvement is claimed until it is measured.
 
 ## Reproducing it
 
-The run above used the code at `f869085`. Current code reads `frozen/2` specs only and
-refuses a `frozen/1` spec. With that commit checked out and a local database holding the
-six months:
+The run above used the code at `ab998b36bab267110e24f1a12039de53f17c637a`, before the
+correction after the run. Current code reads `frozen/2` specs only and refuses a
+`frozen/1` spec. With that commit checked out and a local database holding the six
+months:
 
 ```bash
 uv run python -m scripts.anomaly_export --tenant <tenant id> --first 2026-04 --last 2026-09 --out captures/anomaly/data

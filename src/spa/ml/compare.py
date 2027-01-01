@@ -39,7 +39,9 @@ BOOTSTRAP_SEED: Final = 20261231
 MIN_DEVELOPMENT: Final = 1000
 """Frozen (D4): K, +0.10, lower bound > 0, 2,000 resamples, and the stop thresholds. The
 hard-negative margin replaces the -0.05 precision criterion for experiments after the
-first: at this planting density labelled precision at K is usually undefined."""
+first. Sparse labels can leave labelled precision at K undefined: with 99 labelled among
+3,652 eligible, a uniform random 100 drawn without replacement selects none about 6.16%
+of the time, and the first run's model selected none."""
 
 
 @dataclass(frozen=True, slots=True)

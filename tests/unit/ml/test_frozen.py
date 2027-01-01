@@ -3,6 +3,7 @@
 import gzip
 import json
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -16,6 +17,7 @@ from spa.domain import duplicates as dup
 from spa.domain.anomaly_features import Payment
 from spa.ml import frozen, model, planted
 from spa.ml.data import Data
+from tests.unit.domain.anomaly_builders import history
 from tests.unit.ml import background
 from tests.unit.ml.conftest import SPEC
 
@@ -148,6 +150,21 @@ def test_an_unknown_family_is_refused_when_the_spec_is_read(tmp_path: Path) -> N
     (tmp_path / "spec.json").write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(planted.PlantingError, match="unknown family NEW_PATTERN"):
         frozen.read_spec(tmp_path / "spec.json")
+
+
+@pytest.mark.parametrize(("day", "unusual"), [(2, False), (3, False), (4, True)])
+def test_unusual_day_planting_measures_days_around_the_month_end(day: int, unusual: bool) -> None:
+    # Every history payment is on the 31st: day 2 is 2 days on, around the month end.
+    found = history("100.00", date(2026, 5, 31), date(2026, 7, 31), date(2026, 8, 31))
+    fits = planted.FAMILIES["UNUSUAL_DAY"].fits
+    assert fits(found, date(2026, 9, day)) is unusual
+
+
+def test_one_near_history_day_keeps_a_day_from_being_unusual() -> None:
+    found = history("100.00", date(2026, 7, 31), date(2026, 8, 12), date(2026, 8, 31))
+    fits = planted.FAMILIES["UNUSUAL_DAY"].fits
+    assert fits(found, date(2026, 9, 4)) is True  # 4 from the 31st, 8 from the 12th
+    assert fits(found, date(2026, 9, 10)) is False  # 2 from the 12th
 
 
 def test_the_spec_fixes_one_model_and_no_grid() -> None:

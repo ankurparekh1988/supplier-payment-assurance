@@ -29,8 +29,8 @@ SD_FLOOR: Final = 0.1
 BURST_DAYS: Final = 7
 MONTH_CYCLE: Final = 31
 MIN_INTERVAL: Final = 1
-"""A same-day history has a median interval of 0 days; the ratio uses 1, the finest a date
-resolves, so it stays defined and finite."""
+"""With fewer than two distinct payment dates there is no interval; the ratio uses 1 day,
+the finest a date resolves, so it stays defined and finite."""
 
 
 class MixedTenantsError(ValueError):
@@ -63,12 +63,13 @@ class Features:
 
     Attributes:
         log_amount_z (float): Log amount against the history's log amounts.
-        gap_ratio (float): Days since the latest history payment over the history's
-            median interval (at least 1 day).
+        gap_ratio (float): ``log1p`` of the days since the latest history payment over the
+            median interval between the history's distinct payment dates (1 day when it
+            has fewer than two).
         day_distance (int): Days from its day of month to the nearest history day, around
             a 31-day cycle.
-        burst_ratio (float): History payments in the 7 days before it over the count the
-            history's rate expects in 7 days.
+        burst_ratio (float): ``log1p`` of the history's distinct payment dates in the 7 days
+            before it over the count its distinct dates' rate expects in 7 days.
         log_history_length (float): Log of the history payments.
     """
 
@@ -96,7 +97,16 @@ class Features:
         )
 
 
-def _cycle_distance(a: int, b: int) -> int:
+def cycle_distance(a: int, b: int) -> int:
+    """Return the days between two days of the month, around a 31-day cycle.
+
+    Args:
+        a (int): A day of the month.
+        b (int): Another.
+
+    Returns:
+        int: 0 to 15; the 31st and the 2nd are 2 days apart.
+    """
     d = abs(a - b)
     return min(d, MONTH_CYCLE - d)
 
@@ -105,16 +115,18 @@ def _describe(row: dup.Row, found: list[dup.Row]) -> Features:
     logs = [math.log(r.amount) for r in found]
     mean = math.fsum(logs) / len(logs)
     spread = math.sqrt(math.fsum((x - mean) ** 2 for x in logs) / len(logs))
-    intervals = [(b.date - a.date).days for a, b in itertools.pairwise(found)]
-    interval = max(statistics.median(intervals), MIN_INTERVAL)
+    # Timing reads distinct dates, so a batch paid on one day is one payment date.
+    dates = sorted({r.date for r in found})
+    intervals = [(b - a).days for a, b in itertools.pairwise(dates)]
+    interval = statistics.median(intervals) if intervals else MIN_INTERVAL
     recent = row.date - timedelta(days=BURST_DAYS)
-    # The history spans the 92 days before the row, so this is its rate over 7 days.
-    expected = len(found) * BURST_DAYS / anom.HISTORY_DAYS
+    # The history spans the 92 days before the row, so this is its date rate over 7 days.
+    expected = len(dates) * BURST_DAYS / anom.HISTORY_DAYS
     return Features(
         log_amount_z=(math.log(row.amount) - mean) / max(spread, SD_FLOOR),
-        gap_ratio=(row.date - found[-1].date).days / interval,
-        day_distance=min(_cycle_distance(row.date.day, r.date.day) for r in found),
-        burst_ratio=sum(1 for r in found if r.date >= recent) / expected,
+        gap_ratio=math.log1p((row.date - dates[-1]).days / interval),
+        day_distance=min(cycle_distance(row.date.day, d.day) for d in dates),
+        burst_ratio=math.log1p(sum(1 for d in dates if d >= recent) / expected),
         log_history_length=math.log(len(found)),
     )
 
