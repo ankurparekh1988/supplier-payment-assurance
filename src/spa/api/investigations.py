@@ -36,15 +36,35 @@ class InvestigationResponse(BaseModel):
     replayed: bool
 
 
+class DraftRule(BaseModel):
+    """The procedure clause a rule claim cites, as the rulebook states it."""
+
+    corpus: Literal["synthetic", "published"]
+    label: str
+    publisher: str
+    title: str
+    clause_id: str
+    heading: str
+    text: str
+    version_label: str
+    effective_from: str
+    effective_to: str | None
+    licence: str
+    licence_url: str | None
+    attribution: str
+
+
 class DraftClaim(BaseModel):
     """One checked claim: the server's sentence and what it links to."""
 
     id: str
     predicate: str
     stance: Literal["supports", "challenges", "context"]
-    target: Literal["case", "flag", "members"]
+    target: Literal["case", "flag", "members", "rule"]
     sentence: str
     payments: list[UUID]
+    rule: DraftRule | None = None
+    """For a ``rule`` claim: the clause, from the sealed row."""
 
 
 class DraftReason(BaseModel):

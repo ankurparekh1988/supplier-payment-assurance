@@ -8,7 +8,7 @@ Short records of the decisions that shape the system. Status distinguishes **acc
 | [0002](0002-row-level-security-as-defence-in-depth.md) | Row-level security as defence in depth | Accepted design (planned) |
 | [0003](0003-transactional-outbox-storage-queue-and-a-direct-python-worker.md) | Transactional outbox, Storage Queue and a direct Python worker | Accepted design (planned) |
 | [0004](0004-durable-spend-ledger-for-every-metered-call.md) | Durable spend ledger for every metered call | Accepted design (planned) |
-| [0005](0005-postgresql-hybrid-retrieval.md) | PostgreSQL hybrid retrieval | Accepted design (planned) |
+| [0005](0005-postgresql-hybrid-retrieval.md) | PostgreSQL retrieval over plain arrays | Accepted; keyword default until measured |
 | [0006](0006-one-model-no-routing-a-limited-same-model-judge.md) | One model, no routing, a limited same-model judge | Accepted design (planned); processing location amended by 0016 |
 | [0007](0007-azure-container-apps-consumption-with-a-defined-fallback.md) | Azure Container Apps (Consumption) with a defined fallback | Accepted design (planned) |
 | [0008](0008-separate-clamav-scan-job.md) | Separate ClamAV scan job | Accepted design (planned) |

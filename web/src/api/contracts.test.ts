@@ -159,6 +159,30 @@ test('an investigation: a full draft, or none, and never half a draft', async ()
   expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ id: 'k1' }] } })).toBe(false)
 })
 
+test('a rule claim carries its clause, labelled synthetic or published', async () => {
+  const { isInvestigation } = await import('./contracts')
+  const rule = {
+    corpus: 'synthetic', label: 'Synthetic rule for testing.', publisher: 'Brackenford (fictional)', title: 'Rules (synthetic)',
+    clause_id: 'P5', heading: 'Recovering duplicate payments', text: 'Start recovery within 14 days.', version_label: 'Version 2',
+    effective_from: '2026-10-01', effective_to: null, licence: 'synthetic', licence_url: null, attribution: 'Synthetic.',
+  }
+  const claim = { id: 'k9', predicate: 'rule_in_force', stance: 'context', target: 'rule', sentence: 'The rule.', payments: ['b'], rule }
+  const draft = {
+    assessment: 'undetermined', claims: [claim], reasoning: [], missing: [], next_steps: [],
+    limitations: [{ code: 'no_invoice_data', label: 'No invoice data' }],
+    model: 'm', prompt_version: 'dup-investigate-rule/1', generated_at: '2026-12-23T12:00:00Z', revision_no: 1,
+  }
+  const read = {
+    case_id: 'c', state: 'DRAFTED', run_no: 1, reason_code: null, replayed: false, content: 'available', current: true, draft,
+    requested_at: '2026-12-28T09:59:00Z', requested_by_you: false,
+  }
+  expect(isInvestigation(read)).toBe(true)
+  const bad = (changes: object) => ({ ...read, draft: { ...draft, claims: [{ ...claim, rule: { ...rule, ...changes } }] } })
+  expect(isInvestigation(bad({ corpus: 'invented' }))).toBe(false)
+  expect(isInvestigation(bad({ text: null }))).toBe(false)
+  expect(isInvestigation({ ...read, draft: { ...draft, claims: [{ ...claim, target: 'policy' }] } })).toBe(false)
+})
+
 const screeningCase = {
   id: '5c5c5c5c-0000-4000-8000-000000000000', supplier_id: '6d6d6d6d-0000-4000-8000-000000000000',
   supplier: 'Synthetic Sanctioned Trading Ltd', subject_kind: 'SUPPLIER', subject_form: 'Synthetic Sanctioned Trading Ltd',

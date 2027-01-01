@@ -3,7 +3,7 @@
 // shows what it answered. It never posts by itself, and never touches the decision form.
 import { useEffect, useReducer, useState } from 'react'
 import { ApiError, type ApiClient } from '../api/client'
-import type { CaseDetail, Draft, DraftClaim, Investigation } from '../api/contracts'
+import type { CaseDetail, Draft, DraftClaim, DraftRule, Investigation } from '../api/contracts'
 import { formatMoment, label, shortId } from '../format'
 import { Loader } from '../Loader'
 import { token } from '../tokens'
@@ -247,6 +247,7 @@ export function DraftView({ draft, runNo, revision, onShow }: { draft: Draft; ru
           <li key={c.id}>
             <Sentence text={c.sentence} payments={c.payments} onShow={onShow} />{' '}
             <span className="effect">{label('stance', c.stance)}</span> <PlaceLink claim={c} onShow={onShow} />
+            {c.rule && <RuleText rule={c.rule} />}
           </li>
         ))}
       </ul>
@@ -276,6 +277,32 @@ export function Sentence({ text, payments, onShow }: { text: string; payments: s
         {shortId(part.payment)}
       </Jump>
     ),
+  )
+}
+
+/** A cited clause in its rulebook's own words, labelled synthetic or published, with its source. */
+function RuleText({ rule }: { rule: DraftRule }) {
+  const until = rule.effective_to ? ` to ${rule.effective_to}` : ''
+  return (
+    <Box component="blockquote" sx={{ m: 0, mt: 0.5, pl: 1.5, borderLeft: 3, borderColor: 'divider' }}>
+      <Chip size="small" label={rule.corpus === 'synthetic' ? 'Synthetic rule' : 'Published rule'} /> {rule.label}
+      <Typography variant="body2" sx={{ mt: 0.5 }}>
+        <strong>
+          {rule.clause_id} {rule.heading}
+        </strong>{' '}
+        ({rule.title}, {rule.version_label}, in force from {rule.effective_from}
+        {until})
+      </Typography>
+      <Typography variant="body2">{rule.text}</Typography>
+      <Typography variant="caption" className="effect">
+        {rule.attribution}{' '}
+        {rule.licence_url && (
+          <Link href={rule.licence_url} target="_blank" rel="noreferrer">
+            Open Government Licence v3.0
+          </Link>
+        )}
+      </Typography>
+    </Box>
   )
 }
 
