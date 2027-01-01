@@ -58,7 +58,7 @@ async def test_the_lookup_runs_the_topics_fixed_query_for_the_resolved_payment()
     r = await rig(_find(), answer(GOOD), reads=reads)
     out = await r.run(RULE)
     _closed(out, DRAFTED, None)
-    [(template, args)] = [(t, a) for t, a in reads.reads if t == "find_rule"]
+    [args] = [a for t, a in reads.reads if t == "find_rule"]
     assert args["payment_id"] == P_B and args["topic"] == "duplicate_recovery"
     assert args["query"] == TOPICS["duplicate_recovery"]  # the server's text, never the model's
     assert out.usage.model_calls == 2 and out.usage.tool_calls == 4

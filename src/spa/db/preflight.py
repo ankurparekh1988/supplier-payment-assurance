@@ -6,7 +6,7 @@ something unsafe, the migration stops here with a message saying what to fix.
 
 from sqlalchemy import Connection, text
 
-from spa.db.agent_sql import VIEWS as AGENT_VIEWS
+from spa.db.agent_sql import OWNED_VIEWS as AGENT_VIEWS
 from spa.db.roles import FUNCTION_OWNERS, MEMBERSHIPS, ROLE_NAMES, ROLES, SCHEMAS
 
 _HINT = "run `python -m spa.db.provision` as the database administrator"
@@ -172,7 +172,7 @@ def _check_memberships(connection: Connection) -> None:
 
 
 def _check_ownership(connection: Connection) -> None:
-    # Relations belong to the migrator, except exactly the agent's three views, which must be
+    # Relations belong to the migrator, except exactly the agent's views, which must be
     # owner-rights barrier views of the view owner; functions belong to the migrator or to
     # a designated NOLOGIN owner.
     barrier = connection.execute(

@@ -19,7 +19,7 @@ so nothing ineligible is ever ranked. ``evidence_registration`` accepts ``clause
 from alembic import op
 
 from spa.app.ai import EMBEDDING_DIMENSIONS
-from spa.db.agent_sql import QUERY_VIEW, RULE_OWNER_READS, rule_view
+from spa.db.agent_sql import QUERY_VIEW, RULE_OWNER_READS, RULE_VIEWS, rule_view
 
 revision = "0021"
 down_revision = "0020"
@@ -153,7 +153,6 @@ def _kinds(kinds: str) -> list[str]:
     ]
 
 
-RULE_VIEWS = ("agent_rule", "agent_rule_query")
 VIEW = [
     rule_view(),
     QUERY_VIEW,

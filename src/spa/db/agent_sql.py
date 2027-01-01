@@ -51,7 +51,11 @@ OWNER_READS = {
 """The only columns the view owner may read, per source table."""
 
 VIEWS = ("agent_case", "agent_member", "agent_flag")
-"""Migration 0014's views; ``agent_rule`` is migration 0021's."""
+"""Migration 0014's views."""
+RULE_VIEWS = ("agent_rule", "agent_rule_query")
+"""Migration 0021's views."""
+OWNED_VIEWS = VIEWS + RULE_VIEWS
+"""Every view the view owner holds."""
 
 RULE_OWNER_READS = {
     "rulebook": (

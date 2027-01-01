@@ -12,9 +12,11 @@ benchmark both use it, so what is measured is what runs.
 # SQL here is assembled from module constants only, never from input.
 # ruff: noqa: S608
 
+import base64
 import hashlib
 import json
 import math
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -364,3 +366,92 @@ async def rank(
 
 def _sha(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+REPLAY_FORMAT: Final = "spa-rule-embeddings/1"
+
+
+def pack_vector(vector: Sequence[float]) -> str:
+    """A vector as base64 little-endian float32, as the replay file stores it."""
+    return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode()
+
+
+def unpack_vector(value: str) -> list[float]:
+    """The vector a replay file stores (:func:`pack_vector`)."""
+    raw = base64.b64decode(value, validate=True)
+    if len(raw) != 4 * EMBEDDING_DIMENSIONS:
+        raise ValueError("a stored embedding has the wrong size")
+    return list(struct.unpack(f"<{EMBEDDING_DIMENSIONS}f", raw))
+
+
+async def export_embeddings(connection: AsyncConnection) -> dict[str, Any]:
+    """Every stored embedding of the current model, for an offline replay.
+
+    Clauses are named by key and text digest and queries by digest: no clause text leaves,
+    and a replay refuses a vector whose text has changed since.
+    """
+    clauses = await connection.execute(
+        text(
+            "SELECT e.rulebook_key, e.version, e.clause_id, c.text_sha256, e.embedding "
+            "FROM spa.rule_clause_embedding e JOIN spa.rule_clause c USING "
+            "(rulebook_key, version, clause_id) WHERE e.model = :model "
+            'ORDER BY e.rulebook_key, e.version, e.clause_id COLLATE "C"'
+        ),
+        {"model": EMBEDDING_MODEL},
+    )
+    queries = await connection.execute(
+        text(
+            "SELECT text_sha256, query, embedding FROM spa.rule_query_embedding "
+            "WHERE model = :model ORDER BY text_sha256"
+        ),
+        {"model": EMBEDDING_MODEL},
+    )
+    return {
+        "format": REPLAY_FORMAT,
+        "model": EMBEDDING_MODEL,
+        "clauses": [
+            {
+                "rulebook_key": k,
+                "version": v,
+                "clause_id": c,
+                "text_sha256": sha,
+                "embedding": pack_vector(e),
+            }
+            for k, v, c, sha, e in clauses
+        ],
+        "queries": [
+            {"text_sha256": sha, "query": q, "embedding": pack_vector(e)} for sha, q, e in queries
+        ],
+    }
+
+
+async def import_embeddings(connection: AsyncConnection, replay: Mapping[str, Any]) -> int:
+    """Store a replay file's embeddings for the loaded clauses they still match.
+
+    Raises:
+        ValueError: For another format or model, a clause that isn't loaded or whose text
+            changed, or a query whose digest isn't its text's.
+    """
+    if replay.get("format") != REPLAY_FORMAT or replay.get("model") != EMBEDDING_MODEL:
+        raise ValueError("not a replay file for this model")
+    loaded = {
+        (k, v, c): sha
+        for k, v, c, sha in await connection.execute(
+            text("SELECT rulebook_key, version, clause_id, text_sha256 FROM spa.rule_clause")
+        )
+    }
+    pending: list[Pending] = []
+    vectors: list[list[float]] = []
+    for row in replay["clauses"]:
+        key = (row["rulebook_key"], row["version"], row["clause_id"])
+        if loaded.get(key) != row["text_sha256"]:
+            raise ValueError("a replayed clause isn't loaded with the same text")
+        pending.append(Pending(*key, "", row["text_sha256"]))
+        vectors.append(unpack_vector(row["embedding"]))
+    for row in replay["queries"]:
+        if _sha(row["query"]) != row["text_sha256"]:
+            raise ValueError("a replayed query doesn't match its digest")
+        pending.append(Pending(None, None, None, row["query"], row["text_sha256"]))
+        vectors.append(unpack_vector(row["embedding"]))
+    await store_embeddings(connection, pending, vectors)
+    return len(pending)
