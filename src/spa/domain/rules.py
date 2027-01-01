@@ -370,3 +370,46 @@ def tune(development: Mapping[int, Score]) -> int:
 def decide(keyword: Score, hybrid: Score) -> Method:
     """The frozen decision: hybrid only on strictly more held-out hits; a tie keeps keyword."""
     return "hybrid" if hybrid.hits > keyword.hits else "keyword"
+
+
+@dataclass(frozen=True, slots=True)
+class BenchmarkInputs:
+    """What the database holds for the benchmark's eligibility, under the embedding model.
+
+    Attributes:
+        versions (frozenset[tuple[str, int, str]]): Each version in force: rulebook key,
+            version and file hash.
+        clauses (int): Their clauses.
+        clauses_embedded (int): Of those, the ones with the model's embedding.
+        questions (int): The distinct benchmark questions.
+        questions_embedded (int): Of those, the ones with the model's embedding.
+        topics (int): The lookup's topic queries.
+        topics_embedded (int): Of those, the ones with the model's embedding.
+    """
+
+    versions: frozenset[tuple[str, int, str]]
+    clauses: int
+    clauses_embedded: int
+    questions: int
+    questions_embedded: int
+    topics: int
+    topics_embedded: int
+
+
+def benchmark_problem(inputs: BenchmarkInputs, bench: Benchmark) -> str | None:
+    """Why the comparison would be invalid, or None: checked before anything is scored.
+
+    Only the frozen versions, from the frozen files, may be in force, and every clause and
+    question needs the model's vector, or hybrid would be scored on a partial ranking.
+    Topic coverage is the lookup's concern, not the comparison's.
+    """
+    frozen = {(d["document_key"], d["version"], d["file_sha256"]) for d in bench.documents}
+    if not inputs.versions or not inputs.clauses:
+        return "corpus_empty"
+    if inputs.versions != frozen:
+        return "corpus_mismatch"
+    if inputs.clauses_embedded != inputs.clauses:
+        return "clause_embeddings_incomplete"
+    if inputs.questions_embedded != inputs.questions:
+        return "question_embeddings_incomplete"
+    return None

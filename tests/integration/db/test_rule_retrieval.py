@@ -27,14 +27,22 @@ from spa.db.rules import (
     EMBEDDING_MODEL,
     REPLAY_FORMAT,
     Pending,
+    benchmark_inputs,
     export_embeddings,
     import_embeddings,
     load_document,
     pack_vector,
+    pending_clauses,
     rank,
     store_embeddings,
 )
-from spa.domain.rules import TOPICS, parse_document
+from spa.domain.rules import (
+    TOPICS,
+    BenchmarkInputs,
+    benchmark_problem,
+    load_benchmark,
+    parse_document,
+)
 from tests.integration.db.case_env import THREE, builder, cases, covered_world
 from tests.integration.db.ingest_env import (
     TENANT_A,
@@ -50,6 +58,13 @@ require_database()
 pytestmark = pytest.mark.integration
 
 CORPORA = Path(__file__).resolve().parents[3] / "src" / "spa" / "corpora" / "rules"
+BENCHMARK = (
+    Path(__file__).resolve().parents[3]
+    / "tests"
+    / "fixtures"
+    / "retrieval"
+    / "camden-benchmark.json"
+)
 BOOK = "brackenford-payment-rules"
 
 
@@ -264,6 +279,40 @@ async def test_the_benchmark_ranking_is_the_same_statement_over_explicit_eligibi
         )  # fmt: skip
     assert found and all(k.startswith("camden-part-4") for k in found)
     assert early == []  # not in force before 23 November 2026
+
+
+async def test_the_benchmark_counts_the_versions_in_force_and_their_vectors(env: Env) -> None:
+    bench = load_benchmark(BENCHMARK.read_bytes())
+    frozen = {(d["document_key"], d["version"], d["file_sha256"]) for d in bench.documents}
+    questions = [q.question for q in bench.questions]
+
+    async def inputs(connection: Any, on: date) -> BenchmarkInputs:
+        return await benchmark_inputs(connection, source="camden-spending",
+                                      corpus_class="PUBLISHED", as_of=on, questions=questions,
+                                      topics=list(TOPICS.values()))  # fmt: skip
+
+    async with env.worker.connect() as worker:
+        empty = await inputs(worker, date(2026, 11, 23))
+    assert benchmark_problem(empty, bench) == "corpus_empty"
+    await _load(env, "camden-part-47-2026-11-23.json", "camden-part-48-2026-11-23.json",
+                f"{BOOK}-v1.json")  # fmt: skip
+    async with env.worker.begin() as worker:
+        found = await inputs(worker, date(2026, 11, 23))
+        assert found.versions == frozen and found.clauses > 0
+        assert (found.clauses_embedded, found.questions_embedded) == (0, 0)
+        assert benchmark_problem(found, bench) == "clause_embeddings_incomplete"
+        camden = [p for p in await pending_clauses(worker) if p.rulebook_key != BOOK]
+        await store_embeddings(worker, camden, [_axis(1)] * len(camden))
+        texts = [Pending(None, None, None, q, hashlib.sha256(q.encode()).hexdigest())
+                 for q in dict.fromkeys(questions)]  # fmt: skip
+        await store_embeddings(worker, texts[:-1], [_axis(2)] * (len(texts) - 1))
+    async with env.worker.connect() as worker:
+        partial = await inputs(worker, date(2026, 11, 23))
+        before = await inputs(worker, date(2026, 11, 22))
+    assert partial.clauses_embedded == partial.clauses == found.clauses  # Brackenford's left out
+    assert (partial.questions, partial.questions_embedded) == (len(texts), len(texts) - 1)
+    assert benchmark_problem(partial, bench) == "question_embeddings_incomplete"
+    assert before.versions == frozenset()  # not in force before 23 November 2026
 
 
 async def test_a_replay_round_trips_and_refuses_changed_text(env: Env) -> None:

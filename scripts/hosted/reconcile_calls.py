@@ -10,10 +10,12 @@ same run and prompt. Only then are its ``res:`` documents matched to the line's 
 
 ``status=complete`` needs exactly one ``agent.run_summary`` line whose fields are each
 present once and well formed, a DRAFTED outcome, every reservation matched and settled, and
-the supported shape's evidence: screening (Shield and PII) before the first chat, the
+the supported shape's evidence: screening before the first chat (Shield and PII, or for a
+case with no supplier text one Shield call settled for one record and no PII call), the
 prompt's chat ordinals (A5 and rule 1 and 2, direct 1), committed registration, for A5 only
 a released lookup of the flag's later member bound into request two, and for the rule prompt
-only its one rule lookup. A line from before the ``rules`` field reads as none. A failure
+only its one rule lookup. A line from before the ``rules`` and ``texts`` fields reads as
+no rule lookup and needs both screening calls. A failure
 trail or a run with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a
 mismatch, an unconfirmed stop, a truncation, any other outcome or unexpected evidence is a
 ``stop``.
@@ -32,16 +34,17 @@ from uuid import UUID
 
 from spa.agent.citations import FAILURES
 from spa.agent.prompts import A5, DIRECT, RULE
-from spa.app.ai import run_ref
+from spa.app.ai import call_ref, run_ref
 from spa.app.call_evidence import TracedCall, match_calls, traced
 from spa.domain.rules import TOPICS
 
 SUMMARY_FIELDS = (
     "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
-    "registered", "request2_binds_lookup", "rules", "calls",
+    "registered", "request2_binds_lookup", "rules", "texts", "calls",
 )  # fmt: skip
-EARLIER_SUMMARY_FIELDS = tuple(f for f in SUMMARY_FIELDS if f != "rules")
-"""The layout before the rule lookup's field; it reads as ``rules=none``."""
+EARLIER_SUMMARY_FIELDS = tuple(f for f in SUMMARY_FIELDS if f not in ("rules", "texts"))
+"""The layout before the rule lookup's and text count's fields: ``rules=none``, and text
+is taken as shown, so both checks are required."""
 TRAIL_FIELDS = ("run_ref", "prompt", "calls")
 _REF = r"[0-9a-f]{16}"
 _FAILURE = "(?:" + "|".join(FAILURES) + ")"  # grouped, so each code is matched whole
@@ -53,7 +56,8 @@ FORMATS = {
     "lookup": "released|refused|not_released|none",
     "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
     "registered": "committed|none", "request2_binds_lookup": "true|false",
-    "rules": rf"none|{_LOOKUP}(,{_LOOKUP})*", "calls": rf"none|{_CALL}(,{_CALL})*",
+    "rules": rf"none|{_LOOKUP}(,{_LOOKUP})*", "texts": "none|0|[1-9][0-9]*",
+    "calls": rf"none|{_CALL}(,{_CALL})*",
 }  # fmt: skip
 """Each field's whole value; anything else is refused before it is used or printed."""
 EXPECTED = {
@@ -88,15 +92,34 @@ def _fields(line: str) -> tuple[str, dict[str, str]] | None:
     return kind, fields
 
 
-def _evidence(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> str | None:
+def _screened(
+    fields: Mapping[str, str], calls: Sequence[TracedCall], docs: Mapping[str, Mapping[str, Any]]
+) -> bool:
+    """Whether the run's screening before its first chat is the one its text requires.
+
+    With supplier text shown, Shield and PII both ran. With none (a published case), Shield
+    ran once, for the empty question alone: the ledger settled it for exactly one record,
+    which any screened text would have exceeded, and no PII call ran at all.
+    """
+    first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
+    before = [c.operation for c in calls[:first_chat]]
+    if fields.get("texts") != "0":
+        return {"shield", "pii"} <= set(before)
+    if before != ["shield"] or any(c.operation == "pii" for c in calls):
+        return False
+    shield = docs.get(calls[0].call_ref, {})
+    return (shield.get("quota_units"), shield.get("records")) == (1, 1)
+
+
+def _evidence(
+    fields: Mapping[str, str], calls: Sequence[TracedCall], docs: Mapping[str, Mapping[str, Any]]
+) -> str | None:
     """The first way the drafted run differs from the supported shape, or None."""
     if any(c.operation not in OPERATIONS for c in calls):
         return "evidence_operations"  # neither prompt makes any other call
     chats, lookup = EXPECTED[fields["prompt"]]
-    first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
-    screened = {c.operation for c in calls[:first_chat]}
-    if [c.request_no for c in calls if c.operation == "chat"] != chats or not (
-        {"shield", "pii"} <= screened
+    if [c.request_no for c in calls if c.operation == "chat"] != chats or not _screened(
+        fields, calls, docs
     ):
         return "evidence_calls"
     if any(fields[k] != v for k, v in lookup.items()):
@@ -184,7 +207,9 @@ def reconcile(
         return {"status": "stop", "code": "evidence_failures", **counts}  # shown and refused
     if counts["settled"] != len(reservations):
         return {"status": "stop", "code": "evidence_settled", **counts}
-    unexpected = _evidence(fields, calls)
+    # Every call is matched to exactly one of these by now, so its reference names it.
+    docs = {call_ref(str(doc["id"])): doc for doc in reservations}
+    unexpected = _evidence(fields, calls, docs)
     if unexpected is not None:
         return {"status": "stop", "code": unexpected, **counts}
     return {"status": "complete", **counts}

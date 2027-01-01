@@ -185,3 +185,49 @@ def test_a_changed_benchmark_is_refused() -> None:
     raw = BENCHMARK.read_bytes().replace(b"q01", b"q00", 1)
     with pytest.raises(CorpusError, match="frozen"):
         load_benchmark(raw)
+
+
+# --- The benchmark refuses to compare on anything but the frozen corpus, fully embedded ---
+
+FROZEN_VERSIONS = frozenset({
+    ("camden-part-47", 1, "da982b5cde0390a2fc31050c10681197d4db360ea09a41ad2e9dc3aad9c6a702"),
+    ("camden-part-48", 1, "adf9eda06f885b03172bf65f6465fd171be7032d67f6f0b48a1887b8a07793f4"),
+})  # fmt: skip
+
+
+def _inputs(**overrides: Any) -> rules.BenchmarkInputs:
+    found: dict[str, Any] = {"versions": FROZEN_VERSIONS, "clauses": 120, "clauses_embedded": 120,
+             "questions": 62, "questions_embedded": 62, "topics": 6,
+             "topics_embedded": 6}  # fmt: skip
+    found.update(overrides)
+    return rules.BenchmarkInputs(**found)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "problem"),
+    [
+        (_inputs(), None),
+        (_inputs(topics_embedded=0), None),  # topics serve the lookup, not the comparison
+        (_inputs(versions=frozenset(), clauses=0, clauses_embedded=0), "corpus_empty"),
+        (_inputs(versions=frozenset(list(FROZEN_VERSIONS)[:1])), "corpus_mismatch"),
+        (_inputs(versions=FROZEN_VERSIONS | {("camden-part-49", 1, "0" * 64)}), "corpus_mismatch"),
+        (_inputs(versions=frozenset(
+            (k, 2 if k.endswith("47") else v, s) for k, v, s in FROZEN_VERSIONS)),
+         "corpus_mismatch"),  # a later version in force on the frozen date
+        (_inputs(versions=frozenset(
+            (k, v, "f" * 64 if k.endswith("48") else s) for k, v, s in FROZEN_VERSIONS)),
+         "corpus_mismatch"),  # the same version from another file
+        (_inputs(clauses_embedded=0), "clause_embeddings_incomplete"),
+        (_inputs(clauses_embedded=119), "clause_embeddings_incomplete"),  # or another model's
+        (_inputs(questions_embedded=0), "question_embeddings_incomplete"),
+        (_inputs(questions_embedded=61), "question_embeddings_incomplete"),
+    ],
+    ids=["complete", "no-topics", "empty", "one-document", "extra-document", "other-version",
+         "other-file", "no-clause-vectors", "partial-clause-vectors", "no-question-vectors",
+         "partial-question-vectors"],
+)  # fmt: skip
+def test_the_benchmark_refuses_any_input_but_the_frozen_fully_embedded_corpus(
+    inputs: rules.BenchmarkInputs, problem: str | None
+) -> None:
+    bench = load_benchmark(BENCHMARK.read_bytes())
+    assert rules.benchmark_problem(inputs, bench) == problem

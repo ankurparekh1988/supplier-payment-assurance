@@ -92,7 +92,8 @@ FIND_RULE_TOOL: Final = {
         "name": FIND_RULE,
         "description": (
             "Find the procedure rule in force for one payment of this case, by topic. "
-            "Returns rule refs, or none when no authorized rule applies."
+            "Returns rule refs, or none when no applicable rule was found; none found does not "
+            "mean no rule applies."
         ),
         "strict": True,
         "parameters": {

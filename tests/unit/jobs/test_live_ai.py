@@ -176,3 +176,33 @@ def test_without_the_ai_mode_consume_composes_no_live_runner(
     assert _consume() == 0
     assert composed["runner"] is None and composed["admit"] is None
     assert composed["ledger_first"]  # ledger maintenance still runs in fake mode
+
+
+@pytest.mark.parametrize(("missing", "status"), [(0, 0), (1, 2), (6, 2)])
+def test_hybrid_starts_only_with_every_topic_vector_stored(
+    composed: dict[str, Any], monkeypatch: pytest.MonkeyPatch, missing: int, status: int
+) -> None:
+    from spa.domain.rules import TOPICS
+
+    monkeypatch.setenv("SPA_AGENT_RETRIEVAL", "hybrid")
+
+    async def coverage(connection: Any, texts: list[str]) -> tuple[int, int]:
+        assert texts == list(TOPICS.values())
+        return len(texts), len(texts) - missing
+
+    monkeypatch.setattr(jobs, "query_coverage", coverage)
+    monkeypatch.setattr(_Engine, "connect", lambda self: _yielding(object()), raising=False)
+    assert _consume() == status
+    assert ("stop" in composed) is (status == 0)  # a missing vector refuses before any receive
+
+
+def test_keyword_never_reads_the_topic_vectors(
+    composed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SPA_AGENT_RETRIEVAL", raising=False)
+
+    async def never(*args: Any) -> tuple[int, int]:
+        raise AssertionError("read the topic vectors")
+
+    monkeypatch.setattr(jobs, "query_coverage", never, raising=False)
+    assert _consume() == 0

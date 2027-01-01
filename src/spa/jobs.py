@@ -136,8 +136,10 @@ from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
+from spa.db.rules import query_coverage
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
+from spa.domain.rules import TOPICS
 from spa.live import ExecutionBound, LiveRunner, consume_exit
 from spa.main import ai_identity, ledger_stores, log_to_stderr
 from spa.settings import AgentSettings, AiSettings, DatabaseJobSettings, JobSettings, LedgerSettings
@@ -1042,6 +1044,14 @@ async def _queue_job(args: argparse.Namespace) -> int:
     ):
         gate = _window(settings.window_state, engine, mode)
         await require_identity(engine, _IDENTITY[command])
+        if live is not None and live[1].retrieval == "hybrid":
+            # A topic with no stored vector would silently rank by keyword alone.
+            async with engine.connect() as reader:
+                topics, stored = await query_coverage(reader, list(TOPICS.values()))
+            if stored != topics:
+                logger.error("agent.settings_refused reason=hybrid_topic_vectors stored=%d "
+                             "topics=%d", stored, topics)  # fmt: skip
+                return 2
         if command == "dispatch":
             async with (
                 queue(settings.queue_work) as work,

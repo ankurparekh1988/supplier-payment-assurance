@@ -6,7 +6,7 @@
 
 An investigation should say which payment procedure applied to the payment it's about, in the version in force on the payment's date, without the model ever seeing another council's rules or a clause that wasn't in force.
 
-The corpus is small. Camden's Financial Standing Orders (Part 47) and Contract Standing Orders (Part 48), both versions of 23 November 2026, give 119 clauses. A synthetic two-version rulebook adds 20 more, so the current total is 139 clauses. The benchmark adds 62 frozen questions, and the agent's six topics each have a fixed query. Everything to embed comes to about 59 KB of text, one embeddings call.
+The corpus is small. Camden's Financial Standing Orders (Part 47) and Contract Standing Orders (Part 48), both versions of 23 November 2026, give 119 clauses. A synthetic two-version rulebook adds 20 more, so the current total is 139 clauses. The benchmark adds 62 frozen questions, and the agent's six topics each have a fixed query. Everything to embed comes to about 59 KB of text: seven embeddings calls of at most 32 texts, so each response stays under the 1 MiB response limit.
 
 The first design named pgvector with an HNSW index. That needs the extension installed in the database and permission to install it, which is an infrastructure change for every environment. Nothing at this size needs an approximate index.
 

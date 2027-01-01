@@ -192,6 +192,7 @@ The rules command runs from a checkout as the worker (`SPA_DATABASE_URL` for `sp
 
 ```bash
 uv run python -m spa.rules load
+uv run python -m spa.rules index --max-usd 0.01 --dry-run    # the plan only; no call
 uv run python -m spa.rules index --max-usd 0.01
 uv run python -m spa.rules benchmark --report rules-benchmark.json
 uv run python -m spa.rules export-embeddings --file rule-embeddings.json
@@ -200,19 +201,33 @@ uv run python -m spa.rules import-embeddings --file rule-embeddings.json
 
 `load` inserts each corpus file under `src/spa/corpora/rules` once; running it again
 changes nothing, and a version already loaded from a different file is refused. `index`
-embeds every clause, topic query and benchmark question without a stored embedding. It
-needs live AI settings and a spend ledger whose month allows the `retrieval_index` direct
-purpose, and it splits the work into calls whose reserved maximum stays within
-`--max-usd`. The whole current corpus is one call, reserving about US$0.0094. It stops
-at the first refusal. From a checkout, set `SPA_AI_CREDENTIAL=azure-cli` and
-`SPA_LEDGER_AUTH=entra-cli` to sign in as yourself: your sign-in needs its own role on
-the AI resource.
+embeds every clause, topic query and benchmark question without a stored embedding, in
+calls of at most 32 texts so each response stays well inside the 1 MiB response limit.
+It prints the plan first: each call's reservation and their total, in micro-dollars. If
+the total is over `--max-usd` it sends nothing. Each call is also checked on its own
+against the month's `retrieval_index` direct purpose. For the current corpus (207 texts)
+the plan is 7 calls reserving 1,737, 2,156, 2,349, 1,940, 710, 308 and 136, a total of
+9,336 (about US$0.0093). Calls run in order, and each call's vectors are stored before
+the next is sent. The first refusal stops the run with exit 1: earlier calls stay
+stored, and nothing is retried. Running it again embeds only what is still missing.
 
-`benchmark` runs the 62 frozen questions through keyword and hybrid ranking on the stored
-rows. It tunes the fusion constant on the 24 development questions, decides on the 38
+It needs live AI settings and a spend ledger whose month allows the `retrieval_index`
+purpose. From a checkout, set `SPA_AI_CREDENTIAL=azure-cli` and `SPA_LEDGER_AUTH=entra-cli`
+to sign in as yourself, and leave `SPA_AI_AZURE_CLIENT_ID` and `SPA_AI_AZURE_TENANT_ID`
+unset: they name a managed identity and are refused with the CLI credential. Your
+sign-in needs its own role on the AI resource.
+
+`benchmark` first checks its inputs and refuses, with exit 1 and nothing scored, unless
+the versions in force for Camden on 23 November 2026 are exactly the two frozen files and
+every eligible clause and every question has an embedding from the same model. The report
+also counts the topic queries' embeddings. It then runs the 62 frozen questions through
+keyword and hybrid ranking on the stored rows. It tunes the fusion constant on the 24 development questions, decides on the 38
 held-out ones and reports hits at 5, mean reciprocal rank and latency. Hybrid is chosen
 only when its held-out hits at 5 are strictly higher. The decision is a report, not a
 switch: retrieval stays `SPA_AGENT_RETRIEVAL=keyword` until someone changes the setting.
+To switch to hybrid, set `SPA_AGENT_RETRIEVAL=hybrid` and set `SPA_AGENT_RRF_K` to the
+report's `development.chosen_rrf_k`. A worker set to hybrid won't start while any topic
+query is missing its embedding.
 `export-embeddings` writes a replay file with hashes, the model name and vectors, and no
 clause text. `import-embeddings` checks each entry against the loaded clauses before it
 stores anything.

@@ -51,7 +51,7 @@ def test_evidence_lines_hold_only_codes_counts_and_masked_refs() -> None:
     fields = dict(f.split("=", 1) for f in line.split(" ")[1:])
     assert list(fields) == [
         "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
-        "registered", "request2_binds_lookup", "rules", "calls",
+        "registered", "request2_binds_lookup", "rules", "texts", "calls",
     ]  # fmt: skip
     assert fields["failures"] == "none"
     assert fields["run_ref"] == run_ref(RUN) and re.fullmatch(r"[0-9a-f]{16}", fields["run_ref"])
@@ -78,6 +78,18 @@ def test_a_rule_run_logs_each_lookups_topic_and_count_but_no_ref() -> None:
         line = run_summary(RUN, RULE.version, run, [], registered=False)
         assert dict(f.split("=", 1) for f in line.split(" ")[1:])["rules"] == expected
         assert not re.search(r"[=:,][pf]\d+(?![0-9a-f])", line)
+
+
+def test_the_line_counts_the_distinct_texts_screened_and_none_for_a_published_case() -> None:
+    out = _out(None)
+    assert out.manifest is not None
+    texts = (Entry("t1", "supplier_name", "ev-earlier", "text", None, "[screened]"),
+             Entry("t1", "supplier_name", "ev-later", "text", None, "[screened]"),
+             Entry("t2", "supplier_name", "ev-later", "text", None, "[screened]"))  # fmt: skip
+    sent = replace(out, manifest=replace(out.manifest, entries=out.manifest.entries + texts))
+    for run, expected in ((sent, "2"), (out, "0"), (replace(out, manifest=None), "none")):
+        line = run_summary(RUN, RULE.version, run, [], registered=False)
+        assert dict(f.split("=", 1) for f in line.split(" ")[1:])["texts"] == expected
 
 
 def test_summary_without_registration_or_lookup() -> None:

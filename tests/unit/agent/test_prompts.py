@@ -62,4 +62,6 @@ def test_the_rule_prompt_forces_one_lookup_and_never_asks_for_the_rule_text() ->
     assert DIRECT.text in RULE.text
     assert "call find_rule exactly once, for the later payment of the flagged pair" in RULE.text
     assert "claim it and never describe it" in RULE.text
-    assert "no procedure rule applies and the server states that limitation" in RULE.text
+    # An empty search is a gap in what was found, never a finding that no rule applies.
+    assert "say only that no applicable rule was found, never that none applies" in RULE.text
+    assert "no procedure rule applies" not in RULE.text

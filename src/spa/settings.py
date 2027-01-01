@@ -612,6 +612,14 @@ class AiSettings(BaseSettings):
             raise ValueError("SPA_AI_COGNITIVE_SCOPE must be the Cognitive Services token scope")
         if self.auth is DatabaseAuthMode.PASSWORD:
             raise ValueError("SPA_AI_AUTH must be entra-mi or entra-oidc")
+        if self.credential == "azure-cli":
+            # The operator's own sign-in names no identity, so a stray id is a mistake.
+            if self.azure_client_id is not None or self.azure_tenant_id is not None:
+                raise ValueError(
+                    "SPA_AI_AZURE_CLIENT_ID and SPA_AI_AZURE_TENANT_ID are not used with "
+                    "SPA_AI_CREDENTIAL=azure-cli"
+                )
+            return self
         _canonical_uuid(self.azure_client_id, "SPA_AI_AZURE_CLIENT_ID")
         if self.auth is DatabaseAuthMode.ENTRA_OIDC:
             _canonical_uuid(self.azure_tenant_id, "SPA_AI_AZURE_TENANT_ID")

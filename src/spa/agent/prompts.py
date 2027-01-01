@@ -57,7 +57,8 @@ RULE: Final = Instructions(
     "flagged pair, with the topic a reviewer of a possible duplicate payment needs checked. "
     "The procedure block then lists the rule refs found, or none: a rule ref stands for a "
     "clause the server shows with its own text, so claim it and never describe it. When none "
-    "is found, no procedure rule applies and the server states that limitation.",
+    "is found, say only that no applicable rule was found, never that none applies; the "
+    "server states that limitation.",
 )
 """The rule route: one forced ``find_rule`` lookup, then the draft."""
 

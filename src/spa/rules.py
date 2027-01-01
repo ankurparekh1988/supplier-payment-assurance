@@ -3,16 +3,18 @@
 Run one of::
 
     python -m spa.rules load
-    python -m spa.rules index --max-usd 0.01
+    python -m spa.rules index --max-usd 0.01 [--dry-run]
     python -m spa.rules benchmark --report PATH
     python -m spa.rules export-embeddings --file PATH
     python -m spa.rules import-embeddings --file PATH
 
 ``load`` inserts every corpus file under ``spa/corpora/rules`` that isn't loaded yet; a
 version already loaded from another file is refused. ``index`` embeds every clause, topic
-query and benchmark question that has no stored embedding, in calls whose reserved
-maximum stays within ``--max-usd``, each under the ``retrieval_index`` spending purpose of
-the month's budget. It stops at the first refusal and stores nothing from a refused call.
+query and benchmark question that has no stored embedding, in calls of at most 32 texts,
+each under the ``retrieval_index`` spending purpose of the month's budget (whose limit the
+ledger checks per attempt). It prints every call's reservation first and sends nothing if
+their sum exceeds ``--max-usd``; ``--dry-run`` stops after printing. It stops at the first
+refusal, keeps what earlier calls stored and stores nothing from the refused call.
 ``benchmark`` runs the frozen questions through keyword and hybrid ranking on the stored
 rows, tunes hybrid on the development questions only, decides on the held-out questions
 and writes the report, with each query's latency. ``export-embeddings`` writes the stored
@@ -30,6 +32,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -44,6 +47,7 @@ from spa.db.engine import identity_engine, require_identity
 from spa.db.rules import (
     EMBEDDING_MODEL,
     Pending,
+    benchmark_inputs,
     export_embeddings,
     import_embeddings,
     load_document,
@@ -59,6 +63,7 @@ from spa.domain.rules import (
     Benchmark,
     Method,
     Score,
+    benchmark_problem,
     decide,
     load_benchmark,
     parse_document,
@@ -73,41 +78,67 @@ logger = logging.getLogger("spa.rules")
 PURPOSE: Final = "retrieval_index"
 """The month budget's direct purpose every indexing call spends under."""
 BENCHMARK_FILE: Final = "camden-benchmark.json"
-INPUTS_PER_CALL: Final = 2_048
+INPUTS_PER_CALL: Final = 32
+"""Texts per call, so the response stays under the reader's 1 MiB limit: 32 vectors of
+1,024 numbers, even at 24 characters a number, come to about 0.8 MB."""
 
 Embed = Callable[[Sequence[str]], Awaitable[Embeddings | Refusal]]
 
 
-def batches(texts: Sequence[str], limit_micro: int) -> list[list[int]]:
-    """Split texts, in order, into calls whose reserved maximum is within ``limit_micro``.
+class PlanError(ValueError):
+    """The plan's reservations exceed the aggregate limit; nothing is sent."""
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Every call of an indexing run, fixed before the first is sent.
+
+    Attributes:
+        calls (tuple[tuple[int, ...], ...]): Each call's input indexes, in order.
+        reserved (tuple[int, ...]): Each call's rounded reservation, in micro-USD: what the
+            ledger will reserve for it.
+    """
+
+    calls: tuple[tuple[int, ...], ...]
+    reserved: tuple[int, ...]
+
+    @property
+    def total(self) -> int:
+        """The summed reservations, in micro-USD."""
+        return sum(self.reserved)
+
+    def as_json(self) -> dict[str, Any]:
+        """The plan as counts and amounts."""
+        return {
+            "calls": len(self.calls), "inputs": [len(c) for c in self.calls],
+            "reserved_micro_usd": list(self.reserved), "total_micro_usd": self.total,
+        }  # fmt: skip
+
+
+def plan(texts: Sequence[str], limit_micro: int) -> Plan:
+    """Split texts, in order, into calls of at most ``INPUTS_PER_CALL`` inputs.
 
     The ledger reserves an embeddings call by its input bytes, which bound its tokens, so
-    a call that fits here can never cost more than the limit.
+    the summed reservations bound the run's cost. Each call's own ceiling is the month's
+    ``retrieval_index`` purpose, which the ledger checks per attempt.
 
     Args:
         texts (Sequence[str]): The inputs, in order.
-        limit_micro (int): Each call's largest reservation, in micro-USD.
+        limit_micro (int): The whole run's largest summed reservation, in micro-USD.
 
     Returns:
-        list[list[int]]: Each call's input indexes.
+        Plan: The calls and their reservations.
 
     Raises:
-        ValueError: If one input alone would exceed the limit.
+        PlanError: If the summed reservations exceed ``limit_micro``.
     """
-    found: list[list[int]] = []
-    current: list[int] = []
-    for i, value in enumerate(texts):
-        trial = [*current, i]
-        if len(trial) > INPUTS_PER_CALL or _reserved([texts[j] for j in trial]) > limit_micro:
-            if not current:
-                raise ValueError("one input exceeds the per-call limit")
-            found.append(current)
-            trial = [i]
-            if _reserved([value]) > limit_micro:
-                raise ValueError("one input exceeds the per-call limit")
-        current = trial
-    if current:
-        found.append(current)
+    calls = tuple(
+        tuple(range(start, min(start + INPUTS_PER_CALL, len(texts))))
+        for start in range(0, len(texts), INPUTS_PER_CALL)
+    )
+    found = Plan(calls, tuple(_reserved([texts[i] for i in call]) for call in calls))
+    if found.total > limit_micro:
+        raise PlanError(f"reservations total {found.total} micro-USD, over {limit_micro}")
     return found
 
 
@@ -116,42 +147,48 @@ def _reserved(inputs: Sequence[str]) -> int:
     return max_cost(Attempt(AiOperation.EMBEDDINGS, body), PRICE_VERSION)
 
 
+async def pending_texts(
+    connection_factory: Callable[[], Any], queries: Sequence[str]
+) -> list[Pending]:
+    """What has no embedding yet: clauses in rulebook, version and clause order, then queries.
+
+    Args:
+        connection_factory (Callable[[], Any]): Opens a worker transaction.
+        queries (Sequence[str]): The topic queries and benchmark questions.
+
+    Returns:
+        list[Pending]: The texts to embed, in the order a plan splits them.
+    """
+    async with connection_factory() as connection:
+        return [*await pending_clauses(connection), *await pending_queries(connection, queries)]
+
+
 async def index(
-    connection_factory: Callable[[], Any],
-    embed: Embed,
-    queries: Sequence[str],
-    limit_micro: int,
-) -> dict[str, int]:
-    """Embed and store what has no embedding yet, one bounded call at a time.
+    connection_factory: Callable[[], Any], embed: Embed, pending: Sequence[Pending], planned: Plan
+) -> dict[str, Any]:
+    """Send the planned calls in order, storing each call's vectors before the next.
 
     Args:
         connection_factory (Callable[[], Any]): Opens a worker transaction.
         embed (Embed): The metered embedder, inside the purpose's spend scope.
-        queries (Sequence[str]): The topic queries and benchmark questions.
-        limit_micro (int): Each call's largest reservation.
+        pending (Sequence[Pending]): The texts the plan was made from.
+        planned (Plan): The calls, checked against the limit before this runs.
 
     Returns:
-        dict[str, int]: Calls made and texts stored.
-
-    Raises:
-        RuntimeError: On a refused call; what earlier calls stored stays.
+        dict[str, Any]: Calls sent and texts stored, and the refusal that stopped the run, if
+        any: what earlier calls stored stays, and nothing later is sent.
     """
-    async with connection_factory() as connection:
-        pending: list[Pending] = [
-            *await pending_clauses(connection),
-            *await pending_queries(connection, queries),
-        ]
     calls = stored = 0
-    for call in batches([p.text for p in pending], limit_micro):
+    for call in planned.calls:
         chosen = [pending[i] for i in call]
         result = await embed([p.text for p in chosen])
         calls += 1
         if isinstance(result, Refusal):
-            raise RuntimeError(f"refused: {result.reason.value}")
+            return {"calls": calls, "stored": stored, "refused": result.reason.value}
         async with connection_factory() as connection:
             await store_embeddings(connection, chosen, result.vectors)
         stored += len(chosen)
-    return {"calls": calls, "stored": stored, "pending": len(pending)}
+    return {"calls": calls, "stored": stored, "refused": None}
 
 
 def _benchmark_path() -> Path:
@@ -168,6 +205,10 @@ def queries() -> list[str]:
     return [*TOPICS.values(), *(q.question for q in _benchmark().questions)]
 
 
+class BenchmarkRefusedError(RuntimeError):
+    """The inputs would make the comparison invalid; nothing was scored."""
+
+
 async def measure(connection: Any, bench: Benchmark) -> dict[str, Any]:
     """The frozen benchmark: keyword, hybrid tuned on development, the held-out decision.
 
@@ -176,12 +217,23 @@ async def measure(connection: Any, bench: Benchmark) -> dict[str, Any]:
         bench (Benchmark): The frozen benchmark.
 
     Returns:
-        dict[str, Any]: The report: scores, the chosen constant, the decision, latency and
-        each question's first relevant rank.
+        dict[str, Any]: The report: coverage, scores, the chosen constant, the decision,
+        latency and each question's first relevant rank.
+
+    Raises:
+        BenchmarkRefusedError: Unless the frozen corpus versions alone are in force and every
+            clause and question has the model's embedding.
     """
     e = bench.eligibility
     on = date.fromisoformat(e["as_of"])
     depth = max(bench.depth, bench.cutoff)
+    inputs = await benchmark_inputs(
+        connection, source=e["applies_source"], corpus_class=e["corpus_class"], as_of=on,
+        questions=[q.question for q in bench.questions], topics=list(TOPICS.values()),
+    )  # fmt: skip
+    problem = benchmark_problem(inputs, bench)
+    if problem is not None:
+        raise BenchmarkRefusedError(problem)
 
     async def ranked(method: Method, k: int) -> tuple[dict[str, list[str]], list[float]]:
         found, took = {}, []
@@ -208,6 +260,11 @@ async def measure(connection: Any, bench: Benchmark) -> dict[str, Any]:
         "benchmark_sha256": hashlib.sha256(_benchmark_path().read_bytes()).hexdigest(),
         "embedding_model": EMBEDDING_MODEL,
         "questions": {"development": len(dev), "held_out": len(held)},
+        "coverage": {
+            "clauses": [inputs.clauses_embedded, inputs.clauses],
+            "questions": [inputs.questions_embedded, inputs.questions],
+            "topics": [inputs.topics_embedded, inputs.topics],
+        },
         "development": {
             "keyword": score(keyword, dev, bench.cutoff, bench.depth).as_json(),
             "hybrid": {str(kk): s.as_json() for kk, s in tuned.items()},
@@ -259,6 +316,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub.add_parser("load")
     idx = sub.add_parser("index")
     idx.add_argument("--max-usd", type=Decimal, required=True)
+    idx.add_argument("--dry-run", action="store_true")
     bench = sub.add_parser("benchmark")
     bench.add_argument("--report", type=Path, required=True)
     for name in ("export-embeddings", "import-embeddings"):
@@ -267,11 +325,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 async def _index(args: argparse.Namespace, engine: Any) -> int:
+    pending = await pending_texts(engine.begin, queries())
+    try:
+        planned = plan([p.text for p in pending], to_micro(args.max_usd))
+    except PlanError as exc:
+        logger.error("rules.refused reason=plan_over_limit detail=%s", exc)
+        return 1
+    # The whole plan is shown before anything is sent, and a dry run stops here.
+    print(json.dumps({"plan": planned.as_json(), "pending": len(pending)}), flush=True)
+    if args.dry_run or not planned.calls:
+        return 0
     ai = AiSettings()
     if ai.mode != "azure" or not ai.openai_endpoint or not ai.embedding_deployment:
         logger.error("rules.refused reason=ai_not_configured")
         return 1
-    limit = to_micro(args.max_usd)
     config = AzureAiConfig(
         openai_endpoint=ai.openai_endpoint, safety_endpoint=ai.safety_endpoint or "",
         language_endpoint=ai.language_endpoint or "", chat_deployment=ai.chat_deployment or "",
@@ -289,8 +356,11 @@ async def _index(args: argparse.Namespace, engine: Any) -> int:
             async with spend_scope(DirectScope(PURPOSE)):
                 return await embedder.embed(texts)
 
-        done = await index(engine.begin, embed, queries(), limit)
-    print(json.dumps({**done, "model": EMBEDDING_MODEL, "max_micro_usd": limit}))
+        done = await index(engine.begin, embed, pending, planned)
+    print(json.dumps({**done, "model": EMBEDDING_MODEL}))
+    if done["refused"] is not None:
+        logger.error("rules.refused reason=%s stored=%d", done["refused"], done["stored"])
+        return 1
     return 0
 
 
@@ -311,8 +381,12 @@ async def _main(args: argparse.Namespace) -> int:
         if args.command == "index":
             return await _index(args, engine)
         if args.command == "benchmark":
-            async with engine.connect() as connection:
-                report = await measure(connection, _benchmark())
+            try:
+                async with engine.connect() as connection:
+                    report = await measure(connection, _benchmark())
+            except BenchmarkRefusedError as exc:
+                logger.error("rules.refused reason=%s", exc)
+                return 1
             args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({k: report[k] for k in ("held_out", "decision", "latency_ms")}))
             return 0

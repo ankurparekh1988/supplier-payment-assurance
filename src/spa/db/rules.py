@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from spa.app.ai import EMBEDDING_DIMENSIONS
-from spa.domain.rules import CANDIDATES, RRF_K, Method, RuleDocument
+from spa.domain.rules import CANDIDATES, RRF_K, BenchmarkInputs, Method, RuleDocument
 
 EMBEDDING_MODEL: Final = f"text-embedding-3-large/{EMBEDDING_DIMENSIONS}"
 """The model and dimensions every stored embedding was made with."""
@@ -339,6 +339,71 @@ async def store_embeddings(
                 for p, v in queries
             ],
         )
+
+
+async def query_coverage(connection: AsyncConnection, texts: Sequence[str]) -> tuple[int, int]:
+    """How many distinct query texts there are, and how many have the model's embedding."""
+    shas = sorted({_sha(t) for t in texts})
+    found = await connection.scalar(
+        text(
+            "SELECT count(*) FROM spa.rule_query_embedding "
+            "WHERE model = :model AND text_sha256 = ANY(:shas)"
+        ),
+        {"model": EMBEDDING_MODEL, "shas": shas},
+    )
+    return len(shas), int(found or 0)
+
+
+async def benchmark_inputs(
+    connection: AsyncConnection,
+    *,
+    source: str,
+    corpus_class: str,
+    as_of: date,
+    questions: Sequence[str],
+    topics: Sequence[str],
+) -> BenchmarkInputs:
+    """The versions in force for the benchmark's eligibility and the model's coverage.
+
+    Args:
+        connection (AsyncConnection): A worker connection.
+        source (str): The benchmark's source.
+        corpus_class (str): Its class.
+        as_of (date): Its date.
+        questions (Sequence[str]): The benchmark questions.
+        topics (Sequence[str]): The lookup's topic queries.
+
+    Returns:
+        BenchmarkInputs: Counts and version identities only.
+    """
+    rule = IN_FORCE.format(source=":source", cls=":corpus_class", on="CAST(:as_of AS date)")
+    scope = {"source": source, "corpus_class": corpus_class, "as_of": as_of}
+    versions = frozenset(
+        (key, version, sha)
+        for key, version, sha in await connection.execute(
+            text(
+                "SELECT v.rulebook_key, v.version, v.file_sha256 "
+                f"FROM spa.rulebook b, spa.rule_version v WHERE {rule}"
+            ),
+            scope,
+        )
+    )
+    clauses, embedded = (
+        await connection.execute(
+            text(
+                "SELECT count(*), count(e.clause_id) FROM spa.rulebook b, spa.rule_version v "
+                "JOIN spa.rule_clause c ON c.rulebook_key = v.rulebook_key "
+                "AND c.version = v.version LEFT JOIN spa.rule_clause_embedding e "
+                "ON e.rulebook_key = c.rulebook_key AND e.version = c.version "
+                f"AND e.clause_id = c.clause_id AND e.model = :model WHERE {rule}"
+            ),
+            {**scope, "model": EMBEDDING_MODEL},
+        )
+    ).one()
+    asked, asked_embedded = await query_coverage(connection, questions)
+    named, named_embedded = await query_coverage(connection, topics)
+    return BenchmarkInputs(versions, int(clauses), int(embedded), asked, asked_embedded,
+                           named, named_embedded)  # fmt: skip
 
 
 async def rank(
