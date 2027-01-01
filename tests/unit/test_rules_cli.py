@@ -118,8 +118,14 @@ async def test_the_run_stores_each_call_in_order_and_stops_at_the_first_refusal(
         return Embeddings(tuple((1.0,) * 1024 for _ in texts), TokenUsage(len(texts), 0))
 
     planned = plan([p.text for p in pending], LIMIT)
-    done = await index(store.begin, embed, pending, planned)
+    waits: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        waits.append(seconds)
+
+    done = await index(store.begin, embed, pending, planned, pause_s=60, sleep=pause)
     assert done == {"calls": 3, "stored": 64, "refused": "CHECK_UNAVAILABLE"}
+    assert waits == [60, 60]  # between calls only: none before the first or after the refusal
     assert [len(c) for c in sent] == [32, 32, 16]  # nothing after the refusal
     assert store.stored == [[f"q{i}" for i in range(32)], [f"q{i}" for i in range(32, 64)]]
 
@@ -130,11 +136,42 @@ def test_the_queries_are_the_topics_then_every_frozen_question() -> None:
     assert len(found) == len(TOPICS) + 62
 
 
+async def test_calls_are_spaced_by_the_pause_and_none_follows_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The embeddings deployment allows 10,000 tokens a minute; one call is at most ~3,700.
+    async def keep(connection: Any, chosen: Sequence[Pending], vectors: Any) -> None:
+        return None
+
+    monkeypatch.setattr("spa.rules.store_embeddings", keep)
+    pending = [Pending(None, None, None, f"q{i}", f"{i:064x}") for i in range(207)]
+    order: list[str] = []
+
+    async def embed(texts: Sequence[str]) -> Embeddings | Refusal:
+        order.append("call")
+        return Embeddings(tuple((1.0,) * 1024 for _ in texts), TokenUsage(len(texts), 0))
+
+    async def pause(seconds: float) -> None:
+        order.append(f"wait {seconds:g}")
+
+    planned = plan([p.text for p in pending], LIMIT)
+    done = await index(_Store().begin, embed, pending, planned, pause_s=60, sleep=pause)
+    assert done == {"calls": 7, "stored": 207, "refused": None}
+    assert order == ["call"] + ["wait 60", "call"] * 6
+    order.clear()
+    await index(_Store().begin, embed, pending, planned, pause_s=0, sleep=pause)
+    assert order == ["call"] * 7  # a zero pause sends back to back, with no wait at all
+
+
 def test_index_needs_an_explicit_maximum() -> None:
     with pytest.raises(SystemExit):
         parse_args(["index"])
     assert str(parse_args(["index", "--max-usd", "0.01"]).max_usd) == "0.01"
     assert parse_args(["index", "--max-usd", "0.01", "--dry-run"]).dry_run is True
+    assert parse_args(["index", "--max-usd", "0.01"]).pause_s == 60
+    assert parse_args(["index", "--max-usd", "0.01", "--pause-s", "90"]).pause_s == 90
+    with pytest.raises(SystemExit):
+        parse_args(["index", "--max-usd", "0.01", "--pause-s", "-1"])
 
 
 def test_a_replayed_vector_round_trips_as_float32() -> None:

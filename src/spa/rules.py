@@ -3,7 +3,7 @@
 Run one of::
 
     python -m spa.rules load
-    python -m spa.rules index --max-usd 0.01 [--dry-run]
+    python -m spa.rules index --max-usd 0.01 [--dry-run] [--pause-s 60]
     python -m spa.rules benchmark --report PATH
     python -m spa.rules export-embeddings --file PATH
     python -m spa.rules import-embeddings --file PATH
@@ -13,7 +13,9 @@ version already loaded from another file is refused. ``index`` embeds every clau
 query and benchmark question that has no stored embedding, in calls of at most 32 texts,
 each under the ``retrieval_index`` spending purpose of the month's budget (whose limit the
 ledger checks per attempt). It prints every call's reservation first and sends nothing if
-their sum exceeds ``--max-usd``; ``--dry-run`` stops after printing. It stops at the first
+their sum exceeds ``--max-usd``; ``--dry-run`` stops after printing. It waits ``--pause-s``
+seconds (default 60) between calls, to stay under the embeddings deployment's tokens per
+minute. It stops at the first
 refusal, keeps what earlier calls stored and stores nothing from the refused call.
 ``benchmark`` runs the frozen questions through keyword and hybrid ranking on the stored
 rows, tunes hybrid on the development questions only, decides on the held-out questions
@@ -164,7 +166,13 @@ async def pending_texts(
 
 
 async def index(
-    connection_factory: Callable[[], Any], embed: Embed, pending: Sequence[Pending], planned: Plan
+    connection_factory: Callable[[], Any],
+    embed: Embed,
+    pending: Sequence[Pending],
+    planned: Plan,
+    *,
+    pause_s: float = 0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, Any]:
     """Send the planned calls in order, storing each call's vectors before the next.
 
@@ -173,13 +181,17 @@ async def index(
         embed (Embed): The metered embedder, inside the purpose's spend scope.
         pending (Sequence[Pending]): The texts the plan was made from.
         planned (Plan): The calls, checked against the limit before this runs.
+        pause_s (float): Seconds to wait before each call after the first.
+        sleep (Callable[[float], Awaitable[None]]): Tests only; waits that long.
 
     Returns:
         dict[str, Any]: Calls sent and texts stored, and the refusal that stopped the run, if
         any: what earlier calls stored stays, and nothing later is sent.
     """
     calls = stored = 0
-    for call in planned.calls:
+    for n, call in enumerate(planned.calls):
+        if n and pause_s:
+            await sleep(pause_s)
         chosen = [pending[i] for i in call]
         result = await embed([p.text for p in chosen])
         calls += 1
@@ -189,6 +201,13 @@ async def index(
             await store_embeddings(connection, chosen, result.vectors)
         stored += len(chosen)
     return {"calls": calls, "stored": stored, "refused": None}
+
+
+def _seconds(value: str) -> float:
+    seconds = float(value)
+    if not 0 <= seconds <= 3600:
+        raise argparse.ArgumentTypeError("--pause-s must be from 0 to 3600")
+    return seconds
 
 
 def _benchmark_path() -> Path:
@@ -317,6 +336,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     idx = sub.add_parser("index")
     idx.add_argument("--max-usd", type=Decimal, required=True)
     idx.add_argument("--dry-run", action="store_true")
+    idx.add_argument("--pause-s", type=_seconds, default=60)
     bench = sub.add_parser("benchmark")
     bench.add_argument("--report", type=Path, required=True)
     for name in ("export-embeddings", "import-embeddings"):
@@ -356,7 +376,7 @@ async def _index(args: argparse.Namespace, engine: Any) -> int:
             async with spend_scope(DirectScope(PURPOSE)):
                 return await embedder.embed(texts)
 
-        done = await index(engine.begin, embed, pending, planned)
+        done = await index(engine.begin, embed, pending, planned, pause_s=args.pause_s)
     print(json.dumps({**done, "model": EMBEDDING_MODEL}))
     if done["refused"] is not None:
         logger.error("rules.refused reason=%s stored=%d", done["refused"], done["stored"])
