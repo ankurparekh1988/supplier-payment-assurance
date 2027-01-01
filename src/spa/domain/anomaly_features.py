@@ -111,14 +111,29 @@ def cycle_distance(a: int, b: int) -> int:
     return min(d, MONTH_CYCLE - d)
 
 
+def median_interval(history: Sequence[dup.Row]) -> float:
+    """Return the median days between a history's consecutive distinct payment dates.
+
+    A batch paid on one day is one payment date, so it never shortens the interval.
+
+    Args:
+        history (Sequence[dup.Row]): A supplier's history.
+
+    Returns:
+        float: The median interval, or 1 day with fewer than two distinct dates.
+    """
+    dates = sorted({r.date for r in history})
+    intervals = [(b - a).days for a, b in itertools.pairwise(dates)]
+    return float(statistics.median(intervals)) if intervals else float(MIN_INTERVAL)
+
+
 def _describe(row: dup.Row, found: list[dup.Row]) -> Features:
     logs = [math.log(r.amount) for r in found]
     mean = math.fsum(logs) / len(logs)
     spread = math.sqrt(math.fsum((x - mean) ** 2 for x in logs) / len(logs))
     # Timing reads distinct dates, so a batch paid on one day is one payment date.
     dates = sorted({r.date for r in found})
-    intervals = [(b - a).days for a, b in itertools.pairwise(dates)]
-    interval = statistics.median(intervals) if intervals else MIN_INTERVAL
+    interval = median_interval(found)
     recent = row.date - timedelta(days=BURST_DAYS)
     # The history spans the 92 days before the row, so this is its date rate over 7 days.
     expected = len(dates) * BURST_DAYS / anom.HISTORY_DAYS

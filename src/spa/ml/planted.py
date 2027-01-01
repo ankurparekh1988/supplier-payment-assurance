@@ -9,7 +9,6 @@ data and the frozen spec, so the same inputs give the same set.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import random
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -141,8 +140,9 @@ def _amount(value: Decimal) -> Decimal:
     return value.quantize(_CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _cycle(history: list[dup.Row]) -> Decimal:
-    return anom._median([Decimal((b.date - a.date).days) for a, b in itertools.pairwise(history)])
+def _cycle(history: list[dup.Row]) -> float:
+    # The same distinct-date interval as the gap-ratio feature: a batch is one payment date.
+    return feat.median_interval(history)
 
 
 def _usual_day(history: list[dup.Row]) -> int:

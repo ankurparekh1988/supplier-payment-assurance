@@ -167,6 +167,14 @@ def test_one_near_history_day_keeps_a_day_from_being_unusual() -> None:
     assert fits(found, date(2026, 9, 10)) is False  # 2 from the 12th
 
 
+def test_a_batch_supplier_plants_on_its_cycle_of_distinct_dates() -> None:
+    # Two payments on each of 1, 8 and 15 September: a 7-day cycle, not a 0-day median.
+    days = [date(2026, 9, d) for d in (1, 1, 8, 8, 15, 15)]
+    found = history("100.00", *days)
+    assert planted.FAMILIES["ON_CYCLE"].fits(found, date(2026, 9, 22)) is True
+    assert planted.FAMILIES["EARLY_REPEAT"].fits(found, date(2026, 9, 18)) is True
+
+
 def test_the_spec_fixes_one_model_and_no_grid() -> None:
     spec = frozen.read_spec(SPEC)
     assert spec.version == "frozen/2"
