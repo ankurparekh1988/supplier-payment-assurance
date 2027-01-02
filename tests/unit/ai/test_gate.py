@@ -75,8 +75,14 @@ async def test_attacked_task_is_refused(items: list[str]) -> None:
 
 async def test_task_only_request_still_screens_the_question() -> None:
     shield = StubShield()
-    await screen_untrusted(shield, StubPii(), TENANT, "", [])
-    assert shield.calls == [("", [])]
+    await screen_untrusted(shield, StubPii(), TENANT, "q", [])
+    assert shield.calls == [("q", [])]
+
+
+async def test_nothing_to_screen_sends_no_shield_call() -> None:
+    shield = StubShield()
+    screened = await screen_untrusted(shield, StubPii(), TENANT, "", [])
+    assert shield.calls == [] and isinstance(screened, ScreenedContext)
 
 
 async def test_attacked_later_piece_of_a_long_item_is_refused() -> None:

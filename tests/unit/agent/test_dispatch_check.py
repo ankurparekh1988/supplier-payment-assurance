@@ -9,9 +9,10 @@ from datetime import date
 
 import pytest
 
-from spa.adapters.metered import CHAT_PATH, SHIELD_PATH
+from spa.adapters.metered import CHAT_PATH, PII_PATH, SHIELD_PATH
 from spa.agent.dispatch_check import NOT_ELIGIBLE, WORKER, dispatch_check
-from spa.agent.prompts import A5, DIRECT
+from spa.agent.draft import PROCEDURE_GAP
+from spa.agent.prompts import A5, DIRECT, RULE
 from spa.app.ai import Instructions
 from spa.domain.evidence import Evidence
 from spa.domain.states import InvestigationState
@@ -117,7 +118,7 @@ async def test_a_published_follow_up_with_a_new_name_sends_no_text() -> None:
     r = await rig(calls(tool_call()), answer(GOOD), reads=reads)
     out = await r.run(A5)
     assert all(MARKER not in req.content.decode() for req in r.requests)
-    assert len(r.sent(SHIELD_PATH)) == 1  # no new slot, so nothing more to screen
+    assert r.sent(SHIELD_PATH) == []  # no text and an empty question: nothing to screen
     assert out.manifest is not None and out.manifest.request_no == 2
     shown = {e.ref: e.displayed for e in out.manifest.entries if e.path == "supplier_text"}
     assert shown == {"p1": "t1", "p3": "t2"}  # a different name, a different ref
@@ -143,7 +144,8 @@ async def test_a_follow_up_that_changes_class_sends_nothing_more(start: str, end
     assert len(r.sent(CHAT_PATH)) == 1 and out.candidate is None
     chats = [d for d in r.reservations() if d["operation"] == "chat"]
     assert len(chats) == 1 and chats[0]["state"] not in ("RESERVED", "SENT")  # still owed
-    assert len(r.sent(SHIELD_PATH)) == 1  # no further screening either
+    # No further screening either: only the first turn's, and a published start had no text.
+    assert len(r.sent(SHIELD_PATH)) == (1 if start == "SYNTHETIC" else 0)
 
 
 async def test_late_violation_adds_no_reservation_and_keeps_earlier_liability() -> None:
@@ -186,3 +188,20 @@ async def test_final_manifest_is_rebuilt_from_final_facts_and_all_slots() -> Non
         ("f1", "earlier", "p1"), ("f1", "later", "p3"),
     }  # fmt: skip
     assert out.state is InvestigationState.DRAFTED, (out.code, out.failure_codes)
+
+
+async def test_a_published_rule_run_screens_nothing_and_drafts_the_stated_gap() -> None:
+    # The real-data shape: no supplier text leaves, so no safety call is made at all, and
+    # the empty lookup is stated while the draft rests on the payment facts.
+    reads = _published().with_rows("find_rule", [])
+    find = calls(tool_call("find_rule", '{"payment_ref":"p2","topic":"duplicate_recovery"}'))
+    r = await rig(find, answer(GOOD), reads=reads)
+    out = await r.run(RULE)
+    assert out.state is InvestigationState.DRAFTED, (out.code, out.failure_codes)
+    assert (r.sent(SHIELD_PATH), r.sent(PII_PATH), len(r.sent(CHAT_PATH))) == ([], [], 2)
+    assert all(MARKER not in req.content.decode() for req in r.requests)
+    held = r.reservations()
+    assert [d["operation"] for d in held] == ["chat", "chat"]
+    assert {d["state"] for d in held} == {"SETTLED"}
+    assert out.candidate is not None and out.rules == ()
+    assert PROCEDURE_GAP in [x["code"] for x in out.candidate.limitations]

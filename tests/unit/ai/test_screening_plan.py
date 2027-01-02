@@ -12,6 +12,8 @@ import pytest
 
 from spa.app.ai import (
     PiiSpan,
+    Refusal,
+    RefusalReason,
     ScreenedContext,
     ScreeningAdmission,
     ShieldResult,
@@ -87,8 +89,25 @@ def _counts(task: str, items: Sequence[str]) -> tuple[int, int, int]:
         ("test", _fields(21), (5, 26, 22)),
         ("", _fields(15), (3, 18, 15)),
         ("", ["a" * 500, "b" * 499 + ASTRAL, "c" * 500], (1, 4, 3)),
+        ("", [], (0, 0, 0)),
+        ("", [""], (0, 0, 0)),
+        ("q", [], (1, 1, 1)),
+        ("", ["name"], (1, 2, 1)),
+        ("q", ["name"], (1, 2, 2)),
     ],
-    ids=["14-fields", "15-fields", "16-fields", "21-fields", "empty-task", "three-names"],
+    ids=[
+        "14-fields",
+        "15-fields",
+        "16-fields",
+        "21-fields",
+        "empty-task",
+        "three-names",
+        "nothing",
+        "empty-item",
+        "question-only",
+        "document-only",
+        "mixed",
+    ],
 )
 async def test_plan_equals_counted_calls_and_records(
     task: str, items: list[str], expected: tuple[int, int, int]
@@ -127,7 +146,8 @@ def test_cumulative_admission_across_turns_refuses_the_crossing_turn() -> None:
     assert before[:3] == (3, 16, 13)
     crossing = screening_plan("", _fields(3))
     assert not admission.fits(crossing) and admission.totals == before  # a check adds nothing
-    assert admission.fits(screening_plan("", [])) is False  # still a fourth call
+    assert admission.fits(screening_plan("q", [])) is False  # a question alone is a fourth call
+    assert admission.fits(screening_plan("", []))  # nothing to screen sends nothing
     assert not admission.admit(crossing)  # a fourth call
     assert admission.totals == before  # a refused turn adds nothing
     fresh = ScreeningAdmission()
@@ -158,3 +178,20 @@ async def test_screen_untrusted_sends_exactly_the_plan() -> None:
     assert seen.batches == [list(b) for b in plan.batches]
     assert seen.pii == [list(c) for c in plan.pii_calls]
     assert seen.counts == _counts("test", items)
+
+
+@pytest.mark.parametrize("items", [[], [""]], ids=["no-items", "empty-item"])
+async def test_nothing_to_screen_plans_no_batch_and_sends_nothing(items: list[str]) -> None:
+    plan = screening_plan("", items)
+    assert (plan.batches, plan.pii_jobs) == ((), ())
+    seen = await _sent("", items)
+    assert (seen.batches, seen.pii) == ([], [])
+
+
+async def test_a_refused_check_still_refuses_a_question_alone() -> None:
+    class Refusing:
+        async def screen(self, user_prompt: str, documents: Sequence[str]) -> Refusal:
+            return Refusal(RefusalReason.REJECTED)
+
+    result = await screen_untrusted(Refusing(), FakePii(), TENANT, "q", [])
+    assert isinstance(result, Refusal)

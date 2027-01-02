@@ -367,7 +367,8 @@ on synthetic data only.
 - **Published names stay local.** In a case of published council data, supplier names
   are never screened or sent; the model sees only the run's reference for each name
   ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The
-  steps above apply to synthetic text.
+  steps above apply to synthetic text. With no text and an empty question there is nothing
+  to screen, so no Prompt Shields or personal-data call is made.
 - **No result caching on the live path.** Each investigation run builds its own
   Prompt Shields and personal-data clients over that run's spend gate, so every
   screening is a new metered call; only access tokens are reused, per scope. Bounded

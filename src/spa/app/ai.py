@@ -671,15 +671,16 @@ def screening_plan(task: str, items: Sequence[str]) -> ScreeningPlan:
     """Plan screening as :func:`screen_untrusted` sends it, assuming no cache hit.
 
     Args:
-        task (str): The untrusted question; may be empty (it is still sent).
+        task (str): The untrusted question; may be empty (sent with any text to screen).
         items (Sequence[str]): Untrusted evidence texts.
 
     Returns:
         ScreeningPlan: The calls, the records they bill and the pieces they carry.
     """
-    # Each distinct piece once; a task-only request still makes one call.
+    # Each distinct piece once; a task-only request still makes one call, and with no task
+    # and no text there is nothing to screen, so none is sent.
     pieces = list(dict.fromkeys(p for item in items for p in shield_pieces(item)))
-    batches = tuple(tuple(b) for b in shield_batches(pieces) or [[]])
+    batches = tuple(tuple(b) for b in shield_batches(pieces) or ([[]] if task else []))
     texts = (task, *items)
     jobs = tuple(
         (i, start, piece) for i, text in enumerate(texts) for start, piece in pii_pieces(text)

@@ -636,51 +636,69 @@ def test_a_rule_lookup_out_of_shape_is_refused(
     assert (result["status"], result["code"]) == outcome, result
 
 
-# --- A published case: no supplier text, so one Shield record and no PII call ------------
+# --- Nothing to screen: no supplier text and an empty question, so no screening call ------
 
-PUBLISHED_CALLS = ",".join([f"s:shield:{call_ref('s1')}", f"1:chat:{call_ref('c1')}",
-                            f"2:chat:{call_ref('c2')}"])  # fmt: skip
+EMPTY_CALLS = f"1:chat:{call_ref('c1')},2:chat:{call_ref('c2')}"
+EMPTY_RES = (_res("c1", "chat"), _res("c2", "chat"))
+EMPTY_LINE = _ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "0")
+SHIELDED_CALLS = f"s:shield:{call_ref('s1')},{EMPTY_CALLS}"
 
 
 def _shield(records: int | None = 1, quota_units: int | None = 1) -> dict[str, Any]:
     return {**_res("s1", "shield"), "records": records, "quota_units": quota_units}
 
 
-PUBLISHED_RES = (_shield(), _res("c1", "chat"), _res("c2", "chat"))
-PUBLISHED_LINE = _ruled(_summary(PUBLISHED_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "0")
-
-
-def test_a_published_rule_run_reconciles_with_one_shield_record_and_no_pii() -> None:
-    result = _rule(_snapshot(*PUBLISHED_RES), PUBLISHED_LINE)
-    assert (result["status"], result["matched"]) == ("complete", 3), result
+def test_an_empty_input_rule_run_reconciles_with_two_chats_and_no_screening() -> None:
+    result = _rule(_snapshot(*EMPTY_RES), EMPTY_LINE)
+    assert (result["status"], result["matched"], result["settled"]) == ("complete", 2, 2), result
 
 
 @pytest.mark.parametrize(
-    ("line", "reservations"),
+    ("line", "prompt", "reservations"),
     [
-        # Supplier text was screened, yet PII never ran: mandatory screening is missing.
-        (_ruled(_summary(PUBLISHED_CALLS, **RULE_FIELDS), "duplicate_recovery:0"), PUBLISHED_RES),
-        # The earlier layout says nothing about text, so it needs both checks.
-        (_summary(PUBLISHED_CALLS, **RULE_FIELDS), PUBLISHED_RES),
-        # No text claimed, but the ledger settled Shield for more than the empty question.
-        (PUBLISHED_LINE, (_shield(records=2, quota_units=2), *PUBLISHED_RES[1:])),
-        (PUBLISHED_LINE, (_shield(records=None), *PUBLISHED_RES[1:])),
-        (PUBLISHED_LINE, (_shield(quota_units=2), *PUBLISHED_RES[1:])),
-        # No text claimed, yet a PII call ran or Shield ran twice or not at all.
-        (_ruled(_summary(FULL, **RULE_FIELDS), "duplicate_recovery:0", "0"),
+        # Text was screened and shown, yet neither check ran.
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0"), RULE, EMPTY_RES),
+        # Only an explicit count of zero establishes that nothing needed screening.
+        (_summary(EMPTY_CALLS, **RULE_FIELDS), RULE, EMPTY_RES),
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "none"), RULE,
+         EMPTY_RES),
+        # Nothing to screen, yet a check was sent: the planner never sends one now.
+        (_ruled(_summary(SHIELDED_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "0"), RULE,
+         (_shield(), *EMPTY_RES)),
+        (_ruled(_summary(FULL, **RULE_FIELDS), "duplicate_recovery:0", "0"), RULE,
          (_shield(), *RESERVATIONS[1:])),
-        (PUBLISHED_LINE.replace("s:shield:", f"s:shield:{call_ref('s2')},s:shield:", 1),
-         (_shield(), {**_shield(), "id": "s2"}, *PUBLISHED_RES[1:])),
-        (PUBLISHED_LINE.replace(f"s:shield:{call_ref('s1')},", ""), PUBLISHED_RES[1:]),
+        # The exception is the rule route's alone.
+        (_ruled(_summary(EMPTY_CALLS), "none", "0"), A5, EMPTY_RES),
+        # One chat where the rule route makes two.
+        (_ruled(_summary(f"1:chat:{call_ref('c1')}", **RULE_FIELDS), "duplicate_recovery:0", "0"),
+         RULE, EMPTY_RES[:1]),
     ],
-    ids=["text-without-pii", "earlier-layout", "two-records", "no-records", "two-units",
-         "pii-without-text", "two-shields", "no-shield"],
+    ids=["text-without-screening", "earlier-layout", "texts-none", "shield-without-text",
+         "shield-and-pii-without-text", "a5-without-text", "one-chat"],
 )  # fmt: skip
 def test_a_run_without_its_mandatory_screening_stops(
-    line: str, reservations: tuple[dict[str, Any], ...]
+    line: str, prompt: str, reservations: tuple[dict[str, Any], ...]
+) -> None:
+    result = reconcile_calls.reconcile(_snapshot(*reservations), line, REF, prompt)
+    assert (result["status"], result["code"]) == ("stop", "evidence_calls"), result
+
+
+@pytest.mark.parametrize(
+    ("line", "reservations", "code"),
+    [
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "none", "0"), EMPTY_RES, "evidence_lookup"),
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS, registered="none"), "duplicate_recovery:0",
+                "0"), EMPTY_RES, "evidence_registered"),
+        (EMPTY_LINE, (_res("c1", "chat"), _res("c2", "chat", "UNKNOWN")), "unknown_or_sent"),
+        (EMPTY_LINE, (_res("c1", "chat"), _res("c2", "chat", "SENT")), "unknown_or_sent"),
+    ],
+    ids=["no-lookup", "not-registered", "unknown-chat", "sent-chat"],
+)  # fmt: skip
+def test_an_empty_input_run_keeps_every_other_check(
+    line: str, reservations: tuple[dict[str, Any], ...], code: str
 ) -> None:
     result = _rule(_snapshot(*reservations), line)
-    assert (result["status"], result["code"]) == ("stop", "evidence_calls"), result
+    assert (result["status"], result["code"]) == ("stop", code), result
 
 
 def test_a_line_with_the_rules_field_but_no_text_count_is_refused() -> None:
