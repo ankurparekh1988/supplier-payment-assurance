@@ -1,14 +1,14 @@
-"""Both prompts say how to choose from the offer; the offered schema says what holds."""
+"""Every prompt says how to choose from the offer; the offered schema says what holds."""
 
 import re
 
 import pytest
 
 from spa.agent.draft import BOUNDS
-from spa.agent.prompts import A5, DIRECT, PROMPTS, list_limits
+from spa.agent.prompts import A5, DIRECT, PROMPTS, RULE, list_limits
 from spa.app.ai import Instructions
 
-BOTH = pytest.mark.parametrize("prompt", [DIRECT, A5], ids=["direct", "a5"])
+BOTH = pytest.mark.parametrize("prompt", [DIRECT, A5, RULE], ids=["direct", "a5", "rule"])
 
 
 @BOTH
@@ -52,6 +52,16 @@ def test_each_prompt_states_the_list_limits_the_schema_cannot(prompt: Instructio
 
 
 def test_the_prompts_are_new_versions() -> None:
-    assert set(PROMPTS) == {"dup-investigate/6", "dup-investigate-a5/6"}
+    assert set(PROMPTS) == {"dup-investigate/6", "dup-investigate-a5/6", "dup-investigate-rule/1"}
     assert DIRECT.text in A5.text
     assert "call member_detail exactly once for the later payment" in A5.text
+
+
+def test_the_rule_prompt_forces_one_lookup_and_never_asks_for_the_rule_text() -> None:
+    # The clause is the server's to show: the model cites its ref and never restates it.
+    assert DIRECT.text in RULE.text
+    assert "call find_rule exactly once, for the later payment of the flagged pair" in RULE.text
+    assert "claim it and never describe it" in RULE.text
+    # An empty search is a gap in what was found, never a finding that no rule applies.
+    assert "say only that no applicable rule was found, never that none applies" in RULE.text
+    assert "no procedure rule applies" not in RULE.text

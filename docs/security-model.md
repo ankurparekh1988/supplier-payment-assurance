@@ -367,7 +367,8 @@ on synthetic data only.
 - **Published names stay local.** In a case of published council data, supplier names
   are never screened or sent; the model sees only the run's reference for each name
   ([ADR 0020](adr/0020-model-input-synthetic-or-open-licensed-published-data.md)). The
-  steps above apply to synthetic text.
+  steps above apply to synthetic text. With no text and an empty question there is nothing
+  to screen, so no Prompt Shields or personal-data call is made.
 - **No result caching on the live path.** Each investigation run builds its own
   Prompt Shields and personal-data clients over that run's spend gate, so every
   screening is a new metered call; only access tokens are reused, per scope. Bounded
@@ -376,7 +377,9 @@ on synthetic data only.
   endpoint must be an `https` origin on an Azure AI domain, with no path, query or port,
   and each token scope must match its service. There are no key settings: the worker's
   user-assigned managed identity is its only credential. `SPA_AI_AUTH` is still
-  validated, but the worker does not use a federated identity. Without a configured
+  validated, but the worker does not use a federated identity. A run from a checkout may
+  set `SPA_AI_CREDENTIAL=azure-cli` to sign with the operator's own Azure CLI sign-in,
+  which needs its own role on each AI resource; the hosted jobs never set it. Without a configured
   spend ledger, azure mode stops the worker before it receives any message, and a
   refused reservation requests no token and sends nothing.
 - **Logs and errors** carry counts, reason codes and timings. They never contain the

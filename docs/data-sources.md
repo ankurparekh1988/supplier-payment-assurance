@@ -14,6 +14,7 @@ Contains public sector information licensed under the Open Government Licence v3
 | [Invoices over £250 (Kent)](https://www.kent.gov.uk/about-the-council/finance-and-budget/spending/invoices-over-250) | Kent County Council | Open Government Licence: the publication page states none, but the council's [Data about the council](https://www.kent.gov.uk/about-the-council/information-and-data/data-about-the-council) page lets anyone reuse its published datasets under the OGL without asking permission | Format verified: one CSV a month (about 5–9 MB), alongside an XLSM; the adapter will read the official CSV only |
 | [UK Sanctions List](https://www.gov.uk/government/publications/the-uk-sanctions-list) | Foreign, Commonwealth & Development Office | Recorded with the screening work item | Format verified (XML, XSD 4.33.3); ingestion planned |
 | [Companies House Public Data API](https://developer.company-information.service.gov.uk/) | Companies House | Recorded with the Companies House work item | Access verified; integration planned |
+| Camden Financial Standing Orders (Constitution Part 47) and Contract Standing Orders (Part 48), versions of 23 November 2026 | London Borough of Camden | Open Government Licence v3.0. Attribution: "Contains public sector information licensed under the Open Government Licence v3.0. Source: London Borough of Camden." No endorsement by the Council is implied | **Extracted** into 119 clauses and checked against the PDFs (see [procedure rules](#procedure-rules)) |
 | [FATURA invoice dataset](https://zenodo.org/records/10371464) | Zenodo record 10371464 | CC BY 4.0 (the dataset; the accompanying paper has its own licence) | Benchmark split frozen; extraction planned |
 
 ## What each council says its data covers
@@ -113,6 +114,27 @@ VAT, where Leeds and Camden amounts include irrecoverable VAT.
 - Where a publisher shows original payments without later corrections, a corrected
   payment can resemble a duplicate. Such flags are labelled accordingly and stay review
   candidates; nothing is decided automatically.
+
+## Procedure rules
+
+Rulebooks are stored as corpus files under `src/spa/corpora/rules/`, one per version, and
+loaded into shared, insert-only tables ([ADR 0005](adr/0005-postgresql-hybrid-retrieval.md)).
+
+- **Camden (published).** Both Camden documents were extracted from the council's PDFs with
+  `scripts/extract_camden_rules.py` (pypdf, a pinned dev-only dependency). Each clause's
+  words were checked in order against the PDF text; three table clauses are checked as a
+  set of words instead, as the file notes. Footnotes are left out and their markers kept
+  as printed. Each file records the PDF's SHA-256, page count and the version's effective
+  date. The text is reused under the Open Government Licence v3.0 with the attribution
+  above and shown with it, and it's never presented as the council's endorsement. Only the
+  versions of 23 November 2026 are held, so no Camden rule is in force for a payment
+  before that date.
+- **Brackenford (synthetic).** A fictional rulebook in two versions (April 2025 and
+  October 2026), written for testing. It applies only to synthetic payments and is always
+  shown as "Synthetic rule for testing. Not any council's policy."
+- **Not held.** No Leeds or Kent rulebook is stored. A published payment from a council
+  without a cleared rulebook gets no rule: the draft states that no authorised procedure
+  rule applies.
 
 ## Synthetic months (hosted runs)
 

@@ -395,7 +395,7 @@ async def test_a_populated_supplier_schema_never_downgrades(
 async def test_the_migration_ran_as_the_migrator(cluster: Cluster, fresh: str) -> None:
     _ok(cluster, "upgrade", "head")
     snapshot = await _take(cluster)
-    agent_views = set(agent_sql.VIEWS)
+    agent_views = set(agent_sql.OWNED_VIEWS)
     owners = {owner for name, owner in snapshot["owners"] if name not in agent_views}
     assert owners == {"spa_migrator"}
     # The agent's views alone belong to their NOLOGIN owner.

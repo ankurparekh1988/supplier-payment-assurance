@@ -1,0 +1,330 @@
+{
+ "format": "spa-rules/1",
+ "document_key": "camden-part-47",
+ "publisher": "London Borough of Camden",
+ "title": "Part 47 Financial Standing Orders",
+ "version": 1,
+ "version_label": "23 November 2026",
+ "effective_from": "2026-11-23",
+ "applies_source": "camden-spending",
+ "corpus_class": "PUBLISHED",
+ "licence": "OGL-UK-3.0",
+ "licence_url": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+ "attribution": "Contains public sector information licensed under the Open Government Licence v3.0. Source: London Borough of Camden. No endorsement by the Council is implied.",
+ "source": {
+  "file_sha256": "da34513311c087b974c3620d8fead87e0d6eeca47491d8ee2e151e3510f71631",
+  "file_bytes": 132784,
+  "pages": 13,
+  "published_with": "Camden Constitution, agenda of Constitution, 23 November 2026"
+ },
+ "extraction": {
+  "tool": "pypdf 7.4.2",
+  "notes": [
+   "Footnotes are left out; their markers stay as printed.",
+   "The contents page letters differ from the body; the body's are used."
+  ]
+ },
+ "clauses": [
+  {
+   "clause_id": "Introduction",
+   "heading": "Introduction",
+   "page": 4,
+   "text": "These Financial Standing Orders reflect the ethos of devolved responsibility by which the Council’s financial resources are to be managed. They set out the duties of the Section 151 Officer and Chief Officers. Procedure Notes provide guidance on interpretation of the Standing Orders together with information links to relevant documents and contacts. Officers are also required to comply with Financial Regulations which cover the areas of delegation. The Financial Standing Orders recognise the importance of the Council’s Community Strategy and policy guidance from Members supported by departmental plans. Chief Officers are required to achieve the objectives, for which they are responsible in those plans, by optimising, but not overspending, the financial resources allocated to them in the budget. The Financial Standing Orders are flexible enough to be applied to the Government’s “Modernising Government” programme, which includes where appropriate, the use of e-commerce, e.g. e-procurement, digital signatures, electronic grant claims/notifications, etc. The Council prepares both its revenue and capital accounts on an accruals basis, and monitors accounting commitments on both revenue and capital budgets. All references to income and expenditure in the Financial Standing Orders and Financial Regulations include accrued income and expenditure in addition to cash receipts and payments. A short glossary of other terms is appended to the Financial Standing Orders for ease of reference – a more detailed version may be found appended to the Financial Regulations. References in these Standing Orders to “the Cabinet” should be taken to include decisions taken by the whole Cabinet, decisions by any sub-committee of the Cabinet and decisions by single members of the Cabinet. Delegations to the Cabinet are set out in Part 3.",
+   "text_sha256": "35d049a360b24064b0b77da52439da9c8d524916453d5a82e688057069b6d5b6"
+  },
+  {
+   "clause_id": "1(a)",
+   "heading": "Financial administration: Director of Finance",
+   "page": 4,
+   "text": "(i) The Director of Finance is the officer appointed by the Council in accordance with Section 151 of the Local Government Act 1972, the Accounts and Audit Regulations 2003, Section 114 of the Local Government Finance Act 1988 and Sections 27 of the Local Government Act 2003. The postholder must ensure that the Council’s financial affairs are administered in a proper manner, in compliance with all relevant professional codes of practice, and all statutory obligations; (ii) All matters connected with the financial administration of the Council’s affairs are the delegated responsibility of the Director of Finance, except any matters which are delegated to other officers or reserved to the committees of Council Members, the Cabinet, or to the Council itself. The Director of Finance may authorise other officers to carry out matters delegated to him/her except the Section 151 responsibilities. (iii) The Director of Finance will provide interpretation of the Financial Standing Orders when questions arise in terms of practical implementation.",
+   "text_sha256": "1585feae93e95882fa899965f1247a9f3504169583368524903b8eb2bef38b55"
+  },
+  {
+   "clause_id": "1(b)",
+   "heading": "Financial administration: Chief officers",
+   "page": 5,
+   "text": "Chief Officers must maintain financial controls and secure the accuracy and integrity of financial information and systems operating within their departments. Chief Officers must ensure compliance with procedural instructions on financial administration issued by the Director of Finance.",
+   "text_sha256": "20438ebc8e18ffbfe922fd567941962e5109eefd950f1c8f7468bf54afdcfbeb"
+  },
+  {
+   "clause_id": "1(c)",
+   "heading": "Financial administration: Financial regulations",
+   "page": 5,
+   "text": "The Director of Finance will issue Financial Regulations applicable to all or specified categories of Council staff. Chief Officers will ensure that all relevant staff in their departments comply with them. Individual Council officers must familiarise themselves with Financial Regulations relevant to their work and comply with them.",
+   "text_sha256": "62295b48229e9df70eb606100b33b30383763f03380c74ee8da261d6b1854210"
+  },
+  {
+   "clause_id": "1(d)",
+   "heading": "Financial administration: Fees and charges",
+   "page": 5,
+   "text": "Changes in all fees and charges and the introduction of new fees and charges, including proposals affecting rents and associated charges for Council dwellings, require Cabinet and or Council approval1. The Cabinet and or Council must review the fees and charges at least annually.",
+   "text_sha256": "8ffd415cf59b31c9a59aef14c02a6ae7e989bff77697c1c62993262d5db686c7"
+  },
+  {
+   "clause_id": "1(e)",
+   "heading": "Financial administration: Debt write-offs",
+   "page": 5,
+   "text": "(i) Departmental chief officers can write off debts of £50,000 or less; (ii) The Director of Finance can write off debts greater than £50,000 following a request from a departmental chief officer.",
+   "text_sha256": "91c85b94d6fa424c220feffb46974ba85805ee6619f1f02810b70fd29a413fbc"
+  },
+  {
+   "clause_id": "1(f)",
+   "heading": "Financial administration: Internal audit",
+   "page": 5,
+   "text": "(i) The Director of Finance is responsible for: (a) Determining the annual Internal Audit Plan subject to agreement by the Audit and Corporate Governance Committee; (b) The content and distribution of Internal Audit Reports; and (c) The form and frequency of reports which may be made to the Audit and Corporate Governance Committee arising from Internal Audit activity. (ii) It is the responsibility of all Council officers to provide, upon the request of the Director of Finance or a person nominated by him or her for this purpose, any information, explanation or document under the control of the officer concerned or access to any premises, facilities or systems, which is required for the purposes of or in connection with an Internal Audit inquiry, project, or investigation; and (iii) The Director of Finance will report to the Audit and Corporate Governance Committee any serious breach of Financial Standing Orders or of the Financial Regulations or Procedural Instructions issued in accordance with them.",
+   "text_sha256": "8e788e37479f389d0f33cb25909ca0edc426315f507df3c7312c98597c5b737b"
+  },
+  {
+   "clause_id": "1(h)",
+   "heading": "Financial administration: Closure of Accounts",
+   "page": 6,
+   "text": "The Director of Finance will issue instructions annually for achieving the statutory timetable for closure of accounts. Executive Directors will be responsible for ensuring these are followed in their respective departments.",
+   "text_sha256": "3e750f30e763483ab6b147d042b0494eb15dcb60496bb704d91aa8e5a2278272"
+  },
+  {
+   "clause_id": "2(a)",
+   "heading": "Financial planning: Planning process",
+   "page": 6,
+   "text": "The Council’s financial planning processes and planning horizons, for the revenue budgets (including the Housing Revenue Account) and the capital programme, will be determined by the Director of Finance, subject to approval by the Cabinet. This will have regard to the Council’s Community Strategy, Corporate Plan and departmental service plans.",
+   "text_sha256": "dd55b3bc8a41949d5b929d83868fbc993b854923f7d62a44fc933b87feb2800e"
+  },
+  {
+   "clause_id": "3(a)",
+   "heading": "Preparation of the revenue budget: Director of Finance’s responsibilities",
+   "page": 6,
+   "text": "The Director of Finance is responsible for the overall coordination of the budget process; also for the preparation of estimates for expenditure and income not included within the resource constraints (cash limits) set by the Cabinet. The Director of Finance is responsible for monitoring and reporting on the adequacy of the Council’s reserves under the terms of Section 27 of the Local Government Act 2003.",
+   "text_sha256": "9141b9359c94919c34f587fa5c45b86cfd126bcfb5ef99638a366e809c90e665"
+  },
+  {
+   "clause_id": "3(b)",
+   "heading": "Preparation of the revenue budget: Executive Directors’ responsibilities",
+   "page": 6,
+   "text": "Executive Directors and the Director of Public Health are responsible for preparing the revenue budget for his/her departments which will have regard to the Community Strategy and policy guidance from Members, cross-cutting issues and departmental service plans. They are also responsible for securing the approval of that budget within the cash limit agreed by the Cabinet.",
+   "text_sha256": "ceba5e04c5e57890ba608eee6a1cda399888c972bf033f40ae82320169127c9a"
+  },
+  {
+   "clause_id": "3(c)",
+   "heading": "Preparation of the revenue budget: Budget working papers and final estimates",
+   "page": 6,
+   "text": "(i) All working papers and final estimates must be prepared in accordance with issued procedural instructions. The instructions will include information in respect of inflation, capital financing costs and other variables outside the control of service departments. (ii) The revenue estimates must include forecast expenditure and income for the year",
+   "text_sha256": "efb5dfa138c26ed2473194dbf5c6d2c8dfaf44786a685f91350a3c9db867579d"
+  },
+  {
+   "clause_id": "3(d)",
+   "heading": "Preparation of the revenue budget: Budget timetable and departmental cash limits",
+   "page": 7,
+   "text": "As part of the Council’s arrangements for medium-term financial planning and budget preparation, the Cabinet may, from time to time, give guidance on the budget timetable to be adopted and the resource constraints (cash limits) within which departmental service plans and budget estimates must be prepared.",
+   "text_sha256": "83337029e1810709ddf34db06d9227181093c4ed40d31a32bd19429488b8c522"
+  },
+  {
+   "clause_id": "4(a)",
+   "heading": "Setting the annual budget and the council tax: Precepting authorities and the tax base",
+   "page": 7,
+   "text": "The Council must before 31st January each year approve the Council tax base for the following financial year. Following the Council decision, the Director of Finance will inform precepting and levying bodies of the approved Council tax base.",
+   "text_sha256": "101b4e52705910aeff245180edebf2e675a6a1910afc5c9c21772381b182156b"
+  },
+  {
+   "clause_id": "4(b)",
+   "heading": "Setting the annual budget and the council tax: Collection fund",
+   "page": 7,
+   "text": "The Director of Finance will determine the probable Collection Fund surplus or deficit for the year, notify precepting bodies, and report to the Cabinet.",
+   "text_sha256": "92a8ffabfdbcdceb709a7d99936e073a4edaa4d46760f3039768d80582e218ce"
+  },
+  {
+   "clause_id": "4(c)",
+   "heading": "Setting the annual budget and the council tax: Decision by members",
+   "page": 7,
+   "text": "(i) The Cabinet will make recommendations to the Council regarding the annual budget for the following financial year and the Council tax required to finance it; and (ii) The recommendation will include and specify the level of any prudential borrowing required to finance capital expenditure (iii) At a meeting on or before 10 March each year, the Council will approve the budget and set the Council tax for the following financial year.",
+   "text_sha256": "24430c61864b26093e02dbdabfc6cb763f8726730dea53610b1bb9768bffd3e6"
+  },
+  {
+   "clause_id": "5(a)",
+   "heading": "Monitoring and control of the revenue budget: Budget spending",
+   "page": 7,
+   "text": "Following approval by the Council of the annual revenue estimates, chief officers are free to spend within the agreed budget for their departments. They must ensure that the net expenditure for their departments does not exceed the approved cash limit.",
+   "text_sha256": "4500f0308e51c75c1320043612e271027de6d739a59ee508e6a9a5e0ecc9dceb"
+  },
+  {
+   "clause_id": "5(b)",
+   "heading": "Monitoring and control of the revenue budget: Monitoring",
+   "page": 7,
+   "text": "(i) Chief Officers must make arrangements to ensure that in each month they are aware of, and can report on, the actual expenditure and income for their departments under each budget heading, and the projected outturn for the financial year, having regard to any commitments or contingencies and identifying potential contingent liabilities for which financial provision may be required. Chief Officers must present reports containing up to date summary projections to the relevant Cabinet Member each month and to the Cabinet as a whole at least twice a year. (ii) The Director of Finance will report on the overall financial position of the Council to the Cabinet as required, but not less than twice a year. This report will include any concerns he or she may have about the budget projections being made by chief officers or about financial controls within departments. (iii) The Director of Finance will report to the Cabinet, not later than October of each year, on the financial outturn for the previous financial year.",
+   "text_sha256": "527b7271e2f2a7f80abe613da94b2738bf3d36e435180f286a6c9ad73848a794"
+  },
+  {
+   "clause_id": "5(c)",
+   "heading": "Monitoring and control of the revenue budget: Virements",
+   "page": 8,
+   "text": "Chief Officers are free to vire budget provision between budget headings within their department, subject to the following: (i) the authority for all virements must comply with each department’s scheme of delegation; (ii) provisions included within departmental budgets on the instructions of the Director of Finance, e.g. insurance, capital charges, leasing costs, etc, may not be vired for other purposes without the written consent of the Director of Finance; and (iii) the departmental chief officer must report virements made to the Cabinet at least twice a year, in as much detail as requested by the Cabinet.",
+   "text_sha256": "17ffc3b8caed29f1f88ef06821cf77da53e92e4e0535d2808cb53e60d838555d"
+  },
+  {
+   "clause_id": "5(d)",
+   "heading": "Monitoring and control of the revenue budget: Budget adjustments",
+   "page": 8,
+   "text": "The Director of Finance will transfer resources in consultation with the relevant Executive Director or Director of Public Health. The transfer will be reported to the Cabinet at the earliest opportunity.",
+   "text_sha256": "ccb17f356489ced48349ef6f1679c6a0bb92c4d939c593e6520f19afed40dab8"
+  },
+  {
+   "clause_id": "5(e)",
+   "heading": "Monitoring and control of the revenue budget: Cash limit adjustments",
+   "page": 8,
+   "text": "The Cabinet may at any time during a financial year, having considered a report of the Director of Finance, vary the departmental cash limits either: (i) to require mid-year savings to compensate for a projected corporate overspend; (ii) to allocate to departments sums included within corporate provisions or budgets; or (iii) following transfer of service(s) between departments.",
+   "text_sha256": "18d48dd20f6c455153236de823e324736c9fa560dd87e90a34dd84fcf7148eeb"
+  },
+  {
+   "clause_id": "5(f)",
+   "heading": "Monitoring and control of the revenue budget: Unplanned Income",
+   "page": 9,
+   "text": "Additional, unbudgeted income exceeding 1% of the departmental cash limit for the year in question, or £500,000, whichever is the larger, shall not be applied without the authority of the Cabinet.",
+   "text_sha256": "694635d9d08095d0b09f8833c19029d9f069d1cc127490e767a5e026eb37a505"
+  },
+  {
+   "clause_id": "5(g)",
+   "heading": "Monitoring and control of the revenue budget: Carry forward of underspends",
+   "page": 9,
+   "text": "The Director of Finance may, on consideration of the overall financial position of the Council at the end of a financial year, recommend to the Cabinet that underspends by departments should be made available for specific projects or carried forward to the subsequent financial year.",
+   "text_sha256": "9c631f6de9553b262e955a7812c0b28587da6c647ae944cd7011e2d7070655c3"
+  },
+  {
+   "clause_id": "5(h)",
+   "heading": "Monitoring and control of the revenue budget: Accuracy of accounts",
+   "page": 9,
+   "text": "It is the responsibility of chief officers, having regard to any guidance which may be issued by the Director of Finance, to ensure that all items are correctly coded and only expenditure classified as revenue expenditure in accordance with proper accounting practices or as defined as such under the Local Government and Housing Act 1989 is charged to revenue.",
+   "text_sha256": "296a104d44370d1f70263c15c7e134a124c65da10306bcdae1afd605e8c3d86d"
+  },
+  {
+   "clause_id": "6(a)",
+   "heading": "Preparation of the capital programme: Capital programme",
+   "page": 9,
+   "text": "(i) The Director of Finance will report at least annually to the Cabinet on the Capital programme. A report must be made at the setting of the Revenue budget. The reports from the Director of Finance will consider the capital resources available to the Council in the context of the CIPFA Prudential Code for Capital Finance in Local Authorities and any other relevant information. (ii) The Cabinet will, on advice from the Director of Finance, recommend to the Council the capital programme (the plan for control of capital expenditure), the level of prudential borrowing to be undertaken and prudential indicators to be set and monitored against.",
+   "text_sha256": "8f3078017a008f9d2fb8778bc96319d679ab68e4b183ecf9cffc7098df7988bb"
+  },
+  {
+   "clause_id": "6(b)",
+   "heading": "Preparation of the capital programme: Financing of schemes",
+   "page": 10,
+   "text": "Within the overall approved capital programme, the Director of Finance will decide the method by which any particular scheme will be financed, including Prudential borrowing subject to the overall level of prudential borrowing approved by the Council.",
+   "text_sha256": "cf2a1ecc6a4fbddce6ee7b79b8d228b9280cecb76fed50b297bd6a4de053e7d0"
+  },
+  {
+   "clause_id": "6(c)",
+   "heading": "Preparation of the capital programme: Budget working papers",
+   "page": 10,
+   "text": "All working papers must be prepared in accordance with issued procedural instructions.",
+   "text_sha256": "e68d671fb76c0dde099ee73b3da28cc5632a19b72ed456bfee42bf4c4e317c18"
+  },
+  {
+   "clause_id": "7(a)",
+   "heading": "Monitoring and control of the capital programme: Control",
+   "page": 10,
+   "text": "Chief Officers must ensure that their total departmental capital spending in any financial year does not exceed the relevant provision within the capital programme, except where approved by the Director of Finance.",
+   "text_sha256": "a7a470952784c81a25bef620e4a20134769f41386e1e04217f73d17f3a6b47f5"
+  },
+  {
+   "clause_id": "7(b)",
+   "heading": "Monitoring and control of the capital programme: Reporting requirements",
+   "page": 10,
+   "text": "(i) Chief Officers must report each month to the relevant Cabinet Member on departmental capital expenditure incurred to date in the financial year and the projected outturn for the financial year compared to budget. (ii) The Director of Finance must report each month to the Cabinet Member for Finance and Cost of Living on the overall capital expenditure incurred to date in the financial year and the projected outturn for the financial year compared to budget. (iii) Chief Officers must report to the relevant Cabinet Member annually on the actual capital expenditure incurred in the previous financial year compared to budget together with a comparison between the approved total cost and the projected total cost for each scheme. (iv) The Director of Finance will report on the actual capital expenditure incurred by the Council as a whole to the Cabinet as required, but not less than twice a year. This report will include details of the projected outturn for the financial year and the total capital resources available to the Council with which to finance such expenditure. (v) The Director of Finance will report to the Cabinet on the outturn position for capital expenditure for each financial year.",
+   "text_sha256": "ae0daee7592610cc725e992687bb438f84898d3c9264744d1ac0988293766fef"
+  },
+  {
+   "clause_id": "7(c)",
+   "heading": "Monitoring and control of the capital programme: Variations to the capital programme",
+   "page": 11,
+   "text": "Chief Officers may vary the budget for individual schemes or block provisions and may add schemes subject to any increase in budget being met by virements or additional resources and subject to the agreement of the Director of Finance.",
+   "text_sha256": "09abe3b76922dd896fa3ff7878ff68b2acdd6526f3d105ca2a4cc48aad034838"
+  },
+  {
+   "clause_id": "7(d)",
+   "heading": "Monitoring and control of the capital programme: Major overspends",
+   "page": 11,
+   "text": "Chief Officers must report to the Cabinet on any schemes in progress which are forecast to overspend by 25% or more compared to the contract sum unless the overspending amounts to less than £75,000. The report must give the reasons for the overspending.",
+   "text_sha256": "40d76047e1885acb00b3bb2ec42150481535bc2805c5a096893e614276603a69"
+  },
+  {
+   "clause_id": "7(e)",
+   "heading": "Monitoring and control of the capital programme: Accuracy of accounts",
+   "page": 11,
+   "text": "It is the responsibility of chief officers, having regard to any guidance which may be issued by the Director of Finance, to ensure that all items are correctly coded and only expenditure classified as capital expenditure in accordance with proper accounting practices or as defined as such under the Local Government Act 2003 is charged to capital.",
+   "text_sha256": "0fea8afee53b3109b2464d0848569da2078674aab7460be821636701ff19b717"
+  },
+  {
+   "clause_id": "8(a)",
+   "heading": "Leases: Inclusion in capital accounts",
+   "page": 11,
+   "text": "The taking or granting of a lease on any asset may form part of the Council’s capital expenditure borrowing or receipts, and must, therefore, be properly accounted for.",
+   "text_sha256": "e445ba641a2276da2f8414dd885c4f4cb2fb22b73b77968889b654bbdaf6ea2a"
+  },
+  {
+   "clause_id": "8(b)",
+   "heading": "Leases: Capital Review Panel",
+   "page": 11,
+   "text": "The taking or granting of a lease on any asset will be subject to the consent of the Director of Finance and the Borough Solicitor. The exceptions to this are: (i) the granting of short term leases on property within the commercial property portfolio managed by the Director of Property Management; and (ii) the granting of leases on Housing Revenue Account dwellings under the Right to Buy or Social Homebuy provisions of the Housing Acts.",
+   "text_sha256": "e15e4f89b0a3afa4c9a639d59ff31cae633fea9e652d4bcb13d83c2964e8611d"
+  },
+  {
+   "clause_id": "9(a)",
+   "heading": "Schools fair funding: Application of Standing Orders",
+   "page": 11,
+   "text": "Delegated budgets of schools, in accordance with the Schools Standards and Framework Act 1998, remain part of the authority. The statutory responsibilities of the Director of Finance apply to schools in the same way as any other part of the Council.",
+   "text_sha256": "40909af75a04c76e102e6b0b870946fae08fd8f8b008abac896f5b646f5faa13"
+  },
+  {
+   "clause_id": "9(b)",
+   "heading": "Schools fair funding: Financial Regulations",
+   "page": 11,
+   "text": "Financial Regulations applying to schools which differ from those issued to chief officers and departments will be issued by the Executive Director Children and Learning after agreeing them with the Director of Finance.",
+   "text_sha256": "369ea86797e93f417df754142602dc208ffb3eff60f06cfdd1c4d65e873168bb"
+  },
+  {
+   "clause_id": "10(a)",
+   "heading": "Treasury management: Adherence to CIPFA code",
+   "page": 12,
+   "text": "(i) This organisation adopts the key recommendations of CIPFA’s Treasury Management in the Public Services Code of Practice (the Code), as described in Section 4 of that Code. (ii) Accordingly, this organisation will create and maintain, as the cornerstones for effective treasury management: • A treasury management policy statement, stating the policies and objectives of its treasury management activities. • Suitable treasury management practices (TMPs), setting out the manner in which the organisation will seek to achieve those policies and objectives, and prescribing how it will manage and control those activities. The content of the policy statement and TMPs will predominantly follow the recommendations contained in Sections 6 and 7 of the Code, subject only to amendment where necessary to reflect the particular circumstances of this organisation. Such amendments will not result in the organisation materially deviating from the Code’s key recommendations. (iii) The Cabinet will receive reports on its treasury management policies, practices and activities, including, as a minimum, an annual strategy and plan in advance of the year and an annual report, by 30 September of the succeeding financial year in the form prescribed in its TMPs.",
+   "text_sha256": "3138ac53dc330f7433274fa323f2513fc1e7948f814e6d30ece7f6149bc449a9"
+  },
+  {
+   "clause_id": "10(b)",
+   "heading": "Treasury management: Delegation",
+   "page": 12,
+   "text": "This organisation delegates responsibility for the implementation and the monitoring of its treasury management policies and practices to the Cabinet and the updating of the Treasury Management Practices, and for the execution and administration of treasury management decisions to the Director of Finance, who will act in accordance with the organisation’s policy statement and TMPs and CIPFA’s Standard of Professional Practices on Treasury Management.",
+   "text_sha256": "5c854790c83fcab7aacd95c40e59c76963c1a356cdaaa7d03e1ebccf432ef532"
+  },
+  {
+   "clause_id": "Glossary: Capital Programme",
+   "heading": "Capital Programme",
+   "page": 13,
+   "text": "The capital programme is a medium term statement of the Council’s proposals for capital expenditure, including leasing, having regard to the likely level of resources.",
+   "text_sha256": "b71e43d622c2f2b3522df8e10c9d8a44f6e0b8e997cdc772206756a792502a56"
+  },
+  {
+   "clause_id": "Glossary: Prudential Code",
+   "heading": "Prudential Code",
+   "page": 13,
+   "text": "The key objectives of the Prudential code are to ensure, within a clear framework, that the capital investment plans of local authorities are affordable, prudent, sustainable and in accordance with good professional practice – or, in exceptional cases, to demonstrate that there is a danger of not ensuring this, so that the authority can take timely remedial action.",
+   "text_sha256": "4497ab7cd3a6cd6a15759665593414eea4d451be0b1761b92bada9b248b4e48a"
+  },
+  {
+   "clause_id": "Glossary: Schools Fair Funding",
+   "heading": "Schools Fair Funding",
+   "page": 13,
+   "text": "The Department for Education approves the Council’s Fair Funding Scheme. The Scheme contains details of Financial Standing Orders and Regulations.",
+   "text_sha256": "d54e3bfe1e77c4dd98bf14a7e3b034371d643e9bd34324acd6435030f022f8fd"
+  },
+  {
+   "clause_id": "Glossary: Treasury Management",
+   "heading": "Treasury Management",
+   "page": 13,
+   "text": "In order to maximise the return on temporary surplus cash balances and minimise the cost of short-term borrowing, the Council employs a policy of “Treasury Management”. The Council has adopted the CIPFA Code of Practice on Treasury Management in Local Authorities.",
+   "text_sha256": "a90d58debd5089ed3928330eb38af29493f98716f0a71ed607a18d09b5b4dcfc"
+  },
+  {
+   "clause_id": "Glossary: Virements",
+   "heading": "Virements",
+   "page": 13,
+   "text": "A virement is an agreed re-allocation of budgetary provision which has been approved for one purpose to another designated budget.",
+   "text_sha256": "52beb6fb15d9f9f531045f61af928961f7336c27731145fb9233643911f935b6"
+  }
+ ]
+}

@@ -1,0 +1,454 @@
+{
+  "benchmark_sha256": "7196ec2948ba8d60752a56b7032dab62bfdcc2caf1b54b9f694ddcab5a96945a",
+  "embedding_model": "text-embedding-3-large/1024",
+  "questions": {
+    "development": 24,
+    "held_out": 38
+  },
+  "coverage": {
+    "clauses": [
+      119,
+      119
+    ],
+    "questions": [
+      62,
+      62
+    ],
+    "topics": [
+      6,
+      6
+    ]
+  },
+  "development": {
+    "keyword": {
+      "hits": 21,
+      "n": 24,
+      "hit_rate": 0.875,
+      "mrr": 0.8052
+    },
+    "hybrid": {
+      "10": {
+        "hits": 23,
+        "n": 24,
+        "hit_rate": 0.9583,
+        "mrr": 0.8924
+      },
+      "30": {
+        "hits": 22,
+        "n": 24,
+        "hit_rate": 0.9167,
+        "mrr": 0.881
+      },
+      "60": {
+        "hits": 22,
+        "n": 24,
+        "hit_rate": 0.9167,
+        "mrr": 0.881
+      }
+    },
+    "chosen_rrf_k": 10
+  },
+  "held_out": {
+    "keyword": {
+      "hits": 30,
+      "n": 38,
+      "hit_rate": 0.7895,
+      "mrr": 0.6176
+    },
+    "hybrid": {
+      "hits": 38,
+      "n": 38,
+      "hit_rate": 1.0,
+      "mrr": 0.8846
+    }
+  },
+  "decision": "hybrid",
+  "latency_ms": {
+    "keyword": {
+      "median": 3.86,
+      "p95": 4.86,
+      "max": 29.41,
+      "n": 62
+    },
+    "hybrid": {
+      "median": 37.63,
+      "p95": 39.98,
+      "max": 43.82,
+      "n": 62
+    }
+  },
+  "ranks": [
+    {
+      "id": "q01",
+      "split": "development",
+      "keyword": 8,
+      "hybrid": 1
+    },
+    {
+      "id": "q02",
+      "split": "held_out",
+      "keyword": 10,
+      "hybrid": 1
+    },
+    {
+      "id": "q03",
+      "split": "held_out",
+      "keyword": 5,
+      "hybrid": 2
+    },
+    {
+      "id": "q04",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q05",
+      "split": "development",
+      "keyword": null,
+      "hybrid": 6
+    },
+    {
+      "id": "q06",
+      "split": "development",
+      "keyword": null,
+      "hybrid": 4
+    },
+    {
+      "id": "q07",
+      "split": "development",
+      "keyword": 2,
+      "hybrid": 2
+    },
+    {
+      "id": "q08",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q09",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q10",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q11",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q12",
+      "split": "held_out",
+      "keyword": 4,
+      "hybrid": 1
+    },
+    {
+      "id": "q13",
+      "split": "held_out",
+      "keyword": 6,
+      "hybrid": 1
+    },
+    {
+      "id": "q14",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q15",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q16",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q17",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q18",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q19",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q20",
+      "split": "held_out",
+      "keyword": null,
+      "hybrid": 5
+    },
+    {
+      "id": "q21",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q22",
+      "split": "held_out",
+      "keyword": 6,
+      "hybrid": 2
+    },
+    {
+      "id": "q23",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q24",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q25",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q26",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q27",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q28",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q29",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q30",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q31",
+      "split": "held_out",
+      "keyword": 3,
+      "hybrid": 1
+    },
+    {
+      "id": "q32",
+      "split": "held_out",
+      "keyword": 3,
+      "hybrid": 1
+    },
+    {
+      "id": "q33",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q34",
+      "split": "held_out",
+      "keyword": 3,
+      "hybrid": 1
+    },
+    {
+      "id": "q35",
+      "split": "held_out",
+      "keyword": 9,
+      "hybrid": 1
+    },
+    {
+      "id": "q36",
+      "split": "held_out",
+      "keyword": null,
+      "hybrid": 3
+    },
+    {
+      "id": "q37",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q38",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q39",
+      "split": "development",
+      "keyword": 5,
+      "hybrid": 1
+    },
+    {
+      "id": "q40",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q41",
+      "split": "held_out",
+      "keyword": 10,
+      "hybrid": 3
+    },
+    {
+      "id": "q42",
+      "split": "held_out",
+      "keyword": 4,
+      "hybrid": 2
+    },
+    {
+      "id": "q43",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q44",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q45",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q46",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q47",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q48",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q49",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q50",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q51",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q52",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q53",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q54",
+      "split": "held_out",
+      "keyword": 2,
+      "hybrid": 1
+    },
+    {
+      "id": "q55",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q56",
+      "split": "development",
+      "keyword": 2,
+      "hybrid": 2
+    },
+    {
+      "id": "q57",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q58",
+      "split": "held_out",
+      "keyword": 8,
+      "hybrid": 4
+    },
+    {
+      "id": "q59",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q60",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q61",
+      "split": "held_out",
+      "keyword": 1,
+      "hybrid": 1
+    },
+    {
+      "id": "q62",
+      "split": "development",
+      "keyword": 1,
+      "hybrid": 1
+    }
+  ]
+}

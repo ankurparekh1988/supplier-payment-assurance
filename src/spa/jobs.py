@@ -86,7 +86,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from spa.adapters.azure_identity import managed_identity
 from spa.adapters.councils.leeds import LeedsSource
 from spa.adapters.councils.leeds_mapping import LeedsMapping
 from spa.adapters.councils.synthetic import INSTRUCTION_LABEL, LEEDS_SIZE, SyntheticSource
@@ -125,6 +124,7 @@ from spa.app.suppliers import Resolver, ResolveResult
 from spa.app.tasks import Consumer, Timings
 from spa.db.agent_qualify import qualify
 from spa.db.agent_session import PostgresAgentReads, agent_engine
+from spa.db.agent_sql import TEMPLATES, rule_templates
 from spa.db.anomalies import PostgresAnomalyStore
 from spa.db.auth import database_target
 from spa.db.campaign import PostgresCampaignStore
@@ -136,10 +136,12 @@ from spa.db.ingest import PostgresIngestStore, PostgresStagingStore
 from spa.db.investigations import PostgresInvestigations, investigation_handlers
 from spa.db.normalize import PostgresNormalizeStore
 from spa.db.outbox import PostgresDispatchStore, PostgresPruneStore, PostgresWorkerStore
+from spa.db.rules import query_coverage
 from spa.db.suppliers import PostgresSupplierStore
 from spa.db.window_state import Admission, DatabaseWindow
+from spa.domain.rules import TOPICS
 from spa.live import ExecutionBound, LiveRunner, consume_exit
-from spa.main import ledger_stores, log_to_stderr
+from spa.main import ai_identity, ledger_stores, log_to_stderr
 from spa.settings import AgentSettings, AiSettings, DatabaseJobSettings, JobSettings, LedgerSettings
 from spa.worker.consume import consume
 
@@ -999,12 +1001,13 @@ async def _live_runner(
     bound = ExecutionBound(stop, started=started)
     async with (
         database_target(settings.database_url.get_secret_value(), settings.auth()) as target,
-        azure_clients(config, managed_identity(ai.azure_client_id)) as ports_for,
+        azure_clients(config, ai_identity(ai)) as ports_for,
     ):
         engine = agent_engine(target, admission=_admission(settings.window_state, mode))
+        templates = {**TEMPLATES, **rule_templates(agent.retrieval, agent.rrf_k)}
         try:
             runner = LiveRunner(
-                lambda runs: PostgresAgentReads(engine, runs), ports_for,
+                lambda runs: PostgresAgentReads(engine, runs, templates=templates), ports_for,
                 PROMPTS[agent.prompt], bound,
                 CaseFileSteps(PostgresInvestigations.of, PostgresCaseFiles.of),
                 deployment=config.chat_deployment,
@@ -1041,6 +1044,14 @@ async def _queue_job(args: argparse.Namespace) -> int:
     ):
         gate = _window(settings.window_state, engine, mode)
         await require_identity(engine, _IDENTITY[command])
+        if live is not None and live[1].retrieval == "hybrid":
+            # A topic with no stored vector would silently rank by keyword alone.
+            async with engine.connect() as reader:
+                topics, stored = await query_coverage(reader, list(TOPICS.values()))
+            if stored != topics:
+                logger.error("agent.settings_refused reason=hybrid_topic_vectors stored=%d "
+                             "topics=%d", stored, topics)  # fmt: skip
+                return 2
         if command == "dispatch":
             async with (
                 queue(settings.queue_work) as work,

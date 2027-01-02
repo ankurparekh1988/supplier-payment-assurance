@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from spa.adapters.azure_identity import (
+    AsyncTokenCredential,
     cli_identity,
     managed_identity,
     signed_in_object_id,
@@ -44,7 +45,7 @@ from spa.db.engine import identity_engine
 from spa.db.investigations import investigation_handlers
 from spa.db.readiness import postgres_readiness_probe
 from spa.db.window_state import Admission, DatabaseWindow
-from spa.settings import LedgerSettings, Settings
+from spa.settings import AiSettings, LedgerSettings, Settings
 
 
 class EngineSlot:
@@ -197,6 +198,20 @@ def case_provider(settings: Settings, slot: EngineSlot | None = None) -> CasePro
 
 
 STORAGE_SCOPE = "https://storage.azure.com/.default"
+
+
+def ai_identity(ai: AiSettings) -> AsyncTokenCredential:
+    """The identity AI calls are signed with: the managed identity unless set otherwise.
+
+    Args:
+        ai (AiSettings): The AI settings; ``credential`` picks the identity.
+
+    Returns:
+        AsyncTokenCredential: The owned credential.
+    """
+    if ai.credential == "azure-cli":
+        return cli_identity()
+    return managed_identity(ai.azure_client_id)
 
 
 @asynccontextmanager

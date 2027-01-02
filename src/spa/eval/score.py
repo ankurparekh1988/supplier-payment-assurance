@@ -29,6 +29,7 @@ _TARGET: Final = {
     **dict.fromkeys(PAIR_PATHS, "members"), "flagged_pair": "flag",
     **dict.fromkeys(_CREDIT, "members"),
     **dict.fromkeys(("case_severity", "case_status", "case_exposure"), "case"),
+    "rule_in_force": "rule",
 }  # fmt: skip
 
 NOT_DISPATCHED: Final = frozenset({"NOT_REQUESTED", "DEFERRED_BUDGET", "DEFERRED_DISABLED"})

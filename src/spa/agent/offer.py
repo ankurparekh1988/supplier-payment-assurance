@@ -35,6 +35,7 @@ from spa.agent.draft import (
     MISSING_FIELDS,
     NEXT_STEPS,
     PAIR_PATHS,
+    PROCEDURE_GAP,
     REASONS,
     STANCE,
     SUPPORTS,
@@ -70,6 +71,7 @@ class Offer:
         missing (tuple[tuple[str, tuple[str, ...]], ...]): Each missing code and the
             payments it may name: a field's code only where that field is shown empty.
         payments (tuple[str, ...]): The payment refs shown, for next steps.
+        gap (bool): Whether a rule lookup found nothing, so the draft states that gap.
     """
 
     claims: tuple[Claim, ...]
@@ -77,6 +79,7 @@ class Offer:
     assessments: tuple[str, ...]
     missing: tuple[tuple[str, tuple[str, ...]], ...]
     payments: tuple[str, ...]
+    gap: bool = False
 
 
 def _candidates(shown: ModelInputManifest) -> list[tuple[str, str, str | None]]:
@@ -90,6 +93,8 @@ def _candidates(shown: ModelInputManifest) -> list[tuple[str, str, str | None]]:
         found += [(p, member, None) for p in _CREDIT]
     for case in sorted({e.ref for e in shown.entries if e.ref.startswith("c")}):
         found += [(p, case, None) for p in _CASE]
+    for rule in dict.fromkeys(e.ref for e in shown.entries if e.ref.startswith("r")):
+        found.append(("rule_in_force", rule, None))
     return list(dict.fromkeys(found))
 
 
@@ -148,7 +153,8 @@ def offer(
         )  # fmt: skip
         if named:
             missing.append((code, named))
-    return Offer(claims, _reasons(claims, shown), assessments, tuple(missing), payments)
+    gap = any(not lookup.found for lookup in shown.lookups)
+    return Offer(claims, _reasons(claims, shown), assessments, tuple(missing), payments, gap)
 
 
 def _one(value: str | None) -> dict[str, Any]:
@@ -182,8 +188,13 @@ def offered_schema(o: Offer) -> dict[str, Any]:
         "missing": array_of({"anyOf": missing}) if missing else base["missing"],
         "next_steps": array_of(steps) if o.payments else base["next_steps"],
         "reasoning": array_of({"anyOf": reasons}) if reasons else base["reasoning"],
-        "limitations": array_of(enum_of(LIMITATIONS)),
+        "limitations": array_of(enum_of(LIMITATIONS if o.gap else _limitable())),
     })  # fmt: skip
+
+
+def _limitable() -> tuple[str, ...]:
+    # Without a gap, every code but the gap's: the request is as it was before rule lookups.
+    return tuple(x for x in LIMITATIONS if x != PROCEDURE_GAP)
 
 
 def _doc(d: Draft) -> dict[str, Any]:
@@ -278,7 +289,8 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
     substantive assessment gets the offered claims on its own side if the draft has none,
     then each signal on the other side of a pair it names, so no draft is one-sided. Each
     pair's date gap is added whenever both dates are shown, and so are the limitations the
-    published records always have (:data:`ALWAYS_STATED`). A limitation that supplier names
+    published records always have (:data:`ALWAYS_STATED`), every rule a lookup found, and
+    the gap when it found none. A limitation that supplier names
     weren't compared goes when a supplier claim is kept. Each list keeps its first distinct
     items up to its limit, since the offer allows more. A draft the validator would accept
     keeps its claims and reasons, gaining only those; anything this can't read is
@@ -313,15 +325,24 @@ def complete(raw: str, o: Offer, shown: ModelInputManifest) -> str:
         for c in o.claims:
             if STANCE[c.predicate] == other and _key(c) in owed:
                 have.need(c)
-    # The gap tells a copy days later from a payment a month on: it is always stated.
+    # The gap tells a copy days later from a payment a month on: it is always stated. A rule
+    # found for the case is always cited, so the draft never hides which procedure applied.
     for c in o.claims:
-        if c.predicate == "date_gap":
+        if c.predicate in ("date_gap", "rule_in_force"):
             have.need(c)
     compared = any(c.predicate in SUPPLIER_COMPARISONS for c in have.claims)
-    limitations = (
-        tuple(x for x in d.limitations if not (compared and x == "supplier_text_not_compared"))
-        + ALWAYS_STATED
-    )
+    # What the records and the lookup make true is stated; the rest is the model's, in order.
+    required = ALWAYS_STATED + ((PROCEDURE_GAP,) if o.gap else ())
+    kept = tuple(
+        x for x in d.limitations
+        if x != PROCEDURE_GAP and not (compared and x == "supplier_text_not_compared")
+    )  # fmt: skip
+    spare = BOUNDS["limitations"] - len(required)
+    limitations: list[str] = []
+    for x in dict.fromkeys(kept + required):
+        if x in required or spare > 0:
+            limitations.append(x)
+            spare -= x not in required
     # Lists keep their first distinct items, in the model's order, up to each limit. Over
     # the claims limit the validator refuses it as off-schema: a claim is never dropped.
     done = Draft(

@@ -523,6 +523,31 @@ tenant column; what a tenant's suppliers matched is the tenant's own restricted 
   no row and no count. Payments since a designation stay a worker read (the CLI's
   single-supplier `screen`): the app reaches payments only through the base table.
 
+## Procedure rules
+
+Payment procedure rulebooks are reference data shared by every tenant, so their tables
+have no tenant column ([ADR 0005](adr/0005-postgresql-hybrid-retrieval.md)). A rule
+reaches a tenant's payment only through the agent's view of that tenant's pinned case.
+
+| Table | Holds | Guarded by |
+| --- | --- | --- |
+| `rulebook` | One rulebook: publisher, title, the payment source it governs, its class (`PUBLISHED` or `SYNTHETIC`), licence and attribution | Shared, insert-only, written by the worker. Published means the Open Government Licence with an `https` licence page; synthetic means a `(fictional)` publisher and no licence page |
+| `rule_version` | Each dated version: its label, the day it takes effect and the SHA-256 of the file it was loaded from | As above. Two versions never take effect on the same day; a version ends when the next begins |
+| `rule_clause` | Each clause of a version: id, order, heading, text, its SHA-256, page, and a full-text vector (heading weight A, text weight B) | As above, with a GIN index on the vector |
+| `rule_clause_embedding` | One embedding per clause and model | As above. A `real[]` of exactly 1,024 numbers, none null, with a finite, non-zero norm |
+| `rule_query_embedding` | One embedding per fixed query text (topic or benchmark question) and model, keyed by the text's SHA-256 | As above |
+| `agent_rule` (barrier view) | For the pinned case's payments: the clauses of the rulebook for each payment's own source and class, in the version in force on its payment date, with that version's end date | Owned by the view owner and read only by the agent role; the class comes from `case_payment` |
+| `agent_rule_query` (barrier view) | The stored query embeddings a hybrid lookup compares with | As above; shared data, no class |
+
+- **One ranking.** The agent's lookup and the benchmark run the same statement over rows
+  that already passed eligibility: full-text rank for keyword, fused with exact cosine
+  similarity by reciprocal rank fusion for hybrid. The method is a setting
+  (`SPA_AGENT_RETRIEVAL`, keyword by default).
+- **Loading.** `python -m spa.rules load` inserts each corpus file once. A version
+  already loaded from a different file is refused, never changed. Migration `0021` also
+  lets `evidence_registration` record `clause` evidence, and is refused on downgrade if
+  any rule row exists.
+
 ## Duplicate candidates
 
 Detection pairs payments that may be duplicates. A candidate is a lead for review, never

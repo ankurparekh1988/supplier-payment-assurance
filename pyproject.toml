@@ -33,6 +33,9 @@ build-backend = "uv_build"
 module-name = "spa"
 
 [dependency-groups]
+corpus = [
+    "pypdf==7.4.2",
+]
 dev = [
     "hypothesis>=6.170.26",
     "import-linter>=2.17",
@@ -72,7 +75,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["importlinter.*", "grimp.*", "yaml", "lxml.*", "sklearn.*", "mlflow.*"]
+module = ["importlinter.*", "grimp.*", "yaml", "lxml.*", "sklearn.*", "mlflow.*", "pypdf.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

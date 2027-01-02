@@ -586,3 +586,121 @@ def test_the_collector_allows_exactly_the_agents_refusal_codes() -> None:
     forms = Path("scripts/hosted/agent-check-forms.sh").read_text(encoding="utf-8")
     [listed] = re.findall(r"^refusals='([a-z_|]+)'$", forms, re.MULTILINE)
     assert set(listed.split("|")) == {r.value for r in AgentRefusal}
+
+
+# --- The rule lookup's field: the current line layout and the rule prompt's shape ---------
+
+
+def _ruled(line: str, rules: str, texts: str = "2") -> str:
+    # The current layout: the rule lookups, then how many supplier texts were screened.
+    return line.replace(" calls=", f" rules={rules} texts={texts} calls=", 1)
+
+
+RULE_FIELDS = {**DIRECT_FIELDS, "prompt": "dup-investigate-rule/1"}
+RULE_LINE = _summary(FULL, **RULE_FIELDS)
+
+
+def _rule(entities: dict[str, Any], line: str) -> dict[str, Any]:
+    return reconcile_calls.reconcile(entities, line, REF, "dup-investigate-rule/1")
+
+
+def test_a_line_with_the_rules_field_reconciles_as_the_earlier_layout_does() -> None:
+    result = _reconcile(_snapshot(*RESERVATIONS), _ruled(_summary(FULL), "none"))
+    assert (result["status"], result["matched"]) == ("complete", 4), result
+
+
+@pytest.mark.parametrize("rules", ["duplicate_recovery:3", "credit_note:0"])
+def test_a_rule_run_with_its_lookup_reconciles(rules: str) -> None:
+    result = _rule(_snapshot(*RESERVATIONS), _ruled(RULE_LINE, rules))
+    assert (result["status"], result["matched"]) == ("complete", 4), result
+
+
+A5, RULE = "dup-investigate-a5/6", "dup-investigate-rule/1"
+
+
+@pytest.mark.parametrize(
+    ("line", "prompt", "outcome"),
+    [
+        (_ruled(RULE_LINE, "none"), RULE, ("stop", "evidence_lookup")),  # the lookup never ran
+        (RULE_LINE, RULE, ("stop", "evidence_lookup")),  # a layout without the field
+        (_ruled(_summary(FULL), "duplicate_recovery:1"), A5, ("stop", "evidence_lookup")),
+        (_ruled(RULE_LINE, "invented_topic:1"), RULE, ("fail", "fields")),
+        (_ruled(RULE_LINE, "duplicate_recovery:x"), RULE, ("fail", "fields")),
+    ],
+    ids=["no-lookup", "no-field", "a5-with-rules", "unknown-topic", "bad-count"],
+)
+def test_a_rule_lookup_out_of_shape_is_refused(
+    line: str, prompt: str, outcome: tuple[str, str]
+) -> None:
+    result = reconcile_calls.reconcile(_snapshot(*RESERVATIONS), line, REF, prompt)
+    assert (result["status"], result["code"]) == outcome, result
+
+
+# --- Nothing to screen: no supplier text and an empty question, so no screening call ------
+
+EMPTY_CALLS = f"1:chat:{call_ref('c1')},2:chat:{call_ref('c2')}"
+EMPTY_RES = (_res("c1", "chat"), _res("c2", "chat"))
+EMPTY_LINE = _ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "0")
+SHIELDED_CALLS = f"s:shield:{call_ref('s1')},{EMPTY_CALLS}"
+
+
+def _shield(records: int | None = 1, quota_units: int | None = 1) -> dict[str, Any]:
+    return {**_res("s1", "shield"), "records": records, "quota_units": quota_units}
+
+
+def test_an_empty_input_rule_run_reconciles_with_two_chats_and_no_screening() -> None:
+    result = _rule(_snapshot(*EMPTY_RES), EMPTY_LINE)
+    assert (result["status"], result["matched"], result["settled"]) == ("complete", 2, 2), result
+
+
+@pytest.mark.parametrize(
+    ("line", "prompt", "reservations"),
+    [
+        # Text was screened and shown, yet neither check ran.
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0"), RULE, EMPTY_RES),
+        # Only an explicit count of zero establishes that nothing needed screening.
+        (_summary(EMPTY_CALLS, **RULE_FIELDS), RULE, EMPTY_RES),
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "none"), RULE,
+         EMPTY_RES),
+        # Nothing to screen, yet a check was sent: the planner never sends one now.
+        (_ruled(_summary(SHIELDED_CALLS, **RULE_FIELDS), "duplicate_recovery:0", "0"), RULE,
+         (_shield(), *EMPTY_RES)),
+        (_ruled(_summary(FULL, **RULE_FIELDS), "duplicate_recovery:0", "0"), RULE,
+         (_shield(), *RESERVATIONS[1:])),
+        # The exception is the rule route's alone.
+        (_ruled(_summary(EMPTY_CALLS), "none", "0"), A5, EMPTY_RES),
+        # One chat where the rule route makes two.
+        (_ruled(_summary(f"1:chat:{call_ref('c1')}", **RULE_FIELDS), "duplicate_recovery:0", "0"),
+         RULE, EMPTY_RES[:1]),
+    ],
+    ids=["text-without-screening", "earlier-layout", "texts-none", "shield-without-text",
+         "shield-and-pii-without-text", "a5-without-text", "one-chat"],
+)  # fmt: skip
+def test_a_run_without_its_mandatory_screening_stops(
+    line: str, prompt: str, reservations: tuple[dict[str, Any], ...]
+) -> None:
+    result = reconcile_calls.reconcile(_snapshot(*reservations), line, REF, prompt)
+    assert (result["status"], result["code"]) == ("stop", "evidence_calls"), result
+
+
+@pytest.mark.parametrize(
+    ("line", "reservations", "code"),
+    [
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS), "none", "0"), EMPTY_RES, "evidence_lookup"),
+        (_ruled(_summary(EMPTY_CALLS, **RULE_FIELDS, registered="none"), "duplicate_recovery:0",
+                "0"), EMPTY_RES, "evidence_registered"),
+        (EMPTY_LINE, (_res("c1", "chat"), _res("c2", "chat", "UNKNOWN")), "unknown_or_sent"),
+        (EMPTY_LINE, (_res("c1", "chat"), _res("c2", "chat", "SENT")), "unknown_or_sent"),
+    ],
+    ids=["no-lookup", "not-registered", "unknown-chat", "sent-chat"],
+)  # fmt: skip
+def test_an_empty_input_run_keeps_every_other_check(
+    line: str, reservations: tuple[dict[str, Any], ...], code: str
+) -> None:
+    result = _rule(_snapshot(*reservations), line)
+    assert (result["status"], result["code"]) == ("stop", code), result
+
+
+def test_a_line_with_the_rules_field_but_no_text_count_is_refused() -> None:
+    line = _summary(FULL, **RULE_FIELDS).replace(" calls=", " rules=credit_note:0 calls=", 1)
+    assert _rule(_snapshot(*RESERVATIONS), line)["code"] == "fields"

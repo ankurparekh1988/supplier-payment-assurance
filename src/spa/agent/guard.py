@@ -24,7 +24,10 @@ from spa.domain.states import InvestigationState
 
 logger = logging.getLogger("spa.agent")
 
-_LETTERS = {EvidenceKind.CASE: "c", EvidenceKind.MEMBER: "p", EvidenceKind.FLAG: "f"}
+_LETTERS = {
+    EvidenceKind.CASE: "c", EvidenceKind.MEMBER: "p", EvidenceKind.FLAG: "f",
+    EvidenceKind.CLAUSE: "r",
+}  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)

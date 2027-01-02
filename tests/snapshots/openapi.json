@@ -888,6 +888,16 @@
             "title": "Predicate",
             "type": "string"
           },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sentence": {
             "title": "Sentence",
             "type": "string"
@@ -905,7 +915,8 @@
             "enum": [
               "case",
               "flag",
-              "members"
+              "members",
+              "rule"
             ],
             "title": "Target",
             "type": "string"
@@ -1087,6 +1098,98 @@
           "revision_no"
         ],
         "title": "DraftResponse",
+        "type": "object"
+      },
+      "DraftRule": {
+        "description": "The procedure clause a rule claim cites, as the rulebook states it.",
+        "properties": {
+          "attribution": {
+            "title": "Attribution",
+            "type": "string"
+          },
+          "clause_id": {
+            "title": "Clause Id",
+            "type": "string"
+          },
+          "corpus": {
+            "enum": [
+              "synthetic",
+              "published"
+            ],
+            "title": "Corpus",
+            "type": "string"
+          },
+          "effective_from": {
+            "title": "Effective From",
+            "type": "string"
+          },
+          "effective_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective To"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "licence": {
+            "title": "Licence",
+            "type": "string"
+          },
+          "licence_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Licence Url"
+          },
+          "publisher": {
+            "title": "Publisher",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version_label": {
+            "title": "Version Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "corpus",
+          "label",
+          "publisher",
+          "title",
+          "clause_id",
+          "heading",
+          "text",
+          "version_label",
+          "effective_from",
+          "effective_to",
+          "licence",
+          "licence_url",
+          "attribution"
+        ],
+        "title": "DraftRule",
         "type": "object"
       },
       "EngagementView": {

@@ -12,9 +12,11 @@ from typing import Any
 
 from spa.domain.cases import Family, IncompleteReason, LineRole, MemberReversal, ReversalSource
 from spa.domain.duplicates import POLICIES, Rule, Severity
+from spa.domain.rules import TOPICS
 
-REF = re.compile(r"[cpft][0-9]{1,3}")
-"""A ref: c (case), p (payment), f (flag) or t (text slot), then up to three digits."""
+REF = re.compile(r"[cpftr][0-9]{1,3}")
+"""A ref: c (case), p (payment), f (flag), t (text slot) or r (rule clause), then up to
+three digits."""
 PERIOD = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _KEY = re.compile(r"[a-z][a-z_]{0,31}")
 OPEN_STATUSES = frozenset({"REVIEW_REQUIRED", "INCOMPLETE"})
@@ -33,6 +35,9 @@ CODES: frozenset[str] = frozenset(
         "CANDIDATE",
         "SUPPRESSED_REVERSAL",
         *POLICIES,
+        *TOPICS,
+        "SYNTHETIC",
+        "PUBLISHED",
     }
 )
 """Every string a fact may hold besides a ref or a period: closed sets only."""

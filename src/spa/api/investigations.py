@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from spa.api.auth import _REFUSALS, PROBLEM, Problem, TenantHeader, Token
 from spa.app.errors import ServiceUnavailableError
@@ -36,15 +36,35 @@ class InvestigationResponse(BaseModel):
     replayed: bool
 
 
+class DraftRule(BaseModel):
+    """The procedure clause a rule claim cites, as the rulebook states it."""
+
+    corpus: Literal["synthetic", "published"]
+    label: str
+    publisher: str
+    title: str
+    clause_id: str
+    heading: str
+    text: str
+    version_label: str
+    effective_from: str
+    effective_to: str | None
+    licence: str
+    licence_url: str | None
+    attribution: str
+
+
 class DraftClaim(BaseModel):
     """One checked claim: the server's sentence and what it links to."""
 
     id: str
     predicate: str
     stance: Literal["supports", "challenges", "context"]
-    target: Literal["case", "flag", "members"]
+    target: Literal["case", "flag", "members", "rule"]
     sentence: str
     payments: list[UUID]
+    rule: DraftRule | None = Field(default=None, exclude_if=lambda rule: rule is None)
+    """For a ``rule`` claim: the clause, from the sealed row. Other claims omit it."""
 
 
 class DraftReason(BaseModel):

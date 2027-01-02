@@ -216,15 +216,32 @@ export function isRowsPage<T>(x: unknown, row: Guard<T>): x is RowsPage<T> {
   return isObj(x) && list(row)(x.items) && nullable(str)(x.next_cursor)
 }
 
+/** The procedure clause a rule claim cites, as its rulebook states it. */
+export type DraftRule = {
+  corpus: 'synthetic' | 'published'
+  label: string
+  publisher: string
+  title: string
+  clause_id: string
+  heading: string
+  text: string
+  version_label: string
+  effective_from: string
+  effective_to: string | null
+  licence: string
+  licence_url: string | null
+  attribution: string
+}
 export type DraftClaim = {
   id: string
   predicate: string
   stance: string
-  /** What the claim is about: the case's own facts, a flag, or its payments. */
-  target: 'case' | 'flag' | 'members'
+  /** What the claim is about: the case's own facts, a flag, its payments, or a procedure rule. */
+  target: 'case' | 'flag' | 'members' | 'rule'
   /** The server's sentence, filled from checked values; never the model's text. */
   sentence: string
   payments: string[]
+  rule?: DraftRule | null
 }
 export type DraftReason = { code: string; sentence: string; claims: string[] }
 /** Something missing, or a next step; `payments` are what its subject stands for (a flag's pair). */
@@ -243,10 +260,16 @@ export type Draft = {
 }
 const oneOf = <T extends string>(...values: readonly T[]) => (x: unknown): x is T => (values as readonly unknown[]).includes(x)
 const isDraftItem = shape<DraftItem>({ code: str, label: str, payment: nullable(str), payments: list(str) })
+const isDraftRule = shape<DraftRule>({
+  corpus: oneOf('synthetic', 'published'), label: str, publisher: str, title: str, clause_id: str, heading: str, text: str,
+  version_label: str, effective_from: str, effective_to: nullable(str), licence: str, licence_url: nullable(str), attribution: str,
+})
+const optional = <T>(g: Guard<T>) => (x: unknown): x is T | null | undefined => x === undefined || x === null || g(x)
 const isDraft = shape<Draft>({
   assessment: str,
   claims: list(shape<DraftClaim>({
-    id: str, predicate: str, stance: str, target: oneOf('case', 'flag', 'members'), sentence: str, payments: list(str),
+    id: str, predicate: str, stance: str, target: oneOf('case', 'flag', 'members', 'rule'), sentence: str, payments: list(str),
+    rule: optional(isDraftRule),
   })),
   reasoning: list(shape<DraftReason>({ code: str, sentence: str, claims: list(str) })),
   missing: list(isDraftItem), next_steps: list(isDraftItem),

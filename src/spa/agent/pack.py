@@ -40,7 +40,7 @@ class Refs:
         """The ref for ``key``, issuing the next one for ``letter`` if it has none.
 
         Args:
-            letter (str): ``c``, ``p``, ``f`` or ``t``.
+            letter (str): ``c``, ``p``, ``f``, ``t`` or ``r``.
             key (str): What it stands for (an evidence id, or one with a path).
 
         Returns:
@@ -116,6 +116,21 @@ class Relation:
 
 
 @dataclass(frozen=True, slots=True)
+class Lookup:
+    """One rule lookup, as the request shows it.
+
+    Attributes:
+        topic (str): The topic code asked about.
+        payment (str): The payment ref it was asked for.
+        found (int): The clauses it released; 0 is the explicit gap.
+    """
+
+    topic: str
+    payment: str
+    found: int
+
+
+@dataclass(frozen=True, slots=True)
 class Pack:
     """A request's facts and text slots, before screening.
 
@@ -125,6 +140,7 @@ class Pack:
         texts (tuple[str, ...]): Their untrusted text, in the same order; never logged.
         entries (tuple[Entry, ...]): The facts' manifest entries.
         relations (tuple[Relation, ...]): The flags' links to members.
+        lookups (tuple[Lookup, ...]): The rule lookups the facts show.
     """
 
     facts: TypedFacts
@@ -132,6 +148,7 @@ class Pack:
     texts: tuple[str, ...] = field(repr=False)
     entries: tuple[Entry, ...]
     relations: tuple[Relation, ...]
+    lookups: tuple[Lookup, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,12 +160,14 @@ class ModelInputManifest:
         request_no (int): The request within the run.
         entries (tuple[Entry, ...]): Facts and text slots, each bound to its evidence.
         relations (tuple[Relation, ...]): The flags' links to members.
+        lookups (tuple[Lookup, ...]): The rule lookups it showed, found or not.
     """
 
     run_id: UUID
     request_no: int
     entries: tuple[Entry, ...]
     relations: tuple[Relation, ...]
+    lookups: tuple[Lookup, ...] = ()
 
     def entry(self, ref: str, path: str) -> Entry | None:
         """The entry shown under ``ref`` and ``path``, if any."""
@@ -182,7 +201,12 @@ class _Builder:
 
 
 def pack(
-    case: Evidence, members: Sequence[Evidence], flags: Sequence[Evidence], refs: Refs
+    case: Evidence,
+    members: Sequence[Evidence],
+    flags: Sequence[Evidence],
+    refs: Refs,
+    rules: Sequence[Evidence] = (),
+    lookup: tuple[str, str] | None = None,
 ) -> Pack | AgentRefusal:
     """Build one request's facts and text slots from sealed evidence.
 
@@ -191,6 +215,9 @@ def pack(
         members (Sequence[Evidence]): The member payments shown, in order.
         flags (Sequence[Evidence]): The flags shown, in order.
         refs (Refs): The run's refs.
+        rules (Sequence[Evidence]): The clauses a rule lookup released, best first.
+        lookup (tuple[str, str] | None): That lookup's topic and payment ref, if one ran;
+            with no clauses it is shown as the explicit gap.
 
     Returns:
         Pack | AgentRefusal: The pack, or ``untrusted_limit`` for more distinct supplier
@@ -268,8 +295,33 @@ def pack(
                 "severity": b.show(fr, "severity", flag, "code", g["severity"]),
             }
         )
-    facts = TypedFacts({"case": case_facts, "members": member_facts, "flags": flag_facts})
-    return Pack(facts, slots, texts, tuple(b.entries), tuple(relations))
+    value: dict[str, Any] = {"case": case_facts, "members": member_facts, "flags": flag_facts}
+    lookups: tuple[Lookup, ...] = ()
+    if lookup is not None:
+        topic, payment = lookup
+        # The clause's text never goes to the model: its ref, version and dates only.
+        rule_facts = []
+        for clause in rules:
+            r = refs.issue("r", clause.evidence_id)
+            g = clause.fields
+            rule_facts.append(
+                {
+                    "ref": r,
+                    "topic": b.show(r, "topic", clause, "code", g["topic"]),
+                    "payment": b.show(r, "payment", clause, "ref", payment),
+                    "rank": b.show(r, "rank", clause, "int", g["rank"]),
+                    "corpus": b.show(r, "corpus", clause, "code", clause.provenance),
+                    "version": b.show(r, "version", clause, "int", g["version"]),
+                    "effective_from": b.show(
+                        r, "effective_from", clause, "date", g["effective_from"]
+                    ),
+                    "effective_to": b.show(r, "effective_to", clause, "date", g["effective_to"]),
+                }
+            )
+        value["procedure"] = {"topic": topic, "payment": payment, "rules": rule_facts}
+        lookups = (Lookup(topic, payment, len(rule_facts)),)
+    facts = TypedFacts(value)
+    return Pack(facts, slots, texts, tuple(b.entries), tuple(relations), lookups)
 
 
 def manifest(
@@ -297,4 +349,6 @@ def manifest(
         if found is None or int(found.group(1)) != k:
             raise ValueError("the screened context doesn't match the pack's slots")
         slots.append(Entry(slot.ref, "text", slot.evidence_id, "text", None, found.group(2)))
-    return ModelInputManifest(run_id, request_no, (*built.entries, *slots), built.relations)
+    return ModelInputManifest(
+        run_id, request_no, (*built.entries, *slots), built.relations, built.lookups
+    )

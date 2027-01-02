@@ -1,10 +1,12 @@
 """The agent's tools (design §8): closed argument schemas and the evidence field maps.
 
-Three tools and two ``query_payments`` templates. No tool takes a tenant, a case, a
+Four tools and two ``query_payments`` templates. No tool takes a tenant, a case, a
 revision, free text, SQL, a sort or a raw UUID: ``member_detail`` takes only a payment ref
-already issued in this run. Each template is named here and held as SQL by the adapter.
+already issued in this run, and ``find_rule`` that and a closed topic code, whose fixed
+query text is the server's. Each template is named here and held as SQL by the adapter.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,6 +16,7 @@ from uuid import UUID
 
 from spa.agent.ports import AgentRefusal
 from spa.domain.evidence import EvidenceKind, to_minor
+from spa.domain.rules import RESULTS, TOPICS
 
 ARGS_BYTES = 1024
 """Raw arguments larger than this are refused before they are parsed."""
@@ -43,10 +46,12 @@ class Request:
     Attributes:
         template (Template): The read.
         payment_ref (str | None): The payment ref, still to be checked against the run's.
+        topic (str | None): ``find_rule``'s topic code (:data:`spa.domain.rules.TOPICS`).
     """
 
     template: Template
     payment_ref: str | None = None
+    topic: str | None = None
 
 
 _CASE = Template("get_case", EvidenceKind.CASE, 1)
@@ -55,7 +60,8 @@ _PAYMENTS = {
     "case_members": Template("case_members", EvidenceKind.MEMBER, 50),
     "member_detail": Template("member_detail", EvidenceKind.MEMBER, 1, takes_ref=True),
 }
-TOOLS = frozenset({"get_case", "list_case_flags", "query_payments"})
+_RULE = Template("find_rule", EvidenceKind.CLAUSE, RESULTS, takes_ref=True)
+TOOLS = frozenset({"get_case", "list_case_flags", "query_payments", "find_rule"})
 """The allow-list."""
 
 
@@ -94,6 +100,13 @@ def parse(tool: str, raw_args: str) -> Request | None:
         return Request(_CASE) if not args else None
     if tool == "list_case_flags":
         return Request(_FLAGS) if not args else None
+    if tool == "find_rule":
+        topic, ref = args.get("topic"), args.get("payment_ref")
+        if args.keys() != {"topic", "payment_ref"} or not isinstance(topic, str):
+            return None
+        if topic not in TOPICS or not isinstance(ref, str):
+            return None
+        return Request(_RULE, ref, topic)
     name = args.get("template")
     template = _PAYMENTS.get(name) if isinstance(name, str) else None
     if template is None:
@@ -106,7 +119,9 @@ def parse(tool: str, raw_args: str) -> Request | None:
     return Request(template, ref)
 
 
-def scoped_args(request: Request, payments: Mapping[str, UUID]) -> dict[str, UUID] | AgentRefusal:
+def scoped_args(
+    request: Request, payments: Mapping[str, UUID]
+) -> dict[str, UUID | str] | AgentRefusal:
     """The template's arguments, with the payment ref resolved within the run's own refs.
 
     Args:
@@ -114,13 +129,22 @@ def scoped_args(request: Request, payments: Mapping[str, UUID]) -> dict[str, UUI
         payments (Mapping[str, UUID]): The payment refs issued so far, to payment ids.
 
     Returns:
-        dict[str, UUID] | AgentRefusal: The arguments, or ``out_of_scope`` for a ref this
-        run never issued (another case's, another tenant's, or made up).
+        dict[str, UUID | str] | AgentRefusal: The arguments (a topic's fixed query text
+        and its digest too), or ``out_of_scope`` for a ref this run never issued (another
+        case's, another tenant's, or made up).
     """
     if request.payment_ref is None:
         return {}
     payment = payments.get(request.payment_ref)
-    return AgentRefusal.OUT_OF_SCOPE if payment is None else {"payment_id": payment}
+    if payment is None:
+        return AgentRefusal.OUT_OF_SCOPE
+    if request.topic is None:
+        return {"payment_id": payment}
+    query = TOPICS[request.topic]
+    return {
+        "payment_id": payment, "topic": request.topic, "query": query,
+        "query_sha256": hashlib.sha256(query.encode()).hexdigest(),
+    }  # fmt: skip
 
 
 def _minor(value: Any) -> int:
@@ -149,12 +173,20 @@ class Draft:
     extra: tuple[str | None, ...] = ()
 
 
+_CLAUSE_FIELDS = (
+    "rulebook_key", "version", "version_label", "effective_from", "effective_to", "publisher",
+    "title", "clause_id", "heading", "body", "text_sha256", "licence", "licence_url",
+    "attribution",
+)  # fmt: skip
+
+
 def draft(kind: EvidenceKind, row: Mapping[str, Any], case_provenance: str) -> Draft:
     """Map one view row to its evidence content (design §8.2, API-visible fields only).
 
     Args:
         kind (EvidenceKind): The row's kind.
-        row (Mapping[str, Any]): A row of ``agent_case``, ``agent_member`` or ``agent_flag``.
+        row (Mapping[str, Any]): A row of ``agent_case``, ``agent_member``, ``agent_flag``
+            or the ranked ``agent_rule``.
         case_provenance (str): The whole case's provenance, from the same transaction.
 
     Returns:
@@ -200,6 +232,22 @@ def draft(kind: EvidenceKind, row: Mapping[str, Any], case_provenance: str) -> D
             (row["credit_provenance"],)
             if row["credit_payment_id"] is not None or row["credit_provenance"] is not None
             else (),
+        )
+    if kind is EvidenceKind.CLAUSE:
+        return Draft(
+            {
+                "rulebook_key": row["rulebook_key"],
+                "version": row["version"],
+                "clause_id": row["clause_id"],
+            },
+            {
+                "payment_id": row["payment_id"],
+                "topic": row["topic"],
+                "rank": int(row["rank"]),
+                **{k: row[k] for k in _CLAUSE_FIELDS},
+            },
+            row["provenance"],
+            row["restricted_class"],
         )
     return Draft(
         {

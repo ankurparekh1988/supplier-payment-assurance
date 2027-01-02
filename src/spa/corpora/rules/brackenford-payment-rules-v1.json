@@ -1,0 +1,79 @@
+{
+ "format": "spa-rules/1",
+ "document_key": "brackenford-payment-rules",
+ "publisher": "Brackenford (fictional)",
+ "title": "Brackenford Payment Procedure Rules (synthetic)",
+ "version": 1,
+ "version_label": "Version 1, April 2025",
+ "effective_from": "2025-04-01",
+ "applies_source": "leeds-spending",
+ "corpus_class": "SYNTHETIC",
+ "licence": "synthetic",
+ "licence_url": null,
+ "attribution": "Synthetic rulebook written for testing this application. Fictional: not the policy of any council.",
+ "source": {
+  "written_for": "testing; applies only to synthetic payments"
+ },
+ "clauses": [
+  {
+   "clause_id": "P1",
+   "heading": "Purpose",
+   "text": "These rules apply to every payment made to a supplier from the Brackenford ledger. They are synthetic test rules written for this application and are not the policy of any real council.",
+   "text_sha256": "f6937a99cdb597f1fe27abbe24a988ab083d534619c456555526f397a6ad2acd"
+  },
+  {
+   "clause_id": "P2",
+   "heading": "Payment approval",
+   "text": "A payment up to £5,000 is approved by the budget holder. A payment over £5,000 needs a second approval by a finance manager before it is released.",
+   "text_sha256": "92d10f3f2dcda7079841b28a571048ad2baa3082a2d6c74bade8ee49109e6a49"
+  },
+  {
+   "clause_id": "P3",
+   "heading": "Purchase orders",
+   "text": "An invoice is paid only against an approved purchase order raised before the goods or services were ordered. Utilities and statutory charges are the only exceptions.",
+   "text_sha256": "355e957ce050cc158b49f2990095c37607be46aba867865352ed01486015dbd6"
+  },
+  {
+   "clause_id": "P4",
+   "heading": "Invoice matching",
+   "text": "Before payment the invoice number, supplier, amount and purchase order must match. An invoice number already paid to the same supplier is held and not paid again.",
+   "text_sha256": "a83453a29e35754c3769a7f99d47a4a0595cb2c3a5c6702cfbeea9b8929efd12"
+  },
+  {
+   "clause_id": "P5",
+   "heading": "Recovering duplicate payments",
+   "text": "Where a supplier has been paid twice for the same invoice, the budget holder must ask the supplier to repay within 30 days and record the request. Recovery may be by refund or by a credit note set against a later invoice.",
+   "text_sha256": "54fa7deec8186fb731d4690f3d79c2acde87fe7f19311b837b8f691062c80187"
+  },
+  {
+   "clause_id": "P6",
+   "heading": "Credit notes",
+   "text": "A supplier credit note must be matched to the invoice it reverses and offset against the next payment to that supplier within 60 days.",
+   "text_sha256": "36cfa3261f197c939bc32961fb7f2c674ff44f12bc8167ef5672f6c1e30d9246"
+  },
+  {
+   "clause_id": "P7",
+   "heading": "Supplier bank details",
+   "text": "A change to a supplier's bank details takes effect only after the finance team confirms it by telephone with a known contact at the supplier, using a number already on file.",
+   "text_sha256": "a9e2e7fe213ef0e90b6e727cfeb8ce73e67102660fe20c685a973af2e1207278"
+  },
+  {
+   "clause_id": "P8",
+   "heading": "Recurring payments",
+   "text": "Regular payments to the same supplier, such as rent or subscriptions, are set up once with an end date and reviewed every 12 months.",
+   "text_sha256": "59a743bb819af3bf323bfcfd929d24fa404acf31ad1337d6c2c85bae9b7c30fa"
+  },
+  {
+   "clause_id": "P9",
+   "heading": "Manual payments",
+   "text": "A manual or same-day payment made outside the payment run needs written approval from the head of finance.",
+   "text_sha256": "72ea43008fc4ae539697eff2a6b6424734d7d31c7592064a92ae6238fa579e4f"
+  },
+  {
+   "clause_id": "P10",
+   "heading": "Reporting irregular payments",
+   "text": "Any payment that appears irregular, including a suspected duplicate payment, is reported to internal audit within five working days.",
+   "text_sha256": "7b080e79773468c1eac10835fe0ff6e728dfc74d431c4455dcabb41616915624"
+  }
+ ]
+}

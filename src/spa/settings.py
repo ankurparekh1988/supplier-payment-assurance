@@ -17,6 +17,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from spa.db.auth import DatabaseAuth, DatabaseAuthMode
+from spa.domain.rules import DEFAULT_METHOD, RRF_K, Method
 
 _ASYNC_POSTGRES_SCHEME = "postgresql+asyncpg://"
 # Azure Storage queue names: 3-63 lower-case letters, digits and single hyphens.
@@ -520,6 +521,10 @@ def _ai_origin(value: str | None, name: str) -> str:
     return f"https://{host}"
 
 
+AiCredential = Literal["managed-identity", "azure-cli"]
+"""The identity AI calls are signed with (``SPA_AI_CREDENTIAL``)."""
+
+
 class AiSettings(BaseSettings):
     """The AI services (``SPA_AI_*``): fakes by default, keyless Entra in Azure.
 
@@ -540,6 +545,9 @@ class AiSettings(BaseSettings):
         auth (DatabaseAuthMode): ``entra-mi`` or ``entra-oidc``.
         azure_client_id (str | None): The identity's client id.
         azure_tenant_id (str | None): The directory id, for ``entra-oidc``.
+        credential (AiCredential): Which identity signs AI calls: the managed identity
+            (hosted, the default) or the operator's Azure CLI sign-in, for a run from a
+            checkout only.
     """
 
     model_config = SettingsConfigDict(
@@ -557,6 +565,7 @@ class AiSettings(BaseSettings):
     auth: DatabaseAuthMode = DatabaseAuthMode.ENTRA_MI
     azure_client_id: str | None = None
     azure_tenant_id: str | None = None
+    credential: AiCredential = "managed-identity"
 
     @field_validator(
         "openai_endpoint",
@@ -603,6 +612,14 @@ class AiSettings(BaseSettings):
             raise ValueError("SPA_AI_COGNITIVE_SCOPE must be the Cognitive Services token scope")
         if self.auth is DatabaseAuthMode.PASSWORD:
             raise ValueError("SPA_AI_AUTH must be entra-mi or entra-oidc")
+        if self.credential == "azure-cli":
+            # The operator's own sign-in names no identity, so a stray id is a mistake.
+            if self.azure_client_id is not None or self.azure_tenant_id is not None:
+                raise ValueError(
+                    "SPA_AI_AZURE_CLIENT_ID and SPA_AI_AZURE_TENANT_ID are not used with "
+                    "SPA_AI_CREDENTIAL=azure-cli"
+                )
+            return self
         _canonical_uuid(self.azure_client_id, "SPA_AI_AZURE_CLIENT_ID")
         if self.auth is DatabaseAuthMode.ENTRA_OIDC:
             _canonical_uuid(self.azure_tenant_id, "SPA_AI_AZURE_TENANT_ID")
@@ -790,7 +807,7 @@ class ScreeningSettings(BaseSettings):
         return value.rstrip("/")
 
 
-AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6"]
+AgentPrompt = Literal["dup-investigate/6", "dup-investigate-a5/6", "dup-investigate-rule/1"]
 """The fixed prompts a live run may use (``spa.agent.prompts.PROMPTS``)."""
 
 
@@ -800,6 +817,9 @@ class AgentSettings(BaseSettings):
     Attributes:
         prompt (AgentPrompt): The fixed prompt every live run uses; the direct route by
             default.
+        retrieval (Method): How the rule lookup ranks eligible clauses: keyword unless the
+            held-out benchmark showed hybrid strictly better.
+        rrf_k (int): Hybrid's fusion constant, as tuned on the development questions.
     """
 
     model_config = SettingsConfigDict(
@@ -807,6 +827,8 @@ class AgentSettings(BaseSettings):
     )
 
     prompt: AgentPrompt = "dup-investigate/6"
+    retrieval: Method = DEFAULT_METHOD
+    rrf_k: int = Field(default=RRF_K, ge=1, le=1000)
 
 
 class LedgerSettings(BaseSettings):

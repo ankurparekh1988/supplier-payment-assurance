@@ -10,11 +10,16 @@ same run and prompt. Only then are its ``res:`` documents matched to the line's 
 
 ``status=complete`` needs exactly one ``agent.run_summary`` line whose fields are each
 present once and well formed, a DRAFTED outcome, every reservation matched and settled, and
-the supported shape's evidence: screening (Shield and PII) before the first chat, the
-prompt's chat ordinals (A5 1 and 2, direct 1), committed registration and, for A5 only, a
-released lookup of the flag's later member bound into request two. A failure trail or a run
-with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a mismatch, an
-unconfirmed stop, a truncation, any other outcome or unexpected evidence is a ``stop``.
+the supported shape's evidence: screening before the first chat (Shield and PII, or for a
+rule-prompt run whose line states ``texts=0`` no safety call at all, since an empty question
+with no supplier text has nothing to screen), the prompt's chat ordinals (A5 and rule 1 and
+2, direct 1), committed registration, for A5 only a released lookup of the flag's later
+member bound into request two, and for the rule prompt only its one rule lookup. A line from
+before the ``rules`` and ``texts`` fields reads as no rule lookup and needs both screening
+calls, as does ``texts=none``. A failure
+trail or a run with no calls is a ``diagnostic``; a matched UNKNOWN or SENT (F0 included), a
+mismatch, an unconfirmed stop, a truncation, any other outcome or unexpected evidence is a
+``stop``.
 Citation validity is the validator's, not this tool's. Matching never permits continuing:
 every status but complete ends the session, with no retry or next approval. Counts only.
 """
@@ -29,34 +34,43 @@ from typing import Any
 from uuid import UUID
 
 from spa.agent.citations import FAILURES
-from spa.agent.prompts import A5, DIRECT
+from spa.agent.prompts import A5, DIRECT, RULE
 from spa.app.ai import run_ref
 from spa.app.call_evidence import TracedCall, match_calls, traced
+from spa.domain.rules import TOPICS
 
 SUMMARY_FIELDS = (
     "run_ref", "prompt", "outcome", "code", "failures", "lookup", "lookup_member",
-    "registered", "request2_binds_lookup", "calls",
+    "registered", "request2_binds_lookup", "rules", "texts", "calls",
 )  # fmt: skip
+EARLIER_SUMMARY_FIELDS = tuple(f for f in SUMMARY_FIELDS if f not in ("rules", "texts"))
+"""The layout before the rule lookup's and text count's fields: ``rules=none``, and text
+is taken as shown, so both checks are required."""
 TRAIL_FIELDS = ("run_ref", "prompt", "calls")
 _REF = r"[0-9a-f]{16}"
 _FAILURE = "(?:" + "|".join(FAILURES) + ")"  # grouped, so each code is matched whole
 _CALL = rf"(s:(shield|pii|embeddings)|[1-9][0-9]*:chat):{_REF}"
+_LOOKUP = "(?:" + "|".join(TOPICS) + "):[0-9]+"
 FORMATS = {
-    "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT)),
+    "run_ref": _REF, "prompt": "|".join(re.escape(p.version) for p in (A5, DIRECT, RULE)),
     "outcome": "[A-Z_]+", "code": "[a-z_]+", "failures": rf"none|{_FAILURE}(,{_FAILURE})*",
     "lookup": "released|refused|not_released|none",
     "lookup_member": "flag_later|flag_earlier|other|ambiguous|none",
     "registered": "committed|none", "request2_binds_lookup": "true|false",
+    "rules": rf"none|{_LOOKUP}(,{_LOOKUP})*", "texts": "none|0|[1-9][0-9]*",
     "calls": rf"none|{_CALL}(,{_CALL})*",
 }  # fmt: skip
 """Each field's whole value; anything else is refused before it is used or printed."""
 EXPECTED = {
     A5.version: ([1, 2], {"lookup": "released", "lookup_member": "flag_later",
-                          "request2_binds_lookup": "true"}),
+                          "request2_binds_lookup": "true", "rules": "none"}),
     DIRECT.version: ([1], {"lookup": "none", "lookup_member": "none",
-                           "request2_binds_lookup": "false"}),
+                           "request2_binds_lookup": "false", "rules": "none"}),
+    RULE.version: ([1, 2], {"lookup": "none", "lookup_member": "none",
+                            "request2_binds_lookup": "false"}),
 }  # fmt: skip
-"""Per prompt: the chat ordinals and the lookup fields of the supported shape."""
+"""Per prompt: the chat ordinals and the lookup fields of the supported shape. The rule
+prompt's one lookup must also appear, with any count: none found is its stated gap."""
 OPERATIONS = frozenset({"shield", "pii", "chat"})
 """The only operations either prompt's run makes."""
 SESSION_RULE = (
@@ -79,19 +93,32 @@ def _fields(line: str) -> tuple[str, dict[str, str]] | None:
     return kind, fields
 
 
+def _screened(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> bool:
+    """Whether the run's screening before its first chat is the one its text requires.
+
+    With supplier text shown, Shield and PII both ran. Only the rule prompt's explicit
+    ``texts=0`` (a published case: no text, empty question) means nothing needed screening,
+    and then no safety call ran at all. A missing count never establishes that.
+    """
+    if fields.get("texts") == "0" and fields["prompt"] == RULE.version:
+        return not any(c.operation in ("shield", "pii") for c in calls)
+    first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
+    return {"shield", "pii"} <= {c.operation for c in calls[:first_chat]}
+
+
 def _evidence(fields: Mapping[str, str], calls: Sequence[TracedCall]) -> str | None:
     """The first way the drafted run differs from the supported shape, or None."""
     if any(c.operation not in OPERATIONS for c in calls):
         return "evidence_operations"  # neither prompt makes any other call
     chats, lookup = EXPECTED[fields["prompt"]]
-    first_chat = next((n for n, c in enumerate(calls) if c.operation == "chat"), len(calls))
-    screened = {c.operation for c in calls[:first_chat]}
-    if [c.request_no for c in calls if c.operation == "chat"] != chats or not (
-        {"shield", "pii"} <= screened
+    if [c.request_no for c in calls if c.operation == "chat"] != chats or not _screened(
+        fields, calls
     ):
         return "evidence_calls"
     if any(fields[k] != v for k, v in lookup.items()):
         return "evidence_lookup"  # which member was looked up, never whether it was cited
+    if fields["prompt"] == RULE.version and fields["rules"].count(":") != 1:
+        return "evidence_lookup"  # exactly one rule lookup, whatever it found
     if fields["registered"] != "committed":
         return "evidence_registered"
     return None
@@ -133,9 +160,13 @@ def reconcile(
     _, fields = parsed
     if fields.get("run_ref") != expected_run or fields.get("prompt") != prompt:
         return {"status": "fail", "code": "wrong_run"}
-    wanted = SUMMARY_FIELDS if kind == "agent.run_summary" else TRAIL_FIELDS
-    if tuple(fields) != wanted:
+    wanted = (
+        (SUMMARY_FIELDS, EARLIER_SUMMARY_FIELDS) if kind == "agent.run_summary" else (TRAIL_FIELDS,)
+    )
+    if tuple(fields) not in wanted:
         return {"status": "fail", "code": "fields"}
+    if kind == "agent.run_summary":
+        fields.setdefault("rules", "none")
     if run.get("state") != "CLOSED":
         return {"status": "stop", "code": "run_open"}
     if run.get("unknown", 0) or run.get("open", 0):

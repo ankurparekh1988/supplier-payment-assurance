@@ -1,0 +1,770 @@
+{
+ "format": "spa-retrieval-benchmark/1",
+ "corpus": {
+  "documents": [
+   {
+    "document_key": "camden-part-47",
+    "version": 1,
+    "file": "src/spa/corpora/rules/camden-part-47-2026-11-23.json",
+    "file_sha256": "da982b5cde0390a2fc31050c10681197d4db360ea09a41ad2e9dc3aad9c6a702"
+   },
+   {
+    "document_key": "camden-part-48",
+    "version": 1,
+    "file": "src/spa/corpora/rules/camden-part-48-2026-11-23.json",
+    "file_sha256": "adf9eda06f885b03172bf65f6465fd171be7032d67f6f0b48a1887b8a07793f4"
+   }
+  ],
+  "eligibility": {
+   "applies_source": "camden-spending",
+   "corpus_class": "PUBLISHED",
+   "as_of": "2026-11-23"
+  }
+ },
+ "split_rule": "development when int(sha256(id), 16) % 3 == 0, else held_out",
+ "measure": {
+  "primary": "held-out hit rate at 5: the share of held-out questions with a relevant clause in the top 5",
+  "secondary": "mean reciprocal rank of the first relevant clause in the top 10 (0 when none)",
+  "cutoff": 5,
+  "rank_depth": 10,
+  "decision": "hybrid ships only if its held-out hits at 5 strictly exceed keyword's; a tie or loss keeps keyword"
+ },
+ "methods": {
+  "keyword": "ts_rank with normalization 1 over the clause's heading (weight A) and text (weight B), querying the OR of the question's English lexemes; no tuning",
+  "hybrid": "reciprocal rank fusion of the keyword ranking and the cosine ranking of text-embedding-3-large 1024-dimension embeddings of heading and text, each ranker's top 50",
+  "tuning": {
+   "parameter": "rrf_k",
+   "grid": [
+    10,
+    30,
+    60
+   ],
+   "on": "development only",
+   "rule": "most development hits at 5, then higher development mean reciprocal rank, then the smaller k"
+  }
+ },
+ "questions": [
+  {
+   "id": "q01",
+   "split": "development",
+   "question": "Who approves the award of a revenue contract worth £750,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C4.1"
+    }
+   ]
+  },
+  {
+   "id": "q02",
+   "split": "held_out",
+   "question": "What approval is needed to award a capital contract worth £3 million?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C4.2"
+    }
+   ]
+  },
+  {
+   "id": "q03",
+   "split": "held_out",
+   "question": "How many written quotes are needed for a contract of about £60,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C2.1"
+    }
+   ]
+  },
+  {
+   "id": "q04",
+   "split": "held_out",
+   "question": "Who decides how to buy something costing under £45,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C1.1"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C4.1"
+    }
+   ]
+  },
+  {
+   "id": "q05",
+   "split": "development",
+   "question": "Can a contract be split into smaller ones to stay under a threshold?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B3.6"
+    }
+   ]
+  },
+  {
+   "id": "q06",
+   "split": "development",
+   "question": "How is the estimated value of a contract worked out?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B3.1"
+    }
+   ]
+  },
+  {
+   "id": "q07",
+   "split": "development",
+   "question": "Who grants a waiver for a contract worth £80,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "F3.2"
+    }
+   ]
+  },
+  {
+   "id": "q08",
+   "split": "development",
+   "question": "On what grounds can the contract standing orders be waived?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "F2.1"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "F1.1"
+    }
+   ]
+  },
+  {
+   "id": "q09",
+   "split": "held_out",
+   "question": "Is a written report needed before a waiver is granted?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "F1.1"
+    }
+   ]
+  },
+  {
+   "id": "q10",
+   "split": "development",
+   "question": "Do earlier waivers count when valuing a new waiver request?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "F3.5"
+    }
+   ]
+  },
+  {
+   "id": "q11",
+   "split": "development",
+   "question": "Which contracts have to be executed as a deed?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D1.3"
+    }
+   ]
+  },
+  {
+   "id": "q12",
+   "split": "held_out",
+   "question": "Who must sign a contract worth £100,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D1.2"
+    }
+   ]
+  },
+  {
+   "id": "q13",
+   "split": "held_out",
+   "question": "Does a £50,000 contract have to be in writing?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D1.1"
+    }
+   ]
+  },
+  {
+   "id": "q14",
+   "split": "development",
+   "question": "What is a contract manager responsible for?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D2.1"
+    }
+   ]
+  },
+  {
+   "id": "q15",
+   "split": "development",
+   "question": "Who agrees an extension to a contract that a Cabinet Member awarded?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "E1.3"
+    }
+   ]
+  },
+  {
+   "id": "q16",
+   "split": "held_out",
+   "question": "What counts as a significant modification to a contract?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "E1.4"
+    }
+   ]
+  },
+  {
+   "id": "q17",
+   "split": "held_out",
+   "question": "How is a variation handled when the contract terms do not allow it?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "E2.2"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "E2.1"
+    }
+   ]
+  },
+  {
+   "id": "q18",
+   "split": "development",
+   "question": "Who can agree to transfer a contract to another supplier?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "G.1"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "G.3"
+    }
+   ]
+  },
+  {
+   "id": "q19",
+   "split": "held_out",
+   "question": "Which approval level applies to a contract novation?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "G.3"
+    }
+   ]
+  },
+  {
+   "id": "q20",
+   "split": "held_out",
+   "question": "Which purchases fall outside the contract standing orders?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3.7"
+    }
+   ]
+  },
+  {
+   "id": "q21",
+   "split": "held_out",
+   "question": "Do the contract rules apply to grant arrangements?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3.7"
+    }
+   ]
+  },
+  {
+   "id": "q22",
+   "split": "held_out",
+   "question": "What happens to an officer who does not follow the contract standing orders?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A1.5"
+    }
+   ]
+  },
+  {
+   "id": "q23",
+   "split": "held_out",
+   "question": "Who should staff tell about a breach of the contract rules?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A1.5"
+    }
+   ]
+  },
+  {
+   "id": "q24",
+   "split": "held_out",
+   "question": "How should work be called off from a framework agreement?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3.3"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3.4"
+    }
+   ]
+  },
+  {
+   "id": "q25",
+   "split": "development",
+   "question": "What has to be published before awarding a contract above the threshold?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B4.5"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B4.4"
+    }
+   ]
+  },
+  {
+   "id": "q26",
+   "split": "held_out",
+   "question": "When does a contract have to be published on Contracts Finder?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B4.7"
+    }
+   ]
+  },
+  {
+   "id": "q27",
+   "split": "held_out",
+   "question": "What must be published before a direct award?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B4.8"
+    }
+   ]
+  },
+  {
+   "id": "q28",
+   "split": "development",
+   "question": "How are conflicts of interest handled in a procurement?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B4.3"
+    }
+   ]
+  },
+  {
+   "id": "q29",
+   "split": "development",
+   "question": "What minimum weighting does social value get when tenders are evaluated?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B1.3"
+    }
+   ]
+  },
+  {
+   "id": "q30",
+   "split": "held_out",
+   "question": "Must staff on council contracts be paid the London Living Wage?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B1.2"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D2.1"
+    }
+   ]
+  },
+  {
+   "id": "q31",
+   "split": "held_out",
+   "question": "When must the procurement team be told about a planned contract for a pipeline notice?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3.8"
+    }
+   ]
+  },
+  {
+   "id": "q32",
+   "split": "held_out",
+   "question": "What should happen when a contract value is close to the UK procurement threshold?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C3.2"
+    }
+   ]
+  },
+  {
+   "id": "q33",
+   "split": "held_out",
+   "question": "How must tenders be submitted?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C3.3"
+    }
+   ]
+  },
+  {
+   "id": "q34",
+   "split": "held_out",
+   "question": "Which contracts need a competitive tender?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C3.1"
+    }
+   ]
+  },
+  {
+   "id": "q35",
+   "split": "held_out",
+   "question": "Which reports must the procurement boards endorse, and when?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A4.1"
+    }
+   ]
+  },
+  {
+   "id": "q36",
+   "split": "held_out",
+   "question": "Who is accountable for the contracts a directorate leads?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3-Roles.1"
+    },
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A3-Roles.2"
+    }
+   ]
+  },
+  {
+   "id": "q37",
+   "split": "held_out",
+   "question": "Can a Chief Officer arrange urgent safety works up to £150,000 without quotes?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "C1.2"
+    }
+   ]
+  },
+  {
+   "id": "q38",
+   "split": "development",
+   "question": "What if early market engagement gave one supplier an unfair advantage?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B2.2"
+    }
+   ]
+  },
+  {
+   "id": "q39",
+   "split": "development",
+   "question": "What value is used for a services contract with no fixed end date?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "B3.4"
+    }
+   ]
+  },
+  {
+   "id": "q40",
+   "split": "development",
+   "question": "Who approves the terms and conditions used for spending above £45,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "D1.4"
+    }
+   ]
+  },
+  {
+   "id": "q41",
+   "split": "held_out",
+   "question": "What principles must every purchase follow?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A2.1"
+    }
+   ]
+  },
+  {
+   "id": "q42",
+   "split": "held_out",
+   "question": "Which other rules must buyers follow alongside the contract standing orders?",
+   "relevant": [
+    {
+     "document_key": "camden-part-48",
+     "clause_id": "A1.3"
+    }
+   ]
+  },
+  {
+   "id": "q43",
+   "split": "development",
+   "question": "Who can write off a debt of £30,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(e)"
+    }
+   ]
+  },
+  {
+   "id": "q44",
+   "split": "held_out",
+   "question": "Who can write off a debt larger than £50,000?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(e)"
+    }
+   ]
+  },
+  {
+   "id": "q45",
+   "split": "development",
+   "question": "Who reports a serious breach of the financial rules to the audit committee?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(f)"
+    }
+   ]
+  },
+  {
+   "id": "q46",
+   "split": "held_out",
+   "question": "Must officers give internal audit access to documents and systems?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(f)"
+    }
+   ]
+  },
+  {
+   "id": "q47",
+   "split": "held_out",
+   "question": "Who is responsible for financial controls inside a department?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(b)"
+    }
+   ]
+  },
+  {
+   "id": "q48",
+   "split": "held_out",
+   "question": "Who issues the Financial Regulations, and do staff have to follow them?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(c)"
+    }
+   ]
+  },
+  {
+   "id": "q49",
+   "split": "held_out",
+   "question": "Who can move budget between headings within a department?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(c)"
+    }
+   ]
+  },
+  {
+   "id": "q50",
+   "split": "development",
+   "question": "What approval is needed before unbudgeted income over £500,000 is spent?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(f)"
+    }
+   ]
+  },
+  {
+   "id": "q51",
+   "split": "held_out",
+   "question": "Does a department have to keep its spending within its cash limit?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(a)"
+    }
+   ]
+  },
+  {
+   "id": "q52",
+   "split": "held_out",
+   "question": "How often must chief officers report their projected outturn?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(b)"
+    },
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "7(b)"
+    }
+   ]
+  },
+  {
+   "id": "q53",
+   "split": "development",
+   "question": "When must an overspend on a capital scheme be reported to the Cabinet?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "7(d)"
+    }
+   ]
+  },
+  {
+   "id": "q54",
+   "split": "held_out",
+   "question": "Who must make sure spending is coded correctly as revenue?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(h)"
+    }
+   ]
+  },
+  {
+   "id": "q55",
+   "split": "held_out",
+   "question": "Who decides how a capital scheme is paid for?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "6(b)"
+    }
+   ]
+  },
+  {
+   "id": "q56",
+   "split": "development",
+   "question": "Who must consent before the council takes a lease on an asset?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "8(b)"
+    }
+   ]
+  },
+  {
+   "id": "q57",
+   "split": "development",
+   "question": "Who approves changes to fees and charges?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(d)"
+    }
+   ]
+  },
+  {
+   "id": "q58",
+   "split": "held_out",
+   "question": "Who interprets the financial standing orders when a question comes up?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "1(a)"
+    }
+   ]
+  },
+  {
+   "id": "q59",
+   "split": "development",
+   "question": "What is a virement?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "Glossary: Virements"
+    },
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(c)"
+    }
+   ]
+  },
+  {
+   "id": "q60",
+   "split": "held_out",
+   "question": "Who is responsible for treasury management decisions?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "10(b)"
+    }
+   ]
+  },
+  {
+   "id": "q61",
+   "split": "held_out",
+   "question": "Can a department carry an underspend into the next year?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(g)"
+    }
+   ]
+  },
+  {
+   "id": "q62",
+   "split": "development",
+   "question": "Who may change a department's cash limit during the year?",
+   "relevant": [
+    {
+     "document_key": "camden-part-47",
+     "clause_id": "5(e)"
+    }
+   ]
+  }
+ ]
+}

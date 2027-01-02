@@ -73,3 +73,38 @@ def world() -> World:
         member(P_B, "COPY", date(2026, 11, 10), 342),
         flag(),
     )
+
+
+SYNTHETIC_BOOK = {
+    "rulebook_key": "brackenford-payment-rules", "publisher": "Brackenford (fictional)",
+    "title": "Brackenford Payment Procedure Rules (synthetic)", "licence": "synthetic",
+    "licence_url": None,
+    "attribution": "Synthetic rulebook written for testing this application. Fictional: not "
+    "the policy of any council.",
+}  # fmt: skip
+
+
+def clause_fields(
+    payment: UUID = P_B, clause_id: str = "P5", rank: int = 1, **changes: Any
+) -> dict[str, Any]:
+    """A released rule clause's fields: version 2 of the synthetic rulebook by default."""
+    fields: dict[str, Any] = {
+        **SYNTHETIC_BOOK, "payment_id": payment, "topic": "duplicate_recovery", "rank": rank,
+        "version": 2, "version_label": "Version 2, October 2026",
+        "effective_from": date(2026, 10, 1), "effective_to": None, "clause_id": clause_id,
+        "heading": "Recovering a duplicate payment",
+        "body": "Start recovery within 14 days and place a hold on the supplier.",
+        "text_sha256": "cd" * 32,
+    }  # fmt: skip
+    fields.update(changes)
+    return fields
+
+
+def clause(payment: UUID = P_B, clause_id: str = "P5", provenance: str = "SYNTHETIC",
+           **changes: Any) -> Evidence:  # fmt: skip
+    """One rule clause released for a member payment."""
+    fields = clause_fields(payment, clause_id, **changes)
+    binding = {"rulebook_key": fields["rulebook_key"], "version": fields["version"],
+               "clause_id": clause_id}  # fmt: skip
+    return sealed(EvidenceKind.CLAUSE, TENANT, CASE, REVISION, binding, fields, provenance,
+                  "STANDARD")  # fmt: skip

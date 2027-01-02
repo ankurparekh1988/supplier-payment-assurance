@@ -1,0 +1,79 @@
+{
+ "format": "spa-rules/1",
+ "document_key": "brackenford-payment-rules",
+ "publisher": "Brackenford (fictional)",
+ "title": "Brackenford Payment Procedure Rules (synthetic)",
+ "version": 2,
+ "version_label": "Version 2, October 2026",
+ "effective_from": "2026-10-01",
+ "applies_source": "leeds-spending",
+ "corpus_class": "SYNTHETIC",
+ "licence": "synthetic",
+ "licence_url": null,
+ "attribution": "Synthetic rulebook written for testing this application. Fictional: not the policy of any council.",
+ "source": {
+  "written_for": "testing; applies only to synthetic payments"
+ },
+ "clauses": [
+  {
+   "clause_id": "P1",
+   "heading": "Purpose",
+   "text": "These rules apply to every payment made to a supplier from the Brackenford ledger. They are synthetic test rules written for this application and are not the policy of any real council.",
+   "text_sha256": "f6937a99cdb597f1fe27abbe24a988ab083d534619c456555526f397a6ad2acd"
+  },
+  {
+   "clause_id": "P2",
+   "heading": "Payment approval",
+   "text": "A payment up to £10,000 is approved by the budget holder. A payment over £10,000 needs a second approval by a finance manager, and a payment over £50,000 also needs the chief finance officer, before it is released.",
+   "text_sha256": "369714156e3c01e050cc19725540aefb8517d6a0cab60a542e108fcd256b66b4"
+  },
+  {
+   "clause_id": "P3",
+   "heading": "Purchase orders",
+   "text": "An invoice is paid only against an approved purchase order raised before the goods or services were ordered. Utilities and statutory charges are the only exceptions.",
+   "text_sha256": "355e957ce050cc158b49f2990095c37607be46aba867865352ed01486015dbd6"
+  },
+  {
+   "clause_id": "P4",
+   "heading": "Invoice matching",
+   "text": "Before payment the invoice number, supplier, amount and purchase order must match. An invoice number already paid to the same supplier is held and not paid again.",
+   "text_sha256": "a83453a29e35754c3769a7f99d47a4a0595cb2c3a5c6702cfbeea9b8929efd12"
+  },
+  {
+   "clause_id": "P5",
+   "heading": "Recovering duplicate payments",
+   "text": "Where a supplier has been paid twice for the same invoice, the budget holder must ask the supplier to repay within 14 days and record the request. The second payment's amount is held from the next payment run until it is recovered by refund or credit note.",
+   "text_sha256": "a584ae7905f1b21b00ed596711c24b564c1e355e769e6d7ae22eccd136f6f744"
+  },
+  {
+   "clause_id": "P6",
+   "heading": "Credit notes",
+   "text": "A supplier credit note must be matched to the invoice it reverses and offset against the next payment to that supplier within 60 days.",
+   "text_sha256": "36cfa3261f197c939bc32961fb7f2c674ff44f12bc8167ef5672f6c1e30d9246"
+  },
+  {
+   "clause_id": "P7",
+   "heading": "Supplier bank details",
+   "text": "A change to a supplier's bank details takes effect only after the finance team confirms it by telephone with a known contact at the supplier, using a number already on file.",
+   "text_sha256": "a9e2e7fe213ef0e90b6e727cfeb8ce73e67102660fe20c685a973af2e1207278"
+  },
+  {
+   "clause_id": "P8",
+   "heading": "Recurring payments",
+   "text": "Regular payments to the same supplier, such as rent or subscriptions, are set up once with an end date and reviewed every 12 months.",
+   "text_sha256": "59a743bb819af3bf323bfcfd929d24fa404acf31ad1337d6c2c85bae9b7c30fa"
+  },
+  {
+   "clause_id": "P10",
+   "heading": "Reporting irregular payments",
+   "text": "Any payment that appears irregular, including a suspected duplicate payment, is reported to internal audit within five working days.",
+   "text_sha256": "7b080e79773468c1eac10835fe0ff6e728dfc74d431c4455dcabb41616915624"
+  },
+  {
+   "clause_id": "P11",
+   "heading": "Duplicate check before release",
+   "text": "Each payment run is checked for payments to the same supplier for the same amount within 31 days. Any match is held until the budget holder confirms it is not a duplicate.",
+   "text_sha256": "9196eb92d9f1ffadd735451d5fc3068264c239abb7bc43dc91baf05abe6e154f"
+  }
+ ]
+}
