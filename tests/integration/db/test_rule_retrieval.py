@@ -43,6 +43,7 @@ from spa.domain.rules import (
     load_benchmark,
     parse_document,
 )
+from spa.rules import measure
 from tests.integration.db.case_env import THREE, builder, cases, covered_world
 from tests.integration.db.ingest_env import (
     TENANT_A,
@@ -65,6 +66,9 @@ BENCHMARK = (
     / "retrieval"
     / "camden-benchmark.json"
 )
+REPLAY = BENCHMARK.with_name("rule-embeddings.json")
+MEASURED = BENCHMARK.with_name("camden-benchmark-report.json")
+"""The benchmark report measured on the live index, 1 January 2027."""
 BOOK = "brackenford-payment-rules"
 
 
@@ -339,6 +343,21 @@ async def test_a_replay_round_trips_and_refuses_changed_text(env: Env) -> None:
     async with env.worker.connect() as worker:
         assert await export_embeddings(worker) == replay
     assert "Payment approval" not in json.dumps(replay)  # no clause text in a replay
+
+
+async def test_the_recorded_embeddings_replay_the_measured_benchmark_offline(env: Env) -> None:
+    # The live index's vectors, with no model call: the same ranks, scores and decision.
+    await _load(env, *(p.name for p in sorted(CORPORA.glob("*.json"))))
+    async with env.worker.begin() as worker:
+        assert await import_embeddings(worker, json.loads(REPLAY.read_bytes())) == 139 + 68
+    async with env.worker.connect() as worker:
+        report = await measure(worker, load_benchmark(BENCHMARK.read_bytes()))
+    measured = json.loads(MEASURED.read_bytes())
+    del report["latency_ms"], measured["latency_ms"]  # timing is the machine's, not the replay's
+    assert report == measured
+    assert (report["decision"], report["development"]["chosen_rrf_k"]) == ("hybrid", 10)
+    held = report["held_out"]
+    assert (held["hybrid"]["hits"], held["keyword"]["hits"]) == (38, 30)
 
 
 async def test_a_case_keeps_its_cases_and_rules_apart(env: Env) -> None:

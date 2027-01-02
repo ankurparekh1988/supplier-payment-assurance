@@ -1,8 +1,10 @@
 """Indexing: a fixed plan of bounded calls, each response within the reader's limit."""
 
+import hashlib
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -11,7 +13,14 @@ import pytest
 from spa.adapters.metered import MAX_RESPONSE_BYTES, AzureEmbedder
 from spa.app.ai import AiOperation, Attempt, Embeddings, Refusal, RefusalReason, Stage, TokenUsage
 from spa.app.prices import PRICE_VERSION, actual_cost, max_cost
-from spa.db.rules import Pending, embedding_input, pack_vector, unpack_vector
+from spa.db.rules import (
+    EMBEDDING_MODEL,
+    REPLAY_FORMAT,
+    Pending,
+    embedding_input,
+    pack_vector,
+    unpack_vector,
+)
 from spa.domain.rules import TOPICS, parse_document
 from spa.rules import INPUTS_PER_CALL, PlanError, corpus_files, index, parse_args, plan, queries
 from tests.unit.ai.support import harness
@@ -20,6 +29,9 @@ LIMIT = 10_000
 """US$0.01 in micro-USD: the whole index run's cap, and the purpose's per-attempt ceiling."""
 FROZEN = (1737, 2156, 2349, 1940, 710, 308, 136)
 """Each call's rounded reservation for the committed corpus and queries, in micro-USD."""
+REPLAY = Path(__file__).resolve().parents[1] / "fixtures" / "retrieval" / "rule-embeddings.json"
+REPLAY_SHA256 = "b83852791f5710e357adac6f6d9846a88cc39679ea50a70a15676cabf282cb26"
+"""The export of the live index, kept byte for byte: CI replays the benchmark from it."""
 
 
 def _texts() -> list[str]:
@@ -190,3 +202,29 @@ def test_a_replayed_vector_round_trips_as_float32() -> None:
     assert unpack_vector(pack_vector(vector)) == vector
     with pytest.raises(ValueError, match="size"):
         unpack_vector(pack_vector(vector[:10]))
+
+
+def test_the_recorded_replay_is_the_live_export_of_the_committed_corpus() -> None:
+    raw = REPLAY.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == REPLAY_SHA256
+    replay = json.loads(raw)
+    assert (replay["format"], replay["model"]) == (REPLAY_FORMAT, EMBEDDING_MODEL)
+    docs = [parse_document(p.read_bytes()) for p in corpus_files()]
+    clauses = {(d.document_key, d.version, c.clause_id): c.text_sha256
+               for d in docs for c in d.clauses}  # fmt: skip
+    found = {(c["rulebook_key"], c["version"], c["clause_id"]): c["text_sha256"]
+             for c in replay["clauses"]}  # fmt: skip
+    assert found == clauses and len(replay["clauses"]) == len(clauses) == 139
+    assert sorted(q["query"] for q in replay["queries"]) == sorted(queries())
+    rows = [*replay["clauses"], *replay["queries"]]
+    assert {len(unpack_vector(r["embedding"])) for r in rows} == {1024}
+
+
+def test_the_recorded_replay_holds_no_clause_text() -> None:
+    raw = REPLAY.read_bytes().decode()
+    replay = json.loads(raw)
+    assert {frozenset(c) for c in replay["clauses"]} == {
+        frozenset({"rulebook_key", "version", "clause_id", "text_sha256", "embedding"})
+    }
+    docs = [parse_document(p.read_bytes()) for p in corpus_files()]
+    assert not [c.clause_id for d in docs for c in d.clauses if c.text in raw]

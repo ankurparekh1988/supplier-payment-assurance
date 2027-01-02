@@ -16,3 +16,6 @@ Dockerfile text eol=lf
 
 # Published schemas stay byte-for-byte as GOV.UK serves them, so their SHA-256 matches.
 tests/fixtures/screening/uksl/*.xsd binary
+
+# The live embedding export, kept byte for byte so its SHA-256 matches the recorded one.
+tests/fixtures/retrieval/rule-embeddings.json binary
